@@ -68,6 +68,7 @@ use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
 use keyhive_core::principal::document::EncryptError;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
 use keyhive_core::principal::individual::op::add_key::AddKeyOp;
@@ -111,6 +112,7 @@ use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
 use crate::translate::Genesis;
+use crate::translate::Unsealed;
 use crate::translate::Write;
 
 pub(super) mod closure;
@@ -143,6 +145,19 @@ pub(crate) enum Fail {
     Stale(DocId),
     /// The caller's rows ([`crate::executor::Rows`]) refused; nothing was stored.
     RowsAborted,
+    /// Keyhive refused the step of a plan's membership batch at this position (see
+    /// [`Batch`](super::codec::Batch)). Nothing was stored.
+    Membership(usize),
+    /// Keyhive refused the founding at this position among the documents a plan founds (a root it
+    /// does not know, a founder that cannot start the document's history ...). Nothing was stored.
+    Founding(usize),
+    /// Keyhive would not encrypt the plan's change of this document (the plan's author may not
+    /// write it once the batch is applied). Nothing was stored.
+    Denied(DocId),
+    /// The acting individual's keys are not usable: the embedder could not give them, or its
+    /// signer refused to sign the run's prekey refill (a keystore that is locked or unreachable).
+    /// Nothing was stored.
+    Keys,
 }
 
 /// A store failure, after checking it is not contention.
@@ -354,35 +369,126 @@ pub type Written = Box<dyn std::any::Any + Send>;
 /// inside an operation and these are large and already in memory.
 #[derive(Default)]
 pub struct Attached {
-    /// The first history of the document the operation founds.
-    pub genesis: Option<Genesis>,
+    /// The first history of each document the operation founds, in founding order (`None`: an empty
+    /// document). Empty when it founds none.
+    pub genesis: Vec<Option<Genesis>>,
     /// The writes of the plan the operation is part of, already encrypted: they commit in the
     /// operation's transaction, so the operation and the plan are one commit. A founding that
     /// finds its document made (an earlier attempt's whole founding stands) takes none and is
     /// refused.
     pub writes: Vec<Write>,
+    /// The changes of a plan whose run encrypts them (a membership batch's plan), which the run
+    /// encrypts after the batch and then writes as it writes `writes` ([`Attached::seal`]).
+    pub unsealed: Vec<Unsealed>,
     /// The caller's own rows, written in the same transaction after the plan's ([`Rows`]).
     pub rows: Option<Rows>,
 }
 
 impl Attached {
-    /// Whether the operation that founded `found_doc` (made `founded`) may carry these.
+    /// Encrypt the documents of a membership-batch plan ([`Attached::unsealed`]), after the batch
+    /// is applied in memory and before anything is written, apply each encryption at once (as
+    /// [`Hive::encrypt_genesis`] does; a run that does not commit reopens the instance, which
+    /// forgets them) and add each as a write.
+    ///
+    /// The order is the point. A membership batch moves the key epoch of every document it
+    /// touches (a revocation rotates the CGKA keys), so an encryption made before the run, as the
+    /// shared path does, would be under an epoch the batch has already left and would always be
+    /// stale. Here the keyhive instance already holds the batch's CGKA operations, so each
+    /// document is prepared under the epoch the batch produced, and the exclusive lock the run
+    /// holds means nothing moves it before the commit. A document the batch took the plan's
+    /// author out of is refused ([`Fail::Denied`]) and the whole run rolls back.
+    ///
+    /// Each document is hydrated first (nothing hydrated it: no Document asked for an encryption
+    /// of it), and what the preparation reports is moved into `reported` before and dropped after
+    /// (the rows of the encryption carry it). Answers the events the machine is told of.
+    async fn seal<D, S, R>(
+        &mut self,
+        hive: &Hive<D, S, R>,
+        inst: &Inst<D, S, R>,
+        named: &BTreeMap<DocId, DocumentId>,
+        reported: &mut Vec<Event<Ref>>,
+    ) -> Result<Vec<EventId>, Fail>
+    where
+        D: SqliteDb,
+        S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+    {
+        let mut told = Vec::new();
+        if self.unsealed.is_empty() {
+            return Ok(told);
+        }
+        assert!(
+            hive.founder.is_some(),
+            "a hive with no founder commits no plan"
+        );
+        for entry in std::mem::take(&mut self.unsealed) {
+            let doc = entry.doc;
+            let keyhive_doc = *named
+                .get(&doc)
+                .expect("a plan's document is one the machines know");
+            inst.keyhive
+                .hydrate(keyhive_doc)
+                .await
+                .map_err(hydrate_fault)?;
+            while let Some(event) = inst.capture.pop_earliest().await {
+                reported.push(event);
+            }
+            let (contents, ciphertexts, events, held) =
+                match hive.prepare(inst, keyhive_doc, &entry.plains).await {
+                    Err(Fail::Refused) => return Err(Fail::Denied(doc)),
+                    other => other?,
+                };
+            for content in contents {
+                inst.keyhive
+                    .apply_prepared_encryption(content)
+                    .await
+                    .map_err(|error| match error {
+                        EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                        _ => Fail::Denied(doc),
+                    })?;
+            }
+            inst.capture.clear().await;
+            told.extend(events);
+            self.writes.push(entry.write(crate::cipher::Prepared {
+                // nothing settles it: it is applied above, and no epoch validates it
+                token: 0,
+                epoch: 0,
+                ciphertexts,
+                pcs_update_hashes: held.pcs_update_hashes,
+                rows: held.rows,
+                fragments: held.fragments,
+            }));
+        }
+        Ok(told)
+    }
+
+    /// Whether the operation that founded `found_docs` (made `founded`) may carry these.
     /// A founding that finds its document made is an earlier attempt's whole founding, which wrote
     /// its plan with it: this plan's writes cannot be applied to what that left, so it is refused.
-    fn check(&self, found_doc: Option<DocId>, founded: Option<Founded>) -> Result<(), Fail> {
+    fn check(&self, found_docs: &[DocId], founded: &[Founded]) -> Result<(), Fail> {
+        // (a batch plan's entries are encrypted by its run, so they come with no founding)
         assert!(
-            self.writes.is_empty() && self.genesis.is_none() || found_doc.is_some(),
-            "only a document founding carries writes"
+            self.writes.is_empty() && self.genesis.iter().all(Option::is_none)
+                || !found_docs.is_empty()
+                || !self.unsealed.is_empty(),
+            "only a document founding or a batch carries writes"
         );
-        if matches!(founded, Some(Founded::Document { created: false, .. }))
-            && !self.writes.is_empty()
-        {
-            return Err(Fail::Refused);
+        if !(self.writes.is_empty() && self.unsealed.is_empty()) {
+            // the position of the first document among the plan's foundings
+            let documents = founded
+                .iter()
+                .filter(|founded| matches!(founded, Founded::Document { .. }));
+            if let Some(at) = documents
+                .into_iter()
+                .position(|founded| matches!(founded, Founded::Document { created: false, .. }))
+            {
+                return Err(Fail::Founding(at));
+            }
         }
         Ok(())
     }
 
-    /// Write a founding's first history (`sealed`, the document `found_doc` it is of) and its plan's
+    /// Write the first histories of a founding (`sealed`, each with the document it is of) and its plan's
     /// `writes` into `tx` through the founder, if there is anything to write. A document of the
     /// writes whose epoch moved refuses the run ([`Fail::Stale`]): it is rolled back, the
     /// instances reopened (the founding happened in memory), and the caller learns which
@@ -390,17 +496,21 @@ impl Attached {
     async fn write_into<D: SqliteDb>(
         founder: Option<&dyn Founder<D>>,
         tx: &mut SqlitePartTx<D>,
-        sealed: Option<(Genesis, crate::cipher::Prepared)>,
-        found_doc: Option<DocId>,
+        sealed: Vec<(DocId, Genesis, crate::cipher::Prepared)>,
         Attached {
             mut writes, rows, ..
         }: Attached,
     ) -> Result<Option<Written>, Fail> {
-        if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
-            writes.insert(0, genesis.write(doc, prepared));
-        }
-        if writes.is_empty() {
-            assert!(rows.is_none(), "a plan with rows has writes");
+        // the histories first, in founding order, then the plan's own writes
+        writes.splice(
+            0..0,
+            sealed
+                .into_iter()
+                .map(|(doc, genesis, prepared)| genesis.write(doc, prepared)),
+        );
+        // a plan that founds empty documents has no writes, and its rows (which may record the
+        // documents) still commit with it
+        if writes.is_empty() && rows.is_none() {
             return Ok(None);
         }
         let founder = founder.expect("a hive with no founder founds no content");
@@ -555,6 +665,13 @@ struct Preparation {
     contents: Vec<PreparedContent<Ref>>,
 }
 
+/// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
+/// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
+#[cfg(test)]
+static LOCK_TAKEN: Mutex<Option<std::time::Instant>> = Mutex::new(None); // INSTR
+#[cfg(test)]
+pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::new()); // INSTR
+
 /// What a locked run reports to the loop.
 /// A founded document is named to the hive in the operation that makes it, so what the run reports
 /// of it (that it is loaded, that its epoch and readers moved) is not missed; the name is kept once
@@ -562,18 +679,25 @@ struct Preparation {
 /// feed entry, so it joins `affected` too.
 fn name_founded(
     named: &mut Cow<'_, BTreeMap<DocId, DocumentId>>,
-    found_doc: Option<DocId>,
-    founded: Option<Founded>,
+    found_docs: &[DocId],
+    founded: &[Founded],
     affected: &mut BTreeSet<DocumentId>,
-) -> Option<(DocId, DocumentId)> {
-    let mut naming = None;
-    if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
-        named.to_mut().insert(doc, id);
-        affected.insert(id);
-        naming = Some((doc, id));
-    }
-    if let Some(Founded::Group { id }) = founded {
-        affected.insert(DocumentId::from(Identifier::from(id)));
+) -> Vec<(DocId, DocumentId)> {
+    // the documents among `founded` are the ones `found_docs` name, in the same order
+    let mut names = found_docs.iter();
+    let mut naming = Vec::with_capacity(found_docs.len());
+    for founded in founded {
+        match *founded {
+            Founded::Document { id, .. } => {
+                let doc = *names.next().expect("a founded document has its name");
+                named.to_mut().insert(doc, id);
+                affected.insert(id);
+                naming.push((doc, id));
+            }
+            Founded::Group { id } => {
+                affected.insert(DocumentId::from(Identifier::from(id)));
+            }
+        }
     }
     naming
 }
@@ -597,9 +721,11 @@ pub(crate) struct Ran {
     /// [`Notice::EpochMoved`]: super::Notice::EpochMoved
     pub moved: Vec<DocId>,
     /// What a founding made.
-    pub founded: Option<Founded>,
-    /// The name the founded document is known by, to keep once the commit lands.
-    pub naming: Option<(DocId, DocumentId)>,
+    pub founded: Vec<Founded>,
+    /// The groups a plan's batch founded, in the order of their steps.
+    pub groups: BTreeMap<usize, GroupId>,
+    /// The names the founded documents are known by, to keep once the commit lands.
+    pub naming: Vec<(DocId, DocumentId)>,
     /// What the run leaves for the sibling index when its commit lands (local sibling sync).
     pub landed: sibling::Landed,
 }
@@ -699,17 +825,52 @@ where
     S: Send + Sync + 'static,
     R: Send + Sync + 'static,
 {
+    /// One founded document's first history, encrypted (see [`Hive::encrypt_genesis`]).
+    async fn encrypt_genesis_of(
+        &self,
+        hive: &Hive<D, S, R>,
+        doc: DocumentId,
+        genesis: &Genesis,
+        reported: &mut Vec<Event<Ref>>,
+    ) -> Result<(crate::cipher::Prepared, Vec<EventId>), Fail> {
+        while let Some(event) = self.capture.pop_earliest().await {
+            reported.push(event);
+        }
+        let (contents, ciphertexts, events, held) =
+            hive.prepare(self, doc, &genesis.plains).await?;
+        for content in contents {
+            self.keyhive
+                .apply_prepared_encryption(content)
+                .await
+                .map_err(|error| match error {
+                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                    _ => Fail::Refused,
+                })?;
+        }
+        self.capture.clear().await;
+        let prepared = crate::cipher::Prepared {
+            // a founding settles nothing and validates no epoch
+            token: 0,
+            epoch: 0,
+            ciphertexts,
+            pcs_update_hashes: held.pcs_update_hashes,
+            rows: held.rows,
+            fragments: held.fragments,
+        };
+        Ok((prepared, events))
+    }
+
     /// Which of `named`'s documents this instance holds loaded: the views that are `mine`, and
-    /// `founded`, the view a founding in this run names.
+    /// `founded`, the views a founding in this run names.
     async fn loaded(
         &self,
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
-        founded: Option<DocId>,
+        founded: &[DocId],
     ) -> Vec<DocId> {
         let views = named
             .iter()
-            .filter(|(doc, _)| mine.contains(doc) || founded == Some(**doc));
+            .filter(|(doc, _)| mine.contains(doc) || founded.contains(doc));
         let mut loaded = Vec::new();
         for (doc, keyhive_doc) in views {
             if self.keyhive.has_document(*keyhive_doc).await {
@@ -860,13 +1021,11 @@ where
 
     /// `who`'s instance, opened if it is not: its keyhive over its own scoped stores and the
     /// keyhive of any instance that is open as a sibling, so they share one Keyline store and its
-    /// insert lock. Opening is not guarded here: it happens from one place at a time (the loop
-    /// opens an instance before it issues the first call that needs it, and a locked operation
-    /// opens its own before its transaction, with no other call out), so an instance is never
-    /// opened twice.
+    /// insert lock. Two callers asking for the same closed instance share one: both may build it,
+    /// since the key and the stores are awaited, and the insert keeps the first (below).
     ///
     /// An individual the embedder cannot give a key or key-encryption keys for is
-    /// [`Fail::Refused`]: it is not usable now, which is no fault of the store.
+    /// [`Fail::Keys`]: it is not usable now, which is no fault of the store.
     pub(crate) async fn inst(&self, who: IndividualId) -> Result<Arc<Inst<D, S, R>>, Fail> {
         if let Some(open) = self.open_inst(who) {
             return Ok(open);
@@ -880,7 +1039,7 @@ where
             Ok(keys) => keys,
             Err(unavailable) => {
                 tracing::warn!(%unavailable, "an individual is not usable");
-                return Err(Fail::Refused);
+                return Err(Fail::Keys);
             }
         };
         assert_eq!(
@@ -928,15 +1087,6 @@ where
         .map_err(fault)?;
         let persisted_pending: HashSet<_> =
             keyhive.pending_event_hashes().await.into_iter().collect();
-        // an instance opened with waiting events replays them once (nothing else would until its
-        // next ingest, and what they wait for may have landed through a sibling meanwhile)
-        if !persisted_pending.is_empty() {
-            self.state
-                .lock()
-                .expect("never held across a panic")
-                .reopened_pending
-                .push(who);
-        }
         let inst = Arc::new(Inst {
             keyhive,
             capture,
@@ -944,11 +1094,29 @@ where
             persisted_pending: Mutex::new(persisted_pending),
             listed: Mutex::default(),
         });
-        self.state
+        let mut state = self.state.lock().expect("never held across a panic");
+        // Two openers of one closed instance can be here at once (the loop opens an instance it
+        // is about to call while the call, a hydration, opens it itself), both having found none
+        // before awaiting the key and the stores. The first to insert keeps its instance and the
+        // late one is dropped, its opener taking the first's: a replaced instance would strand the
+        // caller that loaded a document into the first (the second knows nothing of it, and keyhive
+        // refuses an encryption with `NotLoaded`). Every instance is opened here, so this is the
+        // one place that needs the check.
+        if let Some(first) = state.instances.get(&who) {
+            return Ok(Arc::clone(first));
+        }
+        // an instance opened with waiting events replays them once (nothing else would until its
+        // next ingest, and what they wait for may have landed through a sibling meanwhile)
+        if !inst
+            .persisted_pending
             .lock()
             .expect("never held across a panic")
-            .instances
-            .insert(who, Arc::clone(&inst));
+            .is_empty()
+        {
+            state.reopened_pending.push(who);
+        }
+        state.instances.insert(who, Arc::clone(&inst));
+        drop(state);
         #[cfg(test)]
         INSTANCES_OPENED.fetch_add(1, Ordering::Relaxed); // INSTR
         Ok(inst)
@@ -1261,48 +1429,45 @@ where
     async fn encrypt_genesis(
         &self,
         inst: &Inst<D, S, R>,
-        genesis: Option<Genesis>,
-        founded: Option<Founded>,
+        genesis: Vec<Option<Genesis>>,
+        found_docs: &[DocId],
+        founded: &[Founded],
         reported: &mut Vec<Event<Ref>>,
-    ) -> Result<(Option<(Genesis, crate::cipher::Prepared)>, Vec<EventId>), Fail> {
-        let Some(genesis) = genesis else {
-            return Ok((None, Vec::new()));
-        };
-        let Some(Founded::Document { id: doc, created }) = founded else {
-            panic!("a first history comes with a document founding");
-        };
-        assert!(
-            self.founder.is_some(),
-            "a hive with no founder founds no content"
+    ) -> Result<(Vec<(DocId, Genesis, crate::cipher::Prepared)>, Vec<EventId>), Fail> {
+        // the first histories, the names and the founded documents are in the same order
+        let documents = found_docs.iter().zip(
+            founded
+                .iter()
+                .filter(|founded| matches!(founded, Founded::Document { .. })),
         );
-        if !created {
-            return Ok((None, Vec::new()));
-        }
-        while let Some(event) = inst.capture.pop_earliest().await {
-            reported.push(event);
-        }
-        let (contents, ciphertexts, events, held) =
-            self.prepare(inst, doc, &genesis.plains).await?;
-        for content in contents {
-            inst.keyhive
-                .apply_prepared_encryption(content)
+        let mut sealed = Vec::new();
+        let mut events = Vec::new();
+        for (at, ((name, founded), genesis)) in documents.zip(genesis).enumerate() {
+            let Some(genesis) = genesis else {
+                continue;
+            };
+            let Founded::Document { id: doc, created } = *founded else {
+                unreachable!("filtered to documents");
+            };
+            assert!(
+                self.founder.is_some(),
+                "a hive with no founder founds no content"
+            );
+            if !created {
+                continue;
+            }
+            let (prepared, held_events) = inst
+                .encrypt_genesis_of(self, doc, &genesis, reported)
                 .await
-                .map_err(|error| match error {
-                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                    _ => Fail::Refused,
+                .map_err(|fail| match fail {
+                    // keyhive would not encrypt the first history of this founding
+                    Fail::Refused => Fail::Founding(at),
+                    other => other,
                 })?;
+            sealed.push((*name, genesis, prepared));
+            events.extend(held_events);
         }
-        inst.capture.clear().await;
-        let prepared = crate::cipher::Prepared {
-            // a founding settles nothing and validates no epoch
-            token: 0,
-            epoch: 0,
-            ciphertexts,
-            pcs_update_hashes: held.pcs_update_hashes,
-            rows: held.rows,
-            fragments: held.fragments,
-        };
-        Ok((Some((genesis, prepared)), events))
+        Ok((sealed, events))
     }
 
     /// Apply a preparation whose commit landed. Refused if the document's CGKA group changed
@@ -1730,6 +1895,11 @@ where
             !self.exclusive.swap(true, Ordering::SeqCst),
             "the exclusive lock is held once"
         );
+        #[cfg(test)]
+        {
+            *LOCK_TAKEN.lock().expect("never held across a panic") =
+                Some(std::time::Instant::now()); // INSTR
+        }
     }
 
     pub(crate) fn release_lock(&self) {
@@ -1737,6 +1907,13 @@ where
             self.exclusive.swap(false, Ordering::SeqCst),
             "the exclusive lock was held"
         );
+        #[cfg(test)]
+        if let Some(taken) = LOCK_TAKEN.lock().expect("never held across a panic").take() {
+            LOCK_HOLDS
+                .lock()
+                .expect("never held across a panic")
+                .push(taken.elapsed()); // INSTR
+        }
     }
 
     /// Open the write transaction and route the keyhive instances' stores into it. `who`'s
@@ -1776,10 +1953,7 @@ where
             .map_err(fault)?;
         let op = Operation::decode(op);
         let op = closure::apply(self, who, &inst, op).await?;
-        let found_doc = match &op {
-            Operation::Found { doc, .. } => *doc,
-            _ => None,
-        };
+        let found_docs = op.found_docs();
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
         // reads a document only if its subject has standing over the document in the positive
@@ -1795,7 +1969,7 @@ where
         // follow content, so the heads each Document applied, which the executor persisted with
         // the frontier that published them, are handed to it here, in the same run, for every
         // document the hive names.
-        if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
+        if op.revokes() {
             // the documents this individual has views of: another's are ones this instance may
             // not have joined, which keyhive could not set heads for
             self.set_content_heads(&inst, named, mine).await?;
@@ -1806,21 +1980,35 @@ where
             handed,
             handed_digests,
             founded,
+            groups,
         } = ops::apply(keyhive, op).await?;
         let mut named = Cow::Borrowed(named);
-        let naming = name_founded(&mut named, found_doc, founded, &mut affected);
+        let naming = name_founded(&mut named, &found_docs, &founded, &mut affected);
+        affected.extend(
+            groups
+                .values()
+                .map(|group| DocumentId::from(Identifier::from(*group))),
+        );
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
-        attached.check(found_doc, founded)?;
+        attached.check(&found_docs, &founded)?;
         // what is left of `attached` (the plan's writes and rows) joins the transaction below
-        let genesis = attached.genesis.take();
+        let genesis = std::mem::take(&mut attached.genesis);
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
-        let (sealed, genesis_events) = self
-            .encrypt_genesis(&inst, genesis, founded, &mut reported)
+        let (sealed, mut genesis_events) = self
+            .encrypt_genesis(&inst, genesis, &found_docs, &founded, &mut reported)
             .await?;
+        // A batch plan's documents are encrypted here too, after the batch (see `Attached::seal`).
+        genesis_events.extend(attached.seal(self, &inst, &named, &mut reported).await?);
         if refill {
-            keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
+            // The only way keyhive's refill fails is the acting individual's signer refusing to
+            // sign the new prekey (`ActiveInst::expand_prekeys` generates the key locally and
+            // signs it with the embedder's `AsyncSigner`, which can be a keystore that is
+            // locked or unreachable): it happens, it is no fault of the plan, and the whole run
+            // rolls back with it. A plan is told it as `PlanError::KeysUnavailable`, which names no step or
+            // document because none of them is at fault.
+            keyhive.expand_prekeys().await.map_err(|_| Fail::Keys)?;
         }
 
         capture.drain_into(&mut reported).await;
@@ -1831,7 +2019,7 @@ where
             .standing_after(version_before, &affected, &standing_before)
             .await?;
         let reach = sibling::rebuilt(self, version_before, index).await?;
-        let hydrated = inst.loaded(&named, mine, found_doc).await;
+        let hydrated = inst.loaded(&named, mine, &found_docs).await;
 
         let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
 
@@ -1865,18 +2053,12 @@ where
         let standings = [&standing_before, &standing_after];
         self.write_feed(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
-        ops::write_name(&tx, who, naming, founded).await?;
+        ops::write_name(&tx, who, &naming, &founded).await?;
         // The document's first history and the writes of its plan join the transaction that makes
         // the document, after the name makes (which the tree's author check reads in this
         // transaction).
-        let written = Attached::write_into(
-            self.founder.as_deref(),
-            &mut tx,
-            sealed,
-            found_doc,
-            attached,
-        )
-        .await?;
+        let written =
+            Attached::write_into(self.founder.as_deref(), &mut tx, sealed, attached).await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
@@ -1902,6 +2084,7 @@ where
             },
             moved,
             founded,
+            groups,
             naming,
             landed,
         })
@@ -2113,6 +2296,25 @@ where
                         StaticEvent::PrekeysExpanded(_)
                         | StaticEvent::PrekeyRotated(_)
                         | StaticEvent::CgkaOperation(_) => {}
+                    }
+                }
+            }
+            Operation::Batch { batch, .. } => {
+                // every resource the changes name that exists now; a group the batch founds is
+                // not one before it runs, and its standing is read after
+                for step in &batch.steps {
+                    match step {
+                        super::codec::BatchStep::Add { resource, .. }
+                        | super::codec::BatchStep::Revoke { resource, .. } => match resource {
+                            super::codec::Resource::Doc(doc) => {
+                                subjects.insert((*doc).into());
+                            }
+                            super::codec::Resource::Group(group) => {
+                                subjects.insert((*group).into());
+                            }
+                            super::codec::Resource::Founded(_) => {}
+                        },
+                        super::codec::BatchStep::FoundGroup(_) => {}
                     }
                 }
             }

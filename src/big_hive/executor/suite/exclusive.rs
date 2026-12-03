@@ -213,7 +213,12 @@ impl Shared {
                 let (tell, late) = futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
                     std::thread::sleep(GRACE);
-                    drop(tell.send(()));
+                    // The receiver is gone when the acquisition won inside the grace (the other call let
+                    // go in time, so there was no deadlock): nobody is left to tell, and that is the
+                    // answer rather than a failure to report.
+                    if tell.send(()).is_err() {
+                        return;
+                    }
                 });
                 futures::pin_mut!(acquire);
                 match futures::future::select(acquire, late).await {

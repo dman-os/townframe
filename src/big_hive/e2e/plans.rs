@@ -8,6 +8,7 @@ use crate::document::Rejected;
 use crate::document::Work;
 use crate::executor::frontier_part;
 use crate::executor::suite::dump;
+use sqlite_rs::Sql;
 
 fn put_in(key: &'static str, val: &'static str) -> Work<Out> {
     Work::Op(put(key, val))
@@ -229,11 +230,9 @@ mod caller {
     pub(super) async fn table(db: &Database) {
         db.write(|tx| {
             Box::pin(async move {
-                tx.execute(
-                    "CREATE TABLE caller_rows (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
-                    (),
-                )
-                .await?;
+                Sql::new("CREATE TABLE caller_rows (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+                    .execute(tx)
+                    .await?;
                 Ok::<_, sqlite_rs::SqlError>(())
             })
         })
@@ -246,7 +245,8 @@ mod caller {
             .read(|tx| {
                 Box::pin(async move {
                     Ok::<_, sqlite_rs::SqlError>(
-                        tx.query("SELECT k FROM caller_rows", ())
+                        Sql::new("SELECT k FROM caller_rows")
+                            .query(tx)
                             .await?
                             .all::<(String,)>()?
                             .into_iter()
@@ -266,7 +266,10 @@ mod caller {
         Rows::new::<Database>(move |tx| {
             runs.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                tx.execute("INSERT INTO caller_rows (k, v) VALUES (?, 'v')", (key,))
+                Sql::new("INSERT INTO caller_rows (k, v) VALUES (")
+                    .bind(key)
+                    .push(", 'v')")
+                    .execute(tx)
                     .await
                     .expect("the caller's table takes the row");
                 if fail { Err(()) } else { Ok(()) }
@@ -421,9 +424,9 @@ fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_foun
         let count = async |world: &World<Watched<crate::keyhive_driver::tests::world::Mine>>,
                            table: &str|
                -> i64 {
-            world
-                .db
-                .query(&format!("SELECT COUNT(*) AS n FROM {table}"), ())
+            Sql::new("SELECT COUNT(*) AS n FROM ")
+                .ident(table)
+                .query(&world.db)
                 .await
                 .unwrap()
                 .rows[0]
@@ -450,7 +453,9 @@ fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_foun
         let founding = PlanOp::Found(Box::new(Foundation {
             by: mine.us,
             doc: 9,
-            reserved: ed25519_dalek::SigningKey::from_bytes(&[5; 32]),
+            reserved: std::sync::Arc::new(crate::cipher::ReservedKey::new(
+                ed25519_dalek::SigningKey::from_bytes(&[5; 32]),
+            )),
             founding: Founding::default(),
             genesis: None,
         }));

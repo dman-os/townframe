@@ -119,7 +119,18 @@ pub(crate) struct Scene {
 /// key-encryption key all of them share (a test needs the isolation the keys of one individual
 /// give, which the scoped store gives by identity too).
 #[derive(Default)]
-pub(crate) struct Keys(std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>);
+pub(crate) struct Keys(
+    std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>,
+    std::sync::atomic::AtomicBool,
+);
+
+impl Keys {
+    /// From now on a key takes a turn of the executor to fetch, as a keyring's does in production
+    /// (the default is a key that is ready at once, so no other task runs while it is asked for).
+    pub(crate) fn yield_at_signer(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl Individuals<MemorySigner> for Keys {
     fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<MemorySigner, KeyUnavailable>> {
@@ -129,7 +140,14 @@ impl Individuals<MemorySigner> for Keys {
             .expect("never held across a panic")
             .get(&who)
             .cloned();
-        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        let yields = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if yields {
+                tokio::task::yield_now().await;
+            }
+            found.ok_or(KeyUnavailable)
+        }
+        .boxed()
     }
 
     fn keks(
@@ -314,13 +332,15 @@ impl<D: SqliteDb> World<D> {
 
     /// `peer` learns our prekeys, so that it can add us to a document.
     pub(crate) async fn introduce_us_to(&self, peer: &Peer) {
-        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), self.us, kek());
+        self.introduce_to(self.us, peer).await;
+    }
+
+    /// `peer` learns the prekeys of `who`, an individual of ours, so that it can add `who` to a
+    /// document.
+    pub(crate) async fn introduce_to(&self, who: IndividualId, peer: &Peer) {
+        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), who, kek());
         let reader = self.db.begin_read().await.unwrap();
-        let ours = store
-            .session(&reader)
-            .load_prekey_ops(self.us)
-            .await
-            .unwrap();
+        let ours = store.session(&reader).load_prekey_ops(who).await.unwrap();
         D::end_read(reader).await.unwrap();
         for op in &ours {
             peer.receive_prekey_op(op).await.unwrap();
@@ -370,6 +390,34 @@ impl<D: SqliteDb> World<D> {
         self.grant(&scene, Power::Admin).await;
         let events = self.events_for_us(&scene).await;
         Scene { events, ..scene }
+    }
+
+    /// [`founded`](Self::founded), and the peer also makes `sibling`, another individual of ours,
+    /// an editor of the document. Answers the scene (whose events are what the peer sends us) and
+    /// what it sends `sibling`: a peer sends an individual what that individual may see, so the
+    /// document's events reach `sibling` too, and a sibling's own session is where it gets them.
+    pub(crate) async fn founded_with_sibling(
+        &self,
+        sibling: IndividualId,
+    ) -> (Scene, Vec<StaticEvent<Ref>>) {
+        let scene = self.unshared().await;
+        self.introduce_to(sibling, &scene.founder).await;
+        self.grant(&scene, Power::Admin).await;
+        scene
+            .founder
+            .add_member(Identifier::from(sibling), scene.doc, Power::Edit)
+            .await
+            .expect("the founder adds the sibling");
+        let events = self.events_for_us(&scene).await;
+        let for_sibling = scene
+            .founder
+            .events_for_agent(Identifier::from(sibling))
+            .await
+            .expect("the founder serves the sibling")
+            .into_values()
+            .map(StaticEvent::from)
+            .collect();
+        (Scene { events, ..scene }, for_sibling)
     }
 }
 
@@ -441,8 +489,9 @@ impl Mine {
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
     ) -> Result<Founded, crate::keyhive_driver::MembershipError> {
+        let reserved = reserved.map(crate::cipher::ReservedKey::new);
         self.handle
-            .found_document(self.us, doc, reserved, founding, None)
+            .found_document(self.us, doc, reserved.as_ref(), founding, None)
             .await
     }
 
@@ -487,10 +536,10 @@ impl crate::cipher::Cipher for Mine {
     async fn commit_plan(
         &self,
         op: &crate::cipher::PlanOp,
-        writes: Vec<crate::translate::Write>,
+        entries: crate::cipher::PlanEntries,
         rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.handle.commit_plan(op, writes, rows).await
+        self.handle.commit_plan(op, entries, rows).await
     }
 
     async fn decrypt(

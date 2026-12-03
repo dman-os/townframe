@@ -25,7 +25,10 @@ async fn node(directory: &Path) -> (Blobs, StopToken) {
         upload_hold_grace: None,
         storage: Storage::filesystem(directory.join("store")).await.unwrap(),
         sql: runtime.ephemeral(&[]).unwrap(),
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            service_utils_rs::CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),

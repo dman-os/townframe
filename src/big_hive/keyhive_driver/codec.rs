@@ -30,6 +30,13 @@ use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyline::power::Power;
 
+mod batch;
+pub(crate) use batch::Batch;
+pub(crate) use batch::BatchStep;
+pub use batch::GroupRef;
+pub use batch::Principal;
+pub use batch::Resource;
+
 use super::Ref;
 use super::hive::Decrypted;
 use crate::cipher::Opened;
@@ -54,15 +61,190 @@ pub enum Membership {
     },
 }
 
-/// What founding a document or a group names beside the founder, who is always an admin: the
-/// `coparents` become admins with it by root edges signed at the founding, and `members` are
-/// added afterwards, each with the power given, in the same operation.
+/// The root edges a founding signs with the subject's own key (which is then discarded): who
+/// holds the new document or group from the first moment, and at what power.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Roots {
+    /// The founder and each of the principals, all at `Admin`: the shape every founding had before
+    /// roots were explicit (keyhive's `admin_roots`).
+    Admins(Vec<Principal>),
+    /// Exactly these `(audience, power)` roots. The founder is a root only if it is listed, so a
+    /// subject may be founded with nobody at `Admin`, which makes its root edges irrevocable. A
+    /// document founder must still be able to start the document's history (it reads the document
+    /// and is a root audience, or an `Admin` of one): keyhive refuses the founding otherwise, which
+    /// is a refusal of the founding ([`MembershipError::Refused`](super::MembershipError)), since
+    /// peers would deny the first CGKA operation the founder signs.
+    Explicit(Vec<(Principal, Power)>),
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self::Admins(Vec::new())
+    }
+}
+
+impl Roots {
+    /// The roots a caller names: the explicit ones if it gave any, else the founder and `parents`
+    /// as admins. Naming both is a programming error.
+    pub fn of(parents: Vec<Identifier>, explicit: Option<Vec<(Principal, Power)>>) -> Self {
+        match explicit {
+            Some(roots) => {
+                assert!(
+                    parents.is_empty(),
+                    "a founding names its roots or its parents, not both"
+                );
+                Roots::Explicit(roots)
+            }
+            None => Roots::Admins(parents.into_iter().map(Principal::Id).collect()),
+        }
+    }
+
+    /// The groups the roots name, which the same batch founds before this subject.
+    pub(crate) fn refs(&self) -> impl Iterator<Item = GroupRef> + '_ {
+        self.principals().filter_map(|who| match who {
+            Principal::Founded(group) => Some(*group),
+            Principal::Id(_) => None,
+        })
+    }
+
+    fn principals(&self) -> impl Iterator<Item = &Principal> + '_ {
+        let (admins, explicit) = match self {
+            Roots::Admins(admins) => (Some(admins), None),
+            Roots::Explicit(roots) => (None, Some(roots)),
+        };
+        admins
+            .into_iter()
+            .flatten()
+            .chain(explicit.into_iter().flatten().map(|(who, _)| who))
+    }
+
+    /// The roots as keyhive takes them (`founder` is the one `Admins` adds), with each group a root names resolved to the one the
+    /// batch founded at that step (`groups`, by step). A root naming a group that is not founded
+    /// yet is a programming error: the batch's builder refuses it.
+    pub(crate) fn resolve(
+        self,
+        founder: Identifier,
+        groups: &std::collections::BTreeMap<usize, GroupId>,
+    ) -> Vec<(Identifier, Power)> {
+        let resolve = |who: Principal| match who {
+            Principal::Id(id) => id,
+            Principal::Founded(group) => Identifier::from(
+                *groups
+                    .get(&group.0)
+                    .expect("a root names a group an earlier step of its batch founded"),
+            ),
+        };
+        match self {
+            Roots::Admins(admins) => std::iter::once(founder)
+                .chain(admins.into_iter().map(resolve))
+                .map(|who| (who, Power::Admin))
+                .collect(),
+            Roots::Explicit(roots) => roots
+                .into_iter()
+                .map(|(who, can)| (resolve(who), can))
+                .collect(),
+        }
+    }
+
+    /// The principals the roots name, whom a keyhive opened from the store must be told to load
+    /// before they can be rooted.
+    pub(crate) fn audiences(&self) -> impl Iterator<Item = Identifier> + '_ {
+        self.principals().filter_map(|who| match who {
+            Principal::Id(id) => Some(*id),
+            Principal::Founded(_) => None,
+        })
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        let count = |len: usize| {
+            u32::try_from(len)
+                .expect("a founding names fewer than 2^32 principals")
+                .to_le_bytes()
+        };
+        match self {
+            Roots::Admins(admins) => {
+                out.push(0);
+                out.extend_from_slice(&count(admins.len()));
+                for who in admins {
+                    who.encode_into(out);
+                }
+            }
+            Roots::Explicit(roots) => {
+                out.push(1);
+                out.extend_from_slice(&count(roots.len()));
+                for (who, can) in roots {
+                    who.encode_into(out);
+                    out.push(*can as u8);
+                }
+            }
+        }
+    }
+
+    fn decode_from(reader: &mut Reader<'_>) -> Self {
+        let tag = reader.byte();
+        let count = reader.count();
+        match tag {
+            0 => Roots::Admins((0..count).map(|_| Principal::decode_from(reader)).collect()),
+            1 => Roots::Explicit(
+                (0..count)
+                    .map(|_| (Principal::decode_from(reader), reader.power()))
+                    .collect(),
+            ),
+            other => panic!("a founding payload has a roots tag, not {other}"),
+        }
+    }
+}
+
+/// What founding a document or a group names beside the founder: its [`Roots`], and `members`,
+/// who are added afterwards, each with the power given, in the same operation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Founding {
-    pub coparents: Vec<Identifier>,
+    pub roots: Roots,
     pub members: Vec<(Identifier, Power)>,
 }
 
+/// A cursor over a payload, whose both ends are this crate: what it is asked for is there, or it
+/// panics.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> &'a [u8] {
+        let part = self
+            .bytes
+            .get(self.at..self.at + len)
+            .expect("a payload holds what it says");
+        self.at += len;
+        part
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.take(1)[0]
+    }
+
+    fn count(&mut self) -> usize {
+        u32::from_le_bytes(self.take(4).try_into().expect("4 bytes")) as usize
+    }
+
+    fn identifier(&mut self) -> Identifier {
+        let key: [u8; 32] = self.take(32).try_into().expect("32 bytes");
+        Identifier::from_bytes(key).expect("a payload names valid principals")
+    }
+
+    fn power(&mut self) -> Power {
+        Power::try_from(self.byte()).expect("a payload has valid powers")
+    }
+
+    fn finish(self) {
+        assert_eq!(self.at, self.bytes.len(), "a payload has nothing after it");
+    }
+}
 /// What a founding made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Founded {
@@ -92,6 +274,11 @@ pub(crate) enum FoundKind {
 impl Founding {
     pub(crate) fn encode(&self, kind: FoundKind) -> Vec<u8> {
         let mut out = Vec::new();
+        self.encode_into(kind, &mut out);
+        out
+    }
+
+    fn encode_into(&self, kind: FoundKind, out: &mut Vec<u8>) {
         match kind {
             FoundKind::Document { reserved } => {
                 out.push(1);
@@ -100,36 +287,30 @@ impl Founding {
             }
             FoundKind::Group => out.push(2),
         }
-        let count = |len: usize| {
-            u32::try_from(len)
+        self.roots.encode_into(out);
+        out.extend_from_slice(
+            &u32::try_from(self.members.len())
                 .expect("a founding names fewer than 2^32 principals")
-                .to_le_bytes()
-        };
-        out.extend_from_slice(&count(self.coparents.len()));
-        for who in &self.coparents {
-            out.extend_from_slice(&who.to_bytes());
-        }
-        out.extend_from_slice(&count(self.members.len()));
+                .to_le_bytes(),
+        );
         for (who, can) in &self.members {
             out.extend_from_slice(&who.to_bytes());
             out.push(*can as u8);
         }
-        out
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> (FoundKind, Self) {
-        let mut at = 0;
-        let mut take = |len: usize| {
-            let part = bytes
-                .get(at..at + len)
-                .expect("a founding payload holds what it says");
-            at += len;
-            part
-        };
-        let kind = match take(1)[0] {
+        let mut reader = Reader::new(bytes);
+        let founding = Self::decode_from(&mut reader);
+        reader.finish();
+        founding
+    }
+
+    fn decode_from(reader: &mut Reader<'_>) -> (FoundKind, Self) {
+        let kind = match reader.byte() {
             1 => {
-                let reserved = take(1)[0] != 0;
-                let key: [u8; 32] = take(32).try_into().expect("32 bytes");
+                let reserved = reader.byte() != 0;
+                let key: [u8; 32] = reader.take(32).try_into().expect("32 bytes");
                 FoundKind::Document {
                     reserved: reserved.then_some(key),
                 }
@@ -137,21 +318,12 @@ impl Founding {
             2 => FoundKind::Group,
             other => panic!("a founding payload has a kind, not {other}"),
         };
-        let count = |part: &[u8]| u32::from_le_bytes(part.try_into().expect("4 bytes")) as usize;
-        let identifier = |part: &[u8]| {
-            let key: [u8; 32] = part.try_into().expect("32 bytes");
-            Identifier::from_bytes(key).expect("a founding payload names valid principals")
-        };
-        let coparents = (0..count(take(4))).map(|_| identifier(take(32))).collect();
-        let members = (0..count(take(4)))
-            .map(|_| {
-                let who = identifier(take(32));
-                let can = Power::try_from(take(1)[0]).expect("a founding payload has valid powers");
-                (who, can)
-            })
+        let roots = Roots::decode_from(reader);
+        let count = reader.count();
+        let members = (0..count)
+            .map(|_| (reader.identifier(), reader.power()))
             .collect();
-        assert_eq!(at, bytes.len(), "a founding payload has nothing after it");
-        (kind, Self { coparents, members })
+        (kind, Self { roots, members })
     }
 }
 
@@ -537,7 +709,10 @@ mod tests {
     #[test]
     fn a_founding_survives_the_byte_form() {
         let founding = Founding {
-            coparents: vec![id(1), id(2)],
+            roots: Roots::Explicit(vec![
+                (id(1).into(), Power::Admin),
+                (id(2).into(), Power::Edit),
+            ]),
             members: vec![(id(3), Power::Read), (id(4), Power::Edit)],
         };
         for kind in [

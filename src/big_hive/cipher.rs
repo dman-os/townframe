@@ -192,7 +192,10 @@
 //! access, ciphertext keyhive rejects). A storage failure is not an answer: the boundary traps and
 //! never replies. Contention never surfaces.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use sedimentree_core::loose_commit::id::CommitId;
 
@@ -201,10 +204,13 @@ use crate::document::Epoch;
 use crate::executor::Executed;
 use crate::executor::KeyhiveRows;
 use crate::executor::Rows;
+use crate::keyhive_driver::BatchStep;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::PlanStop;
 use crate::translate::Genesis;
+use crate::translate::Unsealed;
 use crate::translate::Write;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 
 /// A content reference as keyhive stores it: the 32 bytes of a commit's id.
@@ -334,28 +340,93 @@ pub trait Cipher {
         heads: Vec<(CommitId, Vec<u8>)>,
     ) -> impl Future<Output = Result<Option<Plain>, Refused>> + Send;
 
-    /// Run `op` as a locked keyhive operation whose transaction also commits `writes`, a plan's
-    /// documents already encrypted ([`Prepared`]'s rows travel in each write), so the operation
-    /// and the plan are one commit or neither is. The operation takes the exclusive lock first;
-    /// the plan's documents are held by the caller (lock order: keyhive, then documents in
-    /// `DocId` order). Each write's epoch is checked against the store inside the transaction,
-    /// and a document that moved stops everything ([`PlanStop::Stale`]) with nothing stored.
+    /// Run `op` as a locked keyhive operation whose transaction also commits the plan's
+    /// `entries`, so the operation and the plan are one commit or neither is. The operation takes
+    /// the exclusive lock first; the plan's documents are held by the caller (lock order: keyhive,
+    /// then documents in `DocId` order).
+    ///
+    /// A founding's entries come already encrypted ([`PlanEntries::Sealed`], [`Prepared`]'s rows
+    /// travel in each write): founding moves no other document's epoch. Each write's epoch is
+    /// checked against the store inside the transaction, and a document that moved stops
+    /// everything ([`PlanStop::Stale`]) with nothing stored. A membership batch's entries come as
+    /// changes ([`PlanEntries::Unsealed`]) and are encrypted inside the run, after the batch, under
+    /// the epochs it produced: the batch moves the epoch of every document it touches, so an
+    /// encryption made before it would always be stale, and under the exclusive lock nothing else
+    /// can move an epoch between that encryption and the commit.
+    ///
     /// Answers what each document's tree reported, the operation's own documents included.
     fn commit_plan(
         &self,
         op: &PlanOp,
-        writes: Vec<Write>,
+        entries: PlanEntries,
         rows: Option<Rows>,
     ) -> impl Future<Output = Result<Executed, PlanStop>> + Send;
 }
 
-/// A locked keyhive operation a plan carries ([`Cipher::commit_plan`]). One variant today, the
-/// founding of a document; a membership operation on an existing principal would be another, under
-/// the one rule that a plan is refused if any of its edits targets a document the operation moves
-/// the key epoch of.
+/// A locked keyhive operation a plan carries ([`Cipher::commit_plan`]): the founding of a
+/// document, or a batch of membership changes (which may found the document too). A founding
+/// moves no other document's key epoch, so the plan's entries are encrypted before it; a batch
+/// moves the epochs of the documents it touches, so its entries are encrypted by its own run.
 #[derive(Clone)]
 pub enum PlanOp {
     Found(Box<Foundation>),
+    Batch(Box<Batched>),
+}
+
+/// What a plan's entries are when they reach [`Cipher::commit_plan`]: encrypted by the shared
+/// path ([`PlanOp::Found`]), or the changes for the run to encrypt ([`PlanOp::Batch`]).
+pub enum PlanEntries {
+    Sealed(Vec<Write>),
+    Unsealed(Vec<Unsealed>),
+}
+
+/// A membership batch a plan carries, run as `by`: its steps in the order the caller wrote them,
+/// and the documents the plan founds, in order (founded after the batch's groups and before its
+/// changes). `groups` is where the run leaves the id of each group the steps founded, by step
+/// position, once the plan committed.
+#[derive(Clone)]
+pub struct Batched {
+    pub by: IndividualId,
+    pub(crate) steps: Vec<BatchStep>,
+    pub documents: Vec<Foundation>,
+    pub groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
+}
+
+/// The signing key a document's identity is reserved under ([`crate::DocReservation`]), shared by
+/// the reservation and the foundings that take it: they hold the one cell, never a copy of the key.
+/// The key is read (as its seed, to be signed under inside the keyhive run) while a founding runs,
+/// and **spent** by the founding that commits, which drops it (and so wipes it). A founding that
+/// does not commit leaves it in the cell, for the caller's retry under the same identity.
+pub struct ReservedKey(std::sync::Mutex<Option<ed25519_dalek::SigningKey>>);
+
+impl ReservedKey {
+    pub fn new(key: ed25519_dalek::SigningKey) -> Self {
+        Self(std::sync::Mutex::new(Some(key)))
+    }
+
+    /// The seed of the key, wiped when dropped. Founding under a spent reservation is a
+    /// programming error: a committed founding makes the document, and a second founding finds it
+    /// by its identity before it reads the key.
+    pub fn seed(&self) -> zeroize::Zeroizing<[u8; 32]> {
+        zeroize::Zeroizing::new(
+            self.0
+                .lock()
+                .expect("never held across a panic")
+                .as_ref()
+                .expect("a reservation that is not spent by a founding")
+                .to_bytes(),
+        )
+    }
+
+    /// Drop the key: the founding that holds it committed, or its document is held already.
+    pub fn spend(&self) {
+        self.0.lock().expect("never held across a panic").take();
+    }
+
+    #[cfg(test)]
+    pub fn is_spent(&self) -> bool {
+        self.0.lock().expect("never held across a panic").is_none()
+    }
 }
 
 /// A document founded as `by` under `reserved`, with its coparents and members and its first
@@ -366,7 +437,7 @@ pub struct Foundation {
     pub by: IndividualId,
     /// The hive's name for the view being founded, reserved before the call.
     pub doc: DocId,
-    pub reserved: ed25519_dalek::SigningKey,
+    pub reserved: Arc<ReservedKey>,
     pub founding: Founding,
     pub genesis: Option<Genesis>,
 }
