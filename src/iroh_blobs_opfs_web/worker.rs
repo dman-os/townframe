@@ -124,11 +124,8 @@ pub async fn serve() {
     let files = OpfsFiles::open("iroh-blobs-opfs-test")
         .await
         .expect("OPFS opens in a dedicated worker");
-    // asked, recorded, and not required: a headless browser usually answers no
-    passed(&format!(
-        "storage.persist() asked (persisted: {})",
-        files.persisted()
-    ));
+    // read, recorded, and not required: a headless browser usually answers no
+    passed(&format!("storage persisted: {}", files.persisted()));
 
     let opened = open_store(&files, &db).await;
     let big = test_data(BIG, 1);

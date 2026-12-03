@@ -28,7 +28,7 @@ n0-future.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "Worker", "WorkerOptions", "WorkerType", "WorkerNavigator", "ErrorEvent"] }
+web-sys = { workspace = true, features = ["Window", "Navigator", "StorageManager", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "Worker", "WorkerOptions", "WorkerType", "WorkerNavigator", "ErrorEvent"] }
 
 [[bin]]
 name = "iroh_blobs_opfs_web"

@@ -22,8 +22,9 @@ test("blobs and tags survive a close, a reopen and a reload, and a partial downl
   await expect(status).toHaveText("ok", { timeout: 5 * 60_000 });
   await expect(steps).toHaveText([
     "the page is refused OPFS with Unsupported",
+    /^the page asked storage\.persist\(\) \(granted: (true|false)\)$/,
     "the worker holds the leader lock",
-    /^storage\.persist\(\) asked \(persisted: (true|false)\)$/,
+    /^storage persisted: (true|false)$/,
     "a 3 MiB stream imported while timers kept firing",
     "a tag was set",
     "half of a second blob imported",
@@ -36,8 +37,9 @@ test("blobs and tags survive a close, a reopen and a reload, and a partial downl
   await expect(status).toHaveText("ok", { timeout: 5 * 60_000 });
   await expect(steps).toHaveText([
     "the page is refused OPFS with Unsupported",
+    /^the page asked storage\.persist\(\) \(granted: (true|false)\)$/,
     "the worker holds the leader lock",
-    /^storage\.persist\(\) asked \(persisted: (true|false)\)$/,
+    /^storage persisted: (true|false)$/,
     "the blob and its tag are there after a reload",
     "the partial download resumed after a reload and completed",
   ]);

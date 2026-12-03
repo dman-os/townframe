@@ -199,10 +199,12 @@ impl fmt::Debug for OpfsFiles {
 }
 
 impl OpfsFiles {
-    /// Opens (creating it) the directory `directory` under the OPFS root, and asks the browser to
-    /// make the origin's storage persistent (`navigator.storage.persist()`), recording the answer
-    /// in [`Self::persisted`]. A refusal is not an error: the store works either way, and an
-    /// eviction is found by [`FilePersistence::open`](crate::FilePersistence::open).
+    /// Opens (creating it) the directory `directory` under the OPFS root, and records whether the
+    /// browser has made the origin's storage persistent (`navigator.storage.persisted()`) in
+    /// [`Self::persisted`]. Asking for persistence (`navigator.storage.persist()`) is not possible
+    /// here: only a window has it, so the page asks and the store only reports. A store that is not
+    /// persistent works all the same: an eviction is found by
+    /// [`FilePersistence::open`](crate::FilePersistence::open).
     pub async fn open(directory: &str) -> io::Result<Self> {
         let unsupported =
             |why: &str| io::Error::new(io::ErrorKind::Unsupported, format!("OPFS: {why}"));
@@ -222,7 +224,7 @@ impl OpfsFiles {
             ));
         }
         let storage: StorageManager = storage.unchecked_into();
-        let persisted = JsFuture::from(storage.persist().map_err(io_error)?)
+        let persisted = JsFuture::from(storage.persisted().map_err(io_error)?)
             .await
             .map_err(io_error)?
             == JsValue::TRUE;
@@ -260,8 +262,8 @@ impl OpfsFiles {
         })
     }
 
-    /// Whether the browser made the origin's storage persistent (it will not evict it under
-    /// pressure). Asked once, at [`Self::open`].
+    /// Whether the browser has made the origin's storage persistent (it will not evict it under
+    /// pressure). Read once, at [`Self::open`].
     pub fn persisted(&self) -> bool {
         self.persisted
     }

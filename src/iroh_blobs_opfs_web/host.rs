@@ -46,8 +46,28 @@ pub fn page() {
             .expect_err("the page cannot open OPFS files");
         assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
         passed("the page is refused OPFS with Unsupported");
-    });
 
+        // Only a window can ask for persistent storage; the worker reads the answer.
+        let storage = web_sys::window()
+            .expect("the host runs in a window")
+            .navigator()
+            .storage();
+        let granted = wasm_bindgen_futures::JsFuture::from(
+            storage
+                .persist()
+                .expect("a secure context has storage.persist()"),
+        )
+        .await
+        .expect("storage.persist() answers")
+            == wasm_bindgen::JsValue::TRUE;
+        passed(&format!(
+            "the page asked storage.persist() (granted: {granted})"
+        ));
+        start_worker();
+    });
+}
+
+fn start_worker() {
     let options = WorkerOptions::new();
     options.set_type(WorkerType::Module);
     let worker = Worker::new_with_options("./worker.js", &options).expect("the worker starts");

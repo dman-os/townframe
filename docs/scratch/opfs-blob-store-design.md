@@ -241,3 +241,12 @@ to take from it.
    writer XOR many snapshots through a FIFO semaphore; a task holding a snapshot must not wait for the writer. The
    store's writer task is the only user and never holds a snapshot while awaiting a write. Migrations via
    `WebDb::apply_migrations`.
+
+## 9. Persistence is the page's to request (found by the browser test)
+
+`StorageManager.persist()` exists only in a window; a worker has `persisted()` and `getDirectory()` but not `persist()`
+(the first browser run died on `arg0.persist is not a function`). So `OpfsFiles::open` only reads
+`navigator.storage.persisted()` and reports it (`OpfsFiles::persisted`); asking the browser to make storage persistent
+is the page's job, before it starts the node worker (`iroh_blobs_opfs_web`'s page does, and shows the answer). The
+store never depends on the answer: an evicted blob is found by `FilePersistence::open` (`Opened::dropped`) either way.
+Section 3's and section 7's "request `storage.persist()` at boot" is superseded by this.
