@@ -66,7 +66,7 @@ async fn sealed_fragment(
 
 /// Store `commits` and `fragments` in document `doc`'s tree, the way remote data arrives.
 async fn arrive(
-    world: &World,
+    rig: &Rig<Database>,
     doc: u8,
     commits: Vec<Save<LooseCommit>>,
     fragments: Vec<Save<Fragment>>,
@@ -81,7 +81,7 @@ async fn arrive(
         keyhive_doc: doc_key(doc),
         if_epoch: None,
     });
-    committed(world.rig.exec.execute(arriving).await.unwrap());
+    committed(rig.exec.execute(arriving).await.unwrap());
 }
 
 /// A document whose history has `fragments` fragments: changes are added until that many have a
@@ -191,7 +191,7 @@ fn a_tree_with_fragments_hydrates_from_their_bundles_and_the_loose_commits_above
         let mut world = World::new().await;
         let staged = stage(&fragmented(1)).await;
         let (total, last) = (staged.changes, staged.last);
-        arrive(&world, 0, staged.commits, staged.fragments).await;
+        arrive(&world.rig, 0, staged.commits, staged.fragments).await;
 
         let doc = world.start(0).await;
         let handle = doc.open().await;
@@ -238,7 +238,7 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
             b"not a bundle",
         )
         .await;
-        arrive(&world, 0, vec![bad_commit], vec![bad_fragment]).await;
+        arrive(&world.rig, 0, vec![bad_commit], vec![bad_fragment]).await;
 
         let doc = world.start(0).await;
         let handle = doc.open().await;
@@ -287,14 +287,14 @@ async fn two_rounds(
     let mut staged = stage(&fragmented(fragments)).await;
     let total = staged.changes;
     let (commits, frags) = first(&mut staged);
-    arrive(&world, 0, commits, frags).await;
+    arrive(&world.rig, 0, commits, frags).await;
 
     let doc = world.start(0).await;
     let handle = doc.open().await;
     let after_one = doc.read(handle, changes()).await.unwrap().unwrap();
 
     let mut heard = doc.subscribe();
-    arrive(&world, 0, staged.commits, staged.fragments).await;
+    arrive(&world.rig, 0, staged.commits, staged.fragments).await;
     let rev = world.tree_rev(0).await;
     doc.send(Input::Notice(crate::hub::Notice {
         tree: Some(rev),
@@ -343,4 +343,19 @@ fn loose_commits_whose_parents_arrive_in_a_later_round_are_applied_without_a_res
         assert_eq!(one, "0");
         assert_eq!(two, total.to_string());
     });
+}
+
+/// A remote peer's change arrives in document `doc`'s tree: one `key = val` put on a fresh
+/// document, stored as a commit of its own.
+pub(super) async fn remote_put(rig: &Rig<Database>, doc: u8, key: &'static str, val: &'static str) {
+    let change = made_change(key, val);
+    let parents = change.deps().iter().copied().map(commit_id).collect();
+    let commit = sealed_commit(
+        tree(doc),
+        commit_id(change.hash()),
+        parents,
+        change.raw_bytes(),
+    )
+    .await;
+    arrive(rig, doc, vec![commit], vec![]).await;
 }

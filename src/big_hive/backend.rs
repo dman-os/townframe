@@ -11,6 +11,12 @@
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
 //!   them (see [`crate::translate`]) and hands the rows to the [executor](crate::executor).
 //!
+//! - **[`Backend::frontier_revs`]** and **[`Backend::tree_rev`]** are the two revisions the Hub
+//!   compares to know that a document is stale (its tree is ahead of its published frontier),
+//!   without reading any commit.
+//! - **[`Backend::trees`]** is the change feed the Hub follows, and **[`Backend::load_cursor`]** and
+//!   **[`Backend::save_cursor`]** are where it keeps its place.
+//!
 //! [`Hive`] is the production implementation over the real stores. A storage failure that is not
 //! contention is the executor's trap (the commit never answers); one in a read panics the loop,
 //! as in the other drivers (a store error is a bug or a dead database, and the embedder's spawn
@@ -21,11 +27,13 @@ use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
+use big_automata::rev::RevSource;
 use big_automata_sqlite::SqlitePartStore;
-use future_form::Local;
+use future_form::FutureForm;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
 use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 use subduction_crypto::signer::Signer;
@@ -42,6 +50,7 @@ use crate::executor::PartRows;
 use crate::executor::Trap;
 use crate::executor::Verdict;
 use crate::sedimentree::SedimentreeStore;
+use crate::sqlite::queries;
 use crate::translate::Directory;
 use crate::translate::Translator;
 use crate::translate::Write;
@@ -102,6 +111,31 @@ pub struct Read {
 /// The hive's storage, as the drivers use it. No `Send` bound on the futures, as for the other
 /// drivers' backends.
 pub trait Backend {
+    /// The change feed over every tree of the hive: one entry per tree at the revision of its
+    /// latest change, a tombstone for a deleted one.
+    type Trees: RevSource<Key = SedimentreeId, Value = (), Selector = ()>;
+
+    /// The future form the hive runs in: `Sendable` when its futures are `Send` (so its loops can
+    /// be `tokio::spawn`ed), `Local` when they are not (the browser's). The Hub driver boxes the
+    /// Document loops in it, and asks the embedder's `Spawn` for it.
+    type Form: FutureForm;
+
+    /// The change feed. A clone of the store's own, so every stream shares its commit watch.
+    fn trees(&self) -> Self::Trees;
+
+    /// The revision each document's published frontier reflects, in the order asked (0 for a
+    /// document that never published one). One batched read.
+    fn frontier_revs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Rev>>;
+
+    /// The revision of `doc`'s tree now (0 if it was never written).
+    fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
+
+    /// The Hub's saved feed cursor (0 on a hive that never saved one).
+    fn load_cursor(&self) -> impl Future<Output = Rev>;
+
+    /// Save the Hub's feed cursor. It never moves down.
+    fn save_cursor(&self, rev: Rev) -> impl Future<Output = ()>;
+
     /// The commits and fragments of `doc`'s tree that are not in `seen`.
     fn read(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = Read>;
 
@@ -110,24 +144,27 @@ pub trait Backend {
 }
 
 /// The stores of a hive's database behind [`Backend`].
-pub struct Hive<D: SqliteDb, M, W, S, N> {
+pub struct Hive<D: SqliteDb, M, W, S, N, K> {
+    db: D,
     executor: Executor<D, M, Ref, W>,
     trees: SedimentreeStore<D, M>,
     parts: SqlitePartStore<D>,
-    translator: Translator<S, N>,
+    translator: Translator<K, S, N>,
     trap: Trap,
 }
 
-impl<D: SqliteDb, M, W, S, N> Hive<D, M, W, S, N> {
+impl<D: SqliteDb, M, W, S, N, K> Hive<D, M, W, S, N, K> {
     /// `trees` and `parts` are the stores `executor` writes through (clones of its own).
     pub fn new(
+        db: D,
         executor: Executor<D, M, Ref, W>,
         trees: SedimentreeStore<D, M>,
         parts: SqlitePartStore<D>,
-        translator: Translator<S, N>,
+        translator: Translator<K, S, N>,
         trap: Trap,
     ) -> Self {
         Self {
+            db,
             executor,
             trees,
             parts,
@@ -137,24 +174,66 @@ impl<D: SqliteDb, M, W, S, N> Hive<D, M, W, S, N> {
     }
 }
 
-impl<D, M, W, S, N> Backend for Hive<D, M, W, S, N>
+impl<D, M, W, S, N, K> Backend for Hive<D, M, W, S, N, K>
 where
     D: SqliteDb,
-    M: DepthMetric,
+    M: DepthMetric + Send + Sync + 'static,
     W: Encode + Decode,
-    S: Signer<Local>,
+    K: FutureForm,
+    S: Signer<K>,
     N: Directory,
 {
-    async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
-        let names = self.translator.names(doc);
-        let frontier_rev = self
-            .parts
-            .obj_states(std::slice::from_ref(&names.frontier))
+    type Trees = SedimentreeStore<D, M>;
+    type Form = K;
+
+    fn trees(&self) -> Self::Trees {
+        self.trees.clone()
+    }
+
+    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+        let frontiers: Vec<_> = docs
+            .iter()
+            .map(|doc| self.translator.names(*doc).frontier)
+            .collect();
+        self.parts
+            .obj_states(&frontiers)
             .await
             .expect("the part store failed a read")
-            .remove(0)
-            .and_then(|state| state.content)
-            .map_or(0, |(payload, _)| Frontier::from_payload(&payload).rev);
+            .into_iter()
+            .map(|state| {
+                state
+                    .and_then(|state| state.content)
+                    .map_or(0, |(payload, _)| Frontier::from_payload(&payload).rev)
+            })
+            .collect()
+    }
+
+    async fn tree_rev(&self, doc: DocId) -> Rev {
+        self.trees
+            .rev(self.translator.names(doc).tree)
+            .await
+            .expect("the sedimentree store failed a read")
+    }
+
+    async fn load_cursor(&self) -> Rev {
+        let tx = self.db.begin_read().await.expect("a read begins");
+        let rev = queries::feed_cursor(&tx).await;
+        D::end_read(tx).await.expect("a read ends");
+        Rev::try_from(rev.expect("the cursor reads")).expect("a saved cursor is not negative")
+    }
+
+    async fn save_cursor(&self, rev: Rev) {
+        let rev = i64::try_from(rev).expect("a rev fits i64");
+        self.db
+            .write(|tx| Box::pin(async move { queries::save_feed_cursor(tx, rev).await }))
+            .await
+            .map(drop)
+            .expect("the cursor saves");
+    }
+
+    async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
+        let names = self.translator.names(doc);
+        let frontier_rev = self.frontier_revs(&[doc]).await.remove(0);
         let unseen = self
             .trees
             .unseen(names.tree, &seen.commits, &seen.fragments)

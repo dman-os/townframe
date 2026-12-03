@@ -294,7 +294,7 @@ impl Oracle {
         }
     }
 
-    /// The asker settled a preparation. A token not held any more was lost to a reopen, and is
+    /// The caller settled a preparation. A token not held any more was lost to a reopen, and is
     /// not applied, though its commit landed and its events are durable.
     pub fn settled(&mut self, token: u64, applied: bool) {
         if applied {

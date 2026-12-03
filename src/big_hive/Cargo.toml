@@ -52,7 +52,7 @@ getrandom03 = { workspace = true, features = ["wasm_js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
 big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 async-trait.workspace = true
 proptest.workspace = true

@@ -108,10 +108,7 @@ impl KeyhiveBoundary {
                             Token {
                                 doc: request.doc,
                                 lost: false,
-                                state: TokenState::Encrypting {
-                                    asker: request.asker,
-                                    call: request.call,
-                                },
+                                state: TokenState::Encrypting { call: request.call },
                             },
                         );
                         self.pending.push(Command::Encrypt {
@@ -121,8 +118,7 @@ impl KeyhiveBoundary {
                         });
                     }
                     Work::Decrypt(payload) => {
-                        self.decrypting
-                            .insert(call, (request.asker, request.call, request.doc));
+                        self.decrypting.insert(call, (request.call, request.doc));
                         self.pending.push(Command::Decrypt {
                             call,
                             doc: request.doc,
@@ -170,7 +166,7 @@ impl KeyhiveBoundary {
                         .tokens
                         .values()
                         .any(|token| token.doc == doc && !token.lost)
-                        || self.decrypting.values().any(|(_, _, d)| *d == doc) =>
+                        || self.decrypting.values().any(|(_, d)| *d == doc) =>
                 {
                     self.evict_wanted.insert(doc);
                 }
