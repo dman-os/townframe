@@ -272,11 +272,15 @@ where
                 .await
                 .map_err(read_fault)?,
         ),
-        ServeRequest::PendingEventHashes => Served::PendingEventHashes(
-            KeyhiveAccess::<Sendable>::pending_event_hashes(keyhive)
+        ServeRequest::PendingEventHashes => {
+            // a set: keyhive lists it in its hash set's order, which differs between processes,
+            // so it is sorted here to make the answer (and a seeded simulation run) one value
+            let mut hashes = KeyhiveAccess::<Sendable>::pending_event_hashes(keyhive)
                 .await
-                .map_err(read_fault)?,
-        ),
+                .map_err(read_fault)?;
+            hashes.sort_unstable();
+            Served::PendingEventHashes(hashes)
+        }
         ServeRequest::IsKnownAgent(id) => {
             let id = agent(id);
             keyhive
