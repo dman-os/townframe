@@ -57,23 +57,31 @@ impl<W> Staged<W> {
 ///
 /// `ON CONFLICT DO NOTHING` leaves certificates already in the set alone and reports how many rows
 /// it added, so the version moves exactly when the set grew (by one for the whole batch).
+///
+/// Each certificate of the batch is offered the next ordinal of `keyline_meta.next_seq`, in batch
+/// order, as its `seq`. One that was in the set already keeps the `seq` it had and its ordinal is
+/// never used, so the counter moves by the batch's length when the set grew and the stored
+/// `seq`s have gaps. SQLite has one writer, so commit order is `seq` order.
 pub async fn insert_in<W: Encode>(
     tx: &impl Executor,
     batch: Vec<VerifiedCertificate<W>>,
 ) -> Result<Staged<W>, Error> {
     let base = queries::meta_version(tx).await?;
+    let first_seq = queries::meta_next_seq(tx).await?;
+    let mut ordinal = 0_i64;
     let mut inserted = 0;
     let mut warm = Vec::with_capacity(batch.len());
     let mut staged_rows = Vec::with_capacity(batch.len());
     for chunk in batch.chunks(MAX_PARAMS / CertificateRow::WIDTH) {
         let mut sql = Sql::new(
-            "INSERT INTO keyline_certificates\n     ( kind\n     , digest\n     , issuer\n     , audience\n     , subject\n     , power\n     , citation\n     , revoke\n     , retain\n     , signed\n     )\nVALUES ",
+            "INSERT INTO keyline_certificates\n     ( kind\n     , digest\n     , issuer\n     , audience\n     , subject\n     , power\n     , citation\n     , revoke\n     , retain\n     , signed\n     , seq\n     )\nVALUES ",
         );
         for (index, cert) in chunk.iter().enumerate() {
             if index != 0 {
                 sql.push(", ");
             }
-            let row = CertificateRow::of(cert);
+            let row = CertificateRow::of(cert).with_seq(first_seq + ordinal);
+            ordinal += 1;
             warm.push((row.signed().to_vec(), cert.clone()));
             staged_rows.push(row.staged());
             sqlite_rs::BindTuple::bind_tuple(row, &mut sql);
@@ -90,6 +98,8 @@ pub async fn insert_in<W: Encode>(
         });
     }
     queries::bump_version(tx).await?;
+    queries::set_next_seq(tx, first_seq + ordinal).await?;
+    queries::raise_last_revocation(tx, first_seq).await?;
     // The set grew: extend the stored reach by the batch (duplicates among it derive nothing new).
     let extension = engine::extend(tx, staged_rows).await?;
     Ok(Staged {

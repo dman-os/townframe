@@ -77,15 +77,12 @@ fn crowd(n: usize) -> MemoryPartStore {
     let store = MemoryPartStore::default();
     block_on(async {
         let mut tx = store.begin();
-        store
-            .grant_access(
-                &mut tx,
-                &(0..n)
-                    .map(|row| (part_of(row), principal(0), AccessLevel::Read))
-                    .collect::<Vec<_>>(),
-            )
-            .await
-            .expect("grants");
+        store.policy().grant(
+            &mut tx,
+            &(0..n)
+                .map(|row| (part_of(row), principal(0), AccessLevel::Read))
+                .collect::<Vec<_>>(),
+        );
         let objs: Vec<_> = (0..n)
             .map(|row| (ObjKey::new(part_of(row).as_bytes()), part_of(row)))
             .collect();

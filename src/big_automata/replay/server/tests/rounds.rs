@@ -37,13 +37,15 @@ impl Fixture {
         }
     }
 
-    /// One transaction of the laws' writes; it must change a row.
+    /// One transaction of the laws' writes; the head after it. A policy write alone stamps no
+    /// rev and the head stays where it was.
     fn commit(&self, writes: Vec<PartWrite>) -> Rev {
         let mut tx = self.store.begin();
         for write in writes {
             block_on(laws::stage(&self.store, &mut tx, write)).unwrap();
         }
-        tx.commit().expect("the writes change a row")
+        tx.commit();
+        block_on(PartStoreServe::latest_rev(&self.store)).unwrap()
     }
 
     /// The responder's sequence for one round, as [`Round`] documents it, without a hold.

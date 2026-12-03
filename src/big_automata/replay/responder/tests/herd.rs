@@ -349,7 +349,7 @@ fn a_revocation_wakes_a_held_object_route() {
     };
     assert_eq!(page.events, []);
     assert_eq!(page.verdicts, [(1, Verdict::Refused)]);
-    assert!(revoked > head);
+    assert_eq!(revoked, head, "a revocation stamps no rev");
 }
 
 /// Part 1 granted, and a held round on it ready to park.

@@ -21,8 +21,10 @@
 //!   rows, the touched buckets) with a few `IN` queries, decides in Rust exactly as the memory
 //!   store does, and flushes with multi-row upserts. A bucket row is read and written once per
 //!   batch, not once per member, so the root bucket is not a hot row inside a batch.
-//! - **Every serve read is one read transaction** (one snapshot): verdicts, rows and payloads
-//!   are read together, so no grant or revocation commits between deciding and reading.
+//! - **Every serve read is one read transaction** (one snapshot): the access policy's verdicts,
+//!   rows and payloads are read together, so no grant or revocation commits between deciding and
+//!   reading. The store is built over its policy; [`SqliteAccessRows`] is the stock one, its grants
+//!   a table of the same database written in the store's own transactions.
 //! - **Log reads are k-way merges of index ranges.** Each route (a part, an object) is one
 //!   range query bounded by the page's size, merged in Rust, so a page costs the page, not the
 //!   backlog. See `log.rs`.
@@ -53,6 +55,7 @@ mod sqlite {
     }
 }
 
+mod access;
 mod buckets;
 mod cursors;
 pub mod keys;
@@ -67,6 +70,7 @@ mod write;
 #[cfg(test)]
 mod suite;
 
+pub use access::SqliteAccessRows;
 pub use cursors::SqlitePeerCursors;
 pub use okv::SqliteOkv;
 pub use sqlite::queries::MIGRATION_TABLE;

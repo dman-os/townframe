@@ -127,7 +127,9 @@ where
             // wake that finds nothing does not restart the hold.
             let deadline = self.polls.now() + self.round.hold();
             self.interests.clear();
-            self.round.routes().interests_into(&mut self.interests);
+            self.round
+                .routes()
+                .interests_into(principal, &mut self.interests);
             let linger = Linger {
                 window: self.round.linger().min(self.linger_cap),
                 min_amount: self.round.limits().max_entries.get() as u64,

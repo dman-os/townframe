@@ -1,102 +1,168 @@
-//! Access rows, authorization against them, and dirt counts.
+//! Authorization against the store's [policy](AccessPolicy), and [`MemoryAccessRows`], the stock
+//! policy: grants kept in a table of their own.
+//!
+//! The store judges inside its critical section, with a [`MemoryRead`] of the state it is about
+//! to read, so a verdict and the page it guards are one snapshot. A policy answers without
+//! suspending (see [`AccessPolicy`]); the future of its verdict is polled once.
 
+use super::MemoryPartTx;
+use super::MemoryRead;
+use super::Staged;
 use super::State;
 use crate::interlude::*;
 use crate::part_store::AccessLevel;
+use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
+use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::ObjPayload;
 use crate::part_store::PartDirtyCount;
 use crate::part_store::PartSummary;
+use crate::part_store::PolicyChange;
 use crate::part_store::ReadVerdict;
+use crate::part_store::Verdict;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
 use crate::rev::Rev;
 
-fn access_key(part: &PartKey, principal: &PeerKey) -> LogKey {
-    LogKey::Access {
-        part: part.clone(),
-        principal: principal.clone(),
+/// The stock access policy: grants as rows of a table of its own, written in the store's write
+/// transactions ([`grant`](Self::grant), [`revoke`](Self::revoke)) and applied when the
+/// transaction commits, so a rolled-back transaction grants nothing. A grant or revocation that
+/// changes a row tells the store's parked polls ([`PolicyChange::Principals`]) once it is in
+/// place. Clones share the rows.
+///
+/// A part is `UnknownPart` while the store does not know it; a known part is `Granted` at the
+/// level the principal holds or `Denied`.
+#[derive(Clone)]
+pub struct MemoryAccessRows {
+    /// A `std` mutex, not the store's `surelock` one: a verdict is asked inside the store's
+    /// critical section, which a second `surelock` lock cannot be taken in.
+    rows: Arc<std::sync::Mutex<BTreeMap<(PartKey, PeerKey), AccessLevel>>>,
+}
+
+impl Default for MemoryAccessRows {
+    fn default() -> Self {
+        Self {
+            rows: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+        }
+    }
+}
+
+impl MemoryAccessRows {
+    /// Stage granting principals access to parts, `(part, principal, level)`, in `tx`. The parts
+    /// become known to the store, as a membership would make them. Granting the level a
+    /// principal holds changes nothing.
+    pub fn grant(&self, tx: &mut MemoryPartTx, grants: &[(PartKey, PeerKey, AccessLevel)]) {
+        tx.staged.push(Staged::EnsureParts(
+            grants.iter().map(|(part, ..)| part.clone()).collect(),
+        ));
+        let (rows, grants) = (self.clone(), grants.to_vec());
+        tx.stage_policy(move || {
+            let mut changed = BTreeSet::new();
+            rows.with(|rows| {
+                for (part, principal, level) in grants {
+                    let old = rows.insert((part, principal.clone()), level);
+                    if old != Some(level) {
+                        changed.insert(principal);
+                    }
+                }
+            });
+            (!changed.is_empty()).then(|| PolicyChange::Principals(changed.into_iter().collect()))
+        });
+    }
+
+    /// Stage revoking principals' access to parts, `(part, principal)`, in `tx`. Revoking
+    /// nothing changes nothing.
+    pub fn revoke(&self, tx: &mut MemoryPartTx, revokes: &[(PartKey, PeerKey)]) {
+        let (rows, revokes) = (self.clone(), revokes.to_vec());
+        tx.stage_policy(move || {
+            let mut changed = BTreeSet::new();
+            rows.with(|rows| {
+                for (part, principal) in revokes {
+                    if rows.remove(&(part, principal.clone())).is_some() {
+                        changed.insert(principal);
+                    }
+                }
+            });
+            (!changed.is_empty()).then(|| PolicyChange::Principals(changed.into_iter().collect()))
+        });
+    }
+
+    /// A copy that shares nothing with the rows: the access half of a backup.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            rows: Arc::new(std::sync::Mutex::new(self.with(|rows| rows.clone()))),
+        }
+    }
+
+    fn with<R>(
+        &self,
+        inspect: impl FnOnce(&mut BTreeMap<(PartKey, PeerKey), AccessLevel>) -> R,
+    ) -> R {
+        inspect(&mut self.rows.lock().expect("never held across a panic"))
+    }
+}
+
+impl<'a> AccessPolicy<MemoryRead<'a>> for MemoryAccessRows {
+    fn verdict(
+        &self,
+        tx: &MemoryRead<'a>,
+        part: &PartKey,
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Verdict>> + Send {
+        let verdict = if !tx.knows_part(part) {
+            Verdict::UnknownPart
+        } else {
+            self.with(|rows| rows.get(&(part.clone(), principal.clone())).copied())
+                .map_or(Verdict::Denied, Verdict::Granted)
+        };
+        std::future::ready(Ok(verdict))
     }
 }
 
 impl State {
-    pub(super) fn grant_access(
-        &mut self,
-        rev: Rev,
-        grants: &[(PartKey, PeerKey, AccessLevel)],
-    ) -> bool {
-        let mut stamped = false;
-        for (part, principal, level) in grants {
-            let key = access_key(part, principal);
-            if let Some((_, Some(LogEntry::Access(current)))) = self.log.get(&key)
-                && current == level
-            {
-                continue;
-            }
-            self.stamp(rev, key, Some(LogEntry::Access(*level)));
-            stamped = true;
-        }
-        stamped
-    }
-
-    pub(super) fn revoke_access(&mut self, rev: Rev, revokes: &[(PartKey, PeerKey)]) -> bool {
-        let mut stamped = false;
-        for (part, principal) in revokes {
-            let key = access_key(part, principal);
-            if let Some((_, Some(_))) = self.log.get(&key) {
-                self.stamp(rev, key, None);
-                stamped = true;
-            }
-        }
-        stamped
-    }
-
-    pub(super) fn permits(&self, principal: &PeerKey, part: &PartKey) -> bool {
-        matches!(
-            self.log.get(&access_key(part, principal)),
-            Some((_, Some(LogEntry::Access(_))))
-        )
-    }
-
-    fn read_verdict(&self, principal: &PeerKey, part: &PartKey) -> ReadVerdict {
-        if !self.parts.contains_key(part) {
-            ReadVerdict::UnknownPart
-        } else if self.permits(principal, part) {
-            ReadVerdict::Permitted
-        } else {
-            ReadVerdict::Denied
-        }
-    }
-
-    /// An object route's verdict: whether the object is a live member of a part the principal
-    /// may read.
-    fn object_verdict(&self, principal: &PeerKey, obj: &ObjKey) -> ReadVerdict {
-        if self
-            .live_parts_of(obj)
-            .any(|part| self.permits(principal, part))
-        {
-            ReadVerdict::Permitted
-        } else {
-            ReadVerdict::Denied
+    /// The part's summary as a principal granted it sees it from `since`.
+    ///
+    /// Counts the part's member rows through the member index (every member with a row, live
+    /// or removed), not by scanning the log window.
+    pub(super) fn part_summary(&self, part: &PartKey, since: Rev) -> PartSummary {
+        let member_changes = self
+            .members
+            .range((part.clone(), 0, ObjKey::new(&[]))..)
+            .take_while(|(member_part, _, _)| member_part == part)
+            .filter(|(_, _, obj)| {
+                let key = LogKey::Member {
+                    obj: obj.clone(),
+                    part: part.clone(),
+                };
+                let (rev, _) = self.log.get(&key).expect(ERROR_IMPOSSIBLE);
+                rev > since
+            })
+            .count() as u64;
+        PartSummary {
+            generation: self.generation,
+            latest_cursor: self.parts.get(part).map_or(0, |row| row.latest_cursor),
+            member_count: self.member_count(part),
+            deepest_bucket_level: BuckId::MAX_LEVEL,
+            dirty: PartDirtyCount { member_changes },
         }
     }
 
     /// Every route's verdict first, then the log rows they let through, all against this one
-    /// state. A member row passes when the principal may read its part *now*, and it rides a
-    /// permitted route: its part's route (permitted exactly when its part is readable), or its
-    /// object's route when that route is permitted. Access rows ride no route.
-    pub(super) fn read_authorized(
+    /// state. A member row passes when the policy grants its part *now*, and it rides a
+    /// permitted route: its part's route (permitted exactly when its part is granted), or its
+    /// object's route when that route is permitted.
+    pub(super) fn read_authorized<P: for<'a> AccessPolicy<MemoryRead<'a>>>(
         &self,
-        principal: &PeerKey,
+        judge: &mut Judge<'_, P, MemoryRead<'_>>,
         routes: &LogRoutes,
         after: Rev,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,
-    ) {
+    ) -> Res<()> {
         let AuthorizedPage {
             parts,
             objects,
@@ -104,19 +170,24 @@ impl State {
             payloads,
         } = page;
         parts.clear();
-        parts.extend(
-            routes
-                .parts
-                .keys()
-                .map(|part| self.read_verdict(principal, part)),
-        );
+        for part in routes.parts.keys() {
+            parts.push(ReadVerdict::from(judge.verdict_now(part)?));
+        }
+        // An object route is permitted by a live part, and carries its rows in every granted
+        // part, a removal included: so every part it has a row in is judged, and `judge` holds
+        // each verdict for the row filter below.
         objects.clear();
-        objects.extend(
-            routes
-                .objects
-                .keys()
-                .map(|obj| self.object_verdict(principal, obj)),
-        );
+        for obj in routes.objects.keys() {
+            let mut permitted = false;
+            for (part, live) in self.member_rows(obj) {
+                permitted |= judge.grants_now(part)? && live;
+            }
+            objects.push(if permitted {
+                ReadVerdict::Permitted
+            } else {
+                ReadVerdict::Denied
+            });
+        }
         let readable_objects = routes
             .objects
             .keys()
@@ -143,9 +214,8 @@ impl State {
                     LogKey::Member { obj, part } => {
                         let (on_part, on_object) = routes.carriers(obj, part, rev);
                         (on_part || (on_object && readable_objects.contains(obj)))
-                            && self.permits(principal, part)
+                            && judge.judged_grant(part)
                     }
-                    LogKey::Access { .. } => false,
                 },
                 log_row_bytes,
                 after,
@@ -155,6 +225,7 @@ impl State {
             );
         }
         self.page_payloads(&rows.entries, payloads);
+        Ok(())
     }
 
     /// The payload of every object with a live row in `entries`, into `payloads` sorted by
@@ -172,9 +243,6 @@ impl State {
                 .filter(|entry| entry.value.is_some())
                 .map(|entry| match &entry.key {
                     LogKey::Member { obj, .. } => (obj.clone(), ObjPayload::Null),
-                    LogKey::Access { .. } => {
-                        unreachable!("an authorized read carries no access row")
-                    }
                 }),
         );
         payloads.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
@@ -185,43 +253,6 @@ impl State {
                 .get(obj)
                 .expect("a live membership always has a payload");
             payload.clone_from(&row.payload);
-        }
-    }
-
-    /// Counts the part's member rows through the member index (every member with a row, live
-    /// or removed), not by scanning the log window.
-    pub(super) fn part_summary(
-        &self,
-        principal: &PeerKey,
-        part: &PartKey,
-        since: Rev,
-    ) -> PartSummary {
-        let member_changes = self
-            .members
-            .range((part.clone(), 0, ObjKey::new(&[]))..)
-            .take_while(|(member_part, _, _)| member_part == part)
-            .filter(|(_, _, obj)| {
-                let key = LogKey::Member {
-                    obj: obj.clone(),
-                    part: part.clone(),
-                };
-                let (rev, _) = self.log.get(&key).expect(ERROR_IMPOSSIBLE);
-                rev > since
-            })
-            .count() as u64;
-        let access_changes = self
-            .log
-            .get(&access_key(part, principal))
-            .map_or(0, |(rev, _)| u64::from(rev > since));
-        PartSummary {
-            generation: self.generation,
-            latest_cursor: self.parts.get(part).map_or(0, |row| row.latest_cursor),
-            member_count: self.member_count(part),
-            deepest_bucket_level: BuckId::MAX_LEVEL,
-            dirty: PartDirtyCount {
-                member_changes,
-                access_changes,
-            },
         }
     }
 }

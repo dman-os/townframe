@@ -215,7 +215,6 @@ fn length_first_keys_page_in_key_order() -> Res<()> {
             .iter()
             .map(|entry| match &entry.key {
                 big_automata::part_store::LogKey::Member { obj, .. } => obj.clone(),
-                big_automata::part_store::LogKey::Access { .. } => unreachable!(),
             })
             .collect::<Vec<_>>();
         let mut sorted = objs.clone();

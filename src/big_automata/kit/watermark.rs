@@ -186,6 +186,31 @@ where
             .collect()
     }
 
+    /// The watermark the stream would have if each `(job, cursor)` of `settling` settled now,
+    /// `None` if there is nothing ready. A query: nothing settles. For a writer that must say
+    /// which position a batch of settlements will reach before the batch commits.
+    pub fn would_reach(&self, sid: &StreamId, settling: &[(Key, Cursor)]) -> Option<Cursor> {
+        let stream_state = self.streams.get(sid)?;
+        let mut reached = None;
+        for (cursor, slot) in &stream_state.slots {
+            let cleared = settling
+                .iter()
+                .filter(|(key, at)| {
+                    at == cursor
+                        && self
+                            .jobs
+                            .get(key)
+                            .is_some_and(|job| job.waiters.contains_key(at))
+                })
+                .count();
+            if slot.owed > cleared {
+                break;
+            }
+            reached = Some(*cursor);
+        }
+        reached
+    }
+
     /// Stop the job waiting on `sid` at every cursor before `before_cursor`, leaving its
     /// waiters on other streams alone. Those slots no longer owe this job's work, so they are
     /// ready once no other job holds them. This is the supersede path: a later event made the job's work on that one stream

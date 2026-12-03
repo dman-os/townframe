@@ -522,9 +522,7 @@ impl Round {
             let obj = member_obj(&rows[0].key);
             let mut changed = Vec::new();
             for row in rows {
-                let LogKey::Member { part, .. } = &row.key else {
-                    unreachable!("an authorized read carries no access row")
-                };
+                let LogKey::Member { part, .. } = &row.key;
                 let on_part = self.targets_on(RouteProbe::Part(part)).filter(carries);
                 match row.value {
                     Some(_) => changed.extend(on_part.map(|target| target.id)),
@@ -586,6 +584,5 @@ impl Round {
 fn member_obj(key: &LogKey) -> &ObjKey {
     match key {
         LogKey::Member { obj, .. } => obj,
-        LogKey::Access { .. } => unreachable!("an authorized read carries no access row"),
     }
 }
