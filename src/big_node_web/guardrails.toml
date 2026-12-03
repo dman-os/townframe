@@ -1,0 +1,22 @@
+version = 1
+role = "application"
+dependency_reason = "The browser composition of the node: it builds the ports big_node_core boots over in a dedicated worker (sqlite_rs's OPFS databases, the WebCrypto-sealed secret store, big_blobs_web's OPFS blob store) and calls it."
+allowed_dependencies = [
+    "big_blobs",
+    "big_blobs_web",
+    "big_cabinet",
+    "big_cabinet_core",
+    "big_cartridges_core",
+    "big_dispatch_core",
+    "big_hive",
+    "big_node_core",
+    "big_nodule_exec",
+    "secret_utils_rs",
+    "service_utils_rs",
+    "sqlite_rs",
+    "utils_rs",
+]
+allow_external_api_types = true
+
+# The worker only has behaviour in a browser; the native binary is empty.
+[builds.wasm32-unknown-unknown]

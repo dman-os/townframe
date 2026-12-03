@@ -3,6 +3,7 @@ role = "application"
 dependency_reason = "The node owns Cabinet, BigRepo and nodule service lifetimes; its tests exercise their public domain and sync contracts."
 allowed_dependencies = [
     "big_node_core",
+    "big_blobs_native",
     "big_blobs",
     "big_blobs_core",
     "big_cabinet",

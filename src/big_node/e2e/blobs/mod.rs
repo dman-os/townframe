@@ -239,7 +239,7 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
         Arc::clone(&secrets),
         sql.clone(),
     );
-    cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
+    cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
@@ -379,7 +379,7 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
         Arc::clone(&secrets),
         sql,
     );
-    cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
+    cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
@@ -879,7 +879,7 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
         Arc::clone(&secrets),
         sql.clone(),
     );
-    cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
+    cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
@@ -895,7 +895,7 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
         .unwrap();
     // The owner lock is taken when the store is opened, so a second open fails before any
     // service is booted on it.
-    let duplicate = big_blobs::Storage::filesystem(directory.path().join("blobs")).await;
+    let duplicate = big_blobs_native::filesystem(directory.path().join("blobs")).await;
     assert!(
         duplicate
             .err()
@@ -908,7 +908,7 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
         Arc::clone(&secrets),
         sql,
     );
-    cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
+    cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();

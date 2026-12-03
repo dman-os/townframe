@@ -114,7 +114,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
-use tokio::time::Instant;
+use n0_future::time::Instant;
 
 /// The prefix of every capability object this domain mints; the scope follows it as JSON.
 const SCOPE_PREFIX: &str = "NoduleService/scope/v1/";
@@ -393,7 +393,7 @@ impl NoduleService {
             }
             // The sender lives as long as the state actor: a closed channel is the service
             // stopping, which ends the hold like an expiry.
-            if let Ok(Err(_)) = tokio::time::timeout(remaining, requests.changed()).await {
+            if let Ok(Err(_)) = n0_future::time::timeout(remaining, requests.changed()).await {
                 return Ok(GrantRequestAnswer { state });
             }
         }
@@ -503,7 +503,7 @@ impl NoduleService {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             closed = matches!(
-                tokio::time::timeout(remaining, feed.changed()).await,
+                n0_future::time::timeout(remaining, feed.changed()).await,
                 Ok(Err(_))
             );
         }

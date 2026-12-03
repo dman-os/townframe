@@ -248,6 +248,13 @@ impl Admission {
             .await
     }
 
+    /// See `State::bytes_lost`.
+    pub async fn bytes_lost(&self, digests: &[BlobId]) -> Res<()> {
+        let digests = digests.to_vec();
+        self.run(move |state| Box::pin(async move { state.bytes_lost(&digests).await }))
+            .await
+    }
+
     pub async fn available(&self, inventory: &DocId, digest: BlobId, available: bool) -> Res<()> {
         let inventory = inventory.clone();
         self.run(move |state| {

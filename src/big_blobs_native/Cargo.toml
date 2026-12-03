@@ -1,0 +1,40 @@
+[package]
+name = "big_blobs_native"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_blobs.workspace = true
+big_blobs_core.workspace = true
+big_cabinet_core.workspace = true
+method_core.workspace = true
+service_utils_rs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
+bytes.workspace = true
+async-trait.workspace = true
+data-encoding.workspace = true
+fs4.workspace = true
+futures.workspace = true
+iroh-blobs = { workspace = true, features = ["fs-store"] }
+rand.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "rt", "rt-multi-thread", "sync"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+big_cabinet.workspace = true
+service_client_core_rs.workspace = true
+sqlite_rs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

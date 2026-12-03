@@ -122,11 +122,12 @@ impl TestNodeBuilder {
         let hosting = Arc::new(OnceLock::new());
         let (node, stop) = BigNode::boot_with(config, {
             let hosting = Arc::clone(&hosting);
-            move |deps| async move {
+            move |deps, mounts| async move {
                 // The core cartridge's nodule is the production wasm one, hosted by the production
                 // executor; only the authors' nodules are native.
                 let (wasm, wasm_stop) =
-                    big_nodule_wasm::boot(deps.blobs, deps.dispatch.clone(), false).await?;
+                    big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch.clone(), false)
+                        .await?;
                 let executor = NativeExecutor::new(
                     CoreHost {
                         cartridge_id: deps.core_cartridge,
@@ -432,7 +433,7 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         blob_parts: sqlite_rs::SqliteRuntime::new(Default::default())
             .ephemeral(&[])
             .expect("an in-memory database"),
-        blob_storage: big_blobs::Storage::memory().unwrap(),
+        blob_storage: big_blobs_native::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
         allow_slot_takeover: false,
