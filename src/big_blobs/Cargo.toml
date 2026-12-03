@@ -41,11 +41,11 @@ blake3.workspace = true
 rand.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
-iroh.workspace = true
-iroh-blobs = { workspace = true, features = ["rpc"] }
+iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
+iroh-blobs.workspace = true
 bao-tree.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true
@@ -64,4 +64,4 @@ rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 subduction_iroh.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread"] }

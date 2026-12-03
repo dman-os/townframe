@@ -480,24 +480,26 @@ impl<C: SqliteFrontierCodec> KeyedFrontierTransaction<C::Key, C::Value>
             .await
             .map_err(backend)?;
         }
-        self.transaction
-            .take()
-            .expect("sqlite frontier transaction present")
-            .commit()
-            .await
-            .map_err(backend)?;
+        Database::commit(
+            self.transaction
+                .take()
+                .expect("sqlite frontier transaction present"),
+        )
+        .await
+        .map_err(backend)?;
         if changed {
             self.changed.notify_waiters();
         }
         Ok(revision)
     }
     async fn rollback(mut self) -> KeyedFrontierResult<()> {
-        self.transaction
-            .take()
-            .expect("sqlite frontier transaction present")
-            .rollback()
-            .await
-            .map_err(backend)
+        Database::rollback(
+            self.transaction
+                .take()
+                .expect("sqlite frontier transaction present"),
+        )
+        .await
+        .map_err(backend)
     }
 }
 

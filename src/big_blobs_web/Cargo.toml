@@ -17,4 +17,4 @@ utils_rs.workspace = true
 
 #
 # misc
-iroh-blobs = { workspace = true, features = ["rpc"] }
+iroh-blobs.workspace = true
