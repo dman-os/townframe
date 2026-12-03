@@ -12646,6 +12646,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "service_port_host_rs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "http",
+ "method_core",
+ "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
+ "service_port_rs",
+ "service_utils_rs",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "service_port_rs"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "js-sys",
+ "method_core",
+ "service_client_core_rs",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "service_utils_rs"
 version = "0.1.0"
 dependencies = [
