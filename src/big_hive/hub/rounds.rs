@@ -144,6 +144,9 @@ pub struct PeerRound {
     /// place, with the demand it held.
     restart: bool,
     retry: Retry,
+    /// The last round failed for want of the peer's contact card, and none has started since: it
+    /// waits for [`Hub::card_received`].
+    card_wanted: bool,
 }
 
 impl PeerRound {
@@ -158,6 +161,7 @@ impl PeerRound {
             slow_reported: false,
             restart: false,
             retry: Retry::None,
+            card_wanted: false,
         }
     }
 }
@@ -259,6 +263,26 @@ where
         }
     }
 
+    /// The embedder took the contact card of `peer`, as one of our principals. The card is the
+    /// hive's (every individual knows the peer from it), so it starts the round of every
+    /// principal the peer is connected as whose last round failed for want of it, not only of the
+    /// one that took it.
+    pub fn card_received(&mut self, peer: &P) {
+        let waiting: Vec<L> = self
+            .peers
+            .iter()
+            .filter(|((p, _), round)| p == peer && round.card_wanted)
+            .map(|((_, principal), _)| principal.clone())
+            .collect();
+        for principal in waiting {
+            self.peers
+                .get_mut(&(peer.clone(), principal.clone()))
+                .expect("found above")
+                .card_wanted = false;
+            self.keyhive_wanted(peer, &principal, None);
+        }
+    }
+
     /// A caller gave up waiting. Its waiter is forgotten wherever it is: one that was queued for
     /// the next round no longer asks for it, so **a cancelled waiter never starts or keeps a
     /// follow-up round that nobody holds** (law 9b; the old `KeyhiveSyncWaiterGuard`,
@@ -306,6 +330,7 @@ where
         match result {
             RoundResult::Done(seq) => {
                 let round = self.peers.get_mut(&key).expect("found above");
+                round.card_wanted = false;
                 // the deferral is sticky: a later report cannot lower what is required
                 let required = match round.state {
                     RoundState::Deferred { required, .. } => required.max(seq),
@@ -323,6 +348,10 @@ where
                     // a backoff cannot supply the card: the embedder does, and its receipt is a
                     // notification of the peer ([`Hub::keyhive_wanted`]), which starts a round
                     self.drop_retry(&key);
+                    self.peers
+                        .get_mut(&key)
+                        .expect("the round's connection stands")
+                        .card_wanted = true;
                 } else {
                     self.retry_round(&key, now);
                 }

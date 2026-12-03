@@ -63,7 +63,7 @@ impl Sim {
                         _ => Part::Bad,
                     })
                     .collect();
-                self.submit(mask, &parts);
+                self.submit(mask, &parts, false);
             }
             Op::Complete { pick, mode } => {
                 let mode = match mode % 16 {

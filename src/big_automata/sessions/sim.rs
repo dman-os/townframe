@@ -41,9 +41,15 @@ use proptest::prelude::*;
 
 const OBJECTS: u8 = 3;
 const PEERS: u8 = 3;
-const PRINCIPALS: u8 = 3;
-/// Principals below this are ours (default tier, one connection each); the rest are shared.
-const OURS: u8 = 2;
+const PRINCIPALS: u8 = 4;
+/// Principals below this are ours (default tier, one connection each); the rest are shared. More
+/// of ours than `CFG.per_peer`, so a peer connected as all of them has more defaults than the
+/// per-peer cap (audit 142, F2: a cap that counted defaults left the third with no session, and
+/// the **Routed** law, "every connected (peer, principal) has its default session at the next
+/// flush", is checked in `quiesce`). The sim used two, which is the cap, so a cap that counted
+/// defaults was never reached: every model assumed one identity per peer, and the first
+/// extension to several stopped at the number the cap was sized for.
+const OURS: u8 = 3;
 const INTEREST_GRACE: Duration = Duration::from_secs(30);
 const CFG: Config = Config {
     grace: Duration::from_secs(20),
@@ -437,7 +443,7 @@ impl Sim {
         let mut calls = BTreeSet::new();
         let mut open = BTreeSet::new();
         for (&peer, &principal, phase) in self.sessions.sessions() {
-            if phase != (Phase::Wanted { admitted: false }) {
+            if self.sessions.counted(&peer, &principal) {
                 total += 1;
                 *per_peer.entry(peer).or_default() += 1;
             }
@@ -513,13 +519,17 @@ impl Sim {
         }
         assert!(self.flights.is_empty());
         let (total, mut per_peer) = (self.slots(), BTreeMap::<u8, usize>::new());
-        for (&peer, _, phase) in self.sessions.sessions() {
-            if phase != (Phase::Wanted { admitted: false }) {
+        for (&peer, &principal, _) in self.sessions.sessions() {
+            if self.sessions.counted(&peer, &principal) {
                 *per_peer.entry(peer).or_default() += 1;
             }
         }
         for (&peer, &principal, phase) in self.sessions.sessions() {
             if phase == (Phase::Wanted { admitted: false }) && self.reachable(peer) {
+                assert!(
+                    !self.connected.contains(&(peer, principal)),
+                    "default session {peer}/{principal} not admitted: a default fits whatever the caps"
+                );
                 assert!(
                     total >= CFG.total || per_peer.get(&peer).copied().unwrap_or(0) >= CFG.per_peer,
                     "wanted session {peer}/{principal} not admitted though the caps have room"
@@ -565,7 +575,7 @@ impl Sim {
     fn slots(&self) -> usize {
         self.sessions
             .sessions()
-            .filter(|(_, _, p)| *p != (Phase::Wanted { admitted: false }))
+            .filter(|(peer, principal, _)| self.sessions.counted(peer, principal))
             .count()
     }
 }

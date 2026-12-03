@@ -48,6 +48,45 @@
 //! - **A closed connection is only itself.** Closing one connection of a peer that holds two (the
 //!   newer replaced the older while the older lived) leaves the peer's session up on both sides.
 //!
+//! # Hives of several individuals
+//!
+//! What the script names (a "node" in the journal and the laws above) is an **individual**. A hive
+//! holds one to four of them ([`Host`]), each registered and served on an endpoint of its own, and
+//! they share the hive's database: its trees, its Keyline and its keyhive events, with the secrets
+//! each holds apart. A restart or a crash is a hive's (every individual of it); an individual alone
+//! stops serving and serves again ([`Move::Serve`]), and the keyhive instance of one that is not
+//! acted as idle-closes and reopens ([`Sim::host`] sets a short idle). Individuals of one hive are
+//! never connected to each other. Documents and groups are shared across hives and within one:
+//! two individuals of a hive hold one document through different grants (a direct grant and a
+//! group, say) and are two views of one tree. The laws above hold per individual, and these are
+//! added:
+//!
+//! - **Per-view convergence.** Every individual that may read a document converges on it, as every
+//!   node did: the components of [`Cluster::components`] join the individuals of one hive that
+//!   stand on a document, whatever connection brought it.
+//! - **Isolation.** An individual that never had standing over a document neither reads it nor
+//!   writes it, even when a sibling of its hive holds it, and what it tried to write is held by no
+//!   reader ([`Cluster::intrude`], and every settle).
+//! - **What a hive learns, its individuals tell** ([`Cluster::check_hive_tells_its_peers`]).
+//!   Every hive that stands on a document and is joined to its owner by a chain of hives that
+//!   stand on it holds, in its (one) Keyline, the power the model computes for every individual
+//!   over it, revocations included, however many individuals the hives have and through which
+//!   of them each link runs. Why this was missed: every model, law and conformance graph of the
+//!   keyhive boundary is per keyhive instance (one individual's machine), and the convergence
+//!   laws above judge documents, so nothing owned liveness *across* the individuals of a hive.
+//!   A hive that learned events through one individual's connection never told them to the peer
+//!   of a sibling that was that peer's only path, because a commit was queued only for the
+//!   sessions of the machine that made it.
+//! - **No cross-individual leakage.** No individual with no standing opens an ephemeral payload
+//!   published on a document's topic ([`Cluster::whisper`]), and an individual's demand set names
+//!   only what it took interest in itself ([`Cluster::probe_interest`]).
+//! - **Closure.** What an endpoint lists to a remote it can also serve to that remote
+//!   ([`Cluster::probe_listing`]).
+//! - **Hub keys are (peer, individual) (P9).** Ending one connection (a hang-up, a retired
+//!   connection, an individual that stopped serving) leaves every other live connection with its
+//!   session on both ends ([`Cluster::check_sessions_stand`]), and at every quiet each live
+//!   connection has its session.
+//!
 //! # Topologies
 //!
 //! Between phases the links among the nodes that must settle are reshaped to a random sparse
@@ -91,16 +130,23 @@ use rand08::rngs::StdRng;
 use rand08::seq::SliceRandom;
 use tokio::time::Instant;
 
+use super::super::hub_keyhive::TestEmbedder;
+use super::super::nodes::Acting;
+use super::super::nodes::Host;
 use super::super::nodes::Node;
+use super::super::nodes::Seat;
 use super::super::nodes::introduce;
 use super::super::nodes::link_over;
 use super::super::nodes::sim::PLAINTEXT_MARKER;
 use super::super::nodes::sim::Sim;
+use super::super::nodes::sim::with_statement_delay;
 use super::super::rounds::Cuttable;
 use crate::Connection;
 use crate::DocEdit;
 use crate::DocLookup;
 use crate::document::Rejected;
+use crate::ephemeral::Filter;
+use futures::FutureExt;
 use sim_rs::Pipe;
 
 mod model;
@@ -171,7 +217,7 @@ const PROBE: Duration = Duration::from_secs(5);
 
 /// A node's copy of `doc` now, started by the read if it was not running. `Err` while the node
 /// does not hold the document, may not read it, or the read waits (on keys that have not come).
-async fn observe(node: &Node, doc: DocumentId, with_tokens: bool) -> Result<Obs, Unready> {
+async fn observe(node: &Acting, doc: DocumentId, with_tokens: bool) -> Result<Obs, Unready> {
     if node.doc_head_state(&doc).await.is_none() {
         return Err(Unready::NotHeld);
     }
@@ -244,9 +290,19 @@ enum Move {
     Redial,
     /// Close one of the two connections of a peer, the older or the newer.
     Retire,
+    /// Restart a hive: every individual it holds.
     Restart,
-    /// Kill a node (no shutdown) while a burst it was writing is in flight.
+    /// Kill a hive (no shutdown) while a burst one of its individuals was writing is in flight.
     Crash,
+    /// An individual stops serving and serves again, on an endpoint of its own: its connections
+    /// end and its siblings' do not.
+    Serve,
+    /// An individual with no standing over a document tries to read it and to write it.
+    Intrude,
+    /// An individual publishes on a document's topic while individuals with no standing listen.
+    Whisper,
+    /// An individual takes interest in a document, whoever else of its hive may or may not.
+    Interest,
     Breathe,
 }
 
@@ -285,16 +341,31 @@ struct Cluster {
     name: &'static str,
     seed: u64,
     rng: StdRng,
-    nodes: Vec<Node>,
-    relay: Option<usize>,
-    /// The connections the script holds up, by (low, high) node, oldest first. A pair with two has
-    /// had its connection replaced while the first lived.
+    /// The hives, each with one or more individuals. Everything the script does it does as an
+    /// individual, named by its index in `seats`.
+    hosts: Vec<Host>,
+    /// Where each individual lives: its host, and its slot there.
+    seats: Vec<(usize, usize)>,
+    /// The host of the relay (every individual on it is a relay), if there is one.
+    relay_host: Option<usize>,
+    /// The connections the script holds up, by (low, high) individual, oldest first. A pair with
+    /// two has had its connection replaced while the first lived. Individuals of one hive are
+    /// never linked: they share its stores.
     links: BTreeMap<(usize, usize), Vec<Wire>>,
     group_ids: Vec<GroupId>,
-    /// What nodes held when they were restarted, owed back at the next quiet: see `restart`.
+    /// What individuals held when their hive was restarted, owed back at the next quiet: see
+    /// `restart`.
     owed: Vec<(usize, BTreeMap<usize, BTreeSet<String>>)>,
     acl: Acl,
     ledgers: Vec<Ledger>,
+    /// The documents each individual holds interest in through a handle it keeps, and every
+    /// (individual, document) the script ever took interest for: what an individual's demand set
+    /// may name ([`Cluster::probe_interest`]).
+    interested: Vec<(usize, usize, crate::BigDocHandle<sqlite_rs::Database>)>,
+    ever_interested: BTreeSet<(usize, usize)>,
+    /// The commit messages of writes an individual with no standing attempted: no reader may ever
+    /// hold one ([`Cluster::probe_isolation`]).
+    intrusions: BTreeSet<String>,
     journal: Vec<String>,
     step: usize,
     next_token: u64,
@@ -305,80 +376,134 @@ struct Cluster {
 }
 
 impl Cluster {
-    /// `editors` nodes and, if `relay`, one more at the end that is the relay. All are introduced
-    /// to each other; none is connected.
-    async fn boot(name: &'static str, default_seed: u64, editors: usize, relay: bool) -> Self {
+    /// A hive of `hives[i]` individuals for each `i` and, if `relay` names a count, one more at
+    /// the end of that many individuals that are the relay. All are introduced to each other;
+    /// none is connected.
+    async fn boot(
+        name: &'static str,
+        default_seed: u64,
+        hives: &[usize],
+        relay: Option<usize>,
+    ) -> Self {
         let seed = utils_rs::testing::test_seed(default_seed);
-        Self::boot_in(name, seed, editors, relay, None).await
+        Self::boot_in(name, seed, hives, relay, None).await
     }
 
-    /// [`boot`](Self::boot) on `seed`, with every node on `sim`'s world if there is one (its seed is
-    /// the run's) and faults from its plan from the first step.
+    /// [`boot`](Self::boot) on `seed`, with every hive on `sim`'s world if there is one (its seed
+    /// is the run's) and faults from its plan from the first step.
     async fn boot_in(
         name: &'static str,
         seed: u64,
-        editors: usize,
-        relay: bool,
+        hives: &[usize],
+        relay: Option<usize>,
         mut sim: Option<Sim>,
     ) -> Self {
         utils_rs::testing::setup_tracing_once();
         println!("hive stress `{name}`: TEST_SEED={seed}");
-        let total = editors + usize::from(relay);
-        let mut nodes = Vec::new();
-        for index in 0..total {
-            nodes.push(match &sim {
-                Some(sim) => sim.node(index).await,
-                None => Node::open(index as u8 + 1).await,
+        let counts: Vec<usize> = hives.iter().copied().chain(relay).collect();
+        let relay_host = relay.map(|_| counts.len() - 1);
+        let (mut hosts, mut seats, mut next_seed) = (Vec::new(), Vec::new(), 1u8);
+        for (index, &count) in counts.iter().enumerate() {
+            let seeds: Vec<u8> =
+                (next_seed..next_seed + u8::try_from(count).expect("few")).collect();
+            next_seed += u8::try_from(count).expect("few");
+            hosts.push(match &sim {
+                Some(sim) => sim.host(index, &seeds).await,
+                None => Host::open_on(TestEmbedder::new().await, &seeds, Node::config()).await,
             });
+            seats.extend((0..count).map(|slot| (index, slot)));
         }
         if let Some(sim) = &mut sim {
-            let names: Vec<_> = (0..total).map(Sim::name).collect();
-            if let Some(relay) = relay.then_some(total - 1) {
+            let names: Vec<_> = (0..counts.len()).map(Sim::name).collect();
+            if let Some(relay) = relay_host {
                 sim.observe(Sim::name(relay));
             }
             println!(
-                "hive stress `{name}`: {total} hives, network {:?}",
+                "hive stress `{name}`: {} hives of {counts:?} individuals, network {:?}",
+                counts.len(),
                 sim.hostility()
             );
             sim.start_faults(&names, Duration::from_secs(8));
         }
-        for (index, node) in nodes.iter().enumerate() {
-            println!(
-                "hive stress `{name}`: node {index} is {:?}",
-                node.local_peer_id()
-            );
-        }
-        for a in 0..total {
-            for b in a + 1..total {
-                introduce(&nodes[a], &nodes[b]).await;
-            }
-        }
-        Self {
+        let total = seats.len();
+        let mut cluster = Self {
             name,
             seed,
             rng: StdRng::seed_from_u64(seed),
-            nodes,
-            relay: relay.then_some(total - 1),
+            hosts,
+            seats,
+            relay_host,
             links: BTreeMap::new(),
             acl: Acl {
                 nodes: total,
-                relay: relay.then_some(total - 1),
                 ..Acl::default()
             },
             group_ids: Vec::new(),
             owed: Vec::new(),
             ledgers: Vec::new(),
+            interested: Vec::new(),
+            ever_interested: BTreeSet::new(),
+            intrusions: BTreeSet::new(),
             journal: Vec::new(),
             step: 0,
             next_token: 0,
             started: Instant::now(),
             sim,
+        };
+        cluster.acl.relays = cluster.relays().into_iter().collect();
+        for node in 0..total {
+            println!(
+                "hive stress `{name}`: individual {node} (hive {}) is {:?}",
+                cluster.seats[node].0,
+                cluster.who(node).local_peer_id()
+            );
         }
+        for a in 0..total {
+            for b in a + 1..total {
+                introduce(&cluster.who(a), &cluster.who(b)).await;
+            }
+        }
+        cluster
     }
 
+    /// The `node`th individual, served.
+    fn who(&self, node: usize) -> Seat<'_> {
+        let (host, slot) = self.seats[node];
+        self.hosts[host].seat(slot)
+    }
+
+    fn host_of(&self, node: usize) -> usize {
+        self.seats[node].0
+    }
+
+    /// The individuals of `host`.
+    fn individuals_of(&self, host: usize) -> Vec<usize> {
+        (0..self.seats.len())
+            .filter(|&node| self.host_of(node) == host)
+            .collect()
+    }
+
+    fn is_relay(&self, node: usize) -> bool {
+        Some(self.host_of(node)) == self.relay_host
+    }
+
+    /// The individuals that are relays.
+    fn relays(&self) -> Vec<usize> {
+        self.relay_host
+            .map(|host| self.individuals_of(host))
+            .unwrap_or_default()
+    }
+
+    /// Whether what one of `a` and `b` learns, the other has: they are connected, or they are
+    /// individuals of one hive, which shares the Keyline, the keyhive events and the trees.
+    fn joined(&self, a: usize, b: usize) -> bool {
+        self.host_of(a) == self.host_of(b) || self.links.contains_key(&Self::key(a, b))
+    }
+
+    /// The individuals that are not relays: the ones that act.
     fn editors(&self) -> Vec<usize> {
-        (0..self.nodes.len())
-            .filter(|node| Some(*node) != self.relay)
+        (0..self.seats.len())
+            .filter(|&node| !self.is_relay(node))
             .collect()
     }
 
@@ -393,6 +518,9 @@ impl Cluster {
     }
 
     fn fail(&self, what: impl Display) -> ! {
+        if let Some(sim) = &self.sim {
+            sim.world.dump_trace("failed");
+        }
         panic!(
             "hive stress `{}` FAILED, replay with {}={}: {what}\n--- journal ({} entries) ---\n{}",
             self.name,
@@ -412,11 +540,12 @@ impl Cluster {
     /// the keyhive events its linked peers would send it that it lacks.
     async fn stuck_diag(&self, node: usize, doc: usize) -> String {
         let id = self.ledgers[doc].id;
-        let state = self.nodes[node].doc_head_state(&id).await;
-        let told = self.nodes[node]
+        let state = self.who(node).doc_head_state(&id).await;
+        let told = self
+            .who(node)
             .agent_access_on(self.id(node), Identifier::from(id))
             .await;
-        let ours = self.nodes[node].keyhive_events_for(self.id(node)).await;
+        let ours = self.who(node).keyhive_events_for(self.id(node)).await;
         let mut owed = Vec::new();
         let mut links = Vec::new();
         for &(a, b) in self.links.keys() {
@@ -428,21 +557,21 @@ impl Cluster {
                 continue;
             };
             links.push(other);
-            let theirs = self.nodes[other].keyhive_events_for(self.id(node)).await;
+            let theirs = self.who(other).keyhive_events_for(self.id(node)).await;
             owed.push((other, theirs.difference(&ours).count()));
         }
         // every held connection, both ways: what each end holds for the other that the other lacks
         let mut matrix = Vec::new();
         for &(a, b) in self.links.keys() {
             for (from, to) in [(a, b), (b, a)] {
-                let held = self.nodes[from].keyhive_events_for(self.id(to)).await;
-                let theirs = self.nodes[to].keyhive_events_for(self.id(to)).await;
+                let held = self.who(from).keyhive_events_for(self.id(to)).await;
+                let theirs = self.who(to).keyhive_events_for(self.id(to)).await;
                 matrix.push(((from, to), held.difference(&theirs).count()));
             }
         }
         format!(
             "node {node} d{doc}: tree {state:?}, own view {told:?}, linked to {links:?}, keyhive events its peers hold for it that it lacks {owed:?}, running documents {}, held-for-peer-and-lacked over every connection {matrix:?}, connections {:?}",
-            self.nodes[node].documents_running(),
+            self.who(node).documents_running(),
             self.links
                 .iter()
                 .map(|(pair, wires)| (
@@ -459,7 +588,7 @@ impl Cluster {
     }
 
     fn id(&self, node: usize) -> Identifier {
-        self.nodes[node].local_peer_id()
+        self.who(node).local_peer_id()
     }
 
     // ## Connections
@@ -471,8 +600,8 @@ impl Cluster {
             Some(sim) => {
                 let connected = sim
                     .connect(
-                        (&Sim::name(dialer), &self.nodes[dialer]),
-                        (&Sim::name(acceptor), &self.nodes[acceptor]),
+                        (&Sim::name(self.host_of(dialer)), &self.who(dialer)),
+                        (&Sim::name(self.host_of(acceptor)), &self.who(acceptor)),
                     )
                     .await;
                 match connected {
@@ -489,8 +618,8 @@ impl Cluster {
             None => {
                 let (ours, theirs) = Cuttable::pair();
                 let (made, accepted) = link_over(
-                    &self.nodes[dialer],
-                    &self.nodes[acceptor],
+                    &self.who(dialer),
+                    &self.who(acceptor),
                     ours.clone(),
                     theirs.clone(),
                 )
@@ -531,10 +660,29 @@ impl Cluster {
             .expect("the connection is held");
         wires.iter().for_each(Wire::cut);
         let (ida, idb) = (self.id(a), self.id(b));
-        while self.nodes[a].node().has_session(idb) || self.nodes[b].node().has_session(ida) {
+        while self.who(a).node().has_session(idb) || self.who(b).node().has_session(ida) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         self.note(format!("disconnect {a}-{b}"));
+        self.check_sessions_stand(&[a, b]);
+    }
+
+    /// Hub keys are (peer, principal) (P9): a peer connected to two individuals of a hive holds two
+    /// independent connections, so ending one (a hang-up, a retired connection, an individual that
+    /// stopped serving) leaves every other connection that is still up with its session on both
+    /// sides. `ended` names the individuals whose connection ended, which the script no longer holds.
+    fn check_sessions_stand(&self, ended: &[usize]) {
+        for (&(a, b), wires) in &self.links {
+            if wires.iter().any(Wire::is_dead) {
+                continue;
+            }
+            let (ida, idb) = (self.id(a), self.id(b));
+            if !self.who(a).node().has_session(idb) || !self.who(b).node().has_session(ida) {
+                self.fail(format!(
+                    "ending a connection of {ended:?} ended the session of the live connection {a}-{b}"
+                ));
+            }
+        }
     }
 
     /// Close one of the two connections of `a`-`b` (the older or the newer) at both nodes, which
@@ -547,18 +695,18 @@ impl Cluster {
             "a pair with one connection is not retired"
         );
         let wire = wires.remove(if newer { wires.len() - 1 } else { 0 });
-        self.nodes[low].node().close_connection(&wire.low).await;
-        self.nodes[high].node().close_connection(&wire.high).await;
+        self.who(low).node().close_connection(&wire.low).await;
+        self.who(high).node().close_connection(&wire.high).await;
         let (idl, idh) = (self.id(low), self.id(high));
-        let both_up = |nodes: &[Node]| {
-            nodes[low].node().has_session(idh) && nodes[high].node().has_session(idl)
+        let both_up = |cluster: &Self| {
+            cluster.who(low).node().has_session(idh) && cluster.who(high).node().has_session(idl)
         };
         // a connection the network took itself is no evidence about the one that was closed: the law
         // is judged only while the remaining one is alive
         let remains_alive = |links: &BTreeMap<(usize, usize), Vec<Wire>>| {
             links[&(low, high)].iter().all(|wire| !wire.is_dead())
         };
-        if !both_up(&self.nodes) && remains_alive(&self.links) {
+        if !both_up(self) && remains_alive(&self.links) {
             self.fail(format!(
                 "closing the {} of two connections of {low}-{high} ended the session of the other",
                 if newer { "newer" } else { "older" }
@@ -568,7 +716,7 @@ impl Cluster {
         // the transports' end reaches the nodes a moment later, and must not take the session
         // that remains with it
         tokio::time::sleep(Duration::from_millis(25)).await;
-        if !both_up(&self.nodes) && remains_alive(&self.links) {
+        if !both_up(self) && remains_alive(&self.links) {
             self.fail(format!(
                 "the end of the {} of two connections of {low}-{high} ended the session of the other",
                 if newer { "newer" } else { "older" }
@@ -602,21 +750,52 @@ impl Cluster {
             Shape::Full => {
                 for (index, &a) in members.iter().enumerate() {
                     for &b in &members[index + 1..] {
-                        want.insert(Self::key(a, b));
+                        if self.host_of(a) != self.host_of(b) {
+                            want.insert(Self::key(a, b));
+                        }
                     }
                 }
             }
             Shape::Sparse => {
-                let mut order = members.to_vec();
+                // the chain and the extra edges are among hives: each edge is a connection between
+                // a random individual of each, and one time in three a second one between two
+                // others, so that a peer is often connected to two individuals of a hive
+                let mut hives: Vec<usize> =
+                    members.iter().map(|&node| self.host_of(node)).collect();
+                hives.sort_unstable();
+                hives.dedup();
+                let mut order = hives.clone();
                 order.shuffle(&mut self.rng);
-                for pair in order.windows(2) {
-                    want.insert(Self::key(pair[0], pair[1]));
-                }
-                for (index, &a) in members.iter().enumerate() {
-                    for &b in &members[index + 1..] {
+                let mut edges: BTreeSet<(usize, usize)> = order
+                    .windows(2)
+                    .map(|pair| Self::key(pair[0], pair[1]))
+                    .collect();
+                for (index, &a) in hives.iter().enumerate() {
+                    for &b in &hives[index + 1..] {
                         if self.rng.gen_bool(0.25) {
-                            want.insert(Self::key(a, b));
+                            edges.insert((a, b));
                         }
+                    }
+                }
+                for (a, b) in edges {
+                    let (ours, theirs): (Vec<usize>, Vec<usize>) = (
+                        members
+                            .iter()
+                            .copied()
+                            .filter(|&node| self.host_of(node) == a)
+                            .collect(),
+                        members
+                            .iter()
+                            .copied()
+                            .filter(|&node| self.host_of(node) == b)
+                            .collect(),
+                    );
+                    for _ in 0..1 + usize::from(self.rng.gen_bool(0.33)) {
+                        let (x, y) = (
+                            ours[self.rng.gen_range(0..ours.len())],
+                            theirs[self.rng.gen_range(0..theirs.len())],
+                        );
+                        want.insert(Self::key(x, y));
                     }
                 }
             }
@@ -668,6 +847,10 @@ impl Cluster {
             (churn(4), Move::Retire),
             // about 8% of the steps of a churning phase, as the old stress restarted
             (churn(9), Move::Restart),
+            (churn(6), Move::Serve),
+            (6, Move::Intrude),
+            (3, Move::Whisper),
+            (4, Move::Interest),
             // only in the simulation, where the tasks of a node can be ended without its help
             (if self.sim.is_some() { churn(4) } else { 0 }, Move::Crash),
             (8, Move::Breathe),
@@ -690,9 +873,10 @@ impl Cluster {
             Move::Acl => self.change_acl(mask).await,
             Move::Write => self.write(mask).await,
             Move::Connect => {
-                let nodes = self.nodes.len();
+                let nodes = self.seats.len();
                 let candidates: Vec<(usize, usize)> = (0..nodes)
                     .flat_map(|a| (a + 1..nodes).map(move |b| (a, b)))
+                    .filter(|&(a, b)| self.host_of(a) != self.host_of(b))
                     .filter(|pair| !self.links.contains_key(pair))
                     .collect();
                 if let Some(&(a, b)) =
@@ -730,12 +914,24 @@ impl Cluster {
                 }
             }
             Move::Restart => {
-                let node = self.rng.gen_range(0..self.nodes.len());
-                self.restart(node).await;
+                let host = self.rng.gen_range(0..self.hosts.len());
+                self.restart(host).await;
             }
             Move::Crash => {
-                let node = self.rng.gen_range(0..self.nodes.len());
-                self.crash(node).await;
+                let host = self.rng.gen_range(0..self.hosts.len());
+                self.crash(host).await;
+            }
+            Move::Serve => {
+                let node = self.rng.gen_range(0..self.seats.len());
+                self.cycle_serving(node).await;
+            }
+            Move::Intrude | Move::Whisper | Move::Interest => {
+                self.note(format!("{mv:?}"));
+                match mv {
+                    Move::Intrude => self.intrude().await,
+                    Move::Whisper => self.whisper().await,
+                    _ => self.take_interest().await,
+                }
             }
             Move::Breathe => {
                 let millis = self.rng.gen_range(1..40);
@@ -758,7 +954,8 @@ impl Cluster {
             return;
         }
         let owner = self.actor(mask);
-        let group = self.nodes[owner]
+        let group = self
+            .who(owner)
             .create_group_with_parents(vec![])
             .await
             .unwrap_or_else(|error| self.fail(format!("founding a group: {error:?}")));
@@ -787,7 +984,8 @@ impl Cluster {
         let parents = group
             .map(|group| vec![Identifier::from(self.group_ids[group])])
             .unwrap_or_default();
-        let id = self.nodes[owner]
+        let id = self
+            .who(owner)
             .create_doc_with_parents(parents)
             .await
             .unwrap_or_else(|error| self.fail(format!("founding a document: {error:?}")));
@@ -806,8 +1004,8 @@ impl Cluster {
             direct: BTreeMap::new(),
         });
         self.acl.note_readers();
-        if let Some(relay) = self.relay {
-            self.nodes[owner]
+        for relay in self.relays() {
+            self.who(owner)
                 .grant_doc_access(id, self.id(relay), Power::Relay)
                 .await
                 .unwrap_or_else(|error| self.fail(format!("standing for the relay: {error:?}")));
@@ -835,7 +1033,7 @@ impl Cluster {
 
     async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<sqlite_rs::Database> {
         let id = self.ledgers[doc].id;
-        self.nodes[node]
+        self.who(node)
             .get_doc(&id)
             .await
             .expect("the hive is not draining")
@@ -894,14 +1092,14 @@ impl Cluster {
                 AclOp::Grant { .. } | AclOp::GroupAdd { .. } => Vec::new(),
             };
             for doc in affected {
-                let seen = observe(&self.nodes[owner], self.ledgers[doc].id, true)
+                let seen = observe(&self.who(owner), self.ledgers[doc].id, true)
                     .await
                     .map(|obs| obs.tokens)
                     .unwrap_or_default();
                 self.ledgers[doc].retained.entry(node).or_insert(seen);
             }
             let whom = self.id(node);
-            let hive = &self.nodes[owner];
+            let hive = &self.who(owner);
             let done = match op {
                 AclOp::Grant { doc, power, .. } => {
                     hive.grant_doc_access(self.ledgers[doc].id, whom, power)
@@ -940,7 +1138,7 @@ impl Cluster {
                     continue;
                 }
                 let owner = self.acl.docs[doc].owner;
-                self.nodes[owner]
+                self.who(owner)
                     .grant_doc_access(self.ledgers[doc].id, self.id(carrier), Power::Read)
                     .await
                     .unwrap_or_else(|error| self.fail(format!("{op:?}: {error:?}")));
@@ -959,11 +1157,13 @@ impl Cluster {
         if !self.acl.may_edit(doc, node) {
             return false;
         }
-        let held = self.nodes[node]
+        let held = self
+            .who(node)
             .doc_head_state(&self.ledgers[doc].id)
             .await
             .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev);
-        let knows = self.nodes[node]
+        let knows = self
+            .who(node)
             .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))
             .await
             .is_some_and(Power::is_editor);
@@ -975,9 +1175,10 @@ impl Cluster {
     async fn blind_readers(&self, node: usize, doc: usize) -> Vec<usize> {
         let id = self.ledgers[doc].id;
         let mut blind = Vec::new();
-        for reader in 0..self.nodes.len() {
+        for reader in 0..self.seats.len() {
             if self.acl.lost(doc, reader)
-                && self.nodes[node]
+                && self
+                    .who(node)
                     .agent_access_on(self.id(reader), Identifier::from(id))
                     .await
                     .is_none()
@@ -992,7 +1193,7 @@ impl Cluster {
     /// cannot be read now (the probe gave up) is taken to hold nothing, which only ever makes the
     /// model expect more, never less.
     async fn ancestry(&self, node: usize, doc: usize) -> BTreeSet<String> {
-        observe(&self.nodes[node], self.ledgers[doc].id, true)
+        observe(&self.who(node), self.ledgers[doc].id, true)
             .await
             .map(|obs| obs.tokens)
             .unwrap_or_default()
@@ -1144,17 +1345,17 @@ impl Cluster {
 
     // ## Restarts
 
-    /// What a node holds that a restart must not lose: the revision of each tree it stores
-    /// (ciphertext, readable or not), and for an editor the tokens it can read now.
+    /// What an individual holds that a restart must not lose: the revision of each tree its hive
+    /// stores (ciphertext, readable or not), and for an editor the tokens it can read now.
     async fn held_by(&self, node: usize) -> Held {
         let mut held = Held::default();
         for (doc, ledger) in self.ledgers.iter().enumerate() {
-            if let Some(state) = self.nodes[node].doc_head_state(&ledger.id).await {
+            if let Some(state) = self.who(node).doc_head_state(&ledger.id).await {
                 held.trees.insert(doc, state.tree_rev);
             }
-            if Some(node) != self.relay
+            if !self.is_relay(node)
                 && self.acl.may_read(doc, node)
-                && let Ok(obs) = observe(&self.nodes[node], ledger.id, true).await
+                && let Ok(obs) = observe(&self.who(node), ledger.id, true).await
             {
                 held.tokens.insert(doc, obs.tokens);
             }
@@ -1162,42 +1363,81 @@ impl Cluster {
         held
     }
 
-    /// Stop a node and open it again on its database, as a crash does: its transports are cut and
-    /// its peers are not waited on, so their sessions with it end when they notice, which may be
-    /// after the node is back and connected to them again (the new connection then replaces the
-    /// old).
-    async fn restart(&mut self, node: usize) {
-        let before = self.held_by(node).await;
-        self.cut_links_of(node);
+    /// Stop a hive and open it again on its database, as a crash does: the transports of every
+    /// individual of it are cut and its peers are not waited on, so their sessions with it end
+    /// when they notice, which may be after the hive is back and connected to them again (the new
+    /// connection then replaces the old).
+    async fn restart(&mut self, host: usize) {
+        let members = self.individuals_of(host);
+        // a handle keeps its hive from stopping
+        self.interested
+            .retain(|(node, ..)| self.seats[*node].0 != host);
+        let mut before = Vec::new();
+        for &node in &members {
+            before.push((node, self.held_by(node).await));
+        }
+        for &node in &members {
+            self.cut_links_of(node);
+        }
         self.note(format!(
-            "restart node {node}, which holds trees {:?} and reads tokens {:?}",
-            before.trees, before.tokens
+            "restart hive {host} ({members:?}), which holds {:?}",
+            before
+                .iter()
+                .map(|(node, held)| (node, &held.trees, &held.tokens))
+                .collect::<Vec<_>>()
         ));
-        self.nodes[node].restart().await;
-        self.reopened(node, before).await;
+        self.hosts[host].restart().await;
+        for (node, held) in before {
+            self.reopened(node, held).await;
+        }
     }
 
-    /// Kill a node while a burst it is writing is in flight, and open it again on its database: no
-    /// shutdown, so nothing is drained and nothing is told, every task of the hive and its node
-    /// ends where it stands ([`Node::kill`]), and the transports go with it. The crash point is the
-    /// number of scheduler turns the burst has run when the node dies (a draw from the seed, from
-    /// before the burst is handed in to after it was answered).
+    /// An individual stops serving and serves again on an endpoint of its own, while its hive and
+    /// the individuals that share it run on: its connections end, and nothing of its siblings'
+    /// does (P9: the Hub's connections are keyed by (peer, individual), so a peer's connection to
+    /// one individual of a hive is not its connection to another).
+    async fn cycle_serving(&mut self, node: usize) {
+        let (host, slot) = self.seats[node];
+        self.cut_links_of(node);
+        self.note(format!("individual {node} stops serving"));
+        self.hosts[host].stop_serving(slot).await;
+        self.check_sessions_stand(&[node]);
+        let millis = self.rng.gen_range(1..40);
+        tokio::time::sleep(Duration::from_millis(millis)).await;
+        self.hosts[host].serve(slot).await;
+        self.check_sessions_stand(&[node]);
+        self.note(format!("individual {node} serves again"));
+    }
+
+    /// Kill a hive while a burst one of its individuals is writing is in flight, and open it again
+    /// on its database: no shutdown, so nothing is drained and nothing is told, every task of the
+    /// hive and its nodes ends where it stands ([`Host::kill`]), and the transports go with it.
+    /// The crash point is the number of scheduler turns the burst has run when the hive dies (a
+    /// draw from the seed, from before the burst is handed in to after it was answered).
     ///
-    /// A burst that was answered before the node died was acknowledged and is owed like any
+    /// A burst that was answered before the hive died was acknowledged and is owed like any
     /// write. One that was not has an outcome nobody learned: it is in [`Ledger::unknown`], owed
     /// to no reader, and the law is that at the next quiet it is in the document entirely or not at
     /// all ([`judge_doc`](Self::judge_doc)).
-    async fn crash(&mut self, node: usize) {
-        let before = self.held_by(node).await;
+    async fn crash(&mut self, host: usize) {
+        let members = self.individuals_of(host);
+        self.interested
+            .retain(|(node, ..)| self.seats[*node].0 != host);
+        let mut before = Vec::new();
+        for &node in &members {
+            before.push((node, self.held_by(node).await));
+        }
         let mut writable = Vec::new();
-        for doc in 0..self.ledgers.len() {
-            if self.writable(node, doc).await {
-                writable.push(doc);
+        for &node in &members {
+            for doc in 0..self.ledgers.len() {
+                if self.writable(node, doc).await {
+                    writable.push((node, doc));
+                }
             }
         }
         let mut inflight = None;
         if !writable.is_empty() {
-            let doc = writable[self.rng.gen_range(0..writable.len())];
+            let (node, doc) = writable[self.rng.gen_range(0..writable.len())];
             // a write past a revoked reader's access is poison for it and a revoked author's
             // changes are withheld by design, which would make a partly withheld burst look half
             // applied: the script only crashes a burst that has neither question
@@ -1206,7 +1446,7 @@ impl Cluster {
                 let count = self.rng.gen_range(2..6);
                 let (handle, changes, tokens) = self.burst_changes(node, doc, count).await;
                 let task = tokio::spawn(async move { handle.ingest(changes).await.map(drop) });
-                inflight = Some((doc, tokens, pre, task));
+                inflight = Some((node, doc, tokens, pre, task));
             }
         }
         // The crash point, in turns of the runtime's run queue ([`sim_rs::turn`]) after the burst
@@ -1217,37 +1457,45 @@ impl Cluster {
         }
         // the operation dies with the process: its caller is gone
         let answered = match inflight {
-            Some((doc, tokens, pre, task)) => {
+            Some((node, doc, tokens, pre, task)) => {
                 task.abort();
                 match task.await {
-                    Ok(Ok(())) => Some((doc, tokens, pre, true)),
+                    Ok(Ok(())) => Some((node, doc, tokens, pre, true)),
                     Ok(Err(error)) => self.fail(format!(
                         "node {node} burst to d{doc} before its crash: {error:?}"
                     )),
-                    Err(_) => Some((doc, tokens, pre, false)),
+                    Err(_) => Some((node, doc, tokens, pre, false)),
                 }
             }
             None => None,
         };
-        self.cut_links_of(node);
+        for &node in &members {
+            self.cut_links_of(node);
+        }
         self.note(format!(
-            "crash node {node}, which holds trees {:?} and reads tokens {:?}; in flight: {:?}",
-            before.trees,
-            before.tokens,
+            "crash hive {host} ({members:?}), which holds {:?}; in flight: {:?}",
+            before
+                .iter()
+                .map(|(node, held)| (node, &held.trees, &held.tokens))
+                .collect::<Vec<_>>(),
             answered
                 .as_ref()
-                .map(|(doc, tokens, _, acked)| (doc, tokens, acked))
+                .map(|(node, doc, tokens, _, acked)| (node, doc, tokens, acked))
         ));
-        self.nodes[node].kill().await;
+        self.hosts[host].kill().await;
         match answered {
-            Some((doc, tokens, pre, true)) => self.acknowledge(node, doc, &tokens, &pre, &[]),
-            Some((doc, tokens, _, false)) => self.ledgers[doc].unknown.push(Unknown {
+            Some((node, doc, tokens, pre, true)) => {
+                self.acknowledge(node, doc, &tokens, &pre, &[]);
+            }
+            Some((node, doc, tokens, _, false)) => self.ledgers[doc].unknown.push(Unknown {
                 writer: node,
                 tokens: tokens.into_iter().collect(),
             }),
             None => {}
         }
-        self.reopened(node, before).await;
+        for (node, held) in before {
+            self.reopened(node, held).await;
+        }
     }
 
     /// Cut every transport of every connection of `node`.
@@ -1267,11 +1515,11 @@ impl Cluster {
         }
     }
 
-    /// `node` is open again on its database: what is stored is what was stored, with no peer to
-    /// ask, so no tree went back; and what it could read it owes at the next quiet.
+    /// `node`'s hive is open again on its database: what is stored is what was stored, with no
+    /// peer to ask, so no tree went back; and what it could read it owes at the next quiet.
     async fn reopened(&mut self, node: usize, before: Held) {
         for (&doc, &rev) in &before.trees {
-            let now = self.nodes[node].doc_head_state(&self.ledgers[doc].id).await;
+            let now = self.who(node).doc_head_state(&self.ledgers[doc].id).await;
             if now.is_none_or(|state| state.tree_rev < rev) {
                 self.fail(format!(
                     "node {node} lost d{doc}'s tree across a restart: revision {rev} before, {now:?} after"
@@ -1282,6 +1530,241 @@ impl Cluster {
         // that arrived before the keyhive events that open them is parked, and its reads wait for
         // a peer to send those events. So the tokens are owed at the next quiet.
         self.owed.push((node, before.tokens));
+    }
+
+    // ## Individuals of one hive
+
+    /// The (individual, document) pairs where the individual has never had standing over the
+    /// document, though its hive may hold it (through a sibling, or a peer that granted another).
+    fn without_standing(&self) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        for doc in 0..self.ledgers.len() {
+            for node in self.editors() {
+                if !self.acl.ever.contains(&(doc, node)) {
+                    pairs.push((node, doc));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Isolation: an individual with no standing over a document neither reads it nor writes it,
+    /// whether or not another individual of its hive holds it, and what it tried to write is held
+    /// by no reader ([`judge_doc`](Self::judge_doc)).
+    async fn intrude(&mut self) {
+        let mut held = Vec::new();
+        for (node, doc) in self.without_standing() {
+            if self
+                .who(node)
+                .doc_head_state(&self.ledgers[doc].id)
+                .await
+                .is_some()
+            {
+                held.push((node, doc));
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        let (node, doc) = held[self.rng.gen_range(0..held.len())];
+        let id = self.ledgers[doc].id;
+        if let Ok(obs) = observe(&self.who(node), id, true).await {
+            self.fail(format!(
+                "isolation: individual {node} has no standing over d{doc} and reads it ({:?})",
+                obs.tokens
+            ));
+        }
+        let token = self.token();
+        self.intrusions.insert(token.clone());
+        let handle = self.handle(node, doc).await;
+        let edit = DocEdit::plain({
+            let token = token.clone();
+            move |tx| tx.put(ROOT, "intrusion", token)
+        })
+        .commit_with(CommitOptions::default().with_message(token));
+        if handle.edit(edit).await.is_ok() {
+            self.fail(format!(
+                "isolation: individual {node} has no standing over d{doc} and its write was accepted"
+            ));
+        }
+        self.note(format!("individual {node} was refused d{doc}"));
+    }
+
+    /// No cross-individual leakage of ephemeral payloads: an individual publishes on a document's
+    /// topic while individuals of the cluster with no standing over it listen to the topic, and
+    /// none opens what it sent.
+    async fn whisper(&mut self) {
+        let mut candidates = Vec::new();
+        for doc in 0..self.ledgers.len() {
+            for node in self.editors() {
+                if self.acl.may_read(doc, node)
+                    && !self.acl.lost(doc, node)
+                    && self
+                        .who(node)
+                        .doc_head_state(&self.ledgers[doc].id)
+                        .await
+                        .is_some()
+                {
+                    candidates.push((node, doc));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let (publisher, doc) = candidates[self.rng.gen_range(0..candidates.len())];
+        let id = self.ledgers[doc].id;
+        drop(self.handle(publisher, doc).await);
+        let Some(topic) = self.who(publisher).node().ephemeral().document_topic(id) else {
+            return;
+        };
+        let mut listeners = Vec::new();
+        for (node, other) in self.without_standing() {
+            if other == doc && self.who(node).doc_head_state(&id).await.is_some() {
+                // the individual's view of the document, so that a payload it were sent would be
+                // opened with the keys of that view
+                drop(self.handle(node, doc).await);
+                let heard = self
+                    .who(node)
+                    .node()
+                    .ephemeral()
+                    .subscribe(Filter::new(topic))
+                    .await;
+                listeners.push((node, heard));
+            }
+        }
+        let access = self
+            .who(publisher)
+            .agent_access_on(self.id(publisher), Identifier::from(id))
+            .await;
+        self.note(format!(
+            "individual {publisher} (model {:?}, keyline {access:?}) publishes on d{doc}",
+            self.acl.effective(doc, publisher)
+        ));
+        let payload = format!("whisper-{}", self.token()).into_bytes();
+        // no key yet for the epoch is not a leak, and nothing is sent
+        let sent = self
+            .who(publisher)
+            .node()
+            .ephemeral()
+            .publish(topic, payload.clone())
+            .await
+            .is_ok();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for (node, heard) in &listeners {
+            while let Some(Some(event)) = heard.recv().now_or_never() {
+                if event.payload == payload {
+                    self.fail(format!(
+                        "individual {node} has no standing over d{doc} and heard what individual {publisher} published on its topic"
+                    ));
+                }
+            }
+        }
+        self.note(format!(
+            "individual {publisher} whispers on d{doc} (sent {sent}) to {} unstanding listeners",
+            listeners.len()
+        ));
+    }
+
+    /// An individual takes interest in a document through a handle it keeps (at most three are
+    /// kept), whether it stands over the document or not.
+    async fn take_interest(&mut self) {
+        if self.interested.len() >= 3 {
+            self.interested.remove(0);
+        }
+        if self.ledgers.is_empty() {
+            return;
+        }
+        let doc = self.rng.gen_range(0..self.ledgers.len());
+        let editors = self.editors();
+        let node = editors[self.rng.gen_range(0..editors.len())];
+        let id = self.ledgers[doc].id;
+        if self.who(node).doc_head_state(&id).await.is_none() {
+            return;
+        }
+        let acting = self.who(node);
+        let hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>> = &acting;
+        let DocLookup::Ready(handle) = hive
+            .get_doc(acting.me, &id, crate::OpenOptions::interested())
+            .await
+            .expect("the hive is not draining")
+        else {
+            return;
+        };
+        self.interested.push((node, doc, handle));
+        self.ever_interested.insert((node, doc));
+        self.note(format!("individual {node} takes interest in d{doc}"));
+        self.probe_interest();
+    }
+
+    /// **Closure** (audit 142, F1): what an endpoint lists to a remote it can also serve to that
+    /// remote. Every document the endpoint of a serving individual lists in the part of another
+    /// individual (another hive: siblings are never connected) is one the serving individual
+    /// itself holds `Relay` or more over, which is what its tree policy asks before it serves the
+    /// fetch that follows the listing. A listing that outruns that links the individual to its
+    /// siblings (the peer is shown what only a sibling holds) and leaves the peer fetching what
+    /// is refused for ever.
+    ///
+    /// Why the models missed it: every model assumed one individual per hive, where the node is
+    /// the identity and what a hive lists is what the node serves. The part store is the hive's,
+    /// so the leak exists only with siblings; and no earlier law read what a peer is *shown* on an
+    /// endpoint (they read documents, demand sets and payloads), nor what a stuck driver retries
+    /// (a pulled document the peer already held is settled by the heads-equality shortcut).
+    ///
+    /// **A revocation in flight is not a leak** (audit 143b): an endpoint judges a listing when
+    /// the part is read, so a read just before the serving individual's standing was revoked (the
+    /// keyhive event of the removal lands asynchronously) lists a document that the next read
+    /// retracts. The law therefore fails a listing only if the endpoint still lists the document
+    /// *after* the individual was seen to hold no standing over it
+    /// ([`listed_without_standing`](super::super::nodes::Seat::listed_without_standing)); it first
+    /// read the listing and the standing as two moments and failed on the revocation between them
+    /// (seed 20135: a group member removed from the group of the document, individual 1 listing it
+    /// to individual 3).
+    ///
+    /// Why the models missed that: the checks of the simulation read a quiet hive, and the
+    /// stress law ran after each step with the keyline events of the step still arriving at the
+    /// siblings; with one individual a listing and its standing are one store written by one
+    /// task, with several the standing moves under the probe.
+    async fn probe_listing(&self) {
+        for node in 0..self.seats.len() {
+            if !self.who(node).serving() {
+                continue;
+            }
+            for peer in 0..self.seats.len() {
+                if self.host_of(peer) == self.host_of(node) {
+                    continue;
+                }
+                let listed = self.who(node).listed_to(self.id(peer)).await;
+                let unbacked = self
+                    .who(node)
+                    .listed_without_standing(self.id(peer), listed)
+                    .await;
+                if let Some((doc, held)) = unbacked.first() {
+                    self.fail(format!(
+                        "individual {node} lists {doc:?} to individual {peer} with standing {held:?} of its own"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// No cross-individual leakage of interest: the demand set of an individual names only
+    /// documents it took interest in itself, whatever its siblings asked for.
+    fn probe_interest(&self) {
+        for node in 0..self.seats.len() {
+            let acting = self.who(node);
+            for subject in acting.interests(acting.me).borrow().iter() {
+                let crate::Subject::Document(id) = subject else {
+                    continue;
+                };
+                let doc = self.ledgers.iter().position(|ledger| ledger.id == *id);
+                if !doc.is_some_and(|doc| self.ever_interested.contains(&(node, doc))) {
+                    self.fail(format!(
+                        "individual {node} demands {subject:?}, which it never took interest in"
+                    ));
+                }
+            }
+        }
     }
 
     // ## The laws
@@ -1300,8 +1783,8 @@ impl Cluster {
     /// ([`judge_doc`](Self::judge_doc)), over a network that duplicates and spikes.
     async fn check_every_step(&mut self) {
         assert_eq!(
-            self.relay
-                .map_or(0, |relay| self.nodes[relay].documents_running()),
+            self.relay_host
+                .map_or(0, |host| self.hosts[host].hive().documents_running()),
             0,
             "the relay started a Document"
         );
@@ -1314,19 +1797,21 @@ impl Cluster {
         }
         if self.step.is_multiple_of(5) {
             self.probe_leaks().await;
+            self.probe_interest();
+            self.probe_listing().await;
         }
     }
 
     /// No revoked node holds what was written past its access, as far as it can still be asked.
     async fn probe_leaks(&mut self) {
         for (doc, node) in self.acl.lost_pairs() {
-            if Some(node) == self.relay {
+            if self.is_relay(node) {
                 continue;
             }
             let Some(poison) = self.ledgers[doc].poison.get(&node) else {
                 continue;
             };
-            if let Ok(obs) = observe(&self.nodes[node], self.ledgers[doc].id, true).await {
+            if let Ok(obs) = observe(&self.who(node), self.ledgers[doc].id, true).await {
                 let leaked: Vec<_> = obs.tokens.intersection(poison).collect();
                 if !leaked.is_empty() {
                     self.fail(format!(
@@ -1351,9 +1836,39 @@ impl Cluster {
         let began = Instant::now();
         let mut stable: Option<(String, Instant)> = None;
         let mut reported = Instant::now();
+        let mut untold_since: Option<Instant> = None;
         loop {
             self.step += 1;
             let mut pending = self.check_model_matches_keyhive().await;
+            // The law is judged against its own, shorter deadline: a hive that was not told is
+            // told within a few rounds, and when it is not, the run is busy retrying what the
+            // untold hive cannot do, which costs wall time per virtual second, so the settle's
+            // 60s bound is reached only after the test runner's own timeout has killed the run
+            // with nothing said (seed 1 without the sibling notification hung so, 240s wall).
+            let untold = self.check_hive_tells_its_peers(members).await;
+            if untold.is_empty() {
+                untold_since = None;
+            } else if untold_since.get_or_insert_with(Instant::now).elapsed()
+                > Duration::from_secs(20)
+                && self.sim.is_some()
+            {
+                self.fail(format!(
+                    "a hive was not told what it learned, still after {:?}:\n  {}",
+                    untold_since.expect("set above").elapsed(),
+                    untold.join("\n  ")
+                ));
+            }
+            pending.extend(untold);
+            // Hub keys are (peer, individual) (P9): a connection that is held and alive has its
+            // session on both ends, whatever else the individuals of either hive do
+            for (&(a, b), wires) in &self.links {
+                let (ida, idb) = (self.id(a), self.id(b));
+                if wires.iter().all(|wire| !wire.is_dead())
+                    && !(self.who(a).node().has_session(idb) && self.who(b).node().has_session(ida))
+                {
+                    pending.push(format!("the connection {a}-{b} is up and has no session"));
+                }
+            }
             let mut fingerprint = String::new();
             for doc in 0..self.ledgers.len() {
                 self.judge_doc(doc, members, &mut pending, &mut fingerprint)
@@ -1365,13 +1880,14 @@ impl Cluster {
                 }
                 for (&doc, tokens) in held {
                     let id = self.ledgers[doc].id;
-                    let told = self.nodes[*node]
+                    let told = self
+                        .who(*node)
                         .agent_access_on(self.id(*node), Identifier::from(id))
                         .await;
                     if !told.is_some_and(Power::is_reader) {
                         continue;
                     }
-                    match observe(&self.nodes[*node], id, true).await {
+                    match observe(&self.who(*node), id, true).await {
                         Ok(obs) if tokens.is_subset(&obs.tokens) => {}
                         Ok(obs) => pending.push(format!(
                             "d{doc}: node {node} lost {:?} across its restart",
@@ -1432,8 +1948,9 @@ impl Cluster {
         let mut wrong = Vec::new();
         for (doc, ledger) in self.ledgers.iter().enumerate() {
             let owner = self.acl.docs[doc].owner;
-            for node in 0..self.nodes.len() {
-                let said = self.nodes[owner]
+            for node in 0..self.seats.len() {
+                let said = self
+                    .who(owner)
                     .agent_access_on(self.id(node), Identifier::from(ledger.id))
                     .await;
                 let expected = self.acl.effective(doc, node);
@@ -1441,6 +1958,46 @@ impl Cluster {
                     wrong.push(format!(
                         "d{doc}: the owner (node {owner}) says node {node} holds {said:?}, the model says {expected:?}"
                     ));
+                }
+            }
+        }
+        wrong
+    }
+
+    /// The law "what a hive learns, its individuals tell": for each document, every individual of
+    /// `members` that stands on it and is in its owner's component (joined to the owner through
+    /// individuals that stand on it, a hive's individuals joined to each other) sits in a hive
+    /// whose Keyline holds the model's power of every individual over it. A hive's individuals
+    /// share one Keyline, so this is the hive having learned what the owner's hive knows, which
+    /// only the connections of *some* of its individuals may have carried; the others'
+    /// connections have to tell their peers what arrived through them.
+    async fn check_hive_tells_its_peers(&self, members: &[usize]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (doc, ledger) in self.ledgers.iter().enumerate() {
+            let owner = self.acl.docs[doc].owner;
+            let component = self
+                .components(doc, members)
+                .into_iter()
+                .find(|group| group.contains(&owner))
+                .unwrap_or_default();
+            // one asker per hive: its individuals share the one Keyline, so a second answers the same
+            let askers: BTreeMap<usize, usize> = component
+                .iter()
+                .filter(|&&node| !self.is_relay(node))
+                .map(|&node| (self.host_of(node), node))
+                .collect();
+            for &holder in askers.values() {
+                for node in 0..self.seats.len() {
+                    let said = self
+                        .who(holder)
+                        .agent_access_on(self.id(node), Identifier::from(ledger.id))
+                        .await;
+                    let expected = self.acl.effective(doc, node);
+                    if said != expected {
+                        wrong.push(format!(
+                            "d{doc}: node {holder} (in the owner's component) says node {node} holds {said:?}, the model says {expected:?}: its hive was not told"
+                        ));
+                    }
                 }
             }
         }
@@ -1461,15 +2018,14 @@ impl Cluster {
                 if !seen.contains(&other)
                     && other != node
                     && self.acl.effective(doc, other).is_some()
-                    && self.links.contains_key(&Self::key(at, other))
+                    && self.joined(at, other)
                 {
                     seen.insert(other);
                     frontier.push(other);
                 }
             }
         }
-        seen.iter()
-            .any(|&holder| self.links.contains_key(&Self::key(holder, node)))
+        seen.iter().any(|&holder| self.joined(holder, node))
     }
 
     /// The nodes of `members` that stand on `doc`, grouped by the live connections that join
@@ -1488,7 +2044,7 @@ impl Cluster {
                 for &other in members {
                     if !seen.contains(&other)
                         && self.acl.effective(doc, other).is_some()
-                        && self.links.contains_key(&Self::key(at, other))
+                        && self.joined(at, other)
                     {
                         seen.insert(other);
                         frontier.push(other);
@@ -1522,16 +2078,22 @@ impl Cluster {
         let owed = |node: usize| groups.iter().any(|group| group.contains(&node));
         let mut seen: Vec<(usize, Obs)> = Vec::new();
         for &node in members {
-            if Some(node) == self.relay {
+            if self.is_relay(node) {
                 continue;
             }
             if self.acl.may_read(doc, node) && owed(node) {
-                match observe(&self.nodes[node], id, true).await {
+                match observe(&self.who(node), id, true).await {
                     Ok(obs) => {
-                        let state = self.nodes[node].doc_head_state(&id).await.expect("held");
+                        let state = self.who(node).doc_head_state(&id).await.expect("held");
                         if state.frontier_rev != state.tree_rev {
                             pending
                                 .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
+                        }
+                        let intruded: Vec<_> = obs.tokens.intersection(&self.intrusions).collect();
+                        if !intruded.is_empty() {
+                            self.fail(format!(
+                                "isolation: node {node} holds d{doc} writes of an individual with no standing: {intruded:?}"
+                            ));
                         }
                         seen.push((node, obs));
                     }
@@ -1542,10 +2104,19 @@ impl Cluster {
                         ));
                     }
                 }
+            } else if !self.acl.ever.contains(&(doc, node)) {
+                // isolation: no standing was ever held, and no sibling's changes that
+                if let Ok(obs) = observe(&self.who(node), id, true).await {
+                    self.fail(format!(
+                        "isolation: node {node} never had standing over d{doc} and reads it ({:?})",
+                        obs.tokens
+                    ));
+                }
             } else if self.acl.lost(doc, node) {
                 // the revoked node learns it and is refused; while it still can read, it holds none
                 // of what was written past its access
-                let told = self.nodes[node]
+                let told = self
+                    .who(node)
                     .agent_access_on(self.id(node), Identifier::from(id))
                     .await;
                 if told.is_some() && self.told_by_owner(doc, node, members) {
@@ -1554,7 +2125,7 @@ impl Cluster {
                         "d{doc}: revoked node {node} has not learned it ({told:?}); {diag}"
                     ));
                 }
-                match observe(&self.nodes[node], id, true).await {
+                match observe(&self.who(node), id, true).await {
                     Err(Unready::Unreadable | Unready::NotHeld | Unready::Waiting) => {}
                     Ok(obs) => {
                         if told.is_none() {
@@ -1607,13 +2178,14 @@ impl Cluster {
                         .collect();
                     if !lacking.is_empty() {
                         let owner = self.acl.docs[doc].owner;
-                        let owner_says = self.nodes[owner]
+                        let owner_says = self
+                            .who(owner)
                             .agent_access_on(self.id(*node), Identifier::from(id))
                             .await;
                         let diag = self.stuck_diag(*node, doc).await;
                         pending.push(format!(
                             "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
-                            self.nodes[owner].doc_head_state(&id).await
+                            self.who(owner).doc_head_state(&id).await
                         ));
                     }
                 }
@@ -1649,7 +2221,7 @@ impl Cluster {
             }
             let mut trees = Vec::new();
             for &node in group {
-                match self.nodes[node].tree_heads(&id).await {
+                match self.who(node).tree_heads(&id).await {
                     Some(heads) => trees.push((node, heads)),
                     None => pending.push(format!("d{doc}: node {node} holds no tree yet")),
                 }
@@ -1665,10 +2237,12 @@ impl Cluster {
                 *fingerprint += &format!("tree d{doc}:{reference:?};");
             }
         }
-        if let Some(relay) = self.relay
-            && members.contains(&relay)
-        {
-            let standing = self.nodes[relay]
+        for relay in self.relays() {
+            if !members.contains(&relay) {
+                continue;
+            }
+            let standing = self
+                .who(relay)
                 .agent_access_on(self.id(relay), Identifier::from(id))
                 .await;
             // learned from the owner's component, like any other standing
@@ -1676,16 +2250,17 @@ impl Cluster {
                 pending.push(format!("d{doc}: the relay's standing is {standing:?}"));
             }
             assert_eq!(
-                self.nodes[relay].documents_running(),
+                self.who(relay).documents_running(),
                 0,
                 "the relay started a Document"
             );
         }
     }
 
-    async fn shutdown(self) {
-        for node in self.nodes {
-            node.shutdown().await;
+    async fn shutdown(mut self) {
+        self.interested.clear();
+        for host in self.hosts {
+            host.shutdown().await;
         }
     }
 }
@@ -1699,13 +2274,19 @@ struct Held {
 
 /// The two runs of the same shape: churn over every node for some phases, each settled over a
 /// sparse topology but the last, which is settled over the full mesh.
-async fn churn_run(name: &'static str, seed: u64, editors: usize, relay: bool, size: Size) {
-    churn(Cluster::boot(name, seed, editors, relay).await, size).await;
+async fn churn_run(
+    name: &'static str,
+    seed: u64,
+    hives: &[usize],
+    relay: Option<usize>,
+    size: Size,
+) {
+    churn(Cluster::boot(name, seed, hives, relay).await, size).await;
 }
 
 /// [`churn_run`] on a cluster that is already booted (on real transports or a simulated network).
 async fn churn(mut cluster: Cluster, size: Size) {
-    let everyone: Vec<usize> = (0..cluster.nodes.len()).collect();
+    let everyone: Vec<usize> = (0..cluster.seats.len()).collect();
     cluster.reshape(&everyone, Shape::Full).await;
     let mask = Mask {
         actors: cluster.editors(),
@@ -1725,13 +2306,13 @@ async fn churn(mut cluster: Cluster, size: Size) {
 /// Four editors, every pair connected to begin with, then phases of everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_test_stress_four_editors_converge() {
-    churn_run("four editors", 0x4ed1, 4, false, PER_PR).await;
+    churn_run("four editors", 0x4ed1, &[1; 4], None, PER_PR).await;
 }
 
 /// Three editors and a relay that holds ciphertext only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_test_stress_three_editors_and_a_relay_converge() {
-    churn_run("three editors and a relay", 0x3e1, 3, true, PER_PR).await;
+    churn_run("three editors and a relay", 0x3e1, &[1; 3], Some(1), PER_PR).await;
 }
 
 /// A writes while B is away, then B connects through C alone, which holds what A wrote while A is
@@ -1739,7 +2320,7 @@ async fn long_test_stress_three_editors_and_a_relay_converge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_test_stress_offline_transfer_converges() {
     let size = PER_PR;
-    let mut cluster = Cluster::boot("offline transfer", 0x0ff1, 4, false).await;
+    let mut cluster = Cluster::boot("offline transfer", 0x0ff1, &[1; 4], None).await;
     let (a, b, c, d) = (0, 1, 2, 3);
     cluster.connect(a, c).await;
     cluster.connect(c, d).await;
@@ -1782,7 +2363,14 @@ async fn long_test_stress_offline_transfer_converges() {
 /// to tens of minutes (see `.config/nextest.toml` for its `long_af_test` budget).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_af_test_stress_heavy_three_editors_and_a_relay_converge() {
-    churn_run("heavy: three editors and a relay", 0x4ea7, 3, true, HEAVY).await;
+    churn_run(
+        "heavy: three editors and a relay",
+        0x4ea7,
+        &[1; 3],
+        Some(1),
+        HEAVY,
+    )
+    .await;
 }
 
 /// The same generator inside the deterministic simulation: virtual time, a seeded network that
@@ -1799,18 +2387,26 @@ mod sim {
         max_docs: 8,
     };
 
-    /// One run of `seed`: three to six hives (a relay among them on every other seed), a network
-    /// as rough as the seed says.
+    /// One run of `seed`: three to six hives (a relay among them on every other seed), each with
+    /// one to four individuals the seed draws (every one served on an endpoint of its own), a
+    /// network as rough as the seed says.
     async fn scenario(seed: u64, world: sim_rs::World) {
         let shape = world.streams.fork("shape").word();
         let total = 3 + usize::try_from(shape % 4).expect("small");
         let relay = (shape >> 8).is_multiple_of(2);
+        let individuals = world.streams.fork("individuals");
+        let counts: Vec<usize> = (0..total)
+            .map(|hive| {
+                1 + usize::try_from(individuals.fork(hive.to_le_bytes()).word() % 4).expect("small")
+            })
+            .collect();
         let sim = Sim::new(world);
+        let editors = total - usize::from(relay);
         let cluster = Cluster::boot_in(
             "sim churn",
             seed,
-            total - usize::from(relay),
-            relay,
+            &counts[..editors],
+            relay.then(|| counts[editors]),
             Some(sim),
         )
         .await;
@@ -1844,6 +2440,48 @@ mod sim {
         sim_rs::assert_replays(4, |world| scenario(4, world));
     }
 
+    /// The trace of a seed is a function of the seed and not of how long the machine takes to do
+    /// anything: every SQLite statement is slowed by real milliseconds in one of two runs. Two runs
+    /// back to back on one machine share its load, so a dependence on real time is invisible to
+    /// [`sim_rs::assert_replays`]; this is the check that makes it visible, and fails when
+    /// virtual time (idle auto-advance, a timer bound, an idle close) follows the wall.
+    fn assert_slow_machine_replays(seed: u64) {
+        let fast = sim_rs::run(seed, |world| scenario(seed, world)).1;
+        let slow = with_statement_delay(Duration::from_millis(1), || {
+            sim_rs::run(seed, |world| scenario(seed, world)).1
+        });
+        if let Some(divergence) = fast.first_divergence(&slow) {
+            panic!("seed {seed}: a slow machine is not the same run\n{divergence}");
+        }
+    }
+
+    #[test]
+    fn long_af_test_seed_1_is_the_same_run_on_a_slow_machine() {
+        assert_slow_machine_replays(1);
+    }
+
+    /// A seed whose hives hold several individuals each (every seed draws one to four per hive, each
+    /// served on an endpoint of its own) replays: the individuals, their serving cycles and the
+    /// keyhive instances that idle-close are all of the seed.
+    #[test]
+    fn long_test_seed_3_replays() {
+        sim_rs::assert_replays(3, |world| scenario(3, world));
+    }
+
+    /// Every seed of 0 to 99 in one process, one run each (the replays are of the seeds above), and
+    /// the seeds that fail are reported together: the sweep a change to the generator is judged by.
+    #[test]
+    fn sweep_a_hundred_seeds_run() {
+        // the process's panic hook ends it (a panic is a crash, see `setup_tracing_once`): the sweep
+        // reports the seeds that fail, so it sets one that prints and goes on
+        utils_rs::testing::setup_tracing_once();
+        std::panic::set_hook(Box::new(|info| eprintln!("SWEEP PANIC: {info}")));
+        let failed: Vec<u64> = (0..100)
+            .filter(|&seed| std::panic::catch_unwind(|| run(seed)).is_err())
+            .collect();
+        assert!(failed.is_empty(), "seeds that failed: {failed:?}");
+    }
+
     #[test]
     fn a_seed_of_the_generator_runs_in_the_simulation() {
         run(1);
@@ -1873,6 +2511,8 @@ mod sim {
         long_test_seed_8: 8, long_test_seed_9: 9, long_test_seed_10: 10, long_test_seed_11: 11,
         long_test_seed_12: 12, long_test_seed_13: 13, long_test_seed_14: 14,
         long_test_seed_15: 15,
-        long_test_seed_16: 16, long_test_seed_17: 17, long_test_seed_18: 18, long_test_seed_19: 19
+        long_test_seed_16: 16, long_test_seed_17: 17, long_test_seed_18: 18, long_test_seed_19: 19,
+        long_test_seed_20: 20, long_test_seed_21: 21, long_test_seed_22: 22, long_test_seed_23: 23,
+        long_test_seed_24: 24
     );
 }

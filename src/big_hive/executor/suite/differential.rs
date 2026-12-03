@@ -158,7 +158,7 @@ impl Model {
             .collect();
         let mut plan = plan(docs).await;
         plan.certificates = step.certificates.iter().map(|n| certificate(*n)).collect();
-        plan.keyhive.content_keys = step
+        plan.keyhive_of(super::fixture_individual()).content_keys = step
             .content_keys
             .iter()
             .map(|(doc, content)| {
@@ -170,7 +170,7 @@ impl Model {
             })
             .collect();
         let rotate: BTreeSet<_> = step.rotate.iter().copied().collect();
-        plan.keyhive.cgka_ops = rotate
+        plan.keyhive_of(super::fixture_individual()).cgka_ops = rotate
             .into_iter()
             .map(|doc| (doc_key(doc), cgka_chain(doc, self.epoch_of(doc) + 1)))
             .collect();

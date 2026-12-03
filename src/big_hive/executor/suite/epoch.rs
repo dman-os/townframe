@@ -18,7 +18,8 @@ use crate::executor::Verdict;
 /// A membership change of `doc`, as a plan of its own: the next operation of its CGKA history.
 async fn membership_change(rig: &Rig<sqlite_rs::Database>, doc: u8) {
     let mut change = plan(vec![]).await;
-    change.keyhive.cgka_ops = vec![(doc_key(doc), cgka_chain(doc, rig.epoch(doc).await + 1))];
+    change.keyhive_of(super::fixture_individual()).cgka_ops =
+        vec![(doc_key(doc), cgka_chain(doc, rig.epoch(doc).await + 1))];
     committed(rig.exec.execute(change).await.unwrap());
 }
 
@@ -91,7 +92,8 @@ fn a_plans_own_cgka_operations_move_the_epoch_it_was_checked_at() {
     block_on(async {
         let rig = Rig::on(fresh_db().await).await;
         let mut rotating = plan(vec![Doc::new(0).commits(&[0]).if_epoch(0)]).await;
-        rotating.keyhive.cgka_ops = vec![(doc_key(0), cgka_chain(0, 2))];
+        rotating.keyhive_of(super::fixture_individual()).cgka_ops =
+            vec![(doc_key(0), cgka_chain(0, 2))];
         committed(rig.exec.execute(rotating).await.unwrap());
         assert_eq!(rig.epoch(0).await, 2);
         // An operation the store already holds is ignored and does not move the epoch.
@@ -108,7 +110,7 @@ fn a_plans_own_cgka_operations_move_the_epoch_it_was_checked_at() {
 
 async fn membership_change_replay(rig: &Rig<sqlite_rs::Database>) {
     let mut replay = plan(vec![]).await;
-    replay.keyhive.cgka_ops = vec![(doc_key(0), cgka_chain(0, 2))];
+    replay.keyhive_of(super::fixture_individual()).cgka_ops = vec![(doc_key(0), cgka_chain(0, 2))];
     committed(rig.exec.execute(replay).await.unwrap());
 }
 
@@ -118,7 +120,8 @@ fn validation_comes_before_any_write() {
         let db = fresh_db().await;
         let rig = Rig::on(Flaky::new(db.clone())).await;
         let mut change = plan(vec![]).await;
-        change.keyhive.cgka_ops = vec![(doc_key(0), cgka_chain(0, 1))];
+        change.keyhive_of(super::fixture_individual()).cgka_ops =
+            vec![(doc_key(0), cgka_chain(0, 1))];
         committed(rig.exec.execute(change).await.unwrap());
 
         // The first write of the plan would fail, but the plan is stale first.
@@ -128,5 +131,49 @@ fn validation_comes_before_any_write() {
         let verdict = rig.exec.execute(stale).await.unwrap();
         assert_eq!(verdict, Verdict::Stale { doc: 0 });
         assert_eq!(rig.db.control.writes(), 0, "no write statement ran");
+    });
+}
+
+#[test]
+fn a_plan_written_into_a_callers_transaction_is_checked_for_staleness_and_rolls_back_with_it() {
+    use crate::executor::Stop;
+
+    block_on(async {
+        let db = fresh_db().await;
+        let rig = Rig::on(db.clone()).await;
+        membership_change(&rig, 1).await;
+        let before = dump(&db).await;
+
+        // the caller's own row (a part's membership) and a plan one of whose documents is stale
+        let mut tx = rig.parts.begin().await.unwrap();
+        let stale = plan(vec![
+            Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+            Doc::new(1).commits(&[0]).if_epoch(0),
+        ])
+        .await;
+        let stopped = rig.exec.write_into(&mut tx, stale).await;
+        assert!(
+            matches!(stopped, Err(Stop::Stale(1))),
+            "the document whose epoch moved stops the write"
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            dump(&db).await,
+            before,
+            "the caller's rollback leaves nothing"
+        );
+
+        // encrypted again, the plan written into a transaction commits with it
+        let mut tx = rig.parts.begin().await.unwrap();
+        let fresh = plan(vec![
+            Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+            Doc::new(1).commits(&[0]).if_epoch(1),
+        ])
+        .await;
+        let written = rig.exec.write_into(&mut tx, fresh).await.ok().unwrap();
+        let parts_rev = tx.commit().await.unwrap();
+        let executed = rig.exec.committed(written, parts_rev);
+        assert_eq!(executed.docs.len(), 2);
+        assert_ne!(dump(&db).await, before);
     });
 }

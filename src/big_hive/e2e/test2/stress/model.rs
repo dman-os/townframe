@@ -25,7 +25,7 @@ pub(super) struct GroupAcl {
     pub(super) members: BTreeMap<usize, Power>,
 }
 
-/// One change of access the generator can make, applied to the keyhive by the node that owns the
+/// One change of access the generator can make, applied to the keyhive by the individual that owns the
 /// document or group.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum AclOp {
@@ -54,8 +54,9 @@ pub(super) struct Acl {
     pub(super) nodes: usize,
     pub(super) docs: Vec<DocAcl>,
     pub(super) groups: Vec<GroupAcl>,
-    /// The relay, whose own identity holds `Relay` standing and no more.
-    pub(super) relay: Option<usize>,
+    /// The relays (individuals of the relay hive), whose own identities hold `Relay` standing and
+    /// no more.
+    pub(super) relays: BTreeSet<usize>,
     /// Every (document, node) that ever held a reader's power. A node in this set with no power
     /// now has lost its access, and is never regranted: that keeps "after its revocation" exact.
     pub(super) ever: BTreeSet<(usize, usize)>,
@@ -68,7 +69,7 @@ impl Acl {
             return Some(Power::Admin);
         }
         let direct = doc.direct.get(&node).copied();
-        if Some(node) == self.relay {
+        if self.relays.contains(&node) {
             return direct;
         }
         let through_group = doc
@@ -105,7 +106,7 @@ impl Acl {
     /// reaches it through a group keeps it, and what the keyhive does with such a revoke is not
     /// the stress's business).
     pub(super) fn allows(&self, op: AclOp) -> bool {
-        let is_relay = |node| Some(node) == self.relay;
+        let is_relay = |node| self.relays.contains(&node);
         match op {
             AclOp::Grant { doc, node, .. } => {
                 let d = &self.docs[doc];

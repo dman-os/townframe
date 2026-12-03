@@ -121,6 +121,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::GroupPartPolicy;
 use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::translate::Directory as _;
@@ -1193,6 +1194,13 @@ impl<D: SqliteDb> Peers<D> {
                     messages: 256,
                     responses: 256,
                 })
+                // the node's own draws (request-id starts, every sync round's fingerprint seed) come
+                // from the embedder, as the hive's do: a seed fixes the order the missing commits are
+                // sent in, so an OS-seeded one makes two runs of one simulated seed two runs
+                .entropy(subduction_core::entropy::Entropy::new({
+                    let rng = rng.clone();
+                    move |buf| rng.fill(buf)
+                }))
                 .spawner(spawner.clone())
                 .timer(Timer)
                 .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
@@ -1751,6 +1759,10 @@ impl<D: SqliteDb> BigHive<D> {
             PeerId::new(Identifier::from(card.id()).to_bytes()),
             PeerId::new(Identifier::from(by).to_bytes()),
         );
+        // The card is the hive's, not `by`'s: a sibling's round with the peer that failed for want
+        // of it waits for it just the same.
+        self.hub
+            .card_received(PeerId::new(Identifier::from(card.id()).to_bytes()));
         Ok(())
     }
 
@@ -2117,9 +2129,13 @@ impl<D: SqliteDb> ServingNode<D> {
 
     /// The part store, for the embedder to bind to its RPC server (`big_automata_rpc` hosts a
     /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
-    /// parts from.
+    /// parts from. It is the hive's one store read as this individual: what it lists a peer is what
+    /// the individual could also serve that peer ([`GroupPartPolicy`] is two-sided), so a peer of
+    /// one individual learns nothing of the documents only a sibling holds.
     pub fn part_store(&self) -> HivePartStore<D> {
-        self.peers.parts.clone()
+        self.peers
+            .parts
+            .with_policy(GroupPartPolicy::serving(self.peers.me.into()))
     }
 
     /// Dial `peer` over `transport`, an open byte transport to it: sign the handshake as this node

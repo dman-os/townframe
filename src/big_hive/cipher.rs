@@ -198,7 +198,13 @@ use sedimentree_core::loose_commit::id::CommitId;
 
 use crate::coordinator::DocId;
 use crate::document::Epoch;
+use crate::executor::Executed;
 use crate::executor::KeyhiveRows;
+use crate::keyhive_driver::Founding;
+use crate::keyhive_driver::PlanStop;
+use crate::translate::Genesis;
+use crate::translate::Write;
+use keyhive_core::principal::individual::id::IndividualId;
 
 /// A content reference as keyhive stores it: the 32 bytes of a commit's id.
 pub type Ref = [u8; 32];
@@ -326,6 +332,41 @@ pub trait Cipher {
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
     ) -> impl Future<Output = Result<Option<Plain>, Refused>> + Send;
+
+    /// Run `op` as a locked keyhive operation whose transaction also commits `writes`, a plan's
+    /// documents already encrypted ([`Prepared`]'s rows travel in each write), so the operation
+    /// and the plan are one commit or neither is. The operation takes the exclusive lock first;
+    /// the plan's documents are held by the caller (lock order: keyhive, then documents in
+    /// `DocId` order). Each write's epoch is checked against the store inside the transaction,
+    /// and a document that moved stops everything ([`PlanStop::Stale`]) with nothing stored.
+    /// Answers what each document's tree reported, the operation's own documents included.
+    fn commit_plan(
+        &self,
+        op: &PlanOp,
+        writes: Vec<Write>,
+    ) -> impl Future<Output = Result<Executed, PlanStop>> + Send;
+}
+
+/// A locked keyhive operation a plan carries ([`Cipher::commit_plan`]). One variant today, the
+/// founding of a document; a membership operation on an existing principal would be another, under
+/// the one rule that a plan is refused if any of its edits targets a document the operation moves
+/// the key epoch of.
+#[derive(Clone)]
+pub enum PlanOp {
+    Found(Box<Foundation>),
+}
+
+/// A document founded as `by` under `reserved`, with its coparents and members and its first
+/// history ([`Cipher::commit_plan`]; see [`crate::keyhive_driver::Handle::found_document`] for
+/// what each is).
+#[derive(Clone)]
+pub struct Foundation {
+    pub by: IndividualId,
+    /// The hive's name for the view being founded, reserved before the call.
+    pub doc: DocId,
+    pub reserved: ed25519_dalek::SigningKey,
+    pub founding: Founding,
+    pub genesis: Option<Genesis>,
 }
 
 /// What a checkpoint's plaintext is: nothing for Automerge, and no change.

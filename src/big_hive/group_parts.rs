@@ -248,6 +248,7 @@ pub(crate) fn start<D: SqliteDb>(
         parts: parts.clone(),
         heads,
         tuning: config.tuning,
+        clock: Arc::clone(&clock),
     });
     // a first look at the table: the declarations of an earlier run resume
     wake.try_send(()).expect("the first wake fits");
@@ -265,6 +266,8 @@ struct Env<D: SqliteDb> {
     parts: HivePartStore<D>,
     heads: ScopeWatch,
     tuning: Tuning,
+    /// The embedder's clock: the one the long-poll hub sizes its sleeps against.
+    clock: Clock,
 }
 
 /// The rows of `hive_declared`, as a call read them, with the heads of the two sources.
@@ -486,7 +489,7 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
             // parked until a change of policy pokes it, or a long deadline passes (which is
             // only another look at the tables)
             let hub = env.parts.long_poll();
-            let deadline = web_time::Instant::now() + std::time::Duration::from_secs(3600);
+            let deadline = (env.clock)() + std::time::Duration::from_secs(3600);
             // parked after the rev it has seen, or the hub reads the park as a missed commit
             // and wakes it at once
             let seen = RevSource::latest_rev(&env.parts)

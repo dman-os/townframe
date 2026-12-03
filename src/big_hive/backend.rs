@@ -74,7 +74,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::error::Error;
 use std::sync::Arc;
 
 use crate::HivePartStore;
@@ -108,9 +107,11 @@ use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::CommitPlan;
+use crate::executor::Executed;
 use crate::executor::Executor;
 use crate::executor::Frontier;
 use crate::executor::PartRows;
+use crate::executor::Stop;
 use crate::executor::Trap;
 use crate::executor::Verdict;
 use crate::keyhive_driver::Founder;
@@ -119,7 +120,6 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::Skeleton;
 use crate::sqlite::queries;
 use crate::translate::Directory;
-use crate::translate::Genesis;
 use crate::translate::Translator;
 use crate::translate::Write;
 
@@ -858,19 +858,10 @@ where
     }
 
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
-        // a plan is one individual's: the sealed keyhive rows it carries are written as it, and a
-        // handle (the only way to write) is of one
-        let mut individuals = writes
-            .iter()
-            .map(|write| self.translator.names(write.doc).individual);
-        let individual = individuals.next().expect("a commit has a write");
-        assert!(
-            individuals.all(|other| other == individual),
-            "the writes of a commit are of one individual"
-        );
+        // a plan may span views of several individuals: each one's sealed keyhive rows are
+        // written under its own keys (the translator keeps them apart)
         let (docs, keyhive) = self.translator.plan(writes).await;
         let plan = CommitPlan {
-            individual,
             docs,
             certificates: Vec::new(),
             keyhive,
@@ -894,18 +885,11 @@ where
     fn write<'a>(
         &'a self,
         tx: &'a mut SqlitePartTx<D>,
-        doc: DocId,
-        genesis: Genesis,
-        prepared: crate::cipher::Prepared,
-    ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>> {
+        writes: Vec<Write>,
+    ) -> BoxFuture<'a, Result<Written, Stop>> {
         Box::pin(async move {
-            let individual = self.translator.names(doc).individual;
-            let (docs, keyhive) = self
-                .translator
-                .plan(vec![genesis.write(doc, prepared)])
-                .await;
+            let (docs, keyhive) = self.translator.plan(writes).await;
             let plan = CommitPlan {
-                individual,
                 docs,
                 certificates: Vec::new(),
                 keyhive,
@@ -916,10 +900,10 @@ where
         })
     }
 
-    fn committed(&self, written: Written, parts_rev: Option<Rev>) {
+    fn committed(&self, written: Written, parts_rev: Option<Rev>) -> Executed {
         let written = written
             .downcast()
             .expect("what this founder wrote is what it is told committed");
-        self.executor.committed(*written, parts_rev);
+        self.executor.committed(*written, parts_rev)
     }
 }

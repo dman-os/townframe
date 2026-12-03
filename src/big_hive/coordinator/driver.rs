@@ -35,6 +35,7 @@
 //! answered once, and every preparation is settled once (by the machine, or when the loop ends).
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -53,15 +54,18 @@ use super::DocId;
 use super::DocRows;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
+use crate::cipher::PlanOp;
 use crate::document::Draft;
 use crate::document::EncryptedBatch;
 use crate::document::Landed;
 use crate::document::Outcome;
+use crate::document::PlanId;
 use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
 use crate::document::driver::Input as DocumentInput;
+use crate::keyhive_driver::PlanStop;
 use crate::translate;
 use crate::translate::Extras;
 use crate::translate::Write;
@@ -77,6 +81,9 @@ pub trait Documents<O> {
 pub enum Input<O> {
     Submit {
         writes: Vec<(DocId, Work<O>)>,
+        /// A locked keyhive operation that commits in the plan's transaction (see
+        /// [`PlanOp`]).
+        op: Option<PlanOp>,
         reply: oneshot::Sender<Answer<O>>,
     },
     /// A Document's answer to its `Prepare`.
@@ -119,6 +126,7 @@ impl<O> CoordinatorHandle<O> {
             aborts: Aborts::default(),
             encryptions: BTreeMap::new(),
             tickets: BTreeMap::new(),
+            ops: BTreeMap::new(),
             next_ticket: 0,
         };
         (Self { inputs }, driver.run(receiver))
@@ -132,9 +140,9 @@ impl<O> CoordinatorHandle<O> {
 
     /// Run `writes` (each document once, with its work) as one plan. Answered with each
     /// document's output once every change is committed, or with why nothing was.
-    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Answer<O> {
+    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>, op: Option<PlanOp>) -> Answer<O> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Submit { writes, reply });
+        self.send(Input::Submit { writes, op, reply });
         answer.await.expect("the loop answers every plan")
     }
 
@@ -156,8 +164,14 @@ enum Kind {
 }
 
 enum Call {
-    Encrypt { doc: DocId, changes: Vec<Draft> },
-    Commit { writes: Vec<Write> },
+    Encrypt {
+        doc: DocId,
+        changes: Vec<Draft>,
+    },
+    Commit {
+        writes: Vec<Write>,
+        op: Option<Arc<PlanOp>>,
+    },
 }
 
 enum Done {
@@ -187,10 +201,29 @@ async fn run_call<B: Backend, C: Cipher>(
             call,
             outcome: translate::encrypt(&*cipher, doc, changes).await,
         },
-        Call::Commit { writes } => Done::Committed {
+        Call::Commit { writes, op: None } => Done::Committed {
             call,
             outcome: translate::landed(backend.commit(writes).await),
         },
+        Call::Commit {
+            writes,
+            op: Some(op),
+        } => {
+            // the operation's own documents are not the plan's: the machine is told of the plan's
+            let docs: BTreeSet<DocId> = writes.iter().map(|write| write.doc).collect();
+            let outcome = match cipher.commit_plan(&op, writes).await {
+                Ok(executed) => Outcome::Done(
+                    executed
+                        .landed()
+                        .into_iter()
+                        .filter(|(doc, _)| docs.contains(doc))
+                        .collect(),
+                ),
+                Err(PlanStop::Stale(doc)) => Outcome::Stale { doc },
+                Err(PlanStop::Refused | PlanStop::Draining) => Outcome::Failed,
+            };
+            Done::Committed { call, outcome }
+        }
     }
 }
 
@@ -203,7 +236,10 @@ struct Driver<B, C, R, O> {
     aborts: Aborts<CallId>,
     /// What encryptions left for their commits, by preparation token, until settled.
     encryptions: BTreeMap<u64, Box<Extras>>,
-    tickets: BTreeMap<Ticket, oneshot::Sender<Answer<O>>>,
+    tickets: BTreeMap<Ticket, (PlanId, oneshot::Sender<Answer<O>>)>,
+    /// The keyhive operation of each plan that carries one, until the plan is answered: a plan
+    /// that commits again after a stale epoch commits the same operation again.
+    ops: BTreeMap<PlanId, Arc<PlanOp>>,
     next_ticket: Ticket,
 }
 
@@ -231,10 +267,13 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
 
     fn input(&mut self, input: Input<O>) {
         match input {
-            Input::Submit { writes, reply } => {
+            Input::Submit { writes, op, reply } => {
                 self.next_ticket += 1;
-                self.tickets.insert(self.next_ticket, reply);
-                self.machine.submit(self.next_ticket, writes);
+                let plan = self.machine.submit(self.next_ticket, writes, op.is_some());
+                if let Some(op) = op {
+                    self.ops.insert(plan, Arc::new(op));
+                }
+                self.tickets.insert(self.next_ticket, (plan, reply));
             }
             Input::Prepared { doc, plan, result } => self.machine.prepared(doc, plan, result),
         }
@@ -298,7 +337,9 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                 Command::PrepareEncrypt {
                     call, doc, changes, ..
                 } => issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, changes })),
-                Command::Commit { call, rows, .. } => {
+                Command::Commit {
+                    call, plan, rows, ..
+                } => {
                     let writes = rows
                         .into_iter()
                         .map(
@@ -322,7 +363,8 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                             },
                         )
                         .collect();
-                    issued.push(self.issue(call, Kind::Commit, Call::Commit { writes }));
+                    let op = self.ops.get(&plan).cloned();
+                    issued.push(self.issue(call, Kind::Commit, Call::Commit { writes, op }));
                 }
                 Command::SettleEncrypt { token, applied } => {
                     self.encryptions.remove(&token);
@@ -337,12 +379,13 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                 }
                 Command::Cancel { call } => self.aborts.cancel(&call),
                 Command::Reply { ticket, result } => {
-                    // a caller that stopped waiting needs no answer
-                    self.tickets
+                    let (plan, reply) = self
+                        .tickets
                         .remove(&ticket)
-                        .expect("a plan's answer names a plan that is waiting")
-                        .send(result)
-                        .ok();
+                        .expect("a plan's answer names a plan that is waiting");
+                    self.ops.remove(&plan);
+                    // a caller that stopped waiting needs no answer
+                    reply.send(result).ok();
                 }
             }
         }
