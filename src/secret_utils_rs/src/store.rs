@@ -10,6 +10,7 @@ use utils_rs::prelude::eyre;
 
 use crate::Res;
 use crate::SecretsError;
+use crate::validate_name;
 
 #[cfg(target_os = "linux")]
 use crate::systemd_credentials;
@@ -245,19 +246,6 @@ impl SecretStore {
 fn decode_secret(secret: &str, service: &str, name: &str) -> Result<Vec<u8>, SecretsError> {
     decode_base58_multibase(secret)
         .map_err(|err| SecretsError::Corrupt(format!("{service}/{name}: {err}")))
-}
-
-fn validate_name(part: &str) -> Result<(), SecretsError> {
-    let valid = !part.is_empty()
-        && part.len() <= 120
-        && part
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
-    if valid {
-        Ok(())
-    } else {
-        Err(SecretsError::InvalidName(part.to_string()))
-    }
 }
 
 impl Drop for SecretStore {

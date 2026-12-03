@@ -4,16 +4,26 @@
 //!   material into versioned [`Envelope`]s, with rotation, where the key itself stays in the
 //!   platform's keystore. Builds everywhere; its browser backend (`WebCryptoKek`) is on
 //!   `wasm32-unknown-unknown`.
-//! - [`SecretStore`] (native only): opaque byte secrets in the operating-system keyring.
+//! - [`SecretStore`]: opaque byte secrets. Native: the operating-system keyring. Browser
+//!   (`wasm32-unknown-unknown`): rows of a `sqlite_rs::WebDb` sealed by a `WebCryptoKek`, with the
+//!   same four methods. The rest of this item describes the keyring store.
 //!   Consumers choose their own service and entry names; this crate does not attach meaning to
 //!   either value. Keyring calls are synchronous/blocking, so async operations delegate to
 //!   `spawn_blocking`. Store teardown happens off any Tokio runtime thread because some keyring
 //!   backends own runtime-bound resources.
 //! - [`encrypt_blob`] and [`decrypt_blob`]: ChaCha20-Poly1305 under a caller-held key.
 
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+use sqlite_rs as sqlite_rs_alias;
+
 pub mod kek;
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+mod kek_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web_store;
+
 #[cfg(target_os = "linux")]
 mod systemd_credentials;
 
@@ -33,6 +43,8 @@ pub use kek::SecretBytes;
 pub use kek::WebCryptoKek;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SecretStore;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web_store::SecretStore;
 
 pub type Res<T> = utils_rs::prelude::eyre::Result<T>;
 
@@ -52,9 +64,28 @@ pub enum SecretsError {
     /// A requested secret is not present in the configured store.
     #[error("stored secret is missing: {0}")]
     Missing(String),
+    /// The browser store's database rejected a statement.
+    #[error("secret table error: {0}")]
+    Storage(String),
     /// AEAD encrypt/decrypt failed.
     #[error("crypto error: {0}")]
     Crypto(String),
+}
+
+/// Whether `part` can name a service or an entry: the keyring's rule, which the browser store
+/// keeps so one caller works on both.
+#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+fn validate_name(part: &str) -> Result<(), SecretsError> {
+    let valid = !part.is_empty()
+        && part.len() <= 120
+        && part
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(SecretsError::InvalidName(part.to_string()))
+    }
 }
 
 /// Encrypt `plaintext` under a 32-byte key using ChaCha20-Poly1305 and a
