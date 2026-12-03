@@ -230,12 +230,7 @@ async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
         (after.loose_commits, after.fragments),
         (state.loose_commits, state.fragments)
     );
-    let held = hive
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .unwrap();
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     let keys = held
         .with_document_read(|doc| doc.keys(ROOT).count())
         .await

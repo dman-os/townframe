@@ -25,6 +25,9 @@ use sqlite_rs::SqliteDb;
 use subduction_crypto::signed::Signed;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
+use big_automata::ObjKey;
+use big_automata::part_store::ObjPayload;
+use big_automata::part_store::PartStoreWrite as _;
 use big_automata::rev::Rev;
 
 use super::Error;
@@ -681,14 +684,91 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             .send_modify(|latest| *latest = (*latest).max(rev_from_sql(rev)));
     }
 
+    /// The part-store payload of each tree `batch` changed: its **sedimentree heads**, under the
+    /// tree's object (the object whose membership of the principals' parts is what a peer's
+    /// replay names, so a peer learns the tree moved). The caller writes them
+    /// (`PartStoreWrite::set_payloads`) in the transaction it applied the batch in, so a tree's
+    /// rows and the heads a peer is told of commit together. The heads are those of the stored
+    /// ciphertext's commit graph: nothing here decrypts, so a node that only relays publishes
+    /// exactly what a reader does. Empty for a store that publishes nothing
+    /// ([`publishing`](Self::publishing)).
+    ///
+    /// Reads `tx`, which must be the transaction of the batch.
+    pub async fn head_payloads(
+        &self,
+        tx: &impl Executor,
+        batch: &Batch,
+    ) -> Result<Vec<(ObjKey, ObjPayload)>, Error> {
+        if self.shared.parts.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut payloads = Vec::with_capacity(batch.staged.len());
+        for staged in &batch.staged {
+            let heads = match &staged.tree {
+                // a save carries the minimized tree it wrote
+                Some(tree) => tree.tree().heads_assuming_minimal(),
+                // a delete or a retire: what is left, as the rows hold it
+                None => {
+                    let stored = Stored::read(tx, staged.tree_id.as_bytes()).await?;
+                    Sedimentree::new(
+                        stored
+                            .fragments
+                            .into_iter()
+                            .map(|held| held.payload)
+                            .collect(),
+                        stored
+                            .commits
+                            .into_iter()
+                            .map(|held| held.payload)
+                            .collect(),
+                    )
+                    .heads_assuming_minimal()
+                }
+            };
+            let mut heads: Vec<String> = heads
+                .iter()
+                .map(|head| {
+                    head.as_bytes()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect()
+                })
+                .collect();
+            heads.sort();
+            payloads.push((
+                ObjKey::new(staged.tree_id.as_bytes()),
+                serde_json::json!({ "heads": heads }),
+            ));
+        }
+        Ok(payloads)
+    }
+
     /// Do `mutation` in a transaction of its own and commit it. Returns the number of rows a
-    /// save inserted.
+    /// save inserted. A store that [`publishes`](Self::publishing) writes the tree's heads in the
+    /// same transaction.
     pub async fn apply(&self, id: SedimentreeId, mutation: Mutation) -> Result<usize, Error> {
-        let tx = self.db.begin_write().await?;
         let mut batch = self.batch();
-        // An error drops `tx`, which rolls it back.
-        let applied = self.apply_in(&tx, &mut batch, id, mutation).await?;
-        D::commit(tx).await?;
+        let applied = if let Some(parts) = &self.shared.parts {
+            // An error drops `tx`, which rolls it back.
+            let mut tx = parts.begin().await.map_err(Error::Parts)?;
+            let applied = self
+                .apply_in(tx.executor(), &mut batch, id, mutation)
+                .await?;
+            let payloads = self.head_payloads(tx.executor(), &batch).await?;
+            if !payloads.is_empty() {
+                parts
+                    .set_payloads(&mut tx, payloads)
+                    .await
+                    .map_err(Error::Parts)?;
+            }
+            tx.commit().await.map_err(Error::Parts)?;
+            applied
+        } else {
+            let tx = self.db.begin_write().await?;
+            let applied = self.apply_in(&tx, &mut batch, id, mutation).await?;
+            D::commit(tx).await?;
+            applied
+        };
         self.committed(batch);
         Ok(applied.saved)
     }

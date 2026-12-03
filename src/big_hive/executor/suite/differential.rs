@@ -29,7 +29,6 @@ use super::flaky::Break;
 use super::flaky::Flaky;
 use super::fresh_db;
 use super::frontier_obj;
-use super::group;
 use super::head;
 use super::plan;
 use super::tree;
@@ -298,7 +297,8 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
 
     for doc in 0..DOCS {
         let wanted = model.frontier.get(&doc).map(|(heads, rev)| {
-            let mut parts = BTreeSet::from([group()]);
+            // the executor joins a frontier to no part (law 6): only what a plan says
+            let mut parts = BTreeSet::new();
             if model.extra.contains(&doc) {
                 parts.insert(extra_part());
             }
