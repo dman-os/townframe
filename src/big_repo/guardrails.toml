@@ -423,27 +423,9 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/big_repo/runtime2/group_part_worker.rs"
-symbol = "module"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
 path = "src/big_repo/runtime2/native.rs"
 symbol = "module"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/big_repo/store/sqlite/tests.rs"
-symbol = "module"
-ceiling = 2
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
 reference = "docs/scratch/agent-guardrails-open-items.md"

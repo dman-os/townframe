@@ -2461,7 +2461,8 @@ impl SyncRepoNode {
     }
 
     async fn disconnect_from(&self, remote: &SyncRepoNode) -> Res<()> {
-        if let Some(conn) = self.connections.lock().await.remove(&remote.peer_id()) {
+        let conn = self.connections.lock().await.remove(&remote.peer_id());
+        if let Some(conn) = conn {
             conn.stop().await?;
         }
         self.big_sync_worker.remove_peer(remote.peer_id()).await?;

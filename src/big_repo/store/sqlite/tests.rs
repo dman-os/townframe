@@ -60,25 +60,23 @@ fn events_page(page: &ReplayPage) -> PartPage {
 }
 
 struct TestEventStream {
-    reader: tokio::sync::Mutex<Box<dyn LocalPartRevisionReader>>,
-    pending: tokio::sync::Mutex<std::collections::VecDeque<PartEvent>>,
+    reader: Box<dyn LocalPartRevisionReader>,
+    pending: std::collections::VecDeque<PartEvent>,
 }
 
 impl TestEventStream {
-    async fn next(&self) -> Res<PartEvent> {
+    async fn next(&mut self) -> Res<PartEvent> {
         loop {
-            if let Some(event) = self.pending.lock().await.pop_front() {
+            if let Some(event) = self.pending.pop_front() {
                 return Ok(event);
             }
             match self
                 .reader
-                .lock()
-                .await
                 .next(big_sync_core::revisioned_store::RevisionReadLimits::default())
                 .await?
             {
                 big_sync_core::revisioned_store::RevisionRead::Entries { entries, .. } => {
-                    self.pending.lock().await.extend(entries);
+                    self.pending.extend(entries);
                 }
                 big_sync_core::revisioned_store::RevisionRead::ReplayComplete { .. } => continue,
             }
@@ -97,8 +95,8 @@ async fn page_events(
         .open_revision_reader(reqs)
         .await?
         .map(|reader| TestEventStream {
-            reader: tokio::sync::Mutex::new(reader),
-            pending: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            reader,
+            pending: std::collections::VecDeque::new(),
         }))
 }
 
@@ -611,7 +609,7 @@ async fn reconcile_grant_resurrects_denied_touch_on_live_subscription() -> Res<(
     // A fresh replay from cursor 0 delivers the current row only. The
     // payload refresh performed while granting access collapses the historical
     // touch into one Changed projection.
-    let replay = page_events(
+    let mut replay = page_events(
         &store,
         SubPartsRequest {
             lower_bound: 0,
@@ -808,7 +806,7 @@ async fn keyhive_membership_is_not_advertised_until_payload_is_available() -> Re
             .is_empty(),
     );
 
-    let rx = page_events(
+    let mut rx = page_events(
         &store,
         SubPartsRequest {
             lower_bound: 0,

@@ -700,7 +700,8 @@ impl StressFixture for BigRepoStressFixture {
             .create_group_with_parents(Vec::new())
             .await?;
         *self.shared_edit_group_id.lock().await = Some(group.id());
-        for peer_id in self.editor_peer_ids.lock().await.iter().cloned() {
+        let editor_peer_ids = self.editor_peer_ids.lock().await.clone();
+        for peer_id in editor_peer_ids {
             if peer_id == group_owner.peer_id() {
                 continue;
             }
@@ -716,8 +717,9 @@ impl StressFixture for BigRepoStressFixture {
         // Per-doc grants cannot give a relay the group-part membership index —
         // group membership is the primitive that makes the relay subscribe to
         // and forward the group part.
-        for relay_peer_id in self.relay_peer_ids.lock().await.iter() {
-            let relay_agent = wait_for_agent(&group_owner.repo, relay_peer_id.clone()).await?;
+        let relay_peer_ids = self.relay_peer_ids.lock().await.clone();
+        for relay_peer_id in relay_peer_ids {
+            let relay_agent = wait_for_agent(&group_owner.repo, relay_peer_id).await?;
             group_owner
                 .repo
                 .add_member_to_group(relay_agent, &group, Access::Relay)
