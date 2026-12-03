@@ -382,3 +382,12 @@ ceiling = 3
 class = "DRIVER_TEST"
 reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/sqlite_rs/handle.rs"
+symbol = "module::tests::the_migration_contract"
+ceiling = 3
+class = "DRIVER_TEST"
+reason = "a database driver's test: the migration texts are its input (apply, fail, change), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"

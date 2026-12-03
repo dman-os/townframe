@@ -365,6 +365,17 @@ impl<D: SqliteDb> Executor for FaultyWrite<D> {
             self.inner.execute(sql, params).await
         }
     }
+
+    fn execute_batch(&self, sql: &str) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
+        self.sqls
+            .lock()
+            .expect("the statement log")
+            .push(sql.to_owned());
+        async move {
+            self.db.gate(sql).await?;
+            self.inner.execute_batch(sql).await
+        }
+    }
 }
 
 impl<D: SqliteDb> QueryExecutor for FaultyRead<D> {

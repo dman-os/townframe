@@ -138,6 +138,7 @@ use crate::backend::Backend as _;
 use crate::backend::SqliteBackend;
 use crate::coordinator;
 use crate::coordinator::DocId;
+use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::declared::GroupPartPolicy;
@@ -1127,11 +1128,11 @@ impl<D: SqliteDb> BigHive<D> {
                 "the hive's actor base is the facade's: the Hub's is set from it"
             );
             let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
-                let (keyhive, individual) = directory
+            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
+                let (keyhive, _) = directory
                     .view_of(doc)
                     .expect("a view the Hub starts is registered");
-                base(individual, keyhive)
+                base(by, keyhive)
             }));
         }
         hub_config
@@ -2171,7 +2172,11 @@ impl<D: SqliteDb> BigDocHandle<D> {
         let answered = self
             .hive
             .hub
-            .submit(vec![(bound.doc, work)])
+            .submit(vec![Entry {
+                doc: bound.doc,
+                by: self.individual,
+                work,
+            }])
             .await
             .expect("the hive cannot drain while a handle is held");
         self.hive.observer.record(
@@ -2215,7 +2220,11 @@ impl<D: SqliteDb> BigDocHandle<D> {
         let answered = self
             .hive
             .hub
-            .submit(vec![(bound.doc, Work::Changes(changes))])
+            .submit(vec![Entry {
+                doc: bound.doc,
+                by: self.individual,
+                work: Work::Changes(changes),
+            }])
             .await
             .expect("the hive cannot drain while a handle is held");
         self.hive.observer.record(

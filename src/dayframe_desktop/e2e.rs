@@ -1,6 +1,5 @@
 use crate::composition::desktop_runtime;
 use crate::composition::CompositionRuntime;
-use dayframe_composition::Application;
 use blitz_dom::ns;
 use blitz_dom::BaseDocument;
 use blitz_dom::DocumentConfig;
@@ -9,6 +8,7 @@ use blitz_dom::NodeId;
 use blitz_dom::QualName;
 use clay_host::MicroState;
 use clay_mdk::MicroId;
+use dayframe_composition::Application;
 use dayframe_composition::HostInputs;
 use dayframe_composition::Insets;
 use dayframe_composition::Renderer;

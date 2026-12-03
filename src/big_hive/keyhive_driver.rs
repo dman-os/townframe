@@ -38,6 +38,13 @@
 //!   instance holds), and the next use loads it from the rows (a preparation made on the old
 //!   state is stale at its commit, as after another process's change).
 //!   after another process's change).
+//! - **Content keys are shared for use.** The secret tables are per individual, but the local
+//!   individuals are perfectly connected for content: a decryption that finds no key in
+//!   `who`'s own instance and store, and a write whose predecessors only a sibling has read,
+//!   use a key a sibling holds (`Hive::sibling_keys`). Automatic and internal, no API; allowed
+//!   only if `who` itself has `Read` standing over the document in the committed Keyline
+//!   (revocations counted), and the key is then kept under `who`'s own scope. Signatures,
+//!   actors and sessions stay `who`'s own.
 //! - **Liveness across individuals.** Events that committed through one machine are in the one
 //!   store every instance reads, but only that machine queued them for its own sessions. The
 //!   loop hands them on ([`Command::Told`], [`KeyhiveBoundary::told_by_sibling`]) to every other
@@ -637,6 +644,8 @@ enum Input {
     },
     PrepareEncrypt {
         doc: DocId,
+        /// The individual that wrote the changes: still the one `doc` is a view of.
+        by: IndividualId,
         plains: Vec<Plain>,
         reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
     },
@@ -1226,10 +1235,16 @@ impl Handle {
     async fn prepare(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.ask(|reply| Input::PrepareEncrypt { doc, plains, reply })
-            .await
+        self.ask(|reply| Input::PrepareEncrypt {
+            doc,
+            by,
+            plains,
+            reply,
+        })
+        .await
     }
 
     /// Open `sealed`, in order, as one request to the loop: keyhive opens an item through the
@@ -1321,9 +1336,10 @@ impl Cipher for Handle {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.prepare(doc, plains).await
+        self.prepare(doc, by, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -1343,7 +1359,7 @@ impl Cipher for Handle {
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, crate::cipher::Refused> {
         let payload = codec::encode_request(codec::Request::Cover(heads));
         self.ask(|reply| Input::Decrypt {
             doc,
@@ -1663,7 +1679,7 @@ where
                         hive::ops::checkpoint(keyhive, doc, &heads).await
                     })
                     .await
-                    .map(codec::encode_cover_answer),
+                    .map(|due| codec::encode_cover_answer(who, due)),
             })
         }
         Call::EpochKey { who, doc, epoch } => Answer::EpochKey(
@@ -2077,6 +2093,30 @@ where
         }
     }
 
+    /// Start encrypting `plains` of `doc` as `by`, answered through `reply`.
+    fn prepare_encrypt(
+        &mut self,
+        doc: DocId,
+        by: IndividualId,
+        plains: Vec<Plain>,
+        reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
+    ) {
+        let call = self.ask();
+        self.waiters.insert(call, Waiter::Encrypt(reply));
+        // a document is still a view of one individual, and it is the one that writes it
+        assert_eq!(
+            self.names.who(doc),
+            by,
+            "a write is by the individual its document is a view of"
+        );
+        // the machine carries the requests as the opaque bytes it is told to encrypt
+        self.lane(by).machine.prepare_encrypt(
+            call,
+            doc,
+            plains.into_iter().map(codec::encode_plain).collect(),
+        );
+    }
+
     fn input(&mut self, input: Input) {
         self.observer.record("keyhive.input", &input);
         match input {
@@ -2092,17 +2132,12 @@ where
                     self.name(doc, keyhive_doc, who, reply);
                 }
             }
-            Input::PrepareEncrypt { doc, plains, reply } => {
-                let call = self.ask();
-                self.waiters.insert(call, Waiter::Encrypt(reply));
-                let who = self.names.who(doc);
-                // the machine carries the requests as the opaque bytes it is told to encrypt
-                self.lane(who).machine.prepare_encrypt(
-                    call,
-                    doc,
-                    plains.into_iter().map(codec::encode_plain).collect(),
-                );
-            }
+            Input::PrepareEncrypt {
+                doc,
+                by,
+                plains,
+                reply,
+            } => self.prepare_encrypt(doc, by, plains, reply),
             Input::Decrypt {
                 doc,
                 payload,
