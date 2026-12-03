@@ -288,15 +288,6 @@ reason = "initial guardrail baseline: use single-owner state/message passing; do
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/big_sync/part_store/host_contract.rs"
-symbol = "module"
-ceiling = 3
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
 code = "ERROR_TYPE_ITEMS"
 path = "src/big_sync/part_store/sqlite.rs"
 symbol = "module::SqlitePartStore"
