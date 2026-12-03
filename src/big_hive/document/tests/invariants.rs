@@ -104,6 +104,14 @@ impl<O> Document<O> {
         }
     }
 
+    /// The changes of the live document, `None` if there is none.
+    pub(crate) fn live_changes(&self) -> Option<Vec<Change>> {
+        match &self.phase {
+            Phase::Live(live) => Some(live.doc.get_changes(&[]).into_iter().collect()),
+            _ => None,
+        }
+    }
+
     /// The states of the four machines and the revisions, as text for traces.
     pub(crate) fn describe(&self) -> String {
         let phase = match &self.phase {

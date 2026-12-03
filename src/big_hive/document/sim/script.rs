@@ -92,4 +92,20 @@ impl Sim {
             self.deliver(0);
         }
     }
+
+    /// How many notifications document `doc`'s machine has sent.
+    pub(in crate::document) fn notices(&self, doc: usize) -> usize {
+        self.machines[doc]
+            .as_ref()
+            .map_or(0, |machine| machine.notices)
+    }
+
+    /// Whether the heads the handles were told are the live document's heads.
+    pub(in crate::document) fn told_the_heads(&self, doc: usize) -> bool {
+        let machine = self.machines[doc].as_ref().expect("a machine");
+        match &machine.doc.phase {
+            Phase::Live(live) => live.doc.get_heads() == machine.told_heads,
+            _ => panic!("no live document"),
+        }
+    }
 }

@@ -77,6 +77,15 @@ struct Machine {
     interest: u32,
     /// The readability the machine was last told, which law 8 is checked against.
     told_readable: bool,
+    /// The heads of the last notification, or, if a handle opened on a live document later,
+    /// the heads that handle read then: what the holders of handles know (law 9).
+    told_heads: Vec<ChangeHash>,
+    /// How many notifications the machine has sent.
+    notices: usize,
+    /// The preparations it accepted and has not settled: a change is prepared only after the
+    /// one before it has been settled, which is what has its key applied (see the module docs of
+    /// the machine on one change per write).
+    unsettled: BTreeSet<u64>,
 }
 
 /// What a call in flight asks of the driver.
@@ -95,6 +104,10 @@ struct Flight {
     call: CallId,
     ask: Ask,
     cancelled: bool,
+    /// A read (hydrate or decrypt) answers under the keys it began with, not the ones at the
+    /// end: the changes that had no key when it began, which it must report as blocked even
+    /// if their keys have arrived since.
+    withheld: BTreeSet<ChangeHash>,
 }
 
 #[derive(Debug, Clone)]
@@ -133,10 +146,10 @@ enum Waiting {
         doc: usize,
         tag: Option<u64>,
     },
-    /// An external author's changes, adding `key`.
+    /// An external author's changes (none, one or a burst), adding `keys`.
     Ingest {
         doc: usize,
-        key: String,
+        keys: Vec<String>,
     },
     Read {
         doc: usize,
@@ -168,7 +181,7 @@ pub(super) struct Sim {
     acked: Vec<BTreeSet<String>>,
     stale_handles: Vec<(usize, Handle)>,
     /// The last change an external author sent for each document, and the key it adds.
-    last_ingest: Vec<Option<(Change, String)>>,
+    last_ingest: Vec<Option<(Vec<Change>, Vec<String>)>>,
     next_author: Vec<u64>,
     /// Documents whose last commit was left undecided and landed: the machine's frontier may be
     /// behind the store's until it hydrates.
@@ -182,6 +195,9 @@ pub(super) struct Sim {
     now: Instant,
     start: Instant,
     rng: u64,
+    /// Whether a read answers under the keys it began with (`Some(true)`) or the ones present
+    /// when it ends (`Some(false)`); `None` leaves it to the seed.
+    pub keys_read_at_start: Option<bool>,
     plant: Option<Plant>,
     trace: bool,
 }
@@ -234,6 +250,7 @@ impl Sim {
             now,
             start: now,
             rng: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            keys_read_at_start: None,
             plant,
             trace: std::env::var_os("SIM_TRACE").is_some(),
         }
@@ -273,6 +290,9 @@ impl Sim {
             handles: vec![],
             interest: 0,
             told_readable: model.readable,
+            told_heads: vec![],
+            notices: 0,
+            unsettled: BTreeSet::new(),
         });
         self.flush(doc);
     }
@@ -326,6 +346,10 @@ impl Sim {
             }
             Command::PrepareEncrypt { call, change } => {
                 self.check_not_held(doc);
+                assert!(
+                    self.machine(doc).unsettled.is_empty(),
+                    "doc {doc}: a change is prepared before the one before it was settled"
+                );
                 self.made(doc, &change);
                 self.fly(doc, call, Ask::Encrypt(change));
             }
@@ -335,11 +359,15 @@ impl Sim {
             }
             Command::SettleEncrypt { token, .. } => {
                 assert!(self.settled.insert(token), "a preparation is settled once");
+                self.machine(doc).unsettled.remove(&token);
             }
             Command::Prepared { plan, result } => self.prepared(doc, plan, result),
             Command::Reply { ticket, result } => self.replied(ticket, result),
             Command::Ingested { ticket, result } => self.ingested(ticket, result),
             Command::Notify { heads, .. } => {
+                let machine = self.machines[doc].as_mut().expect("a machine notifies");
+                machine.notices += 1;
+                machine.told_heads.clone_from(&heads);
                 // listeners are told of committed heads only (law 1)
                 let known = self.world.committed_hashes(doc);
                 assert!(
@@ -370,11 +398,20 @@ impl Sim {
     }
 
     fn fly(&mut self, doc: usize, call: CallId, ask: Ask) {
+        let withheld = if matches!(ask, Ask::Hydrate | Ask::Decrypt)
+            && self.world.docs[doc].readable
+            && self.keys_read_at_start.unwrap_or_else(|| self.draw(2) == 0)
+        {
+            self.world.docs[doc].keyless_hashes()
+        } else {
+            BTreeSet::new()
+        };
         self.flights.push(Flight {
             doc,
             call,
             ask,
             cancelled: false,
+            withheld,
         });
     }
 
@@ -420,6 +457,13 @@ impl Sim {
         let machine = self.machine(doc);
         let handle = machine.doc.opened();
         machine.handles.push(handle);
+        // A handle opened on a live document learns its heads by reading it, which waits for any
+        // write in flight: it never learns the uncommitted heads of one.
+        if let Phase::Live(live) = &machine.doc.phase
+            && matches!(machine.doc.writes, Writes::Idle)
+        {
+            machine.told_heads = live.doc.get_heads();
+        }
         self.flush(doc);
         handle
     }
@@ -503,20 +547,24 @@ impl Sim {
         ticket
     }
 
-    /// An external author sends a change, or sends the last one again if `dup`.
-    pub fn ingest(&mut self, doc: usize, dup: bool) -> Ticket {
-        let (change, key) = match (dup, self.last_ingest[doc].clone()) {
+    /// An external author sends a burst of `count` changes (possibly none), or sends the last
+    /// burst again if `dup`.
+    pub fn ingest(&mut self, doc: usize, dup: bool, count: u64) -> Ticket {
+        let (changes, keys) = match (dup, self.last_ingest[doc].clone()) {
             (true, Some(sent)) => sent,
             _ => {
-                self.next_author[doc] += 1;
-                let n = self.next_author[doc];
-                let sent = (self.world.author_change(doc, n), format!("e{n}"));
+                let n = self.next_author[doc] + 1;
+                self.next_author[doc] += count;
+                let sent = (
+                    self.world.author_changes(doc, n, count),
+                    (n..n + count).map(|key| format!("e{key}")).collect(),
+                );
                 self.last_ingest[doc] = Some(sent.clone());
                 sent
             }
         };
-        let ticket = self.ticket(Waiting::Ingest { doc, key });
-        self.machine(doc).doc.ingest(ticket, vec![change]);
+        let ticket = self.ticket(Waiting::Ingest { doc, keys });
+        self.machine(doc).doc.ingest(ticket, changes);
         self.flush(doc);
         ticket
     }
@@ -663,7 +711,7 @@ impl Sim {
                 },
             ),
             Ask::Hydrate => {
-                let found = self.world.materialize(doc);
+                let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.hydrated(call, Outcome::Done(found));
             }
             Ask::Decrypt if refused || !readable => machine.doc.decrypted(
@@ -675,7 +723,7 @@ impl Sim {
                 },
             ),
             Ask::Decrypt => {
-                let found = self.world.materialize(doc);
+                let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.decrypted(call, Outcome::Done(found));
             }
             Ask::Encrypt(_) if refused => machine.doc.encrypted(
@@ -697,6 +745,10 @@ impl Sim {
                         epoch: self.world.docs[doc].epoch,
                     }),
                 );
+                // (an answer to a call the machine dropped is ignored, and is not a preparation)
+                if matches!(machine.doc.writes, Writes::Committing { .. }) {
+                    machine.unsettled.insert(token);
+                }
             }
             Ask::Commit(_) if refused => machine.doc.committed(
                 call,
@@ -814,9 +866,14 @@ impl Sim {
                 break;
             }
             if ingest.unwrap_or_else(|| self.draw(3) == 0) {
+                // (a plan carries one change of an author per document)
                 self.next_author[doc] += 1;
-                let change = self.world.author_change(doc, self.next_author[doc]);
-                self.machine(doc).doc.prepare_ingest(plan, vec![change]);
+                let change = self
+                    .world
+                    .author_changes(doc, self.next_author[doc], 1)
+                    .pop()
+                    .expect("one change");
+                self.machine(doc).doc.prepare_ingest(plan, change);
             } else {
                 let (_, op) = self.write_op(doc, &WriteKind::Normal);
                 self.machine(doc).doc.prepare(plan, op);

@@ -275,6 +275,11 @@ fn planted_decryption_without_a_hydration_is_caught() {
 }
 
 #[test]
+fn planted_encryption_beside_an_apply_of_its_document_is_caught() {
+    caught(Plant::EncryptBeforeApply, "law 10");
+}
+
+#[test]
 fn planted_wrong_epoch_is_caught() {
     caught(Plant::WrongEpoch, "law 9");
 }

@@ -1,0 +1,340 @@
+//! Plan translation: the one place the machines' abstract rows become the stores' concrete ones,
+//! and the other way round. The [Document](crate::document) and
+//! [Write coordinator](crate::coordinator) machines name what a write is by kind (an opaque
+//! ciphertext, a frontier row, an epoch) and never see an id, a signature or a SQL row. The
+//! [executor](crate::executor) takes the resolved form. This module is the difference, used by
+//! both drivers so the two cannot disagree.
+//!
+//! # Encrypting a change ([`encrypt`])
+//!
+//! A change becomes the content of one sedimentree commit. Its id (`head`) is the automerge
+//! change's own hash, so the commit and the change are the same name everywhere. Its parents are
+//! the change's own dependencies (`Change::deps`), never the tree's heads: the encryption's
+//! envelope carries the keys of its predecessors, so they must be commits whose keys we hold and the change
+//! causally follows. The tree's heads also hold content the document has not applied (a commit
+//! whose key has not arrived, or one pending in the machine), which the change does not depend on.
+//! The parents are fixed *here*, before encryption, and travel with the preparation ([`Extras`])
+//! to the commit. The machines carry the ciphertext and the epoch;
+//! everything else an encryption leaves is in [`Extras`], which the driver keeps by the
+//! preparation's token until the commit or the settlement.
+//!
+//! # Committing ([`Translator::plan`])
+//!
+//! For each [`Write`]:
+//!
+//! - **The sedimentree commit** is built from the ciphertext as the blob and the `head`/`parents`
+//!   from the encryption, with the PCS update hash the encryption reported, and **signed by the
+//!   node's signer**. Trust lives on this signature (the automerge author footer is only a claim
+//!   checked against it at read time), so it is made here, once, over exactly the bytes stored.
+//! - **The names** come from the [`Directory`]: the machine's [`DocId`] is the hub's, and the
+//!   store needs the sedimentree id (the tree), the keyhive document id (whose key epoch is
+//!   checked) and the frontier object's key.
+//! - **The frontier row** keeps its `if_prior_rev` and names the document's own object, whose
+//!   parts the frontier joins. The parts themselves are resolved by the executor *inside* its
+//!   transaction (after the plan's own membership rows), so a membership change that lands between
+//!   translating a plan and running it is followed, not raced.
+//! - **The epoch** the content was encrypted under is carried as [`DocCommit::if_epoch`].
+//! - **The keyhive rows** of every encryption (content keys, rotations) are merged into the one
+//!   plan-wide set.
+//!
+//! A write with no change is a frontier-only commit, which is how the frontier of remote content
+//! is published.
+//!
+//! # Reading back ([`materialize`])
+//!
+//! The Document machine hydrates from automerge changes and bundles. [`materialize`] turns a read
+//! of the stored commits and fragments, and the boundary's answers, into a [`Materialized`]: an
+//! opened commit that parses is a change, an opened fragment that loads is a bundle (the plaintext
+//! of a fragment is `Automerge::bundle_fragments`' output, as `big_repo` stored it), and every
+//! item whose key has not arrived is a blocked [`ContentRef`]. An item that opens but is not what
+//! its kind says was written by a member with a key and is *skipped*, never retried (so it cannot
+//! wedge the document) and never crashed on, and it is reported in [`Found::skipped`] for the
+//! driver to count; author filtering at read time is the hook for refusing such writers
+//! properly.
+//!
+//! # Laws
+//!
+//! 1. A change's commit id is its hash, and its parents are the automerge change's dependencies.
+//! 2. Every commit is signed by the node's signer over its blob, its id and its parents.
+//! 3. A plan's commit carries the epoch of its encryption and the frontier row's `if_prior_rev`
+//!    unchanged.
+
+use std::collections::BTreeSet;
+
+use automerge::Automerge;
+use automerge::Change;
+use big_automata::ObjKey;
+use big_automata::rev::Rev;
+use future_form::Local;
+use keyhive_core::principal::document::id::DocumentId;
+use sedimentree_core::blob::Blob;
+use sedimentree_core::blob::verified::VerifiedBlobMeta;
+use sedimentree_core::id::SedimentreeId;
+use sedimentree_core::loose_commit::LooseCommit;
+use sedimentree_core::loose_commit::MAX_PARENTS;
+use sedimentree_core::loose_commit::id::CommitId;
+use subduction_crypto::signer::Signer;
+use subduction_crypto::verified_meta::VerifiedMeta;
+
+use crate::backend::CommitFailed;
+use crate::cipher::Cipher;
+use crate::cipher::Kind;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
+use crate::cipher::Ref;
+use crate::cipher::Refused;
+use crate::cipher::SealedId;
+use crate::coordinator::DocId;
+use crate::document::ContentRef;
+use crate::document::EncryptedChange;
+use crate::document::Epoch;
+use crate::document::FrontierRow;
+use crate::document::Landed;
+use crate::document::Materialized;
+use crate::document::Outcome;
+use crate::executor::DocCommit;
+use crate::executor::FrontierWrite;
+use crate::executor::KeyhiveRows;
+use crate::executor::Verdict;
+use crate::sedimentree::Save;
+
+/// What the store names a hive document by.
+#[derive(Debug, Clone)]
+pub struct DocNames {
+    /// The document's sedimentree.
+    pub tree: SedimentreeId,
+    /// The keyhive document whose key epoch a commit is validated against.
+    pub keyhive: DocumentId,
+    /// The frontier object in the part store.
+    pub frontier: ObjKey,
+    /// The document's own object in the part store. Its frontier joins the parts it is in.
+    pub object: ObjKey,
+}
+
+/// The hub's naming of its documents. Implemented by whatever owns the registry of documents.
+pub trait Directory {
+    /// The store's names for `doc`.
+    fn names(&self, doc: DocId) -> DocNames;
+}
+
+/// What an encryption leaves for its commit, besides the ciphertext and the epoch the machines
+/// carry.
+#[derive(Clone)]
+pub struct Extras {
+    pub head: CommitId,
+    pub parents: BTreeSet<CommitId>,
+    pub pcs_update_hash: [u8; 32],
+    pub rows: KeyhiveRows<Ref>,
+}
+
+/// One document's part of a commit.
+#[derive(Clone)]
+pub struct Write {
+    pub doc: DocId,
+    /// The ciphertext and what the encryption left; `None` for a frontier-only write.
+    pub change: Option<(Vec<u8>, Box<Extras>)>,
+    pub frontier: Option<FrontierRow>,
+    pub if_epoch: Option<Epoch>,
+}
+
+/// Turns [`Write`]s into the executor's rows, signing with the node's signer.
+pub struct Translator<S, N> {
+    signer: S,
+    directory: N,
+}
+
+impl<S: Signer<Local>, N: Directory> Translator<S, N> {
+    pub fn new(signer: S, directory: N) -> Self {
+        Self { signer, directory }
+    }
+
+    pub fn names(&self, doc: DocId) -> DocNames {
+        self.directory.names(doc)
+    }
+
+    /// The executor's rows for `writes`: one [`DocCommit`] per write, in order, and the merged
+    /// keyhive rows.
+    pub async fn plan(&self, writes: Vec<Write>) -> (Vec<DocCommit>, KeyhiveRows<Ref>) {
+        let mut docs = Vec::with_capacity(writes.len());
+        let mut keyhive = KeyhiveRows::default();
+        for write in writes {
+            let names = self.directory.names(write.doc);
+            let mut commits = Vec::new();
+            if let Some((ciphertext, extras)) = write.change {
+                let verified = VerifiedMeta::<LooseCommit>::seal::<Local, _>(
+                    &self.signer,
+                    (names.tree, extras.head, extras.parents),
+                    VerifiedBlobMeta::new(Blob::new(ciphertext)),
+                )
+                .await
+                .expect("the parents were checked against the wire limit when encrypting");
+                commits.push(Save {
+                    verified,
+                    pcs_update_hash: Some(extras.pcs_update_hash),
+                });
+                absorb(&mut keyhive, extras.rows);
+            }
+            let frontier = write.frontier.map(|row| FrontierWrite {
+                obj: names.frontier,
+                like: names.object,
+                heads: row.heads,
+                if_prior_rev: row.if_prior_rev,
+            });
+            docs.push(DocCommit {
+                doc: write.doc,
+                tree: names.tree,
+                commits,
+                fragments: Vec::new(),
+                frontier,
+                keyhive_doc: names.keyhive,
+                if_epoch: write.if_epoch,
+            });
+        }
+        (docs, keyhive)
+    }
+}
+
+fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
+    let KeyhiveRows {
+        key_pairs,
+        prekey_ops,
+        cgka_ops,
+        content_heads,
+        content_keys,
+        pending_put,
+        pending_drop,
+    } = from;
+    into.key_pairs.extend(key_pairs);
+    into.prekey_ops.extend(prekey_ops);
+    into.cgka_ops.extend(cgka_ops);
+    into.content_heads.extend(content_heads);
+    into.content_keys.extend(content_keys);
+    into.pending_put.extend(pending_put);
+    into.pending_drop.extend(pending_drop);
+}
+
+/// Encrypt the change `change` (the bytes the Document machine made) for `doc`: the machines'
+/// [`EncryptedChange`] and what the commit needs besides. [`Outcome::Failed`] if keyhive refuses
+/// or the change has more dependencies than a commit can name parents.
+pub(crate) async fn encrypt<C: Cipher>(
+    cipher: &C,
+    doc: DocId,
+    change: Vec<u8>,
+) -> Outcome<(EncryptedChange, Box<Extras>)> {
+    let mut change = Change::from_bytes(change).expect("the machine hands over a change it made");
+    let head = CommitId::new(change.hash().0);
+    // The change's own dependencies, not the tree's heads: the heads include commits the
+    // document holds unapplied (no key yet, or pending in the machine), which this change does not
+    // depend on and whose keys the envelope could not carry.
+    let parents: BTreeSet<CommitId> = change
+        .deps()
+        .iter()
+        .map(|dep| CommitId::new(dep.0))
+        .collect();
+    if parents.len() > MAX_PARENTS {
+        tracing::warn!(
+            doc,
+            deps = parents.len(),
+            "a change has too many dependencies to parent a commit"
+        );
+        return Outcome::Failed;
+    }
+    let plain = Plain {
+        head,
+        parents: parents.clone(),
+        bytes: change.bytes().into_owned(),
+    };
+    match cipher.prepare_encrypt(doc, plain).await {
+        Err(Refused) => Outcome::Failed,
+        Ok(prepared) => Outcome::Done((
+            EncryptedChange {
+                token: prepared.token,
+                ciphertext: prepared.ciphertext,
+                epoch: prepared.epoch,
+            },
+            Box::new(Extras {
+                head,
+                parents,
+                pcs_update_hash: prepared.pcs_update_hash,
+                rows: prepared.rows,
+            }),
+        )),
+    }
+}
+
+/// What a commit's verdict means to the machines: what each document's tree reported, or stale.
+pub(crate) fn landed(verdict: Result<Verdict, CommitFailed>) -> Outcome<Vec<(DocId, Landed)>> {
+    match verdict {
+        Ok(Verdict::Committed(executed)) => Outcome::Done(executed.landed()),
+        Ok(Verdict::Stale { doc }) => Outcome::Stale { doc },
+        Err(CommitFailed) => Outcome::Failed,
+    }
+}
+
+/// What [`materialize`] made of a read.
+pub(crate) struct Found {
+    pub materialized: Materialized,
+    /// The items the machine has now been given, or never will be (see `skipped`): the driver does
+    /// not read them again.
+    pub delivered: Vec<SealedId>,
+    /// The items that opened but are not what their kind says (not a change, not a loadable
+    /// bundle). They are external input from a member with a key, so they are skipped, not
+    /// crashed on; the driver counts and reports them.
+    pub skipped: Vec<SealedId>,
+}
+
+/// The Document machine's [`Materialized`] from what a read found (`ids` are the items', in
+/// order) and the boundary's answers to it.
+///
+/// A commit's plaintext is one change. A fragment's is a bundle, which the machine loads with
+/// `load_incremental` (a bundle names changes outside itself, so it cannot be turned into
+/// changes here); it is checked to be loadable on a scratch document first, so a malformed one is
+/// skipped instead of crashing the machine.
+pub(crate) fn materialize(
+    rev: Rev,
+    frontier_rev: Rev,
+    ids: &[SealedId],
+    opened: Vec<Opened>,
+) -> Found {
+    assert_eq!(
+        ids.len(),
+        opened.len(),
+        "the boundary answers one result per item"
+    );
+    let mut changes = Vec::new();
+    let mut bundles = Vec::new();
+    let mut blocked = Vec::new();
+    let mut delivered = Vec::new();
+    let mut skipped = Vec::new();
+    for (id, opened) in ids.iter().zip(opened) {
+        let Opened::Plain(bytes) = opened else {
+            blocked.push(ContentRef(*id.head.as_bytes()));
+            continue;
+        };
+        delivered.push(*id);
+        match id.kind {
+            Kind::Commit => match Change::from_bytes(bytes) {
+                Ok(change) => changes.push(change),
+                Err(_) => skipped.push(*id),
+            },
+            Kind::Fragment => {
+                if Automerge::new().load_incremental(&bytes).is_ok() {
+                    bundles.push(bytes);
+                } else {
+                    skipped.push(*id);
+                }
+            }
+        }
+    }
+    Found {
+        materialized: Materialized {
+            changes,
+            bundles,
+            rev,
+            frontier_rev,
+            blocked,
+        },
+        delivered,
+        skipped,
+    }
+}

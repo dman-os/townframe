@@ -19,6 +19,8 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 beekem = { version = "0.9.0", default-features = false, features = ["std"] }
 keyhive_content = { version = "0.4.0", default-features = false, features = ["std"] }
 serde_json.workspace = true
+async-channel.workspace = true
+tracing.workspace = true
 
 # This crate runs on the newer keyhive and subduction forks (branch `townframe-changes`), not on
 # the workspace's `keyhive_*` / `subduction_*` pins, which stay on the older revisions for
@@ -37,6 +39,7 @@ automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
 futures.workspace = true
+rand08 = { package = "rand", version = "0.8" }
 tokio = { workspace = true, features = ["sync"] }
 web-time.workspace = true
 
@@ -49,6 +52,7 @@ getrandom03 = { workspace = true, features = ["wasm_js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
 big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 async-trait.workspace = true
 proptest.workspace = true
@@ -61,3 +65,6 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b00
 beekem = { version = "0.9.0", features = ["arbitrary", "std"] }
 arbitrary = "1.4.1"
 ed25519-dalek.workspace = true
+# The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }
+nonempty.workspace = true
