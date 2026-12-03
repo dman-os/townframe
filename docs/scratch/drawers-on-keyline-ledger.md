@@ -464,3 +464,6 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - A general single-individual helper stays parked: `until_past(doc, key, V)` over PollDatums (wake on clock greater and
   heads different), plus write receipts returning the written datums' `DatumVersion`. Concurrent writers would need a
   "heads X descend from heads Y" read over the change graph.
+- Invariant to design to (operator, 2026-12-03): a node's local individuals behave as perfectly connected peers. A
+  committed change is readable at once by every local individual authorized over the document (both hold CGKA secrets
+  in the same keyring); their views never differ except where access differs. Any lag is implementation, not protocol.
