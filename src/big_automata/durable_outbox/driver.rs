@@ -22,6 +22,7 @@
 
 use std::num::NonZeroUsize;
 
+use futures::FutureExt;
 use futures::future::Either;
 
 use crate::interlude::*;
@@ -179,8 +180,16 @@ where
         let mut page = Page::default();
         let mut pruned_at = 0;
         let mut calls = Pool::default();
+        // outcomes of calls that ended while the table's cursor was written: see `take_page`
+        let mut ended = vec![];
         loop {
             calls.extend(self.flush());
+            if !ended.is_empty() {
+                for done in ended.drain(..) {
+                    self.feed(done);
+                }
+                calls.extend(self.flush());
+            }
             let due = self.machine.next_due();
             let now = (self.clock)();
             // Law 4: the table's arm is always polled; the machine's budgets gate dispatch, not
@@ -197,7 +206,7 @@ where
                 Event::Done(done) => self.feed(done),
                 Event::Extra(rows) => {
                     rows.expect("the wants table failed a read");
-                    self.take_page(&mut page, &mut pruned_at).await;
+                    ended = self.take_page(&mut page, &mut pruned_at, &mut calls).await;
                 }
                 Event::Timer => {}
             }
@@ -206,24 +215,61 @@ where
 
     /// Feed the machine a page of the table, then tell the table how far this consumer has
     /// gone, and prune now and then (law 14).
-    async fn take_page(&mut self, page: &mut Page<Vec<u8>, Vec<u8>>, pruned_at: &mut Rev) {
+    ///
+    /// The loop keeps polling `calls` while those writes wait, and feeds their outcomes once they
+    /// are done. A call is a future only this loop polls, and a landing is in a transaction,
+    /// holding the table's one SQLite writer lease, between two of its statements: waiting for the
+    /// cursor write alone would wait on a landing that is never polled to release the writer.
+    ///
+    /// The outcomes come back to be fed after the next flush, not here: the machine has just taken
+    /// the page's rows and may owe a cancel of a call that has since ended. Feeding the outcome
+    /// first forgets the call's abort handle (`Aborts::finish`), and the flush then cancels a call
+    /// with no handle, which panics. Flushed first, the cancel lands on a finished future (a
+    /// no-op) and the outcome reaches a machine that already asked for it, as one that ended
+    /// beside a cancel always does.
+    async fn take_page<Call: Future<Output = Done>>(
+        &mut self,
+        page: &mut Page<Vec<u8>, Vec<u8>>,
+        pruned_at: &mut Rev,
+        calls: &mut Pool<Call>,
+    ) -> Vec<Done> {
         self.machine.rows(page.entries.drain(..).map(|entry| {
             (
                 ObjKey::new(&entry.key),
                 entry.value.map(|row| Want::decode(&row)),
             )
         }));
-        self.store
-            .report_cursor(&self.config.consumer, page.through)
-            .await
-            .expect("the wants table failed to take a cursor");
-        if page.through - *pruned_at >= self.config.prune_every {
-            self.store
-                .prune()
-                .await
-                .expect("the wants table failed to prune");
-            *pruned_at = page.through;
+        let through = page.through;
+        let prune = through - *pruned_at >= self.config.prune_every;
+        let mut finished = vec![];
+        {
+            let write = async {
+                self.store
+                    .report_cursor(&self.config.consumer, through)
+                    .await
+                    .expect("the wants table failed to take a cursor");
+                if prune {
+                    self.store
+                        .prune()
+                        .await
+                        .expect("the wants table failed to prune");
+                }
+            }
+            .fuse();
+            futures::pin_mut!(write);
+            loop {
+                let call = calls.next().fuse();
+                futures::pin_mut!(call);
+                futures::select_biased! {
+                    () = write => break,
+                    done = call => finished.push(done),
+                }
+            }
         }
+        if prune {
+            *pruned_at = through;
+        }
+        finished
     }
 
     /// An outcome goes to the machine once.

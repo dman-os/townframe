@@ -59,6 +59,8 @@ pub(crate) fn kek() -> Kek {
 pub(crate) fn partitions() -> Partitions {
     Partitions {
         object: |doc| ObjKey::new(&doc.to_bytes()),
+        frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
+        frontier_part: crate::executor::frontier_part,
         part: |who| PartKey::new(&who.to_bytes()),
         peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }
@@ -111,7 +113,12 @@ impl<D: SqliteDb> World<D> {
     /// Our identity written to `db` as a keyhive that was just generated leaves it, and an
     /// instance opened over it.
     pub(crate) async fn on(db: D) -> Self {
-        let signer = MemorySigner::generate(&mut OsRng);
+        // The hive's identity is the key its node signs sedimentree commits with, as in
+        // production, so what a test's Document commits is authored by an identity that founded
+        // the documents it writes (and so is an editor of them).
+        let signer = MemorySigner(ed25519_dalek::SigningKey::from_bytes(
+            &crate::e2e::SIGNER_SEED,
+        ));
         let keyhive = peer_with(signer.clone()).await;
         let identity = keyhive.identity().await;
         let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), kek());

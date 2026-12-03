@@ -361,6 +361,7 @@ impl World {
                 .filter(|stored| !stored.keyed || withheld.contains(&stored.change.hash()))
                 .map(|stored| ContentRef(stored.change.hash().0))
                 .collect(),
+            withheld: false,
         }
     }
 }

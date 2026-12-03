@@ -94,9 +94,11 @@
 //!    equals `if_prior_rev`.
 //! 5. **Observers move after the commit**, never before: a store's `committed` is called only
 //!    once the transaction is durable.
-//! 6. **A frontier is local.** The executor joins a frontier object to no part, so no peer can
-//!    replay it. What peers replay is each changed tree's object, whose payload is the tree's
-//!    sedimentree heads, written in the same transaction as the tree
+//! 6. **A frontier is local, and follows its document's parts there.** A frontier object is a
+//!    member of exactly the frontier-scope parts ([`frontier_part`]) of the parts its document's
+//!    object is in, and of no part a peer is granted, so a peer is never served or replayed one.
+//!    What peers replay is each changed tree's object, whose payload is the tree's sedimentree
+//!    heads, written in the same transaction as the tree
 //!    ([`SedimentreeStore::head_payloads`](crate::sedimentree::SedimentreeStore::head_payloads)).
 //!
 //! # Platforms
@@ -152,15 +154,30 @@ use crate::sqlite::queries;
 #[cfg(test)]
 pub(crate) mod suite;
 
-/// A document's frontier row: `heads` (the automerge heads of the materialized document) written
-/// as the payload of `obj`. **A frontier is local**: it is never a member of a part, so no peer
-/// can replay it (law 6). Automerge heads come from a materialized document, which a node that
-/// only relays has none of, so they cannot be what peers learn of a document by. What peers
-/// replay is the tree's object, whose payload is the sedimentree's heads
-/// ([`SedimentreeStore::head_payloads`]). The frontier is the signal local consumers follow.
+/// The local part that stands for the group part `group` in the frontier scope. The part store
+/// has one namespace of parts, so the scope is made by key: a frontier object is a member of
+/// `frontier_part(g)` for each group part `g` its document's object is in, and **nobody is ever
+/// granted access to a frontier-scope part**, so no peer can be served one (a replay is of a
+/// part the peer has access to). Local consumers list frontiers by group part through
+/// [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store).
+pub fn frontier_part(group: &PartKey) -> PartKey {
+    PartKey::new(&[FRONTIER_SCOPE, group.as_bytes()].concat())
+}
+
+const FRONTIER_SCOPE: &[u8] = b"frontier-scope/";
+
+/// A document's frontier row: `heads` (the automerge heads of the materialized document) published
+/// as the payload of `obj`, which is made a member of the frontier-scope part
+/// ([`frontier_part`]) of every part `like` (the document's own object) is a member of, so a
+/// local consumer knows which group parts a document comes from. The parts are read **inside the
+/// transaction, after the plan's own membership rows are written**, so a membership change that
+/// landed between building the plan and running it (or that is part of it) is what the frontier
+/// follows. The caller names the two objects; the executor does not derive them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontierWrite {
     pub obj: ObjKey,
+    /// The object whose parts the frontier joins, in the frontier scope.
+    pub like: ObjKey,
     pub heads: Vec<ChangeHash>,
     /// Written only if the tree's revision before this plan is this one.
     pub if_prior_rev: Rev,
@@ -572,6 +589,7 @@ where
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
         let mut payloads = Vec::new();
+        let mut joins = Vec::new();
         for doc in docs {
             let tree_id = doc.tree.as_bytes().to_vec();
             let prior = queries::tree_state(x, tree_id)
@@ -615,6 +633,7 @@ where
                         heads: row.heads,
                         rev: landed.rev,
                     };
+                    joins.push((row.obj.clone(), row.like));
                     payloads.push((row.obj, frontier.to_payload()));
                     FrontierOutcome::Written
                 }
@@ -634,7 +653,7 @@ where
                 .await
                 .map_err(at(Stage::Tree))?,
         );
-        self.write_parts(tx, parts, payloads).await?;
+        self.write_parts(tx, parts, payloads, joins).await?;
 
         Ok(Written {
             batch,
@@ -643,13 +662,16 @@ where
         })
     }
 
-    /// The part store's rows of a plan: its own membership first (additions before removals), then
-    /// the payloads (the frontiers', and the trees' heads).
+    /// The part store's rows of a plan: its own membership first (additions before removals), so
+    /// that the parts the frontiers join are read after them, in this transaction; then the
+    /// payloads (the frontiers', and the trees' heads); then each frontier's membership, which is
+    /// that of the object it is `like`, in the frontier scope ([`frontier_part`]).
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
         parts: PartRows,
         payloads: Vec<(ObjKey, ObjPayload)>,
+        joins: Vec<(ObjKey, ObjKey)>,
     ) -> Result<(), Fault> {
         if !parts.add.is_empty() {
             self.parts
@@ -668,6 +690,30 @@ where
                 .set_payloads(tx, payloads)
                 .await
                 .map_err(at(Stage::Frontier))?;
+        }
+        if !joins.is_empty() {
+            let likes: Vec<_> = joins.iter().map(|(_, like)| like.clone()).collect();
+            let states = self
+                .parts
+                .obj_states_in(tx, &likes)
+                .await
+                .map_err(at(Stage::Membership))?;
+            let members: Vec<_> = joins
+                .into_iter()
+                .zip(states)
+                .flat_map(|((obj, _), state)| {
+                    state
+                        .into_iter()
+                        .flat_map(|state| state.parts)
+                        .map(move |part| (obj.clone(), frontier_part(&part)))
+                })
+                .collect();
+            if !members.is_empty() {
+                self.parts
+                    .add_members(tx, &members)
+                    .await
+                    .map_err(at(Stage::Membership))?;
+            }
         }
         Ok(())
     }

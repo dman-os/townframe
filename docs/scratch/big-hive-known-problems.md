@@ -15,10 +15,10 @@ The frontier object is local only: it is never replicated. It keeps local consum
 
 ## Authorization of writes
 
-### P1. Readers and relays can write
+### P1. Readers and relays can write (resolved)
 
-- **Problem:** nothing checks a remote commit's author. A member with only Read or Relay produces a commit, and peers apply it. Subduction's `authorize_put` checks the requestor, not the author. automerge-repo-keyhive checks the author's *current* Edit (`automerge-repo-keyhive.ts:439`), but replicas then diverge on revocation order.
-- **Accepted rule (2026-11-28):** at materialization, apply a change only if its author *ever* held Edit over the document. That is Keyline's monotone positive power. A change that fails waits with its descendants, and is re-evaluated when Keyline changes locally, not on a sync round. This is robust to races: a late grant only delays.
+- **Problem was:** nothing checked a remote commit's author. A member with only Read or Relay produced a commit, and peers applied it. Subduction's `authorize_put` checks the requestor, not the author. automerge-repo-keyhive checks the author's *current* Edit (`automerge-repo-keyhive.ts:439`), but replicas then diverge on revocation order.
+- **Fixed in `245c3b7f`** (ADR 070): at materialization, apply a change only if its author *ever* held Edit over the document. That is Keyline's monotone positive power. A change that fails waits with its descendants, and is re-evaluated when Keyline changes locally, not on a sync round. This is robust to races: a late grant only delays.
 - **Still open:** a revoked editor's later writes pass this check. See P2.
 
 ### P2. The `retain` watermark hole
@@ -31,11 +31,13 @@ Keyline's answer to writes after a revocation is the `retain` map (`design/keyli
 - **Backdating:** keyhive can't distinguish a late, genuinely old operation from a backdated one (T5:100). The watermark rejects both if the revoker hadn't seen them.
 - **Concurrent revocations** carrying different watermarks: how they combine is open (`README.md:585`).
 - **Rematerialization:** a revocation arriving after we've applied the revoked key's writes outside the watermark forces rebuilding the document without them, until Automerge masking exists.
-- **Bug, being fixed:** big_hive never calls `set_content_heads`, so every revocation we sign carries an empty watermark.
+- **Fixed in `245c3b7f`:** big_hive never called `set_content_heads`, so every revocation it signed carried an empty watermark. Each Document's published heads are now persisted as keyhive content heads and handed to keyhive before a revocation is signed.
+- **The watermark itself stays open:** it is recorded, not enforced at read time.
 
 ### P3. Keyhive fork gaps
 
 - **G1, a revoked member can re-seat a key** (`threat_model.md:170`). CGKA authorization reads the positive graph, which ignores revocations, so a revoked member can delegate to a fresh key and sign an add that cites it.
+- **G3, a relay can evict members from a document's CGKA group** (`threat_model.md`, G3, named in A1's mitigations). Any principal with positive standing over the document, a `Relay` included, can sign a delegation to a reader, revoke it, and cite that revocation to remove the reader from the tree, though Keyline still says they read. Removing the document's creator empties the tree. It is denial of service, not disclosure: the evicted reader loses new content. Open in the fork.
 - **G4, only the revoker's replica removes a revoked reader from the tree** (`threat_model.md:182`).
 - **CGKA citations carry no authority** (`design/keyline/README.md:101`): there is no causal claim anyone verifies. So "power as of an epoch" can't be derived from them.
 - **A Read→Edit upgrade issues no CGKA operation** (`keyhive.rs:964-990`): membership is by reader set, so an upgrade leaves the epoch unchanged.
@@ -54,17 +56,19 @@ The frontier row should carry the keyhive epoch it was materialized at, so consu
 
 A document task can be scheduled before the local keyhive has pulled the membership that admits it. Rescheduling is the mechanism (AGENTS.md, "big_sync ↔ keyhive racing"). If a document never admits, the keyhive pull failed. Not a problem in itself, but it is where diagnosis starts.
 
-### P7. Star topology convergence
+### P7. Star topology convergence (resolved)
 
-Edit spokes connected only through a hub don't always converge (lane 70 is pinning it). Sync is two-way, so this must converge. It is a bug, recorded here until its cause is known.
+Edit spokes connected only through a hub did not always converge. The cause was the outbox writer deadlock (P8): the every-spoke-writes star test failed 6 of 20 runs on `dd8046fa` and passed 20 of 20 once the outbox fixes (`1af9373a` and `22af4b9e`, cherry-picked as `2a6f3e5b` and `8ee2e205`) were applied. The test is pinned by `009d7484` and `cecc72d0` on `stack/automata-70-star-converge`.
 
 ### P8. Outbox writer deadlock (fixed) and the seed-2 hang (open)
 
-The stress lane found the outbox driver holding the database's single writer while a cursor write waited on it (`1af9373a`, fixed and pinned). A second hang at seed 2 ("the hung write") is unexplained.
+The stress lane found the outbox driver holding the database's single writer while a cursor write waited on it (`2a6f3e5b`, fixed and pinned). Its fix exposed a panic in the same path, where a cancel indexed a call whose abort handle had been forgotten (`8ee2e205`, fixed and pinned). A second hang at seed 2 ("the hung write") is unexplained.
 
 ## Identities
 
-### P9. One peer, one of our identities
+### P9. One peer, one of our identities (in progress)
+
+Being fixed in the multi-individual work.
 
 The Hub asserts "a peer connected twice", so one peer can reach only one of a hive's serving identities. This must be keyed by (local identity, peer) for multi-identity.
 
@@ -77,3 +81,69 @@ Your relay sees all your drawers: it bills you for them. Other relays and other 
 - **No forward secrecy:** causal encryption carries ancestors' keys. Closing it needs deleting leaf secrets per retention policy.
 - **Relays see the Keyline graph,** each commit's signer, and fetch patterns.
 - **IP addresses are visible** without a transport layer like Tor.
+- **What a relay sees of BeeKEM** (`threat_model.md` A1 and T8): the CGKA group's shape and public keys, operation hashes, exact CGKA operation sizes, padded content sizes, and timing. It does not see path secrets: a relay is excluded from the CGKA group, and the operations it carries encrypt their secrets to the group's members.
+- **Membership timing:** a relay learns who joined or left a document, and when, from the Keyline certificates it must evaluate to authorize peers (T8: "Relays must see membership to evaluate capabilities"). Hiding this is a later layer (ADR 067 §5).
+- **A relay can evict members from the CGKA group** (G3, P3). Denial of service only.
+
+## Gaps with no design yet
+
+### P11. Deletes
+
+big_hive has no story for deleting a document or retiring a tree. big_repo had none either, as far as the operator recalls. It needs a design: what a delete means for Keyline, for the ciphertext relays hold, and for peers that hold the tree.
+
+### P12. Per-tree tallies (deferred)
+
+Relay limits (ADR 005 §5-7) need total bytes and total commits per tree *after fragmentation*. Standalone and deferred. It pairs with garbage collection (P14).
+
+### P13. The covering re-check
+
+A writer's fragment judged non-covering at store time is never re-evaluated after a later grant (ADR 065 review note). Lane 76 is fixing this.
+
+### P14. Garbage collection of unreadable storage
+
+big_hive stores and relays every authorized byte, including trees it can never read and withheld changes whose author never gains Edit. It is a disk cost, not a correctness one. What the collection pass should do, and its timing, are in `docs/scratch/prod-readiness-ledger.md` under "2026-11-28: big_hive storage garbage".
+
+## Directions, not scheduled
+
+These came from the operator on 2026-11-28 as ideas. Nothing here is built or planned.
+
+### Causal-stability stamps
+
+A poll over the Keyline participant set, where every writer asserts its heads *and* the participant set it sees, gives a stable cut. A stable cut enables:
+
+- history and storage garbage collection;
+- a sound trigger for leaf-secret deletion (forward secrecy, ADR 067 §4);
+- a cut for combining concurrent revocation watermarks (P2);
+- global order stamps.
+
+The cost is liveness: one offline writer stalls the poll.
+
+### Compacting automerge documents through the poll
+
+The poll carries a compacted replacement sedimentree: a new tree generation of the same keyhive document. Signers hold it and swap only when all have signed. Writes during the poll go to both documents (re-run the closure on each); a write that reaches only one restarts the poll.
+
+- It fits the `DocNames { tree, keyhive }` separation, the speculative "expunge and replace a whole tree" idea (clearing bad writes, possibly paired with an epoch-based heuristic), and forward secrecy (re-encrypt current state, drop old epochs).
+- Costs: raw change ingests cannot be dual-written; a busy document may never finish; the signers need an agreed compaction function.
+- Automerge-level compaction goes to upstream. It is not ours to build now.
+
+### Pruning big_automata part-log tombstones: the creator-anchored poll
+
+**Problem.** Removals and revocations stay in the part log as tombstones forever, for the sake of remote peers (`src/big_automata/part_store.rs:1-10`). Only local okv consumers prune (`okv.rs:15-31`: the store drops tombstones at or below the lowest registered consumer cursor). The operator calls this "the algorithm that suffers the most".
+
+**Why the simple version fails.** Pruning at a floor and letting laggers walk the buckets is too simple: a lagger re-spreads the tombstones it still holds.
+
+**The operator's protocol, a creator-anchored star:**
+
+1. The creator signs a cursor C.
+2. Each signer syncs the creator's log through C, then signs its own cursor Si.
+3. The poll completes when all have synced through C, the creator has replayed every signer through its Si, and the access sets agree.
+4. Signers drop tombstones at or below Si. The creator drops only at or below C and keeps its tail.
+
+Every dropped tombstone is then either everywhere (at or below C) or held by the creator, so the network is wiped except the creator's tail. Rotate creators. Put as a message: the creator says "I've seen up to your S, please sign it", and it signs the peer set. This works only on a Keyline-enabled big_sync backend, since the signers and the access set come from Keyline.
+
+**Open:**
+
+- Whether big_hive removals relay as tombstones at all, or are derived locally by each node from keyhive.
+- Whether a cursor below a pruned floor can trigger a bucket walk, so that pruning is safe without unanimity. The replay protocol would have to be able to signal that; not verified.
+
+**Consumer: ADR 011** ("Local-First Task Pools over BigSync", Proposed). The operator names the parked distributed task system as the motivating user. Its routers, the star peers that own a pool, are the natural poll creators, and the readers of the pool's metadata document are the peer set. ADR 011 section 11 avoids the need where a domain has durable compact settlement, and retains terminal records or uses an execution deadline where it does not. The operator stated in conversation on 2026-11-28 that completed-task tombstones are what blocked the task-pool work; ADR 011's own text reasons differently (settlement makes a resurrected task inert), so the two are not reconciled.
