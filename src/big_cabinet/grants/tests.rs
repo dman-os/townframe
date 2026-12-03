@@ -313,7 +313,7 @@ async fn grant_changes_retract_before_waiting_for_the_shared_writer() {
         }
         assert_eq!(
             sqlite::get_grant(
-                &fixture.sql,
+                &writer,
                 fixture.namespace.namespace_id.to_string(),
                 subject.to_string(),
                 "document".into(),
