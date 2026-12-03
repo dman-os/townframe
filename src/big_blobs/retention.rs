@@ -480,7 +480,22 @@ impl Retention {
                 None => (BTreeMap::new(), BTreeSet::from([key])),
             }
         };
-        let drawer = crate::drawers::writing_drawer(&self.sql, inventory, true).await?;
+        // the drawer a writer target of the inventory names, else the one that mirrors it
+        let drawer = match sqlite::queries::writer_target_drawers(&self.sql, inventory.to_string())
+            .await?
+            .into_iter()
+            .next()
+        {
+            Some(named) => {
+                let named: DocId = named.parse()?;
+                big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(named.to_bytes32()?))
+            }
+            // no drawer names the inventory: it is not this node's to write, and its effects stay
+            None => match crate::drawers::writing_drawer(&self.sql, inventory, true).await? {
+                Some(drawer) => drawer,
+                None => return Ok(false),
+            },
+        };
         match self
             .metadata
             .call(inventory, true, |capability| {

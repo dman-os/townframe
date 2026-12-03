@@ -95,6 +95,8 @@ pub enum HostError {
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
     listing: Listing,
+    /// The stewards of this node's realms, which sign admin acts only ([`crate::hive::DocRealms::is_steward`]).
+    stewards: std::sync::RwLock<std::collections::BTreeSet<IndividualId>>,
     /// The interest each pending admission holds in its descriptor, through the realm's device:
     /// it is how the hive pulls the descriptor once the inviter admits the group, so the admission
     /// is noticed without another path. Dropped when the drawer is followed ([`Self::judge`]).
@@ -103,6 +105,10 @@ pub struct KeylineDrawers {
 }
 
 impl crate::hive::DocRealms for KeylineDrawers {
+    fn is_steward(&self, who: IndividualId) -> bool {
+        self.stewards.read().expect("never held across a panic").contains(&who)
+    }
+
     fn for_drawer(&self, drawer: DrawerId) -> futures::future::BoxFuture<'_, Option<IndividualId>> {
         Box::pin(async move {
             self.realms
@@ -163,9 +169,13 @@ impl KeylineDrawers {
         let this = Self {
             hive: Arc::clone(hive),
             listing,
+            stewards: Default::default(),
             pending: Default::default(),
             realms,
         };
+        for entry in this.realms.realm_entries().await? {
+            this.stewards.write().expect("never held across a panic").insert(entry.realm.steward);
+        }
         // admissions prepared before a restart are still awaited
         for entry in this.realms.realm_entries().await? {
             if entry.lapsed_at.is_none() && !this.listing.is_tracked(entry.realm.drawer).await? {
@@ -190,6 +200,7 @@ impl KeylineDrawers {
             .realms
             .mint(drawer, reserved.proxy(), &reserved.descriptor(), realm_default)
             .await?;
+        self.stewards.write().expect("never held across a panic").insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
             Ok::<_, HostError>(
@@ -229,6 +240,7 @@ impl KeylineDrawers {
             .realms
             .mint(reference.drawer, group, &reference.descriptor, false)
             .await?;
+        self.stewards.write().expect("never held across a panic").insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
             found_proxy(&self.hive, reservation, &realm)

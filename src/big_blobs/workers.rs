@@ -198,7 +198,9 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
             let sql = writable_sql.clone();
             Box::pin(async move {
                 // the node writes an inventory as its realm device in the drawer that names it
-                let drawer = crate::drawers::writing_drawer(&sql, &inventory, true).await?;
+                let Some(drawer) = crate::drawers::writing_drawer(&sql, &inventory, true).await? else {
+                    return Ok(false);
+                };
                 let writer = drawers.realm(drawer).await?.device;
                 let inventory = Identifier::from_bytes(inventory.to_bytes32()?)?;
                 Ok(hive

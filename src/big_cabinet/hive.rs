@@ -30,6 +30,10 @@ pub type DocHandle = BigDocHandle<Database>;
 /// ([`KeylineDrawers`](crate::keyline_drawers::host::KeylineDrawers)) and bound to [`Acting`] once
 /// it is booted.
 pub trait DocRealms: Send + Sync {
+    /// Whether `who` is a realm steward of this node: it signs admin acts only, so a read never opens
+    /// as one (a read then a conditional write through the device would span two views of a doc).
+    fn is_steward(&self, who: IndividualId) -> bool;
+
     /// The realm device of `drawer`, which a write names explicitly.
     fn for_drawer(
         &self,
@@ -55,13 +59,20 @@ pub trait DocRealms: Send + Sync {
 /// lowest id among equals so every node picks alike. The node's individuals are perfectly
 /// connected, so any of them reads the same doc; a read names no realm.
 pub async fn senior_reader(hive: &Hive, doc: &DocId) -> Option<IndividualId> {
-    let document = document_id(doc).ok()?;
+    readers(hive, doc).await.first().copied()
+}
+
+/// Every local individual that reads `doc`, most senior first ([`senior_reader`]).
+pub async fn readers(hive: &Hive, doc: &DocId) -> Vec<IndividualId> {
+    let Ok(document) = document_id(doc) else {
+        return Vec::new();
+    };
     let mut readers = hive
         .individuals_with_access(&[document], keyline::power::Power::Read)
         .await
         .remove(0);
     readers.sort_by_key(|(who, power)| (std::cmp::Reverse(*power), Identifier::from(*who).to_bytes()));
-    readers.first().map(|(who, _)| *who)
+    readers.into_iter().map(|(who, _)| who).collect()
 }
 
 /// Which individual of the hive acts on a document ([module docs](self)).
@@ -106,10 +117,14 @@ impl Acting {
 
     /// The individual a read of `doc` opens as: the most senior local individual with access
     /// ([`senior_reader`]). A read carries no realm. `None` when no local individual reads the doc
-    /// (held for others, or still being admitted to): the identity individual would be denied by the
+    /// (held for others, or still being admitted to; a realm's steward is never the reader): the identity individual would be denied by the
     /// graph, so the caller decides, answering an access error or waiting for the admission.
     pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> Option<IndividualId> {
-        senior_reader(hive, doc).await
+        let realms = self.bound();
+        readers(hive, doc)
+            .await
+            .into_iter()
+            .find(|who| !realms.as_ref().is_some_and(|realms| realms.is_steward(*who)))
     }
 
     /// The individual a write through `drawer` is made as: this node's realm device there.

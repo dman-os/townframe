@@ -279,6 +279,12 @@ pub async fn writer_target_by_key(db: &impl crate::sqlite_rs_alias::QueryExecuto
     set.all()
 }
 
+pub const WRITER_TARGET_DRAWERS_SQL: &str = include_str!("queries/writer_target_drawers.sql");
+pub async fn writer_target_drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor, inventory_id: String) -> SqlResult<Vec<String>> {
+    let set = db.query(WRITER_TARGET_DRAWERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await?;
+    set.all()
+}
+
 pub const WRITER_TARGET_INVENTORY_SQL: &str = include_str!("queries/writer_target_inventory.sql");
 pub async fn writer_target_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String) -> SqlResult<Option<String>> {
     let set = db.query(WRITER_TARGET_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;

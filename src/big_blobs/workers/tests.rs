@@ -7,7 +7,6 @@ use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::query::Anchor;
 use futures::future::BoxFuture;
 use service_client_native_rs::InlineRoute;
