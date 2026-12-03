@@ -146,7 +146,7 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
 }
 
 /// A handle that reads every datum kind of `docs`, which is as much as a dump asks for.
-async fn mint_read(client: &NodeClient, docs: impl IntoIterator<Item = DocId>) -> Res<CapId> {
+pub(super) async fn mint_read(client: &NodeClient, docs: impl IntoIterator<Item = DocId>) -> Res<CapId> {
     Ok(client
         .call(MintDocCapability {
  capability: None,
@@ -162,7 +162,7 @@ async fn mint_read(client: &NodeClient, docs: impl IntoIterator<Item = DocId>) -
         .capability_id)
 }
 
-async fn read_datums(
+pub(super) async fn read_datums(
     client: &NodeClient,
     capability: CapId,
     doc_id: DocId,

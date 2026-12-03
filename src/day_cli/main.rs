@@ -214,6 +214,7 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
         StaticCommands::Node { command } => cmds::node::run(command).await,
         StaticCommands::Carts { command } => cmds::carts::run(command).await,
         StaticCommands::Peers { command } => cmds::peers::run(command).await,
+        StaticCommands::Drawers { command } => cmds::drawers::run(command).await,
         StaticCommands::Grants { command } => cmds::grants::run(command).await,
         StaticCommands::Dump { command } => cmds::dump::run(command).await,
         StaticCommands::Exec {
@@ -289,6 +290,12 @@ enum StaticCommands {
     Peers {
         #[clap(subcommand)]
         command: cmds::peers::PeersCommands,
+    },
+    /// The drawers this node holds a realm in
+    #[clap(visible_alias = "drawer")]
+    Drawers {
+        #[clap(subcommand)]
+        command: cmds::drawers::DrawersCommands,
     },
     /// What cartridges may reach, and the requests they make for more
     #[clap(visible_alias = "grant")]
