@@ -18,6 +18,7 @@ mod mesh;
 mod notifications;
 mod restart;
 mod revocation;
+mod stress;
 mod topologies;
 
 use automerge::ROOT;

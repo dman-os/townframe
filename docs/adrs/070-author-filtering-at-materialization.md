@@ -2,7 +2,7 @@
 
 **Status:** **Decided, and the watermark is enforced** (operator, 2026-11-28). The rule for readers and relays (decisions 2 and 3) is decided. Keyline's `retain` watermark is
 adopted for revoked writers (decision 4), the operator accepts its trade-off, and it is enforced when materializing (decision 5, `big_hive::backend`); the holes that remain are listed there
-and in `big-hive-known-problems.md` P2.
+and in `big-hive-known-problems.md` P2. Checked against `7dcce3ed` on 2026-11-28: decisions 2, 4 and 5 match the code (`src/big_hive/backend.rs`: the combination by intersection, the fail-closed rules, `Backend::retracted`; a held-back commit stalls its descendants). **One part is open, not decided: decision 6** (the operator calls fail-closed on unnamed documents the worst case; a revision is proposed and is going to the keyhive authors).
 
 **Evidence:** [`docs/scratch/adr-evidence/070.md`](../scratch/adr-evidence/070.md).
 
@@ -91,7 +91,7 @@ that voids it, a revocation after the write was already accepted elsewhere).
   throws the live document away and hydrates from storage, which leaves those changes out. The cost is one closure read of the document's Keyline per live document per keyhive move, and, only when someone is revoked, one scan of the tree's item
   rows (metadata, no blobs) and a full re-hydration. Revocations are rare; grants are not, and pay the closure read.
 - **Old `big_repo` had none of this.** It checked only our own writes (`has_doc_write_access`, `runtime2/doc_worker.rs`), and nothing on remote commits; the old `tier6_downgrade_edit_to_read` passed because the editor's local write was refused. The local
-  refusal is lane 90's; this enforces the other half, what a peer may make us apply.
+  refusal is built (`57666586`, `PlanError::Denied`, ADR 065 decision 3); this enforces the other half, what a peer may make us apply.
 
 What stays open (`big-hive-known-problems.md` P2):
 
@@ -100,6 +100,15 @@ What stays open (`big-hive-known-problems.md` P2):
 - **A watermark head a fragment has absorbed** resolves to the fragment's boundary, and a revoked author's *fragment* applies only if its head precedes the watermark, so the verdict depends on how a replica fragmented the tree in those cases.
 - **A re-granted author that is revoked again** is judged by the intersection of both revocations unless the re-issue cites the first: keyline has no order to tell the episodes apart, so it fails closed.
 - Questions for the maintainers: who owns filtering by author (automerge masking or us); whether a revoked member re-seating its own key in the CGKA (a fork gap in keyhive's threat model) is being fixed.
+
+### 6. Open, not decided: fail-closed on an unnamed document (added 2026-11-28)
+
+**Nothing in this decision changes the code.** Decision 5 stays as built until the operator decides.
+
+- **The operator's objection.** Failing closed where the watermark is silent (decision 5) is "the worst" case in his words: a revocation that names no heads for a document withholds *every* change the revoked author made there, including everything from before the revocation. It is being taken to the keyhive authors, because the rule is Keyline's to change.
+- **The proposed revision.** Where a revocation is silent on a document, members attest the document's history instead of the revoker naming heads. An attestation is a member's signed statement of the heads it has seen; the records are **grow-only** and can **only re-admit** (an attestation can bring back a change that decision 5 would withhold; it can never withhold one). The set is **final** when every member of the document has signed or a document admin closes it. **Until it is final, keep what was already applied and refuse new changes** by the revoked author, instead of whiting out what they wrote before.
+- **What it would trade (this lane's reading, not the operator's).** It replaces whiteout with a window: until the set is final, a revoked author's already-applied changes stay, and the cost moves to the members' attestation round and to documents whose members never all sign (an admin must close them). It keeps the property that replicas holding the same records agree, because the records only grow and only re-admit.
+- **Open:** whether the attestation records live in Keyline or beside it, how they bind to the revocation they answer, and whether "refuse new changes" means refuse on receipt (rejected by ADR 070 decision 3 for good reason) or withhold at materialization like the rest. Not answered here.
 
 ## Consequences
 
@@ -112,6 +121,7 @@ What stays open (`big-hive-known-problems.md` P2):
 
 - Automerge 0.13 masking (cheap rematerialization) and attestation.
 - Whether drawers need roles that cooperate with admin rotation (cabinet level, above big_hive).
+- Decision 6: the fail-closed revision, with the keyhive authors.
 
 ## Review notes
 
