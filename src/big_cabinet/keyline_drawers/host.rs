@@ -67,6 +67,7 @@ use super::realm::Realm;
 use super::realm::RealmEntry;
 use super::realm::RealmError;
 use super::realm::Realms;
+use crate::hive::Founding;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
@@ -466,28 +467,15 @@ impl KeylineDrawers {
                 // Rooted in the Drawer node at Edit and nothing else: the realm's device founds it,
                 // and keyhive lets a document's history be started by a member of a root audience
                 // at Edit (the founder rule), so a device key is never a root of a doc.
-                // A document with no history reads as `Missing` (nothing readable), and the docs
-                // service answers every read of it `Pending`, which would fail a node-local service
-                // that founds its doc and loads it before its first write. So it is founded with the
-                // one change the docs service gives every document: an empty `datums` map.
-                let seed = super::seeded_history();
-                let document = self
-                    .hive
-                    .create_doc(
-                        realm.device,
-                        NewDoc {
-                            parents: Vec::new(),
-                            roots: Some(vec![(
-                                Principal::Id(
-                                    Identifier::from_bytes(request.drawer.drawer.node().0)
-                                        .expect("a drawer key is a valid key"),
-                                ),
-                                Power::Edit,
-                            )]),
-                            content: Some(seed),
-                            reservation: None,
-                        },
-                    )
+                let document = Founding::new()
+                    .rooted(vec![(
+                        Principal::Id(
+                            Identifier::from_bytes(request.drawer.drawer.node().0)
+                                .expect("a drawer key is a valid key"),
+                        ),
+                        Power::Edit,
+                    )])
+                    .found(&self.hive, realm.device)
                     .await?;
                 if curator {
                     open.attest(document).await?;
