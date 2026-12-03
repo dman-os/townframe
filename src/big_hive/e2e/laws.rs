@@ -22,20 +22,26 @@ fn every_call_runs_once_and_reports_once() {
         let handle = doc.open().await;
 
         // a write, a stale write, a write whose commit fails, a write whose commit is undecided
-        doc.write(handle, put("a", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
         world.cipher.bump_epoch_after_next_encryption(0);
-        doc.write(handle, put("b", "2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("b", "2"))
+            .await
+            .unwrap();
         world.backend.fail_next(Fail::Before);
         assert_eq!(
-            doc.write(handle, put("c", "3")).await,
+            doc.write(handle, fixture_individual(), put("c", "3")).await,
             Err(Rejected::Failed)
         );
         world.backend.fail_next(Fail::After);
         assert_eq!(
-            doc.write(handle, put("d", "4")).await,
+            doc.write(handle, fixture_individual(), put("d", "4")).await,
             Err(Rejected::Failed)
         );
-        doc.write(handle, put("e", "5")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("e", "5"))
+            .await
+            .unwrap();
 
         // every encryption was committed exactly once (the stale one wrote nothing, but it ran);
         // every hydration ran once: the first, and one after each of the two failed commits
@@ -98,7 +104,9 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
         let mut world = World::new().await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("k", "v")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k", "v"))
+            .await
+            .unwrap();
         doc.close(handle);
         world.stop(0, doc).await;
 
@@ -198,7 +206,9 @@ fn a_read_that_does_not_wait_is_refused_while_the_document_is_parked_or_hydratin
         let mut world = World::new().await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("k", "v")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k", "v"))
+            .await
+            .unwrap();
         doc.close(handle);
         world.stop(0, doc).await;
 
@@ -257,9 +267,13 @@ fn a_read_at_heads_sees_the_past_and_nothing_it_does_survives() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("a", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
         let past = heads_of(&doc.read(handle, fingerprint()).await.unwrap().unwrap());
-        doc.write(handle, put("a", "2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("a", "2"))
+            .await
+            .unwrap();
         let before = doc.read(handle, fingerprint()).await.unwrap().unwrap();
         let commits = world.commits(0).await.len();
 
@@ -320,7 +334,9 @@ fn a_read_at_heads_sees_the_past_and_nothing_it_does_survives() {
             .await
             .unwrap();
         assert_eq!(seen.as_deref(), Some("2"));
-        doc.write(handle, put("b", "3")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("b", "3"))
+            .await
+            .unwrap();
         assert_eq!(
             doc.read(handle, get("b")).await.unwrap().as_deref(),
             Some("3")

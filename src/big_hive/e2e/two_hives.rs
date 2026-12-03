@@ -49,7 +49,7 @@ impl Site {
     }
 
     /// [`open`](Self::open) on a database that excludes as the browser's does (see
-    /// [`crate::executor::suite::exclusive`]).
+    /// `sqlite_rs::RuntimeConfig::web_rules`).
     pub(super) async fn open_strict(seeds: &[u8]) -> Self {
         let embedder = TestEmbedder::strict().await;
         let who = seeds
@@ -540,7 +540,7 @@ async fn a_peer_over_the_per_peer_limit_and_a_node_over_its_total_are_refused_an
 /// run has handed its write transaction to the part store (`SharedTx::close`), so the routed
 /// handle finds its slot empty and opens a snapshot of its own under the writer that the same
 /// task holds. Native lets that read run beside the writer; the browser's one connection waits for
-/// itself ([`crate::executor::suite::exclusive`] panics naming both acquisitions once the wait
+/// itself (`sqlite_rs::RuntimeConfig::web_rules` panics naming both acquisitions once the wait
 /// outlasts its grace). It was red until the read went through the transaction the run holds, which it now does.
 #[tokio::test]
 async fn a_revocation_does_not_open_a_snapshot_under_its_own_writer() {

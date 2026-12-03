@@ -66,12 +66,45 @@ struct ActiveJobCtx {
     #[educe(Debug(ignore))]
     yield_tx: mpsc::UnboundedSender<JobTrap>,
     #[educe(Debug(ignore))]
-    resume_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<SessionResume>>,
+    resume_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<SessionResume>>>,
     #[educe(Debug(ignore))]
     pause_cancel: CancellationToken,
     cur_step: AtomicU64,
     active_step: std::sync::Mutex<Option<ActiveStepCtx>>,
     journal: std::sync::Mutex<state::JobState>,
+}
+
+impl ActiveJobCtx {
+    /// Waits for the driver's next resume command, or `None` when the pause is cancelled.
+    /// The receiver is moved out of its slot for the wait and restored on drop (even if the
+    /// host call is dropped mid-wait), so no lock guard crosses the await; exclusivity holds
+    /// because the guest is single threaded and issues one blocking host call at a time.
+    async fn next_resume(&self) -> Option<Option<SessionResume>> {
+        struct Taken<'a> {
+            slot: &'a std::sync::Mutex<Option<mpsc::UnboundedReceiver<SessionResume>>>,
+            rx: Option<mpsc::UnboundedReceiver<SessionResume>>,
+        }
+        impl Drop for Taken<'_> {
+            fn drop(&mut self) {
+                *self.slot.lock().expect(ERROR_MUTEX) = self.rx.take();
+            }
+        }
+        let rx = self
+            .resume_rx
+            .lock()
+            .expect(ERROR_MUTEX)
+            .take()
+            .expect("one blocking host call at a time");
+        let mut taken = Taken {
+            slot: &self.resume_rx,
+            rx: Some(rx),
+        };
+        let rx = taken.rx.as_mut().expect("just set");
+        tokio::select! {
+            _ = self.pause_cancel.cancelled() => None,
+            cmd = rx.recv() => Some(cmd),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -306,12 +339,8 @@ impl host::Host for SharedWashCtx {
             return Err(wasmtime_err("session parent dropped"));
         }
 
-        let mut resume_rx = job.resume_rx.lock().await;
-        let cmd = tokio::select! {
-            _ = job.pause_cancel.cancelled() => {
-                return Ok(Err("session cancelled".to_string()));
-            }
-            cmd = resume_rx.recv() => cmd
+        let Some(cmd) = job.next_resume().await else {
+            return Ok(Err("session cancelled".to_string()));
         };
         match cmd {
             Some(SessionResume::Continue) => Ok(Ok(())),
@@ -367,12 +396,8 @@ impl host::Host for SharedWashCtx {
             return Err(wasmtime_err("session parent dropped"));
         }
 
-        let mut resume_rx = job.resume_rx.lock().await;
-        let cmd = tokio::select! {
-            _ = job.pause_cancel.cancelled() => {
-                return Ok(Err("session cancelled".to_string()));
-            }
-            cmd = resume_rx.recv() => cmd
+        let Some(cmd) = job.next_resume().await else {
+            return Ok(Err("session cancelled".to_string()));
         };
         match cmd {
             Some(SessionResume::Continue) => Ok(Ok(())),
@@ -423,12 +448,8 @@ impl host::Host for SharedWashCtx {
             return Err(wasmtime_err("session parent dropped"));
         }
 
-        let mut resume_rx = job.resume_rx.lock().await;
-        let cmd = tokio::select! {
-            _ = job.pause_cancel.cancelled() => {
-                return Ok(Err("session cancelled".to_string()));
-            }
-            cmd = resume_rx.recv() => cmd
+        let Some(cmd) = job.next_resume().await else {
+            return Ok(Err("session cancelled".to_string()));
         };
         match cmd {
             Some(SessionResume::Continue) => {
@@ -656,7 +677,7 @@ impl WflowPlugin {
             Arc::clone(&job_id),
             ActiveJobCtx {
                 yield_tx: yield_tx.clone(),
-                resume_rx: tokio::sync::Mutex::new(resume_rx),
+                resume_rx: std::sync::Mutex::new(Some(resume_rx)),
                 pause_cancel: pause_cancel.clone(),
                 journal: std::sync::Mutex::new(journal),
                 cur_step: default(),

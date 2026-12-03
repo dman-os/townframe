@@ -40,7 +40,9 @@ impl Handler<PollDatums> for DocsService {
         request: Envelope<PollDatums>,
     ) -> Result<ResponseEnvelope<DatumPage>, DocsError> {
         let params = request.params;
-        let caller = self.invocation(&request.context, &request.metadata, params.capability).await?;
+        let caller = self
+            .invocation(&request.context, &request.metadata, params.capability)
+            .await?;
         let anchors = params.predicate.anchors().map_err(|_| DocsError::Denied)?;
         // An unanchored predicate is a node-wide request: one indexed question across the node. A
         // scoped caller may make one only when its scope reaches drawers, and then every event of the

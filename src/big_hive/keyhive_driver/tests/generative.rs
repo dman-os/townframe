@@ -475,6 +475,7 @@ impl Run<'_> {
                 machine
                     .write(
                         handle,
+                        self.handle.us,
                         crate::document::Edit::new(move |tx| {
                             edit.apply(tx)?;
                             Ok(None)
@@ -562,9 +563,10 @@ impl Run<'_> {
                     .doc
                     .apply_changes(changes.clone())
                     .expect("the oracle applies");
+                let us = self.handle.us;
                 let live = self.running(doc, false).await;
                 live.doc
-                    .ingest(changes)
+                    .ingest(us, changes)
                     .await
                     .expect("the author's changes commit");
                 self.settled(doc).await;

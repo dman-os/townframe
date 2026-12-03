@@ -67,6 +67,10 @@ impl<E: Executor> Executor for Checked<'_, E> {
     async fn execute(&self, sql: &str, params: impl IntoParams) -> SqlResult<ExecuteResult> {
         self.0.execute(&rewrite(sql), params).await
     }
+
+    async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        self.0.execute_batch(sql).await
+    }
 }
 
 /// Whether the planted bug is "skip the refresh" (the refresh is Rust control flow, not a
