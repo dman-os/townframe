@@ -1,6 +1,7 @@
 //! Portable SQLite query and result abstractions.
 //!
-//! Native builds additionally expose `SqliteRuntime`, which runs SQLite either on a pool of
+//! The browser (`wasm32-unknown-unknown`) has `WebDb`, SQLite compiled from Rust over an in-memory
+//! VFS (`web.rs`). Native builds additionally expose `SqliteRuntime`, which runs SQLite either on a pool of
 //! worker threads or inline on the calling task (`Execution`). WASM builds use the same
 //! values, row decoding, cardinality checks, and executor traits over the `townframe:sqlite`
 //! component interface, and `WitDb` is the `SqliteDb` a guest gets from its host connection.
@@ -10,11 +11,23 @@ pub use portable::ExecuteResult;
 pub use portable::FromValue;
 pub use portable::IntoValue;
 pub use portable::Migration;
+pub use portable::MigrationState;
 pub use portable::ResultSet;
 pub use portable::Row;
 pub use portable::SqlError;
 pub use portable::SqlResult;
 pub use portable::SqlValue;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::WebDb;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::WebRead;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::WebWrite;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::install_opfs_pool;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -26,8 +39,6 @@ pub use native::Execution;
 pub use native::INSTR_SQL; // INSTR
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::INSTR_SQL_CALLERS; // INSTR
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::MigrationState;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::ReadTx;
 #[cfg(not(target_arch = "wasm32"))]

@@ -158,17 +158,17 @@ owning a runtime.
 - Trap-on-fuel tests stay Wasmtime-only. Engine-neutral behavior tests run
   against both engines.
 
-### 6. `wasm-bindgen` 0.2.127 is the single pin
+### 6. `wasm-bindgen` 0.2.128 is the single pin
 
-The earlier plan moved the Dioxus fork back to 0.2.126. Instead, `wcmp` is
-consumed from the `dman-os/wasm-component-model-polyfill` fork at
-`687e486c3bbf4c265f7edb5bc13e6c9c91ccee60`, which changes only its exact pin to
-`=0.2.127`, the version the Dioxus fork and the lockfile already use. The root
-`Cargo.toml` pins `wasm-bindgen = "=0.2.127"`, and the flake's
-`wasm-bindgen-cli` moved to `wasm-bindgen-cli_0_2_127`, so the library, the CLI,
-and `wcmp` move together. `x/dayframe-web.ts` refuses to build when the CLI and
-`Cargo.lock` disagree. Asking upstream to relax the exact pin (it exists only to
-match their test runner) remains open; the fork is dropped once they do.
+The pin moved with the code that needs it. `wcmp` is consumed from the
+`dman-os/wasm-component-model-polyfill` fork, which changes only its exact pin: first
+`=0.2.127` (the version the Dioxus fork and the lockfile used, `687e486c`), now `=0.2.128` at
+`27b34b5a`, because `sqlite-wasm-rs`'s own `wasm-bindgen` feature and `sqlite-wasm-vfs` (the browser
+SQLite, ADR 039 section 5) require 0.2.128. The root `Cargo.toml` pins
+`wasm-bindgen = "=0.2.128"` and the flake's `wasm-bindgen-cli` is `wasm-bindgen-cli_0_2_128`, so
+the library, the CLI, and `wcmp` move together. `x/dayframe-web.ts` (and the other `x/*-web.ts`
+scripts) refuse to build when the CLI and `Cargo.lock` disagree. Asking upstream to relax the exact
+pin (it exists only to match their test runner) remains open; the fork is dropped once they do.
 
 ### 7. Shared composition root and component delivery
 

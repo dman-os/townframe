@@ -72,9 +72,9 @@ _: {
       };
 
       # `wasm-bindgen` refuses a module built by a different `wasm-bindgen` crate version,
-      # so this CLI must match the single `wasm-bindgen` in Cargo.lock (0.2.127, pinned
-      # by the Dioxus fork and `wcmp`).
-      wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_127;
+      # so this CLI must match the single `wasm-bindgen` in Cargo.lock (0.2.128, pinned
+      # by `wcmp` and `sqlite-wasm-rs`).
+      wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_128;
 
       # Android SDK/NDK without Studio (for CI)
       androidSdkOnly = pkgs.androidenv.composeAndroidPackages {

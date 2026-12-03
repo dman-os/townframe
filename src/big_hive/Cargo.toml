@@ -35,6 +35,8 @@ sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "d5d4e
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
 subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97", features = ["handler"] }
+subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97", features = ["std"] }
+nonempty.workspace = true
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
@@ -46,6 +48,8 @@ futures.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 tokio = { workspace = true, features = ["sync"] }
 web-time.workspace = true
+# The subduction timer: tokio's natively, a browser timer on wasm32-unknown-unknown (ADR 039 section 2).
+n0-future.workspace = true
 
 # `declare_service_protocol!` expands to `irpc::` paths in the caller (see big_automata's manifest):
 # natively the protocol carries irpc's remote half, in the browser only the in-process half.
@@ -79,4 +83,3 @@ arbitrary = "1.4.1"
 ed25519-dalek.workspace = true
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
 keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }
-nonempty.workspace = true
