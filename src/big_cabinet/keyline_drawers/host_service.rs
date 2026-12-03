@@ -55,7 +55,7 @@ use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 
 use super::host::KeylineDrawers;
@@ -575,7 +575,7 @@ mod tests {
     use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::drawer::views::Standing;
     use keyline::power::Power;
-    use secrets_rs::SecretStore;
+    use secret_utils_rs::SecretStore;
     use sqlite_rs::SqliteRuntime;
 
     #[tokio::test(flavor = "multi_thread")]

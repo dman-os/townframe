@@ -13,7 +13,7 @@ allowed_dependencies = [
     "big_cartridges_core",
     "method_core",
     "method_lexicon",
-    "secrets_rs",
+    "secret_utils_rs",
     "service_client_core_rs",
     "service_client_native_rs",
     "service_core_rs",

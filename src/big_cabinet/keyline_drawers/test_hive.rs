@@ -14,7 +14,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;

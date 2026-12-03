@@ -26,7 +26,7 @@ big_automata_rpc_core.workspace = true
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 service_client_native_rs.workspace = true
 service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
@@ -63,7 +63,8 @@ futures.workspace = true
 async-channel.workspace = true
 # errors and durable authority state
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
+n0-future.workspace = true
 
 [dev-dependencies]
 #

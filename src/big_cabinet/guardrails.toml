@@ -14,7 +14,7 @@ allowed_dependencies = [
     "big_sync_core",
     "keyed_frontier_sqlite",
     "method_core",
-    "secrets_rs",
+    "secret_utils_rs",
     "service_client_core_rs",
     "service_client_native_rs",
     "service_utils_rs",
@@ -29,6 +29,13 @@ default_features = true
 features = []
 
 [builds.native]
+
+# The browser build is the webnode prize: it needs the `Database`, `Tx` and `ReadTx` names of
+# `sqlite_rs` on wasm32, so it fails until that lands.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
 
 [migrations]
 "src/big_cabinet/authority/sqlite/migrations/001_authority.sql" = "dc3aaf9edd46b7ad210d66982e7ab07e6e8e3f3e6c8b66a91420a2ea82c0ceaa"

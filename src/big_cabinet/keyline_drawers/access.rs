@@ -360,9 +360,12 @@ mod tests {
             .expect("the owner reads the drawer");
         assert_eq!(readable, BTreeSet::from([doc.clone()]));
 
-        // a doc no local individual reads is not its to write
+        // a doc held for others is not its to write: no individual of this node has standing on a
+        // doc founded in another node's hive (the people of one test hive are all local)
+        let (elsewhere, strangers) = crate::keyline_drawers::test_hive::people(1).await;
+        let other = elsewhere.create_doc(strangers[0].device, NewDoc::default()).await.unwrap();
         assert!(!access
-            .check(&context, Holder::Operator, AccessRequest::Write(&DocId::new([7; 32])))
+            .check(&context, Holder::Operator, AccessRequest::Write(&crate::hive::doc_id(other)))
             .await
             .unwrap());
         drop((access, drawers));

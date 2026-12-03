@@ -385,7 +385,7 @@ pub async fn test_cx_with_options(
         lock_path: repo_root.join("repo.lock"),
     };
     let lock_guard = crate::repo::RepoLockGuard::acquire(layout.lock_path.clone()).await?;
-    let secret_store = secrets_rs::SecretStore::boot().await?;
+    let secret_store = secret_utils_rs::SecretStore::boot().await?;
     let iroh_secret_key = iroh::SecretKey::generate();
     let local_peer_key =
         daybook_types::doc::format_peer_key(&peer_id.to_bytes32().expect(ERROR_IMPOSSIBLE));
@@ -725,7 +725,7 @@ pub async fn boot_disk_repo(
         storage: big_repo::Storage::in_directory(
             &sqlite_runtime,
             &path,
-            Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+            Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
         )?,
         scope_key: Arc::from("daybook-core-test"),
         hidden_parts: Default::default(),

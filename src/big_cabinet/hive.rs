@@ -116,15 +116,35 @@ impl Acting {
     }
 
     /// The individual a read of `doc` opens as: the most senior local individual with access
-    /// ([`senior_reader`]). A read carries no realm. `None` when no local individual reads the doc
-    /// (held for others, or still being admitted to; a realm's steward is never the reader): the identity individual would be denied by the
-    /// graph, so the caller decides, answering an access error or waiting for the admission.
+    /// ([`senior_reader`]), never a realm's steward (it signs admin acts only, and a read then a
+    /// conditional write through the device would span two views). A read carries no realm. A doc the
+    /// hive does not hold is not denied: it is read as [`Self::senior_local`], so an absent doc is "not
+    /// found" or "not observed" and an interest in it can open before the doc arrives. `None` only
+    /// when the hive holds the doc and no local individual reads it (held for others): the graph would
+    /// deny any individual, so the caller answers an access error.
     pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> Option<IndividualId> {
         let realms = self.bound();
-        readers(hive, doc)
-            .await
+        let is_steward = |who: &IndividualId| realms.as_ref().is_some_and(|realms| realms.is_steward(*who));
+        if let Some(reader) = readers(hive, doc).await.into_iter().find(|who| !is_steward(who)) {
+            return Some(reader);
+        }
+        let held = match document_id(doc) {
+            Ok(document) => hive.doc_head_state(&document).await.is_some(),
+            Err(_) => false,
+        };
+        (!held).then(|| self.senior_local(hive))
+    }
+
+    /// The most senior local individual overall, a steward excluded: [`senior_reader`]'s ordering
+    /// (lowest id) without the access filter, for an interest in a doc no local individual can read
+    /// yet. Not the identity individual, whose network role the realms replace.
+    pub fn senior_local(&self, hive: &Hive) -> IndividualId {
+        let realms = self.bound();
+        hive.individuals()
             .into_iter()
-            .find(|who| !realms.as_ref().is_some_and(|realms| realms.is_steward(*who)))
+            .filter(|who| !realms.as_ref().is_some_and(|realms| realms.is_steward(*who)))
+            .min_by_key(|who| Identifier::from(*who).to_bytes())
+            .expect("a node's hive has registered individuals")
     }
 
     /// The individual a write through `drawer` is made as: this node's realm device there.

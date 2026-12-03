@@ -1,9 +1,9 @@
-//! Daybook-specific identity storage built on the standalone [`secrets_rs`]
+//! Daybook-specific identity storage built on the standalone [`secret_utils_rs`]
 //! keyring abstraction.
 
 use crate::interlude::*;
 
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 const IDENTITY_SERVICE: &str = "daybook";
 const IDENTITY_USERNAME_PREFIX: &str = "daybook.checkout.";
 const IDENTITY_USERNAME_SUFFIX: &str = ".iroh_secret_key_v1";
