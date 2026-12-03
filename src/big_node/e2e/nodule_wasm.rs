@@ -1724,7 +1724,6 @@ async fn install_a_cartridge_published_on_another_node(
                 )
                 .await;
             tracing::info!(
-                target: "instr",
                 "INSTR bob waits for the handler waited_ms={} readiness={:?} artifacts={:?} error={:?} blob_stat={:?}",
                 u64::from(waited) * 20,
                 record.readiness,
