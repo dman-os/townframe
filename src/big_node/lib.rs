@@ -338,6 +338,16 @@ impl BigNode {
         Ok(self.drawers.drawers.realm_card(drawer).await?)
     }
 
+    /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
+    /// that establish its group), for every individual of this node: the group is a stranger to their
+    /// keyhives until then, and an admission of it would be refused.
+    pub async fn welcome_group(&self, proof: &[Vec<u8>]) -> Res<()> {
+        for who in self.hive.individuals() {
+            self.hive.welcome_keyhive_events(who, proof).await?;
+        }
+        Ok(())
+    }
+
     /// The node's identity individual's contact card (see [`big_cabinet::hive::Acting::identity`]).
     pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
         self.hive

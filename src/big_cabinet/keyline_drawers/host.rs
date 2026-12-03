@@ -103,6 +103,16 @@ pub trait RealmObserver: Send + Sync {
     fn forgotten<'a>(&'a self, realm: &'a Realm) -> futures::future::BoxFuture<'a, ()>;
 }
 
+/// What an invitee hands its inviter to be admitted: the group of its realm, the card of the realm's
+/// device, and the signed keyhive events that establish the group (a proof the inviter takes in
+/// before it admits the group, which a keyhive that does not know the group would refuse).
+#[derive(Debug, Clone)]
+pub struct Admission {
+    pub group: GroupKey,
+    pub card: keyhive_core::contact_card::ContactCard,
+    pub proof: Vec<Vec<u8>>,
+}
+
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
     observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
@@ -278,7 +288,7 @@ impl KeylineDrawers {
     pub async fn prepare_admission(
         &self,
         reference: DrawerRef,
-    ) -> Result<(GroupKey, keyhive_core::contact_card::ContactCard), HostError> {
+    ) -> Result<Admission, HostError> {
         let reservation = self.hive.reserve_group();
         let group = super::found::key(reservation.id());
         let realm = self
@@ -305,7 +315,12 @@ impl KeylineDrawers {
         self.await_admission(&entry).await;
         // the realm device's card: the inviter takes it to run keyhive rounds with the realm
         let card = self.hive.local_keyhive_contact_card(realm.device).await;
-        Ok((group, card))
+        // what the inviter needs to know G before it admits it: the signed events that establish it
+        let proof = self
+            .hive
+            .keyhive_events_of(realm.steward, Identifier::from_bytes(group.0).expect("a group is a key"))
+            .await;
+        Ok(Admission { group, card, proof })
     }
 
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
@@ -670,7 +685,7 @@ mod tests {
         let test = node(1).await;
         let drawers = service(&test).await;
         let (reference, owner) = founded_by_a_person(&test, 0).await;
-        let (group, _) = drawers.prepare_admission(reference.clone()).await.unwrap();
+        let group = drawers.prepare_admission(reference.clone()).await.unwrap().group;
         // admission has not happened: the drawer is pending, neither listed nor lapsed
         assert!(drawers.list_drawers().await.unwrap().is_empty());
         assert!(drawers.held_drawers().await.unwrap().is_empty());
@@ -706,7 +721,7 @@ mod tests {
 
         // as a curator and member: a doc created in the drawer is owned and listed at once
         let (curated, owner) = founded_by_a_person(&test, 0).await;
-        let (group, _) = drawers.prepare_admission(curated.clone()).await.unwrap();
+        let group = drawers.prepare_admission(curated.clone()).await.unwrap().group;
         owner.add_curator(group_id(group)).await.unwrap();
         owner.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
         let by_curator = drawers
@@ -737,7 +752,7 @@ mod tests {
 
         // as a plain member: the doc is owned, and is not listed until a curator attests it
         let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
-        let (group, _) = drawers.prepare_admission(plain.clone()).await.unwrap();
+        let group = drawers.prepare_admission(plain.clone()).await.unwrap().group;
         owner_of_plain.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
         let by_member = drawers
             .add_doc(AddDoc { drawer: plain.clone(), doc: None })

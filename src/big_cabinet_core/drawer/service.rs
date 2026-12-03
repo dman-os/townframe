@@ -168,6 +168,9 @@ pub struct PreparedAdmission {
     /// The keyhive contact card of the realm's device, in lowercase base32: what the inviter takes to
     /// run keyhive rounds with the realm and to dial it. A realm card names no identity of the node.
     pub card: String,
+    /// The signed keyhive events that establish the group, each in lowercase base32: a proof the
+    /// inviter takes in before it admits the group (the group is a stranger to its keyhive until then).
+    pub proof: Vec<String>,
 }
 
 /// Stop showing a drawer the acting individual lost standing in.

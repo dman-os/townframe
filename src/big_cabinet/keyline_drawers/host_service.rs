@@ -327,14 +327,16 @@ impl DrawersService {
     ) -> Result<PreparedAdmission, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Write)?;
-        let (group, card) = self
+        let admission = self
             .drawers
             .prepare_admission(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        let text = |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(bytes).to_lowercase();
         Ok(PreparedAdmission {
-            group,
-            card: data_encoding::BASE32_NOPAD.encode(&card.to_bytes()).to_lowercase(),
+            group: admission.group,
+            card: text(&admission.card.to_bytes()),
+            proof: admission.proof.iter().map(|event| text(event)).collect(),
         })
     }
 

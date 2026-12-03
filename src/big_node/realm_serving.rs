@@ -19,7 +19,8 @@ use sqlite_rs::Database;
 use crate::peers::Peers;
 
 pub(crate) struct RealmServing {
-    hive: Arc<Hive>,
+    /// Weak: the hive's shutdown counts its references, and this observer outlives the drawer service.
+    hive: std::sync::Weak<Hive>,
     servings: tokio::sync::Mutex<BTreeMap<IndividualId, Arc<ServingNode<Database>>>>,
     /// The peers service, once it runs: a realm minted after it starts is added to its endpoint.
     peers: std::sync::OnceLock<Peers>,
@@ -28,7 +29,7 @@ pub(crate) struct RealmServing {
 impl RealmServing {
     pub(crate) fn new(hive: Arc<Hive>) -> Arc<Self> {
         Arc::new(Self {
-            hive,
+            hive: Arc::downgrade(&hive),
             servings: Default::default(),
             peers: std::sync::OnceLock::new(),
         })
@@ -65,6 +66,8 @@ impl RealmObserver for RealmServing {
             }
             let serving = Arc::new(
                 self.hive
+                    .upgrade()
+                    .expect("the hive outlives its realms")
                     .serve(realm.device)
                     .await
                     .expect("a realm's keys are in the keyring"),

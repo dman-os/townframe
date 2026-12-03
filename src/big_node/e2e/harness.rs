@@ -498,6 +498,12 @@ impl Cluster {
                         .await
                         .unwrap();
                     admission.group = Some(prepared.group);
+                    let proof: Vec<Vec<u8>> = prepared
+                        .proof
+                        .iter()
+                        .map(|event| data_encoding::BASE32_NOPAD.decode(event.to_uppercase().as_bytes()).unwrap())
+                        .collect();
+                    owner.welcome_group(&proof).await.unwrap();
                     let card = data_encoding::BASE32_NOPAD
                         .decode(prepared.card.to_uppercase().as_bytes())
                         .unwrap();

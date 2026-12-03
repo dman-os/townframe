@@ -1747,6 +1747,47 @@ impl<D: SqliteDb> BigHive<D> {
         ContactCard::from_bytes(&card).expect("our own contact card decodes")
     }
 
+    /// The signed keyhive events that establish `agent` (a group or an individual) as `of` knows it:
+    /// its founding and delegations, and the prekey events of the individuals they name. They verify
+    /// themselves, so they are a proof a holder can hand to a node that does not know the agent yet
+    /// (an invitation carrying the invitee's group), which takes them in with
+    /// [`Self::welcome_keyhive_events`].
+    pub async fn keyhive_events_of(&self, of: IndividualId, agent: Identifier) -> Vec<Vec<u8>> {
+        let Served::EventsForAgent(events) = self
+            .keyhive
+            .serve(
+                self.acting(of),
+                ServeRequest::EventsForAgent {
+                    agent: agent.to_bytes(),
+                    within: None,
+                },
+            )
+            .await
+            .expect("keyhive serves")
+        else {
+            panic!("EventsForAgent answers EventsForAgent");
+        };
+        events.into_values().collect()
+    }
+
+    /// Take in keyhive events the node's own user handed over to be known, as `by`: a proof from
+    /// [`Self::keyhive_events_of`]. Keyhive verifies each event; the closure filter that judges what a
+    /// peer offers does not (these came with an invitation, not from a peer).
+    pub async fn welcome_keyhive_events(
+        &self,
+        by: IndividualId,
+        events: &[Vec<u8>],
+    ) -> Result<(), MembershipError> {
+        let decoded: Vec<_> = events
+            .iter()
+            .map(|bytes| {
+                <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(bytes)
+                    .expect("a proof is events the hive exported")
+            })
+            .collect();
+        self.keyhive.welcome(self.acting(by), &decoded).await
+    }
+
     /// Take a peer's contact card as `by`, durably, whether or not the peer is connected. Keyhive
     /// rounds with the peer, and giving it access to a document, need it. The prekey operation
     /// the card carries is public, and so every individual of the hive knows the peer from now
