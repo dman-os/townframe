@@ -7,7 +7,8 @@
 //! ([`defs_lexicon`]), so the store's copy is a record of what the node provides, for `day carts`,
 //! audit and other cartridges' references, and never an input.
 //!
-//! **Identity.** Its id is `<the node's publisher DID>/core`. The node signs envelopes in its own
+//! **Identity.** Its id is `<the node's publisher DID>/core`. The node signs
+//! envelopes in its own
 //! namespace with its own key (`big_cartridges`' publish), so the node publishes its core
 //! cartridge the way a person publishes theirs, and no build-time signing key exists.
 //!
@@ -380,6 +381,7 @@ impl CoreNode {
     /// next boot and an upgraded binary moves the install to its own version.
     pub(crate) async fn ensure_core_cartridge(&self) -> Res<()> {
         let (package, blobs) = package(&self.cartridges.publisher, &self.core_component);
+        tracing::info!("core cartridge: listing installs");
         let operator = Authorization::identity(self.authority.root);
         let installed = self
             .nodules
@@ -393,6 +395,7 @@ impl CoreNode {
             .installs
             .into_iter()
             .find(|record| record.cartridge_id == package.cartridge.id);
+        tracing::info!("core cartridge: installs listed");
         let wanted = version_key(&package.cartridge.version);
         if installed
             .is_some_and(|record| record.install.cartridge.location().reference().key() == &wanted)
@@ -402,9 +405,11 @@ impl CoreNode {
             self.put_blobs(&blobs).await?;
             return Ok(());
         }
+        tracing::info!("core cartridge: publishing");
         let pin = self
             .publish_version(&package, &blobs, |envelope| envelope)
             .await?;
+        tracing::info!("core cartridge: installing");
         self.nodules
             .client
             .call_with(
@@ -484,8 +489,10 @@ impl CoreNode {
             )
             .await
             .is_ok();
+        tracing::info!(published, "core cartridge: version looked up");
         if !published {
             self.put_blobs(blobs).await?;
+            tracing::info!("core cartridge: blobs put");
             let staged = self
                 .cartridges
                 .client
@@ -503,6 +510,7 @@ impl CoreNode {
                 .await?;
             // The pins are part of what a signature covers, so the envelope takes the staged
             // pins before it is signed.
+            tracing::info!("core cartridge: staged");
             let mut envelope = package.cartridge.clone();
             envelope.lexicons = staged.lexicons;
             envelope.sidecars = staged.sidecars;
@@ -518,6 +526,7 @@ impl CoreNode {
                     },
                 )
                 .await?;
+            tracing::info!("core cartridge: published");
         }
         let doc_id = self
             .cartridges
