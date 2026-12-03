@@ -215,13 +215,13 @@ impl Cluster {
         cfg.peers = network::peers();
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
-            &Identifier::from(node.contact_card().await.id()),
+            &Identifier::from(node.core.contact_card().await.id()),
             member.nickname,
         );
         // Two signals that a condition may have become true: a peers event (a connection), and the
         // node's datum index advancing, which happens after a synced document is materialized and
         // so readable.
-        let mut events = node.peers.as_ref().unwrap().subscribe();
+        let mut events = node.core.peers.as_ref().unwrap().subscribe();
         let wake = Arc::clone(&self.wake);
         let events = tokio::spawn(async move {
             loop {
@@ -231,7 +231,7 @@ impl Cluster {
                 }
             }
         });
-        let index = Arc::clone(&node.indexes.datum_set);
+        let index = Arc::clone(&node.core.indexes.datum_set);
         let from = index.latest_revision().await.unwrap();
         let wake = Arc::clone(&self.wake);
         let index = tokio::spawn(async move {
@@ -243,7 +243,7 @@ impl Cluster {
         });
         // The hive moves for a keyhive event, a certificate, a lease: what no peers event or index revision
         // says, such as a membership that has arrived and lets a node follow a drawer.
-        let mut moves = node.hive.moves();
+        let mut moves = node.core.hive.moves();
         let wake = Arc::clone(&self.wake);
         let hive = tokio::spawn(async move {
             while moves.changed().await.is_ok() {
@@ -272,7 +272,7 @@ impl Cluster {
 
     /// Node `index`'s keyhive identity, which is the peer a connection to it reports.
     pub(super) async fn peer(&self, index: usize) -> Identifier {
-        Identifier::from(self.node(index).contact_card().await.id())
+        Identifier::from(self.node(index).core.contact_card().await.id())
     }
 
     /// Links the topology's edges through the peers attachments.
@@ -358,7 +358,7 @@ impl Cluster {
     /// presented as the operator.
     async fn drawer_capability(&self, index: usize, drawer: DrawerId, access: DrawerAccess) -> CapId {
         let node = self.node(index);
-        node.drawers
+        node.core.drawers
             .mint_capability(
                 &RequestContext::root(),
                 operator(node),
@@ -379,7 +379,7 @@ impl Cluster {
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
         let reference = node
-            .drawers
+            .core.drawers
             .client
             .call_with(
                 RequestContext::root(),
@@ -431,12 +431,12 @@ impl Cluster {
         change: impl FnOnce(GroupKey) -> MemberChange,
     ) {
         let node = self.node(owner);
-        let card = self.node(member).contact_card().await;
-        node.receive_contact_card(&card).await.unwrap();
+        let card = self.node(member).core.contact_card().await;
+        node.core.receive_contact_card(&card).await.unwrap();
         let capability = self
             .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
             .await;
-        node.drawers
+        node.core.drawers
             .client
             .call_with(
                 RequestContext::root(),
@@ -468,8 +468,8 @@ impl Cluster {
         }
         drop(interests);
         let interest = node
-            .hive
-            .interest(node.acting.for_node(), big_hive::Subject::Document(document))
+            .core.hive
+            .interest(node.core.acting.for_node(), big_hive::Subject::Document(document))
             .await
             .unwrap();
         self.interests.lock().unwrap().push((index, interest));
@@ -502,9 +502,9 @@ impl Cluster {
         let node = self.node(index);
         self.want_descriptor(index, drawer).await;
         match node
+            .core.drawers
             .drawers
-            .drawers
-            .know(node.drawers.node_individual(), drawer.reference.clone(), false)
+            .know(node.core.drawers.node_individual(), drawer.reference.clone(), false)
             .await
         {
             Ok(()) => {
@@ -567,7 +567,7 @@ impl Cluster {
         )
         .await;
         match node
-            .docs
+            .core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -598,7 +598,7 @@ impl Cluster {
         let node = self.node(index);
         let minted = try_mint_capability(
             node,
-            Authorization::identity(node.drawers_actor.capability),
+            Authorization::identity(node.core.drawers_actor.capability),
             DocScope {
                 read: DocScope::read_all([doc.clone()]),
                 ..DocScope::default()
@@ -611,7 +611,7 @@ impl Cluster {
             Err(error) => panic!("minting a read of {doc} on {}: {error:?}", self.members[index].nickname),
         };
         match node
-            .docs
+            .core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -673,7 +673,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -717,7 +717,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -751,7 +751,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),

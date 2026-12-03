@@ -33,6 +33,7 @@ members = [
   "./src/big_hive/",
   "./src/big_hive_iroh/",
   "./src/big_node/",
+  "./src/big_node_core/",
   "./src/day_cli",
   "./src/macros",
   "./src/pauperfuse/",
@@ -189,6 +190,7 @@ test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
 keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
 big_node = { path = "./src/big_node/" }
+big_node_core = { path = "./src/big_node_core/" }
 clay_collection = { path = "./src/clay_collection" }
 clay_store = { path = "./src/clay_store" }
 clay_host = { path = "./src/clay_host" }
@@ -508,6 +510,8 @@ opt-level = 1
 [profile.dev.package.big_dispatch]
 opt-level = 1
 [profile.dev.package.big_node]
+opt-level = 1
+[profile.dev.package.big_node_core]
 opt-level = 1
 [profile.dev.package.big_nodule]
 opt-level = 1

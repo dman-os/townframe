@@ -6,7 +6,7 @@
 //! Every importer ends in the ordinary [`PublishCartridgeVersion`] path, so signatures, immutability,
 //! the downgrade rule and namespace scopes apply to an imported version exactly as to any other.
 
-use crate::ArtifactStore;
+use big_blobs::BlobService;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::reference::DatumKey;
 use big_cabinet_core::reference::DatumPin;
@@ -18,6 +18,7 @@ use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 
 use big_cartridges_core::Component;
+use big_cartridges_core::Digest;
 use big_cartridges_core::MicroContribution;
 use big_cartridges_core::WasmComponent;
 use big_cartridges_core::protocol::CartridgesError;
@@ -50,8 +51,8 @@ pub enum ImportError {
     Manifest(String),
     #[error("the component is not importable: {0}")]
     Component(String),
-    #[error("storing the component failed: {0}")]
-    Artifact(String),
+    #[error("importing the component into the blob store failed: {0}")]
+    Blob(String),
     #[error("the registry refused the version: {0}")]
     Registry(#[from] CartridgesError),
     #[error("the registry could not be reached: {0}")]
@@ -77,13 +78,13 @@ fn registry_error(error: ClientError<CartridgesError>) -> ImportError {
 ///
 /// The contribution's schema is always [`CLAY_MICRO_MANIFEST_SCHEMA`].
 ///
-/// The component is put into the artifact store and referenced as the artifact
+/// The component is imported into big_blobs and referenced as the artifact
 /// [`MICRO_COMPONENT_ARTIFACT`] by its BLAKE3 digest. Every other member of the manifest is the
 /// micro contribution's `description`, unread. The envelope is left unsigned, so the node signs
 /// it through the registry's own-namespace convenience.
 pub async fn micro_pair(
     cartridges: &Client<CartridgesProtocol>,
-    artifacts: &dyn ArtifactStore,
+    blobs: &BlobService,
     authorization: Authorization,
     component: Vec<u8>,
     manifest_json: &[u8],
@@ -132,10 +133,10 @@ pub async fn micro_pair(
         .expect("an integer with two zeroes is a semver");
 
     let size = component.len() as u64;
-    let digest = artifacts
-        .put(bytes::Bytes::from(component))
+    let imported = blobs
+        .import_stream(futures::stream::iter([Ok(bytes::Bytes::from(component))]))
         .await
-        .map_err(|error| ImportError::Artifact(error.to_string()))?;
+        .map_err(|error| ImportError::Blob(error.to_string()))?;
     let component_pin = DatumPin::new(
         Location::new(
             DatumReference::new(
@@ -158,7 +159,7 @@ pub async fn micro_pair(
                 MICRO_COMPONENT_ARTIFACT.into(),
                 Component::Wasm(WasmComponent {
                     bytes: component_pin,
-                    digest,
+                    digest: Digest(imported.info.blob_id.to_bytes32()),
                     size,
                     media_type: WASM_MEDIA_TYPE.into(),
                     extra: Default::default(),

@@ -10,9 +10,9 @@ use method_core::Method;
 /// The operator's root capability narrowed to a dispatch handle that covers `scope` only.
 #[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) async fn narrowed(node: &BigNode, scope: DispatchScope) -> Authorization {
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let capability = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -51,7 +51,7 @@ async fn the_built_in_services_claim_their_declared_operations_without_collision
     ))
     .await
     .unwrap();
-    let router = &node.dispatch.router;
+    let router = &node.core.dispatch.router;
     for (provider_id, expected) in [
         ("builtin:docs", CreateDoc::XRPC.nsid),
         ("builtin:docs", ReadDatums::XRPC.nsid),
@@ -149,11 +149,11 @@ async fn get_node_info_reports_the_default_drawer() {
     .await
     .unwrap();
     let output = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.authority.root).metadata(),
+            Authorization::identity(node.core.authority.root).metadata(),
             big_dispatch_core::Invoke::json(crate::GET_NODE_INFO, json!({}), Default::default()),
         )
         .await
@@ -162,7 +162,7 @@ async fn get_node_info_reports_the_default_drawer() {
 
     assert_eq!(
         info.default_drawer,
-        node.drawers.node_default_drawer().await.unwrap()
+        node.core.drawers.node_default_drawer().await.unwrap()
     );
     shutdown(node, stop).await;
 }

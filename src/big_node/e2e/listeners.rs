@@ -228,7 +228,7 @@ async fn import_file_batches_descriptors_over_the_native_socket() {
             serde_json::from_value(result["info"].clone()).unwrap();
         assert_eq!(info.blob_id, BlobId::new(Digest::of(bytes).0));
         let body = node
-            .blobs
+            .core.blobs
             .read(
                 RequestContext::root(),
                 super::blob_caps::read_cap(&node, &info.blob_id).await,
@@ -327,7 +327,7 @@ async fn descriptor_import_is_refused_from_a_remote_origin() {
     let capability = super::blob_caps::put_cap(&node).await;
     let descriptor: OwnedFd = std::fs::File::open("/etc/hosts").unwrap().into();
     let result = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -360,7 +360,7 @@ async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
     let secrets = secrets().await;
     let (node, stop) = boot_listening(&secrets, tcp()).await;
     let client = tcp_client(&node);
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let note = create(&node, "get-query", json!({"$type": NOTE, "value": "x"})).await;
     let capability = operator_capability(
         &node,
@@ -566,7 +566,7 @@ pub(super) const LOCAL_ONLY: &str = "org.example.local.only";
 
 /// Registers [`LOCAL_ONLY`], a local-only method (ADR 042 §3) that answers `{"ok": true}`.
 pub(super) fn register_local_only(node: &BigNode) {
-    node.dispatch
+    node.core.dispatch
         .router
         .register(
             "local",
@@ -603,7 +603,7 @@ async fn a_local_only_method_is_served_over_the_socket_and_refused_over_tcp() {
     let (status, body) = post(&unix_client, LOCAL_ONLY, None, json!({})).await;
     assert_eq!((status, &body), (200, &json!({ "ok": true })));
 
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let (status, body) = post(&tcp_client(&node), LOCAL_ONLY, Some(operator), json!({})).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("LocalOnly")));
     shutdown(node, stop).await;

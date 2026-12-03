@@ -102,7 +102,7 @@ mod library {
                     &dir,
                     |booted| {
                         ready_tx
-                            .send((booted.node.peers.clone(), booted.node.listeners.tcp))
+                            .send((booted.node.core.peers.clone(), booted.node.listeners.tcp))
                             .map_err(|_| eyre::eyre!("test is gone"))
                     },
                     async {
@@ -188,7 +188,7 @@ mod library {
         let (_tmp, dir) = new_node().await;
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         let booted = Booted::boot(&dir, lock, LockRole::Command).await.unwrap();
-        let peer = booted.node.contact_card().await.id().to_bytes();
+        let peer = booted.node.core.contact_card().await.id().to_bytes();
         assert_eq!(
             dir.settings().unwrap().node_id(),
             data_encoding::HEXLOWER.encode(&peer)

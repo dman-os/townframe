@@ -16,6 +16,7 @@ test-support = ["big_cartridges_core/test-support"]
 [dependencies]
 #
 # internal
+big_node_core.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
 big_automata.workspace = true

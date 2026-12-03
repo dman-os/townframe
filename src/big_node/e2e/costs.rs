@@ -267,8 +267,8 @@ fn disk(path: &std::path::Path) -> u64 {
 async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
-        .hive
-        .get_doc(node.acting.for_doc(doc), &document, big_hive::OpenOptions::default())
+        .core.hive
+        .get_doc(node.core.acting.for_doc(doc), &document, big_hive::OpenOptions::default())
         .await
         .unwrap();
     assert!(handle.is_held().await, "{doc} is not held");
@@ -673,7 +673,7 @@ async fn dispatch_costs(table: &mut Table) {
         optimistic: false,
     })
     .unwrap();
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let write_capability = operator_capability(
         &node,
         DocScope {
@@ -707,7 +707,7 @@ async fn dispatch_costs(table: &mut Table) {
         .unwrap();
         table
             .run("dispatch writeDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),
@@ -724,7 +724,7 @@ async fn dispatch_costs(table: &mut Table) {
             .await;
         let read = table
             .run("dispatch readDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),

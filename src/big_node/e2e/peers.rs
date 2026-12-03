@@ -36,8 +36,8 @@ async fn the_endpoint_key_is_the_nodes_own_and_survives_restarts() {
     let mut ids = Vec::new();
     for _ in 0..2 {
         let (node, stop) = node(160, Arc::clone(&secrets), &runtime, loopback()).await;
-        let id = *node.peers.as_ref().unwrap().addr().id.as_bytes();
-        assert_ne!(id, node.contact_card().await.id().to_bytes());
+        let id = *node.core.peers.as_ref().unwrap().addr().id.as_bytes();
+        assert_ne!(id, node.core.contact_card().await.id().to_bytes());
         ids.push(id);
         shutdown(node, stop).await;
     }
@@ -50,7 +50,7 @@ async fn a_node_without_network_config_has_no_peers() {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let cfg = config(secrets().await, runtime.ephemeral(&[]).unwrap());
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
-    assert!(node.peers.is_none());
+    assert!(node.core.peers.is_none());
     shutdown(node, stop).await;
 }
 
@@ -61,10 +61,10 @@ async fn a_node_ticket_carries_the_address_and_the_contact_card() {
     utils_rs::testing::setup_tracing_once();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop) = node(165, secrets().await, &runtime, loopback()).await;
-    let peers = node.peers.as_ref().unwrap();
+    let peers = node.core.peers.as_ref().unwrap();
     let parsed = crate::peers::parse_ticket(&peers.ticket()).unwrap();
     assert_eq!(parsed.addr, peers.addr());
-    assert_eq!(parsed.card, node.contact_card().await);
+    assert_eq!(parsed.card, node.core.contact_card().await);
     let bare = peers.addr();
     let bare = iroh_tickets::endpoint::EndpointTicket::from(bare).to_string();
     assert!(crate::peers::parse_ticket(&bare).is_err());
@@ -87,11 +87,11 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
 
     async fn info(node: &BigNode) -> crate::NodeInfo {
         let output = node
-            .dispatch
+            .core.dispatch
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(node.authority.root).metadata(),
+                Authorization::identity(node.core.authority.root).metadata(),
                 big_dispatch_core::Invoke::json(
                     crate::GET_NODE_INFO,
                     json!({}),
@@ -105,7 +105,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
 
     let before = info(&dialer).await;
     assert_eq!(before.node_id, crate::node_id(&[164; 32]));
-    assert_eq!(before.node_id, dialer.node_id);
+    assert_eq!(before.node_id, dialer.core.node_id);
     assert_eq!(
         before.peers.as_ref().unwrap().connected,
         Vec::<String>::new()
@@ -114,11 +114,11 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     let dialed_info = info(&dialed).await;
     let ticket = dialed_info.peers.as_ref().unwrap().address.clone();
     let parsed = crate::peers::parse_ticket(&ticket).unwrap();
-    assert_eq!(parsed.addr, dialed.peers.as_ref().unwrap().addr());
-    let connected = dialer.peers.as_ref().unwrap().connect(parsed).await.unwrap();
+    assert_eq!(parsed.addr, dialed.core.peers.as_ref().unwrap().addr());
+    let connected = dialer.core.peers.as_ref().unwrap().connect(parsed).await.unwrap();
     assert_eq!(
         connected.to_bytes(),
-        dialed.contact_card().await.id().to_bytes()
+        dialed.core.contact_card().await.id().to_bytes()
     );
     assert_eq!(
         info(&dialer).await.peers.unwrap().connected,
@@ -155,8 +155,8 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     };
     let dialed_secrets = secrets().await;
     let (dialed, dialed_stop) = node(166, Arc::clone(&dialed_secrets), &runtime, pinned()).await;
-    let ticket = dialed.peers.as_ref().unwrap().node_ticket();
-    let dialed_key = dialed.contact_card().await.id();
+    let ticket = dialed.core.peers.as_ref().unwrap().node_ticket();
+    let dialed_key = dialed.core.contact_card().await.id();
     let (dialer, dialer_stop) = node(
         167,
         secrets().await,
@@ -168,9 +168,9 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
         },
     )
     .await;
-    let peers = dialer.peers.as_ref().unwrap();
+    let peers = dialer.core.peers.as_ref().unwrap();
     let mut events = peers.subscribe();
-    let mut incoming = dialed.peers.as_ref().unwrap().subscribe();
+    let mut incoming = dialed.core.peers.as_ref().unwrap().subscribe();
     let connected = async |events: &mut tokio::sync::broadcast::Receiver<PeersEvent>| loop {
         match events.recv().await.unwrap() {
             PeersEvent::Connected { peer, direction } => return (peer, direction),
@@ -184,7 +184,7 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
         assert_eq!(direction, crate::peers::Direction::Outgoing);
     }
     assert_eq!(peers.connected().await.unwrap().len(), 1);
-    let dialed_peers = dialed.peers.as_ref().unwrap();
+    let dialed_peers = dialed.core.peers.as_ref().unwrap();
     if dialed_peers.connected().await.unwrap().is_empty() {
         let (_, direction) = connected(&mut incoming).await;
         assert_eq!(direction, crate::peers::Direction::Incoming);
@@ -218,7 +218,7 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
         ..Default::default()
     };
     let ports = |node: &BigNode| -> Vec<u16> {
-        node.peers
+        node.core.peers
             .as_ref()
             .unwrap()
             .addr()

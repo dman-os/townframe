@@ -137,9 +137,9 @@ pub(crate) struct Stores {
     /// service presents to it.
     pub(crate) cartridges: Client<CartridgesProtocol>,
     pub(crate) cartridges_authorization: Authorization,
-    /// The blobs service and the delegator handle routine blobs handles are minted from, when the
-    /// node runs one.
-    pub(crate) blobs: Option<crate::NoduleBlobs>,
+    /// The blobs service and the delegator handle routine blobs handles are minted from.
+    pub(crate) blobs: Client<big_blobs_core::BlobsProtocol>,
+    pub(crate) blobs_capability: CapId,
     /// The default drawer the cartridge config documents live in.
     pub(crate) placement: Placement,
     pub(crate) parent: OpenedActor,
@@ -176,7 +176,7 @@ impl Stores {
             Delegators {
                 dispatch: self.dispatch_authority,
                 docs: self.docs_capability,
-                blobs: self.blobs.as_ref().map(|blobs| blobs.capability),
+                blobs: self.blobs_capability,
                 signer: self.parent.capability,
             }
         }
@@ -200,7 +200,7 @@ impl Stores {
 pub(crate) struct Delegators {
     pub(crate) dispatch: CapId,
     pub(crate) docs: CapId,
-    pub(crate) blobs: Option<CapId>,
+    pub(crate) blobs: CapId,
     pub(crate) signer: CapId,
 }
 
@@ -741,13 +741,13 @@ async fn mint_missing_handles(
         {
             // Minted from the service's delegator handle, narrowed to this routine's flags and
             // bound to its nodule actor (ADR 049 §6.1).
-            applied.handles.blobs = match (&state.stores.blobs, delegators.blobs) {
-                (Some(blobs), Some(authority)) => match blobs
-                .client
+            applied.handles.blobs = match state
+                .stores
+                .blobs
                 .call_with(
                     context.child(),
                     Authorization {
-                        authority,
+                        authority: delegators.blobs,
                         signer: delegators.signer,
                     }
                     .metadata(),
@@ -760,14 +760,9 @@ async fn mint_missing_handles(
                 )
                 .await
             {
-                    Ok(capability) => Some(capability.capability_id),
-                    Err(mint_error) => {
-                        error = Some(mint_error.to_string());
-                        None
-                    }
-                },
-                _ => {
-                    error = Some("this node runs no blob service, so a routine cannot hold a blobs handle".to_owned());
+                Ok(capability) => Some(capability.capability_id),
+                Err(mint_error) => {
+                    error = Some(mint_error.to_string());
                     None
                 }
             };
@@ -839,15 +834,10 @@ fn widen_core_handles(state: &State, desired: &mut BTreeMap<String, RoutineScope
             privileged: privileged.clone(),
             ..Default::default()
         });
-        scopes.blobs = state
-            .stores
-            .core_cartridge
-            .delegators
-            .blobs
-            .map(|_| big_blobs_core::protocol::BlobsScope {
-                put: true,
-                ..Default::default()
-            });
+        scopes.blobs = Some(big_blobs_core::protocol::BlobsScope {
+            put: true,
+            ..Default::default()
+        });
     }
 }
 

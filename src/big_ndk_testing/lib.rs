@@ -253,8 +253,8 @@ impl TestNode {
     pub fn caller(&self) -> NodeCaller {
         NodeCaller(
             big_dispatch::xrpc_router(
-                self.node.dispatch.client.clone(),
-                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.authority.root)),
+                self.node.core.dispatch.client.clone(),
+                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.core.authority.root)),
                 big_dispatch::Edge::Embedded,
             )
             .into_router(),
@@ -311,7 +311,7 @@ impl TestNode {
             .client
             .call_with(
                 request,
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 Invoke::json(operation, input, context),
             )
             .await
@@ -404,7 +404,7 @@ impl TestNode {
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 method,
             )
             .await
