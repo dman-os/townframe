@@ -60,7 +60,7 @@ impl HostScope {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-pub enum DrawerHostError {
+pub enum DrawersError {
     #[error("request context failed: {0}")]
     Context(#[from] ContextError),
     /// The capability does not reach what the request names.
@@ -303,7 +303,7 @@ pub struct AddedInventory {
 }
 
 method_core::methods! {
-    error = DrawerHostError, nsid_prefix = "org.example.daybook.drawerHost.";
+    error = DrawersError, nsid_prefix = "org.example.daybook.drawers.";
     MintHostCapability => Capability, procedure, "mintHostCapability";
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
@@ -318,7 +318,7 @@ method_core::methods! {
 }
 
 declare_service_protocol! {
-    pub enum DrawerHostProtocol => DrawerHostMessage {
+    pub enum DrawersProtocol => DrawersMessage {
         unary {
             MintHostCapability(MintHostCapability),
             CreateDrawer(CreateDrawer),

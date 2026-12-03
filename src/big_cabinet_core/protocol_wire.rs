@@ -21,6 +21,7 @@ use crate::doc::LocalDocUsability;
 use crate::doc::ObserveDocAvailability;
 use crate::doc::PollDatums;
 use crate::doc::ReadDatums;
+use crate::drawer::service::DrawersProtocol;
 use crate::query::DatumSelection;
 use crate::query::Predicate;
 use method_core::HttpInput;
@@ -50,6 +51,7 @@ fn core_protocol_metadata_wire() {
     for (operations, namespace) in [
         (AuthorityProtocol::METHODS, "org.example.daybook.authority."),
         (DocsProtocol::METHODS, "org.example.daybook.docs."),
+        (DrawersProtocol::METHODS, "org.example.daybook.drawers."),
     ] {
         assert!(!operations.unary.is_empty());
         let mut nsids = std::collections::BTreeSet::new();

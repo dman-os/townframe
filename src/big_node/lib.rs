@@ -26,7 +26,7 @@ use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
 use big_cabinet::SchemaRepo;
-use big_cabinet::keyline_drawers::host_service::DrawerHost;
+use big_cabinet::keyline_drawers::host_service::Drawers;
 use big_cabinet::hive::Acting;
 use big_cabinet::index::Indexes;
 use big_cabinet::keyline_drawers::placement::Placement;
@@ -288,7 +288,7 @@ pub struct BigNode {
     pub indexes: Arc<Indexes>,
     pub docs: DocsRepo,
     /// The drawer service on Keyline, with the acting individual's default drawer.
-    pub drawers: DrawerHost,
+    pub drawers: Drawers,
     /// The default drawer of the node's own realm, which its own docs are written through.
     pub default_drawer: DrawerRef,
     pub dispatch: Dispatch,
@@ -453,7 +453,7 @@ impl BigNode {
             .await?;
             stop.stages.push(Stage::Indexes(index_stop));
             let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
-                big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
+                big_cabinet::keyline_drawers::host_service::DrawersConfig {
                     hive: Arc::clone(&hive),
                     db: config.sql.clone(),
                     secrets: Arc::clone(&config.secrets),
@@ -640,7 +640,7 @@ fn register_built_ins(
     dispatch: &Dispatch,
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &DrawerHost,
+    drawers: &Drawers,
     blobs: &big_blobs::Blobs,
     cartridges: &Cartridges,
 ) -> Stage {
@@ -715,7 +715,7 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
 async fn boot_consumers<Host, Hosting>(
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &DrawerHost,
+    drawers: &Drawers,
     blobs: &big_blobs::Blobs,
     dispatch: &Dispatch,
     (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),

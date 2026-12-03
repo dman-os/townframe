@@ -252,7 +252,7 @@ fn builtin_list() -> &'static [Builtin] {
         use big_blobs_core::protocol as blobs;
         use big_cabinet_core::authority;
         use big_cabinet_core::doc as docs;
-        use big_cabinet_core::drawer::service as drawer_host;
+        use big_cabinet_core::drawer::service as drawers;
         use big_cartridges_core::protocol as cartridges;
         use big_dispatch_core as dispatch;
         use big_nodule_core::protocol as nodules;
@@ -279,17 +279,17 @@ fn builtin_list() -> &'static [Builtin] {
             docs::InspectDatumClaims,
             docs::GetDocAvailability,
             docs::ObserveDocAvailability,
-            drawer_host::MintHostCapability,
-            drawer_host::CreateDrawer,
-            drawer_host::DefaultDrawer,
-            drawer_host::ListDrawers,
-            drawer_host::PrepareAdmission,
-            drawer_host::DismissDrawer,
-            drawer_host::PutDoc,
-            drawer_host::ChangeMembers,
-            drawer_host::ChangeLinks,
-            drawer_host::ChangeListing,
-            drawer_host::AddInventory,
+            drawers::MintHostCapability,
+            drawers::CreateDrawer,
+            drawers::DefaultDrawer,
+            drawers::ListDrawers,
+            drawers::PrepareAdmission,
+            drawers::DismissDrawer,
+            drawers::PutDoc,
+            drawers::ChangeMembers,
+            drawers::ChangeLinks,
+            drawers::ChangeListing,
+            drawers::AddInventory,
             dispatch::Invoke,
             dispatch::MintDispatchCapability,
             nodules::MintNoduleCapability,

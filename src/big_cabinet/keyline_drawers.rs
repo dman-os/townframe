@@ -3,7 +3,7 @@
 //! last layer deletes.
 //!
 //! Consumers use [`host::KeylineDrawers`] in process, or [`host_service`]'s hosted protocol
-//! ([`DrawerHostProtocol`](big_cabinet_core::drawer::service::DrawerHostProtocol)) through the
+//! ([`DrawersProtocol`](big_cabinet_core::drawer::service::DrawersProtocol)) through the
 //! capabilities it mints.
 
 pub mod access;

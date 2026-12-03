@@ -49,8 +49,8 @@ use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::doc::StoreSnapshot;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerId;
-use big_cabinet_core::drawer::service::DrawerHostError;
-use big_cabinet_core::drawer::service::DrawerHostProtocol;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet::keyline_drawers::placement::Placement;
 use big_cartridges_core::CartridgeId;
@@ -127,7 +127,7 @@ type Reply<T> = oneshot::Sender<Res<T>>;
 pub(crate) struct Stores {
     pub(crate) sql: Database,
     pub(crate) authority: Client<AuthorityProtocol>,
-    pub(crate) drawers: Client<DrawerHostProtocol>,
+    pub(crate) drawers: Client<DrawersProtocol>,
     pub(crate) datum_store: DatumStoreHandle<NoduleConfig>,
     /// The docs service and the handle the service reads the registry with and reads, writes and
     /// creates cartridge config documents in the shared config drawer with.
@@ -2999,11 +2999,11 @@ fn dispatch_error(error: ClientError<DispatchError>) -> NodulesError {
     }
 }
 
-fn drawers_error(error: ClientError<DrawerHostError>) -> NodulesError {
+fn drawers_error(error: ClientError<DrawersError>) -> NodulesError {
     match error {
-        ClientError::Method(DrawerHostError::Context(error)) => error.into(),
-        ClientError::Method(DrawerHostError::Authority(error)) => NodulesError::Authority(error),
-        ClientError::Method(DrawerHostError::AuthorityUnavailable(msg)) => {
+        ClientError::Method(DrawersError::Context(error)) => error.into(),
+        ClientError::Method(DrawersError::Authority(error)) => NodulesError::Authority(error),
+        ClientError::Method(DrawersError::AuthorityUnavailable(msg)) => {
             NodulesError::AuthorityUnavailable(msg)
         }
         ClientError::Method(other) => NodulesError::Rejected(other.to_string()),

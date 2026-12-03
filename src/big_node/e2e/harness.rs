@@ -23,7 +23,7 @@ use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::HostScope;
-use big_cabinet_core::drawer::service::DrawerHostError;
+use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
@@ -509,7 +509,7 @@ impl Cluster {
                 .await
             {
                 Ok(()) => {}
-                Err(ClientError::Method(DrawerHostError::Failed(_))) => waiting.push(admission),
+                Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
                 Err(error) => panic!("admitting {}: {error:?}", self.members[admission.member].nickname),
             }
         }
