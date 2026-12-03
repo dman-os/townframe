@@ -99,6 +99,14 @@ pub(super) const PRINCIPALS: u8 = 3;
 /// under an actor of its own (law 12).
 pub(super) const WRITERS: u8 = 2;
 
+/// What the simulated individual wants when it wants document `d`.
+pub(super) fn doc_subject(d: usize) -> Subject {
+    Subject::Doc {
+        by: [0; 32],
+        doc: d as u64,
+    }
+}
+
 /// Which of the simulation's writers `by` is.
 pub(super) fn writer_index(by: IndividualId) -> u8 {
     (0..WRITERS)
@@ -380,7 +388,7 @@ impl Sim {
                 peer,
                 principal,
             } => {
-                let Subject::Doc(doc) = subject else {
+                let Subject::Doc { doc, .. } = subject else {
                     panic!("the simulation leases documents only, not {subject:?}");
                 };
                 let session = (peer, principal);
@@ -399,7 +407,7 @@ impl Sim {
                 peer,
                 principal,
             } => {
-                let Subject::Doc(doc) = subject else {
+                let Subject::Doc { doc, .. } = subject else {
                     panic!("the simulation leases documents only, not {subject:?}");
                 };
                 self.routes.remove(&(doc as usize, (peer, principal)));

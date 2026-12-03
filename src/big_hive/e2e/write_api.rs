@@ -223,7 +223,11 @@ fn availability_follows_a_document_from_missing_to_ready() {
         let real = Real::start(quick_ttl()).await;
         let hub = real.world.hub.clone();
         assert_eq!(
-            hub.availability(crate::hub::Subject::Doc(DOC)).await,
+            hub.availability(crate::hub::Subject::Doc {
+                by: [0; 32],
+                doc: DOC
+            })
+            .await,
             Availability::Missing
         );
 
@@ -240,7 +244,11 @@ fn availability_follows_a_document_from_missing_to_ready() {
             .unwrap();
         waiting.await.unwrap().expect("the Hub is not draining");
         assert_eq!(
-            hub.availability(crate::hub::Subject::Doc(DOC)).await,
+            hub.availability(crate::hub::Subject::Doc {
+                by: [0; 32],
+                doc: DOC
+            })
+            .await,
             Availability::Ready
         );
 

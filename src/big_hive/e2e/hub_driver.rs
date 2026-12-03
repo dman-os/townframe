@@ -866,7 +866,14 @@ fn drain_stops_every_document_and_answers_once_nothing_is_in_flight() {
             "no new demand once drained"
         );
         assert!(
-            world.hub.lease(Subject::Doc(0)).await.is_err(),
+            world
+                .hub
+                .lease(Subject::Doc {
+                    by: [0; 32],
+                    doc: 0
+                })
+                .await
+                .is_err(),
             "and no new interest"
         );
         // a second drain is answered at once
@@ -925,15 +932,34 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
             "the round reconciled"
         );
 
-        let lease = world.hub.lease(Subject::Doc(0)).await.unwrap();
+        let lease = world
+            .hub
+            .lease(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await
+            .unwrap();
         world.hub.peering(Peering::Standing {
-            subject: Subject::Doc(0),
+            subject: Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            },
             eligible: BTreeMap::from([((1, 7), Tier::Default)]),
         });
         world
             .routes
             .clone()
-            .wait_for(|routes| routes.contains(&(Subject::Doc(0), 1, 7)))
+            .wait_for(|routes| {
+                routes.contains(&(
+                    Subject::Doc {
+                        by: [0; 32],
+                        doc: 0,
+                    },
+                    1,
+                    7,
+                ))
+            })
             .await
             .unwrap();
 
@@ -1195,7 +1221,13 @@ fn a_reconcile_that_is_dropped_while_a_round_runs_starts_no_follow_up_round() {
             }
             // (the loop takes inputs in order: once it answers this, it has taken the second
             // caller's want and its cancel, which is what the round finishing must find)
-            world.hub.availability(Subject::Doc(0)).await;
+            world
+                .hub
+                .availability(Subject::Doc {
+                    by: [0; 32],
+                    doc: 0,
+                })
+                .await;
             open.send(true).unwrap();
             first.await
         };

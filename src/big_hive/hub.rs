@@ -70,10 +70,12 @@
 //! # Sessions and routes
 //!
 //! The Hub owns one `Interest` machine and one `Sessions` machine and nothing else about
-//! sessions. What a caller can want is a [`Subject`]: a view of a document, a document the hive
-//! holds no view of yet, a group, or the part of a principal. The `Interest` machine takes the
-//! subject as its object key and knows nothing of what it names; the Hub's own bookkeeping
-//! (demand, the Document's interest count) is for [`Subject::Doc`] only. The caller states which
+//! sessions. What a caller can want is a [`Subject`], owned by the individual that wants it: a
+//! document, a document the hive holds no view of yet, a group, or the part of a principal. The
+//! `Interest` machine takes the subject as its object key and knows nothing of what it names, so
+//! two owners of one document are two interests; the Hub's own bookkeeping (demand, the
+//! Document's interest count, which sums the owners of one document) is for [`Subject::Doc`]
+//! only. The caller states which
 //! `(peer, principal)` sessions may serve a subject ([`Hub::standing`], computed from Keyline) and
 //! when a remote refuses a subject on a session ([`Hub::refused`]). The Hub forwards interest
 //! leases, wires `NeedSession` and `ReleaseSession`
@@ -296,12 +298,15 @@ pub type Name = [u8; 32];
 /// the one subject a Document machine stands behind.
 ///
 /// A subject is owned by the individual that wants it (`by`), because the sessions that may serve
-/// it are that individual's: two individuals of one hive that want one group are two interests,
-/// each routed over its own sessions.
+/// it are that individual's: two individuals of one hive that want one group, or one document, are
+/// two interests, each routed over its own sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subject {
-    /// A view of a document the hive holds, which a Document machine stands behind.
-    Doc(DocId),
+    /// A document the hive holds, which a Document machine stands behind, wanted by `by`. The
+    /// machine is the document's, so the Hub's own bookkeeping (demand, the Document's interest
+    /// count) sums the leases of every owner of one document, while the interest and the routes
+    /// are each owner's.
+    Doc { by: Name, doc: DocId },
     /// A document the hive holds no view of (yet): named by its keyhive id, since it has no
     /// [`DocId`] and the registry gives one only to a document that was founded or sent. It has
     /// no machine, so its lease is only the route; when the document arrives, the Hub's view of
@@ -939,7 +944,7 @@ where
     /// a document it stays alive too (the Document is demanded and told of the lease). A group or
     /// a part has no machine behind it, so its lease is only the route.
     pub fn interest_acquired(&mut self, subject: Subject) -> Result<(), Draining> {
-        if let Subject::Doc(doc) = subject {
+        if let Subject::Doc { doc, .. } = subject {
             self.demand(doc)?;
             self.docs_mut(doc).interest += 1;
             self.notice(doc, |notice| notice.acquired += 1);
@@ -952,7 +957,7 @@ where
 
     pub fn interest_released(&mut self, subject: Subject) {
         self.interest.lease_dropped(&subject);
-        if let Subject::Doc(doc) = subject {
+        if let Subject::Doc { doc, .. } = subject {
             self.docs_mut(doc).interest -= 1;
             self.notice(doc, |notice| notice.released += 1);
             self.undemand(doc);

@@ -139,8 +139,15 @@ fn law_2_stop_only_when_evictable_unwanted_and_granted() {
     };
     h.reported(2, g, settled(0, false, false, true));
     h.reported(2, g, Report::Evictable);
-    h.interest_acquired(Subject::Doc(2)).unwrap();
-    h.interest_released(Subject::Doc(2));
+    h.interest_acquired(Subject::Doc {
+        by: [0; 32],
+        doc: 2,
+    })
+    .unwrap();
+    h.interest_released(Subject::Doc {
+        by: [0; 32],
+        doc: 2,
+    });
     h.undemand(2);
     assert!(
         flush(&mut h, now)
@@ -411,7 +418,11 @@ fn law_8_notices_coalesce_inside_the_window() {
     for rev in 1..=3 {
         h.feed(stale(1, rev));
     }
-    h.interest_acquired(Subject::Doc(1)).unwrap();
+    h.interest_acquired(Subject::Doc {
+        by: [0; 32],
+        doc: 1,
+    })
+    .unwrap();
     let sent = flush(&mut h, now)
         .into_iter()
         .filter(|c| matches!(c, Command::ToDocument { .. }))
@@ -740,9 +751,19 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     let now = Instant::now();
     let mut h = hub();
     h.peer_connected(1, 0, 1);
-    h.interest_acquired(Subject::Doc(7)).unwrap();
+    h.interest_acquired(Subject::Doc {
+        by: [0; 32],
+        doc: 7,
+    })
+    .unwrap();
     let eligible: BTreeMap<(u8, u8), Tier> = [((1, 0), Tier::Default)].into();
-    h.standing(Subject::Doc(7), eligible);
+    h.standing(
+        Subject::Doc {
+            by: [0; 32],
+            doc: 7,
+        },
+        eligible,
+    );
     let out = flush(&mut h, now);
     let call = out
         .iter()
@@ -755,22 +776,102 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     let out = flush(&mut h, now);
     assert!(
         out.contains(&Command::AddRoute {
-            subject: Subject::Doc(7),
+            subject: Subject::Doc {
+                by: [0; 32],
+                doc: 7
+            },
             peer: 1,
             principal: 0
         }),
         "{out:?}"
     );
-    h.standing(Subject::Doc(7), BTreeMap::new());
+    h.standing(
+        Subject::Doc {
+            by: [0; 32],
+            doc: 7,
+        },
+        BTreeMap::new(),
+    );
     let out = flush(&mut h, now);
     assert!(
         out.contains(&Command::RemoveRoute {
-            subject: Subject::Doc(7),
+            subject: Subject::Doc {
+                by: [0; 32],
+                doc: 7
+            },
             peer: 1,
             principal: 0
         }),
         "{out:?}"
     );
+}
+
+/// A document is wanted by two individuals of the node: each owner's interest is a subject of its
+/// own, routed over the sessions that stand for that owner, so one owner's standing never
+/// replaces the other's (`standing` is a full replacement per subject), while the one Document
+/// machine is demanded by both and is kept for as long as either holds its lease.
+#[test]
+fn law_11_two_owners_of_one_document_are_two_interests_each_routed_by_its_own_standing() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.peer_connected(1, 1, 2);
+    let first = Subject::Doc {
+        by: [1; 32],
+        doc: 7,
+    };
+    let second = Subject::Doc {
+        by: [2; 32],
+        doc: 7,
+    };
+    h.interest_acquired(first).unwrap();
+    h.interest_acquired(second).unwrap();
+    assert_eq!(h.doc(7).demand, 2, "both owners demand the one document");
+    h.standing(first, [((1, 0), Tier::Default)].into());
+    h.standing(second, [((1, 1), Tier::Default)].into());
+    let out = flush(&mut h, now);
+    assert_eq!(starts(&out).len(), 1, "one machine serves both owners");
+    let dials: Vec<_> = out
+        .iter()
+        .filter_map(|command| match command {
+            Command::Dial { call, .. } => Some(*call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dials.len(), 2, "each owner's session is dialed: {out:?}");
+    for call in dials {
+        h.dialed(now, call, true);
+    }
+    flush(&mut h, now);
+    assert_eq!(h.routed(&first), vec![(1, 0)]);
+    assert_eq!(h.routed(&second), vec![(1, 1)]);
+
+    // the first owner loses its standing: only its route goes
+    h.standing(first, BTreeMap::new());
+    let out = flush(&mut h, now);
+    assert!(out.contains(&Command::RemoveRoute {
+        subject: first,
+        peer: 1,
+        principal: 0
+    }));
+    assert!(
+        !out.iter().any(
+            |command| matches!(command, Command::RemoveRoute { subject, .. } if *subject == second)
+        ),
+        "{out:?}"
+    );
+    assert_eq!(h.routed(&second), vec![(1, 1)]);
+
+    // and releasing its lease leaves the document demanded by the second
+    h.interest_released(first);
+    assert_eq!(h.doc(7).demand, 1);
+    assert!(
+        flush(&mut h, now)
+            .iter()
+            .all(|command| !matches!(command, Command::StopDocument { .. })),
+        "the second owner still wants the document"
+    );
+    assert_eq!(h.routed(&second), vec![(1, 1)]);
 }
 
 /// Law 17: an interest in a document is routed to the sessions that stand over it whether the
@@ -788,7 +889,10 @@ fn law_17_a_document_interest_is_routed_withdrawn_with_its_lease_and_routed_agai
         by: [0; 32],
         doc: [9; 32],
     };
-    let held = Subject::Doc(7);
+    let held = Subject::Doc {
+        by: [0; 32],
+        doc: 7,
+    };
     for subject in [absent, held] {
         h.interest_acquired(subject).unwrap();
         h.standing(subject, [((1, 0), Tier::Default)].into());

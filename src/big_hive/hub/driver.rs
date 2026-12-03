@@ -1366,7 +1366,7 @@ where
             },
             Input::Undemand(doc) => self.hub.undemand(doc),
             Input::Lease { subject, reply } => {
-                if let Subject::Doc(doc) = subject {
+                if let Subject::Doc { doc, .. } = subject {
                     self.touched.insert(doc);
                 }
                 self.dirty = true;
@@ -1479,7 +1479,7 @@ where
     /// synced until it has. A group is `Ready` only for a fact made after its standing.
     async fn subject_availability(&mut self, subject: Subject) -> Availability {
         let (by, owned) = match subject {
-            Subject::Doc(doc) => {
+            Subject::Doc { doc, .. } => {
                 let held = self.held(doc).await;
                 return self.hub.availability(doc, held);
             }

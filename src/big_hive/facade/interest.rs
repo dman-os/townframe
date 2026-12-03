@@ -316,10 +316,11 @@ impl<D: SqliteDb> BigHive<D> {
         let me = Identifier::from(by).to_bytes();
         match subject {
             Subject::Document(doc) => match self.directory.lookup(doc, by) {
-                Some(view) => crate::hub::Subject::Doc(view),
-                None if self.directory.holds(doc) => {
-                    crate::hub::Subject::Doc(self.directory.register(doc, by).await)
-                }
+                Some(view) => crate::hub::Subject::Doc { by: me, doc: view },
+                None if self.directory.holds(doc) => crate::hub::Subject::Doc {
+                    by: me,
+                    doc: self.directory.register(doc, by).await,
+                },
                 None => crate::hub::Subject::Absent {
                     by: me,
                     doc: doc.to_bytes(),
