@@ -52,7 +52,7 @@ terminal unless NO_COLOR is set.
 * `node` — Set up, run, stop and inspect the node
 * `carts` — Installed cartridges
 * `peers` — Manage the peers the node's server dials at start
-* `drawers` — Share drawers with other nodes
+* `drawers` — The drawers this node holds a realm in
 * `grants` — What cartridges may reach, and the requests they make for more
 * `dump` — Raw debug view of what the node holds, as JSON
 * `exec` — Execute an operation through the node's dispatch router and print the JSON answer
