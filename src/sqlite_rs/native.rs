@@ -1334,12 +1334,23 @@ pub mod test_support {
         db_on(execution(), migrations)
     }
 
+    /// A test database on `execution`, with the browser rules as `SQLITE_RS_WEB_RULES` says (so a
+    /// suite run with it set runs under them).
     pub fn db_on(execution: Execution, migrations: &[Migration<'static>]) -> Res<TestDb> {
-        let runtime = SqliteRuntime::new(RuntimeConfig {
-            execution,
-            workers: 2,
-            ..Default::default()
-        });
+        db_with(
+            RuntimeConfig {
+                execution,
+                workers: 2,
+                ..Default::default()
+            },
+            migrations,
+        )
+    }
+
+    /// A test database on a runtime the test configures itself: a test of native behaviour that
+    /// the browser rules change pins `web_rules: false` here, whatever the environment says.
+    pub fn db_with(config: RuntimeConfig, migrations: &[Migration<'static>]) -> Res<TestDb> {
+        let runtime = SqliteRuntime::new(config);
         let database = runtime.ephemeral(migrations)?;
         Ok(TestDb {
             database,
