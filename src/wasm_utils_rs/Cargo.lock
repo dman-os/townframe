@@ -4782,7 +4782,7 @@ dependencies = [
 [[package]]
 name = "wcmp"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0#b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -4801,7 +4801,7 @@ dependencies = [
 [[package]]
 name = "wcmp-bindgen"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0#b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0"
 dependencies = [
  "anyhow",
  "heck",
@@ -4814,7 +4814,7 @@ dependencies = [
 [[package]]
 name = "wcmp-macros"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0#b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4825,7 +4825,7 @@ dependencies = [
 [[package]]
 name = "wcmp-wasm-core"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0#b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0"
 dependencies = [
  "anyhow",
  "thiserror 2.0.20",
@@ -4836,7 +4836,7 @@ dependencies = [
 [[package]]
 name = "wcmp-wasm-core-web"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0#b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0"
 dependencies = [
  "anyhow",
  "js-sys",
