@@ -86,7 +86,7 @@ async fn migrations_preserve_existing_command_states_and_receipts() {
             assert_rows(reopened.get(&row.command).await.unwrap(), [row.clone()]);
         }
         assert_eq!(
-            sql.migration_status_for(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
+            sql.migration_status(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
                 .await
                 .unwrap(),
             vec![(sqlite::MIGRATIONS[0], sqlite_rs::MigrationState::Applied)],

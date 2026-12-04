@@ -27,19 +27,23 @@ HERE = Path(__file__).resolve().parent
 # (the constants of the module in `document.qnt`).
 GRAPHS = [
     ("graphPark", "park.graph.json",
-     {"remotes": 1, "nlocal": 0, "burst": 1, "qcap": 1, "stale_max": 1, "members": 1,
+     {"remotes": 1, "nlocal": 0, "burst": 1, "writers": 1, "qcap": 1, "stale_max": 1, "members": 1,
       "toggle_readable": True, "interest": True, "fails": True, "undecided": False,
       "atomic_cancel": True, "stop_queued": False}),
     ("graphWrite", "write.graph.json",
-     {"remotes": 0, "nlocal": 2, "burst": 2, "qcap": 2, "stale_max": 1, "members": 1,
+     {"remotes": 0, "nlocal": 2, "burst": 2, "writers": 1, "qcap": 2, "stale_max": 1, "members": 1,
+      "toggle_readable": False, "interest": False, "fails": True, "undecided": False,
+      "atomic_cancel": True, "stop_queued": False}),
+    ("graphWriters", "writers.graph.json",
+     {"remotes": 0, "nlocal": 2, "burst": 1, "writers": 2, "qcap": 2, "stale_max": 1, "members": 0,
       "toggle_readable": False, "interest": False, "fails": True, "undecided": False,
       "atomic_cancel": True, "stop_queued": False}),
     ("graphMixed", "mixed.graph.json",
-     {"remotes": 1, "nlocal": 1, "burst": 1, "qcap": 1, "stale_max": 1, "members": 0,
+     {"remotes": 1, "nlocal": 1, "burst": 1, "writers": 1, "qcap": 1, "stale_max": 1, "members": 0,
       "toggle_readable": False, "interest": False, "fails": True, "undecided": False,
       "atomic_cancel": True, "stop_queued": False}),
     ("graphCancel", "cancel.graph.json",
-     {"remotes": 1, "nlocal": 0, "burst": 1, "qcap": 1, "stale_max": 1, "members": 1,
+     {"remotes": 1, "nlocal": 0, "burst": 1, "writers": 1, "qcap": 1, "stale_max": 1, "members": 1,
       "toggle_readable": False, "interest": True, "fails": True, "undecided": False,
       "atomic_cancel": False, "stop_queued": True}),
 ]
@@ -204,8 +208,9 @@ def node(s) -> str:
     w = {"idle": "i", "enc": "e", "com": "m"}[s["writes"]]
     if s["writes"] != "idle":
         w += (f"[{wb['tk']}.{seq(wb['ids'])}.{wb['row']}.{'i' if wb['ingest'] else 'w'}"
-              f".{wb['attempts']}]")
-    queue = "|".join(f"{q['tk']}{'i' if q['ingest'] else 'w'}{seq(q['ids'])}" for q in s["queue"]) or "-"
+              f".{wb['attempts']}@{wb['by']}]")
+    queue = "|".join(f"{q['tk']}{'i' if q['ingest'] else 'w'}{seq(q['ids'])}@{q['by']}"
+                     for q in s["queue"]) or "-"
     flag = lambda b: "1" if b else "0"
     tree = ".".join(ids(revision) for revision in s["tree"]) or "-"
     return (
@@ -222,14 +227,14 @@ def node(s) -> str:
 
 # The fields of an event and of a command that mean something for its kind.
 EVENT_FIELDS = {
-    "req_ingest": ("a",), "remote_commit": ("a",), "key": ("a",), "member": ("a",),
+    "req_write": ("w",), "req_ingest": ("a", "w"), "remote_commit": ("a",), "key": ("a",), "member": ("a",),
     "hyd": ("res",), "dec": ("res",), "enc": ("res",), "com": ("res",), "pub": ("res",),
     "stop_ans": ("res",), "aud_ans": ("res",),
 }
 CMD_FIELDS = {
-    "Hydrate": (), "Decrypt": ("a", "set"), "Prepare": ("set",), "Commit": ("set", "b", "c"),
+    "Hydrate": (), "Decrypt": ("a", "set"), "Prepare": ("w", "set"), "Commit": ("set", "b", "c"),
     "Settle": ("s",), "Reply": ("a", "s", "set"), "Ingested": ("a", "s"),
-    "Notify": ("s", "set"), "Publish": ("a", "set"), "Cancel": (), "NewActor": (), "Cover": (), "Audit": (),
+    "Notify": ("s", "set"), "Publish": ("a", "set"), "Cancel": (), "NewActor": ("w",), "Cover": (), "Audit": (),
     "Stopped": (), "StopRefused": (),
 }
 

@@ -91,7 +91,7 @@ impl Sim {
             Op::Open(d) => self.open(d),
             Op::CloseHandle(d, pick) => self.close_handle(d, pick),
             Op::InterestOn(d) => {
-                if self.hub.interest_acquired(Subject::Doc(d as u64)).is_ok() {
+                if self.hub.interest_acquired(doc_subject(d)).is_ok() {
                     *self.leases.entry(d).or_default() += 1;
                     self.stand(d);
                 }
@@ -99,7 +99,7 @@ impl Sim {
             Op::InterestOff(d) => {
                 if self.leases.get(&d).is_some_and(|n| *n > 0) {
                     *self.leases.get_mut(&d).expect("held") -= 1;
-                    self.hub.interest_released(Subject::Doc(d as u64));
+                    self.hub.interest_released(doc_subject(d));
                     self.pump();
                 }
             }
@@ -186,7 +186,7 @@ impl Sim {
                 let routes: Vec<_> = self.routes.iter().filter(|(doc, _)| *doc == d).collect();
                 if let Some(&&(_, session)) = routes.get(pick % routes.len().max(1)) {
                     self.refused.insert((d, session));
-                    self.hub.refused(Subject::Doc(d as u64), session);
+                    self.hub.refused(doc_subject(d), session);
                 }
             }
             Op::Want(p, waiter) => {
@@ -298,7 +298,16 @@ impl Sim {
         for ticket in ready {
             self.deferred.retain(|t| *t != ticket);
             let docs = self.plans[&ticket].clone();
-            let writes = docs.iter().map(|&d| (d as u64, self.plan_work())).collect();
+            // the entries of a plan are by the two writers in turn, so one document is written by
+            // both over time
+            let writes = docs
+                .iter()
+                .map(|&d| coordinator::Entry {
+                    doc: d as u64,
+                    by: writer(((ticket + d as u64) % u64::from(WRITERS)) as u8),
+                    work: self.plan_work(),
+                })
+                .collect();
             self.coordinator.submit(ticket, writes, PlanKind::Documents);
             self.pump_coordinator();
         }
@@ -310,12 +319,12 @@ impl Sim {
             self.refused.retain(|(doc, _)| *doc != d);
             self.told_standing.insert(d, eligible.clone());
         }
-        self.hub.standing(Subject::Doc(d as u64), eligible);
+        self.hub.standing(doc_subject(d), eligible);
     }
 
     fn restand(&mut self) {
         for d in 0..DOCS {
-            if self.hub.interest().phase(&Subject::Doc(d as u64)).is_some() {
+            if self.hub.interest().phase(&doc_subject(d)).is_some() {
                 self.stand(d);
             }
         }

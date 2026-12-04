@@ -57,6 +57,7 @@ use std::sync::Mutex;
 use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead as _;
 use keyhive_core::content::heads::ContentHeads;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
@@ -125,15 +126,12 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
 }
 
 impl<N: Directory, D: SqliteDb> KeylineCatalog<N, D> {
-    /// The effective power of each view's individual over its keyhive document, in one snapshot.
-    async fn powers(&self, docs: &[DocId]) -> Vec<Option<Power>> {
-        // each view is asked as its own individual
-        let asks: Vec<(Identifier, Identifier)> = docs
+    /// The effective power of each asked individual over the keyhive document of each asked
+    /// document, in one snapshot.
+    async fn powers(&self, asks: &[(DocId, IndividualId)]) -> Vec<Option<Power>> {
+        let asks: Vec<(Identifier, Identifier)> = asks
             .iter()
-            .map(|doc| {
-                let names = self.docs.names(*doc);
-                (names.individual.into(), names.keyhive.into())
-            })
+            .map(|(doc, by)| ((*by).into(), self.docs.names(*doc).keyhive.into()))
             .collect();
         // a store failure is a trap, as everywhere else in the hive
         self.keyline
@@ -179,7 +177,12 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
             .lock()
             .expect("never held across a panic")
             .extend(unnamed);
-        self.powers(docs)
+        // each view is read as its own individual
+        let asks: Vec<(DocId, IndividualId)> = docs
+            .iter()
+            .map(|doc| (*doc, self.docs.names(*doc).individual))
+            .collect();
+        self.powers(&asks)
             .await
             .into_iter()
             .map(|power| power.is_some_and(Power::is_reader))
@@ -206,13 +209,13 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
     }
 
     /// `Edit` or more, by the same effective power as readability: our own write is judged by
-    /// what the individual holds now.
-    async fn writable(&self, docs: &[DocId]) -> Vec<bool> {
+    /// what the writer holds now.
+    async fn writable(&self, asks: &[(DocId, IndividualId)]) -> Vec<bool> {
         #[cfg(test)]
         if self.ungated.load(std::sync::atomic::Ordering::SeqCst) {
-            return vec![true; docs.len()];
+            return vec![true; asks.len()];
         }
-        self.powers(docs)
+        self.powers(asks)
             .await
             .into_iter()
             .map(|power| power.is_some_and(Power::is_editor))

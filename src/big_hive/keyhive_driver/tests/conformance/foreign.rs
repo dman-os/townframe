@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use automerge::transaction::Transactable;
 use keyhive_codec::traits::Encode;
 use keyhive_core::event::static_event::StaticEvent;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -45,6 +46,7 @@ use crate::cipher::Refused;
 use crate::cipher::Sealed;
 use crate::e2e::MAGIC;
 use crate::e2e::MASK;
+use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::tests::world::DOC;
 use crate::keyhive_driver::tests::world::Mine;
@@ -107,6 +109,8 @@ enum Said {
 /// The peer, as the node meets it: what it writes, and what it does to the node's standing.
 trait Stage {
     fn cipher(&self) -> &impl Cipher;
+    /// The individual the node's document is a view of, which is who writes it.
+    fn who(&self) -> IndividualId;
     /// The peer writes `plain`, whose predecessors are its parents: the blob that is stored.
     /// `concurrent` is [`Fo::WriteConcurrent`].
     async fn write(&mut self, plain: &Plain, concurrent: bool) -> Sealed;
@@ -254,7 +258,11 @@ async fn play<S: Stage>(stage: &mut S, script: &[Fo]) -> Vec<Said> {
                 let plain = history.make(over);
                 sealed.push(None);
                 stage.about_to_ask();
-                match stage.cipher().prepare_encrypt(DOC, vec![plain]).await {
+                match stage
+                    .cipher()
+                    .prepare_encrypt(DOC, stage.who(), vec![plain])
+                    .await
+                {
                     Ok(prepared) => {
                         stage.cipher().settle(prepared.token, false);
                         Said::Prepared(true)
@@ -315,6 +323,10 @@ impl RealStage<'_> {
 impl Stage for RealStage<'_> {
     fn cipher(&self) -> &impl Cipher {
         self.handle
+    }
+
+    fn who(&self) -> IndividualId {
+        self.handle.us
     }
 
     async fn write(&mut self, plain: &Plain, concurrent: bool) -> Sealed {
@@ -493,6 +505,10 @@ impl FakeStage {
 impl Stage for FakeStage {
     fn cipher(&self) -> &impl Cipher {
         &self.strict.cipher
+    }
+
+    fn who(&self) -> IndividualId {
+        fixture_individual()
     }
 
     async fn write(&mut self, plain: &Plain, concurrent: bool) -> Sealed {
