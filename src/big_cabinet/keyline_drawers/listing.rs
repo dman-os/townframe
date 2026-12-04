@@ -166,7 +166,8 @@ impl Listing {
         })
     }
 
-    /// A signal that advances whenever a row of any drawer's listing is written or removed. The
+    /// A signal that advances whenever a row of any drawer's listing is written or removed, or a
+    /// drawer starts being followed ([`Self::track`]). The
     /// worker is driven, not spawned ([module docs](self)), so it advances when whoever drives
     /// [`Self::catch_up`] (every `KeylineDrawers` call that reads the listing, a consumer that
     /// wakes on this) finds certificates it has not judged. It is a hint to re-read
@@ -175,7 +176,8 @@ impl Listing {
         self.changes.subscribe()
     }
 
-    /// The docs of each commit that wrote or removed a row of a drawer's listing. A receiver that lags
+    /// The docs of each commit that wrote or removed a row of a drawer's listing, and a batch that
+    /// names none when a drawer starts being followed ([`Self::track`]). A receiver that lags
     /// is told so and reads the listing whole: the docs it missed are not named again.
     pub fn subscribe_moves(&self) -> tokio::sync::broadcast::Receiver<Arc<[DocId]>> {
         self.moves.subscribe()
@@ -250,7 +252,13 @@ impl Listing {
             }
         }
         tx.commit().await?;
-        self.resync(reference.drawer).await
+        self.resync(reference.drawer).await?;
+        // A drawer that starts being followed moves which drawers the node holds even when it lists
+        // nothing yet, and no row is written for that: whoever keeps something per drawer reads the
+        // drawers again, on the signal and on a batch that names no doc.
+        self.changes.send_modify(|changes| *changes += 1);
+        drop(self.moves.send(Arc::from([])));
+        Ok(())
     }
 
     /// Rejudge every doc a drawer may list or has listed, as the graph stands now.

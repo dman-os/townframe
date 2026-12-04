@@ -120,10 +120,12 @@ pub struct KeylineDrawers {
     listing: Listing,
     /// The stewards of this node's realms, which sign admin acts only ([`crate::hive::DocRealms::is_steward`]).
     stewards: std::sync::RwLock<std::collections::BTreeSet<IndividualId>>,
-    /// The interest each pending admission holds in its descriptor, through the realm's device:
-    /// it is how the hive pulls the descriptor once the inviter admits the group, so the admission
-    /// is noticed without another path. Dropped when the drawer is followed ([`Self::judge`]).
-    pending: std::sync::Mutex<std::collections::BTreeMap<DrawerId, Interest<Database>>>,
+    /// Each pending admission, with the interest it holds in its descriptor through the realm's
+    /// device: the interest is how the hive pulls the descriptor once the inviter admits the group,
+    /// and the entry is what [`Self::follow_admitted`] judges again when the hive moves. Dropped
+    /// when the drawer is followed ([`Self::judge`]).
+    pending:
+        std::sync::Mutex<std::collections::BTreeMap<DrawerId, (RealmEntry, Interest<Database>)>>,
     realms: Realms,
 }
 
@@ -390,7 +392,35 @@ impl KeylineDrawers {
         self.pending
             .lock()
             .expect("never held across a panic")
-            .insert(entry.realm.drawer, interest);
+            .insert(entry.realm.drawer, (entry.clone(), interest));
+    }
+
+    /// Follow the drawers whose admission has arrived since it was prepared. Nothing a pending
+    /// admission waits for moves the listing (the inviter's delegation, the descriptor reaching
+    /// this node, its content, the realm's standing over it), so a drawer nobody lists again would
+    /// stay pending for good: the node's driver calls this for every move of the hive
+    /// ([`super::follow`]). A drawer it follows moves the listing ([`Listing::track`]), which is
+    /// how whoever keeps something per drawer learns of it.
+    pub async fn follow_admitted(&self) -> Result<(), HostError> {
+        let awaited: Vec<RealmEntry> = self
+            .pending
+            .lock()
+            .expect("never held across a panic")
+            .values()
+            .map(|(entry, _)| entry.clone())
+            .collect();
+        for entry in awaited {
+            // The graph is asked before the database is read: an invitation the inviter has not
+            // honoured costs one ask of the Keyline for each move of the hive, and no query.
+            let group =
+                Identifier::from_bytes(entry.realm.group.0).expect("a realm's group is a key");
+            let node = Identifier::from_bytes(entry.realm.drawer.node().0)
+                .expect("a drawer key is a valid key");
+            if self.hive.agent_access_on(group, node).await.is_some() {
+                self.judge(&entry).await?;
+            }
+        }
+        Ok(())
     }
 
     /// The listing, for a policy that reads what drawers list.
@@ -466,7 +496,8 @@ impl KeylineDrawers {
         match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
             Ok(open) => {
                 self.listing.track(&open).await?;
-                // followed from here on: the follower holds the descriptor's interest
+                // followed from here on: the node's follower holds the descriptor's interest
+                // ([`super::follow`], told by the listing's move)
                 self.pending
                     .lock()
                     .expect("never held across a panic")
@@ -784,6 +815,64 @@ mod tests {
                 .is_none(),
             "the realm was given up"
         );
+        drop((owner, drawers));
+        test.hive.shutdown().await;
+    }
+
+    /// Nothing an admission waits for moves the listing, and nobody lists the drawers here: the
+    /// node's driver alone has to notice the inviter's delegation and follow the drawer, and the
+    /// drawer it follows has to move the listing though it lists no doc.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prepared_admission_is_followed_by_the_driver_once_the_group_is_admitted() {
+        let test = node(1).await;
+        let drawers = Arc::new(service(&test).await);
+        let (reference, owner) = founded_by_a_person(&test, 0).await;
+        let group = drawers
+            .prepare_admission(reference.clone())
+            .await
+            .unwrap()
+            .group;
+        let mut moved = drawers.listing().subscribe();
+        let mut batches = drawers.listing().subscribe_moves();
+        // not admitted: judged again, the drawer stays pending and the listing does not move
+        drawers.follow_admitted().await.unwrap();
+        assert!(
+            !drawers
+                .listing()
+                .is_tracked(reference.drawer)
+                .await
+                .unwrap()
+        );
+        assert!(!moved.has_changed().unwrap());
+
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let driver = tokio::spawn(crate::keyline_drawers::follow::follow(
+            Arc::clone(&drawers),
+            Arc::clone(&test.hive),
+            async move {
+                stopped.await.expect("the test stops the driver");
+            },
+        ));
+        owner
+            .add_member(group_id(group), MemberLevel::Read)
+            .await
+            .unwrap();
+        // the listing's own signal is the only wake: a driver that does not judge the admission
+        // leaves this waiting for nextest's kill
+        while !drawers
+            .listing()
+            .is_tracked(reference.drawer)
+            .await
+            .unwrap()
+        {
+            moved.changed().await.unwrap();
+        }
+        assert!(
+            batches.recv().await.unwrap().is_empty(),
+            "a drawer that lists nothing is announced by a batch that names no doc"
+        );
+        stop.send(()).unwrap();
+        driver.await.unwrap().unwrap();
         drop((owner, drawers));
         test.hive.shutdown().await;
     }
