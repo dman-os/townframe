@@ -65,7 +65,10 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
     file_blob_doc(owner, &drawer, "shared-blob-content", &info).await;
 
     let member = cluster.node(bob);
-    let mut waited = 0u32;
+    // A transfer that completes moves the member's admission state after the bytes are whole in
+    // its store, so each move of that state is a moment to look again and nothing is slept on: a
+    // transfer that never happens runs into nextest's kill.
+    let mut changes = member.core.blob_workers.mirrors.subscribe_changes();
     while member
         .core
         .blobs
@@ -75,14 +78,10 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
         .unwrap()
         .is_none()
     {
-        waited += 1;
-        if waited % 250 == 0 {
-            tracing::info!(
-                "INSTR the member still lacks the blob waited_ms={}",
-                waited * 20
-            );
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        changes
+            .changed()
+            .await
+            .expect("the member's blob workers outlive the wait");
     }
     cluster.stop_all().await;
 }
