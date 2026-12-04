@@ -9,11 +9,6 @@ mod info;
 pub mod peers;
 mod realm_serving;
 
-pub use info::GET_NODE_INFO;
-pub use info::GetNodeInfo;
-pub use info::NodeInfo;
-pub use info::NodeInfoError;
-pub use info::RealmInfo;
 use big_blobs::BlobService;
 use big_cabinet::Authority;
 use big_cabinet::DocAccess;
@@ -40,15 +35,20 @@ use big_cartridges_core::protocol::CartridgesScope;
 use big_cartridges_core::protocol::MintCartridgesCapability;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
-use big_dispatch_router::ServiceProvider;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
+use big_dispatch_router::ServiceProvider;
 use big_hive::ServingNode;
 use big_nodule::Nodules;
 use big_nodule::NodulesConfig;
 use big_nodule_exec::executor::NoduleExecutor;
 use futures::FutureExt;
+pub use info::GET_NODE_INFO;
+pub use info::GetNodeInfo;
+pub use info::NodeInfo;
+pub use info::NodeInfoError;
+pub use info::RealmInfo;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
@@ -365,7 +365,8 @@ impl CoreNode {
             );
         }
         let default_drawer = self.drawers.node_default_drawer().await?;
-        stop.stages.push(self.register_late_built_ins(default_drawer));
+        stop.stages
+            .push(self.register_late_built_ins(default_drawer));
         Ok(())
     }
 
@@ -709,7 +710,10 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
 /// router claims (pushed before the executor and nodule stages, so shutdown unbinds them only after
 /// the nodule service, their consumer, has stopped); then the executor (`host`), which the nodule
 /// service calls and so stops after it; then the nodule service.
-#[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boot wiring of already-built services"
+)]
 async fn boot_consumers(
     authority: &Authority,
     docs: &DocsRepo,
@@ -764,11 +768,11 @@ async fn boot_consumers(
     ));
     let (executor, executor_stop) = composition
         .executor(ExecutorDeps::of(
-        &blobs.service,
-        &dispatch.client,
-        core_cartridge::id(&cartridges.publisher),
-    ))
-    .await?;
+            &blobs.service,
+            &dispatch.client,
+            core_cartridge::id(&cartridges.publisher),
+        ))
+        .await?;
     stop.stages.push(Stage::Service(executor_stop));
     // The nodule service resolves the versions its installs pin through the cartridges service,
     // presenting a read-only handle the operator introduces to it, bound to its own actor.
@@ -1171,4 +1175,3 @@ mod tests {
         secrets.stop().await.unwrap();
     }
 }
-

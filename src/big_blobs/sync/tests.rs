@@ -78,16 +78,15 @@ impl Harness {
         })
         .await?;
         let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
-        let (mirrors, mirror_stop) =
-            InventoryMirrors::boot(
-                sql,
-                blobs.service,
-                parts,
-                Arc::clone(&hive.hive),
-                hive.acting.clone(),
-                queue,
-            )
-            .await?;
+        let (mirrors, mirror_stop) = InventoryMirrors::boot(
+            sql,
+            blobs.service,
+            parts,
+            Arc::clone(&hive.hive),
+            hive.acting.clone(),
+            queue,
+        )
+        .await?;
         let lookup = iroh::address_lookup::MemoryLookup::default();
         let endpoint_builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(iroh::SecretKey::from_bytes(&[seed; 32]))

@@ -251,7 +251,9 @@ impl NodeSettings {
     const VERSION: u32 = 2;
 
     pub async fn seed(&self, secrets: &SecretStore) -> Res<[u8; 32]> {
-        big_node_core::IdentityKeyring(secrets).load(&self.node_id).await
+        big_node_core::IdentityKeyring(secrets)
+            .load(&self.node_id)
+            .await
     }
 
     /// The node's id: the public half of the identity seed, as the repo derives its own peer id.
@@ -378,7 +380,9 @@ impl NodeDir {
         };
         let bytes = serde_json::to_vec_pretty(&settings)?;
         let secrets = SecretStore::boot().await?;
-        big_node_core::IdentityKeyring(&secrets).store(&seed).await?;
+        big_node_core::IdentityKeyring(&secrets)
+            .store(&seed)
+            .await?;
         let result = (|| -> Res<()> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
@@ -866,7 +870,12 @@ mod tests {
         assert!(!node_json.contains("identity_seed"));
         assert!(node_json.contains("node_id"));
 
-        assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
+        assert_eq!(
+            big_node_core::delete_secrets(&secrets, &seed, None)
+                .await
+                .unwrap(),
+            1
+        );
         secrets.stop().await.unwrap();
     }
 
@@ -899,7 +908,10 @@ mod tests {
         let seed = [9_u8; 32];
         let seed_hex = write_v1(&dir, &seed);
         // Before the migration the file reads as the node it becomes.
-        assert_eq!(dir.settings().unwrap().node_id(), big_node_core::node_id(&seed));
+        assert_eq!(
+            dir.settings().unwrap().node_id(),
+            big_node_core::node_id(&seed)
+        );
 
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         dir.migrate(&lock).await.unwrap();
@@ -919,7 +931,12 @@ mod tests {
         // Opening again is a no-op, and the node still opens.
         dir.migrate(&lock).await.unwrap();
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
+        assert_eq!(
+            big_node_core::delete_secrets(&secrets, &seed, None)
+                .await
+                .unwrap(),
+            1
+        );
         secrets.stop().await.unwrap();
     }
 
@@ -946,7 +963,9 @@ mod tests {
                 .contains(&seed_hex)
         );
         assert_eq!(dir.settings().unwrap().seed(&secrets).await.unwrap(), seed);
-        big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap();
+        big_node_core::delete_secrets(&secrets, &seed, None)
+            .await
+            .unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -984,7 +1003,9 @@ mod tests {
         let settings = dir.settings().unwrap();
         assert!(settings.peers.is_some());
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap();
+        big_node_core::delete_secrets(&secrets, &seed, None)
+            .await
+            .unwrap();
         secrets.stop().await.unwrap();
     }
 }

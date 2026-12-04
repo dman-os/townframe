@@ -39,8 +39,11 @@ pub(crate) type InventoryWriteAccess =
 
 /// The drawer whose descriptor names an inventory, which a write to it goes through (`None`: no
 /// followed drawer names it, so it is not this node's to write).
-pub(crate) type InventoryDrawer =
-    Arc<dyn Fn(DocId) -> BoxFuture<'static, Res<Option<big_cabinet_core::drawer::node::DrawerId>>> + Send + Sync>;
+pub(crate) type InventoryDrawer = Arc<
+    dyn Fn(DocId) -> BoxFuture<'static, Res<Option<big_cabinet_core::drawer::node::DrawerId>>>
+        + Send
+        + Sync,
+>;
 
 pub(crate) struct Retention {
     sql: Database,
@@ -567,11 +570,7 @@ impl Retention {
                                         }
                                         None => {
                                             parts
-                                                .withdraw(
-                                                    ownership.parts(),
-                                                    ObjKey::from(id),
-                                                    part,
-                                                )
+                                                .withdraw(ownership.parts(), ObjKey::from(id), part)
                                                 .await?;
                                         }
                                     }

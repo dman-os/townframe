@@ -333,7 +333,8 @@ fn cartridge_requiring(
 }
 
 pub(super) async fn put(node: &BigNode, bytes: &[u8]) -> big_blobs_core::BlobInfo {
-    node.core.blobs
+    node.core
+        .blobs
         .put(
             RequestContext::root(),
             blob_caps::put_cap(node).await,
@@ -358,7 +359,8 @@ pub(super) async fn install_version(
 ) -> NoduleRecord {
     let operator = super::cartridges::operator(node);
     let doc_id = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -373,7 +375,8 @@ pub(super) async fn install_version(
 }
 
 async fn install(node: &BigNode, pin: DatumPin, id: &CartridgeId) -> NoduleRecord {
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -416,7 +419,8 @@ pub(super) async fn admit_before_its_bytes(
 }
 
 pub(super) async fn set_enabled(node: &BigNode, spec: &Spec, enabled: bool) -> NoduleRecord {
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -441,7 +445,8 @@ pub(super) async fn set_operations(
     methods: DispatchScope,
 ) -> NoduleRecord {
     let operator = Authorization::identity(node.core.authority.root);
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -458,7 +463,8 @@ pub(super) async fn set_operations(
         .map(GrantKey::Method)
         .chain(methods.authorities.into_iter().map(GrantKey::Authority));
     for grant in grants {
-        node.core.nodules
+        node.core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -480,7 +486,8 @@ async fn record(node: &BigNode, spec: &Spec) -> NoduleRecord {
 }
 
 async fn record_of(node: &BigNode, cartridge_id: &CartridgeId) -> NoduleRecord {
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -511,7 +518,8 @@ pub(super) async fn invoke_bytes(
     mut context: InvocationContext,
 ) -> Result<big_dispatch_core::InvokeOutput, DispatchError> {
     context.http = Some(HttpForm::Post { query });
-    node.core.dispatch
+    node.core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -538,7 +546,8 @@ pub(super) async fn invoke_within(
     context: InvocationContext,
     request: RequestContext,
 ) -> Result<Value, DispatchError> {
-    node.core.dispatch
+    node.core
+        .dispatch
         .client
         .call_with(
             request,
@@ -564,10 +573,7 @@ async fn boot_node_allowing(
 ) -> (BigNode, StopToken) {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let mut config = config(
-        Arc::clone(secrets),
-        sql,
-    );
+    let mut config = config(Arc::clone(secrets), sql);
     config.allow_host_loopback = allow_host_loopback;
     BigNode::boot(config).await.unwrap()
 }
@@ -1283,7 +1289,8 @@ async fn a_wasm_guest_is_told_its_actor_capability_and_presents_it_through_dispa
         serde_json::from_value(echoed["actorCapability"].clone())
             .expect("the guest is told its actor capability");
     let held = node
-        .core.authority
+        .core
+        .authority
         .client
         .call(
             RequestContext::root(),
@@ -1434,7 +1441,8 @@ async fn a_wasm_guest_reaches_only_the_network_hosts_it_declares_and_is_granted(
             .parse()
             .unwrap(),
     );
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -1535,7 +1543,8 @@ async fn a_wasm_guest_cannot_reach_the_machine_or_the_lan_without_the_node_switc
         Readiness::Ready
     );
     for host in targets {
-        node.core.nodules
+        node.core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -1613,12 +1622,12 @@ async fn a_handler_whose_bytes_arrive_late_becomes_ready_when_they_do() {
 async fn install_a_cartridge_published_on_another_node(
     access: big_cabinet_core::drawer::views::MemberLevel,
 ) {
-    use big_cabinet_core::drawer::views::MemberLevel;
-    use big_cartridges_core::protocol::CartridgesError;
     use super::cartridges::import_document;
     use super::cartridges::operator;
     use super::harness::Cluster;
     use super::harness::Topology;
+    use big_cabinet_core::drawer::views::MemberLevel;
+    use big_cartridges_core::protocol::CartridgesError;
     use big_cartridges_core::protocol::GetCartridge;
     use big_cartridges_core::protocol::GetCartridgeVersion;
 
@@ -1631,10 +1640,12 @@ async fn install_a_cartridge_published_on_another_node(
     let publisher = cluster.node(alice);
     let handler = put(publisher, &bytes).await;
     publisher
-        .core.publish_fixture(&cartridge(&spec, &bytes, &[]))
+        .core
+        .publish_fixture(&cartridge(&spec, &bytes, &[]))
         .await;
     let envelope = publisher
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1648,7 +1659,8 @@ async fn install_a_cartridge_published_on_another_node(
         .unwrap()
         .envelope;
     let document = publisher
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1682,7 +1694,8 @@ async fn install_a_cartridge_published_on_another_node(
     assert_eq!(installed.id, spec.cartridge);
     assert_eq!(installed.doc_id, document);
     let served = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1712,7 +1725,8 @@ async fn install_a_cartridge_published_on_another_node(
             // his record of the nodule and whether his blob store holds the handler blob yet.
             let read = blob_caps::read_cap_for(node, &handler.blob_id, None).await;
             let stat = node
-                .core.blobs
+                .core
+                .blobs
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -1755,7 +1769,7 @@ async fn a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_on
     install_a_cartridge_published_on_another_node(
         big_cabinet_core::drawer::views::MemberLevel::Read,
     )
-        .await;
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1763,7 +1777,7 @@ async fn a_cartridge_published_on_one_node_is_installed_by_an_edit_member_of_its
     install_a_cartridge_published_on_another_node(
         big_cabinet_core::drawer::views::MemberLevel::Edit,
     )
-        .await;
+    .await;
 }
 
 /// A nodule whose required requests are built-in docs and drawers methods is `Ready` again after
@@ -1849,10 +1863,7 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
     // A mount an earlier run left behind is reaped when the node boots.
     std::fs::create_dir_all(mounts.join("mount-left-behind/nested")).unwrap();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut cfg = config(
-        Arc::clone(&secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&secrets), runtime.ephemeral(&[]).unwrap());
     cfg.blob_storage = big_blobs_native::filesystem(store.clone()).await.unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
     // The mount left behind is gone, and what is there is the core nodule's own workload's: it
@@ -1898,7 +1909,8 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
     let mut infos = Vec::new();
     for blob in [&large, &small, &outside] {
         infos.push(
-            node.core.blobs
+            node.core
+                .blobs
                 .put(
                     RequestContext::root(),
                     blob_caps::put_cap(&node).await,
@@ -1998,7 +2010,8 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
     // Retracting the handle removes what only it reached, at once. The file the host holds open
     // keeps reading, and a file another handle reached stays.
     let held = std::fs::File::open(&linked).unwrap();
-    node.core.authority
+    node.core
+        .authority
         .client
         .call(
             RequestContext::root(),

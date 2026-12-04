@@ -100,10 +100,7 @@ pub struct Bindings {
 impl Bindings {
     /// Opens the node's database and blob store under `directory`: `node.sqlite` (the hive's
     /// tables, the blob part store among them, are in it) and `blobs/`.
-    pub async fn in_directory(
-        runtime: &SqliteRuntime,
-        directory: &Path,
-    ) -> Res<Self> {
+    pub async fn in_directory(runtime: &SqliteRuntime, directory: &Path) -> Res<Self> {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
@@ -111,7 +108,6 @@ impl Bindings {
         })
     }
 }
-
 
 /// A booted native node: the core's services and what the native composition attached to them.
 pub struct BigNode {
@@ -164,7 +160,10 @@ impl StopToken {
 }
 
 type Host = Box<
-    dyn FnOnce(ExecutorDeps, Arc<big_blobs_native::WorkingMounts>) -> Pin<Box<dyn Future<Output = Res<HostedExecutor>> + Send>>
+    dyn FnOnce(
+            ExecutorDeps,
+            Arc<big_blobs_native::WorkingMounts>,
+        ) -> Pin<Box<dyn Future<Output = Res<HostedExecutor>> + Send>>
         + Send,
 >;
 
@@ -188,7 +187,8 @@ impl NodeComposition for NativeComposition {
     }
 
     async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
-        (self.host.take().expect("the executor is built once"))(deps, Arc::clone(&self.mounts)).await
+        (self.host.take().expect("the executor is built once"))(deps, Arc::clone(&self.mounts))
+            .await
     }
 }
 
@@ -200,7 +200,10 @@ impl BigNode {
             let (wasm, stop) =
                 big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
                     .await?;
-            Ok((wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>, stop))
+            Ok((
+                wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>,
+                stop,
+            ))
         })
         .await
     }
@@ -315,7 +318,6 @@ async fn attach_listeners(
     }
     Ok((bound, clients, fd_clients))
 }
-
 
 #[cfg(test)]
 use big_cabinet_core::authority::Rights;

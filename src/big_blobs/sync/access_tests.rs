@@ -161,16 +161,15 @@ impl Fixture {
         .await?;
         crate::retention::Retention::migrate(&sql).await?;
         let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
-        let (mirrors, mirror_stop) =
-            InventoryMirrors::boot(
-                sql,
-                blobs.service,
-                parts,
-                Arc::clone(&hive.hive),
-                hive.acting.clone(),
-                queue,
-            )
-            .await?;
+        let (mirrors, mirror_stop) = InventoryMirrors::boot(
+            sql,
+            blobs.service,
+            parts,
+            Arc::clone(&hive.hive),
+            hive.acting.clone(),
+            queue,
+        )
+        .await?;
         let receiver_endpoint = receiver.router.endpoint().clone();
         let receiver_lookup = receiver.lookup.clone();
         let backend = BlobSyncBackend::new(

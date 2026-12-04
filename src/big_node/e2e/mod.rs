@@ -114,7 +114,12 @@ async fn capability(node: &BigNode, scope: DocScope) -> CapId {
 
 /// A docs handle bound to the operator, for calls that present the operator's credential.
 async fn operator_capability(node: &BigNode, scope: DocScope) -> CapId {
-    mint_capability(node, Authorization::identity(node.core.authority.root), scope).await
+    mint_capability(
+        node,
+        Authorization::identity(node.core.authority.root),
+        scope,
+    )
+    .await
 }
 
 async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope) -> CapId {
@@ -128,7 +133,8 @@ async fn try_mint_capability(
     minter: Authorization,
     scope: DocScope,
 ) -> Result<CapId, service_utils_rs::ClientError<big_cabinet_core::doc::DocsError>> {
-    node.core.docs
+    node.core
+        .docs
         .client
         .call_with(
             RequestContext::root(),
@@ -147,12 +153,29 @@ async fn try_mint_capability(
 /// The placement of a document the node creates for itself: its default drawer, which the drawer
 /// host creates on first use.
 async fn placement(node: &BigNode) -> String {
-    format!("drawer {}", node.core.drawers.node_default_drawer().await.unwrap().drawer)
+    format!(
+        "drawer {}",
+        node.core
+            .drawers
+            .node_default_drawer()
+            .await
+            .unwrap()
+            .drawer
+    )
 }
 
 /// The node's default drawer as the docs service names it in a scope or a placement.
 async fn default_drawer(node: &BigNode) -> DocId {
-    DocId::new(node.core.drawers.node_default_drawer().await.unwrap().drawer.node().0)
+    DocId::new(
+        node.core
+            .drawers
+            .node_default_drawer()
+            .await
+            .unwrap()
+            .drawer
+            .node()
+            .0,
+    )
 }
 
 /// The operator's credential, which the node presents on calls made as the operator.
@@ -170,7 +193,8 @@ async fn create(node: &BigNode, command: &str, value: Value) -> WriteReceipt {
         },
     )
     .await;
-    node.core.docs
+    node.core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -194,7 +218,8 @@ async fn read(node: &BigNode, document: &DocId) -> DatumsRead {
         },
     )
     .await;
-    node.core.docs
+    node.core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -216,7 +241,8 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
         datum_key: key(),
     };
     let mut reader = node
-        .core.indexes
+        .core
+        .indexes
         .datum_set
         .open(route.datum_key.tag().clone(), 0)
         .await
@@ -238,7 +264,8 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
         }
     }
     let records = node
-        .core.indexes
+        .core
+        .indexes
         .datum_set
         .query(DatumSetQuery::Route(route))
         .await
@@ -277,12 +304,9 @@ async fn memory_boot_owns_and_joins_every_component() {
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql.clone()))
+        .await
+        .unwrap();
     let value = json!({"$type": NOTE, "value": "memory"});
     let receipt = create(&node, "memory-note", value.clone()).await;
     let read = read(&node, &receipt.doc_id).await;
@@ -297,15 +321,8 @@ async fn memory_boot_owns_and_joins_every_component() {
 /// A node config over the on-disk layout under `directory`. The database records the blob pairs of
 /// the core cartridge's handler artifact, so the blob store they point into has to outlive the node
 /// as well, as it does in production.
-async fn disk_config(
-    secrets: &Arc<SecretStore>,
-    sql: &Database,
-    directory: &Path,
-) -> Config {
-    let mut config = config(
-        Arc::clone(secrets),
-        sql.clone(),
-    );
+async fn disk_config(secrets: &Arc<SecretStore>, sql: &Database, directory: &Path) -> Config {
+    let mut config = config(Arc::clone(secrets), sql.clone());
     config.blob_storage = big_blobs_native::filesystem(directory.join("blobs"))
         .await
         .unwrap();
@@ -384,7 +401,10 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         ),
         identity,
     );
-    assert_eq!(node.core.drawers.node_default_drawer().await.unwrap(), default_drawer);
+    assert_eq!(
+        node.core.drawers.node_default_drawer().await.unwrap(),
+        default_drawer
+    );
     assert_eq!(read(&node, &receipt.doc_id).await, before);
     assert_eq!(create(&node, "persistent-note", value).await, receipt);
     let new_receipt = create(
@@ -414,12 +434,7 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
     sql.execute_batch("CREATE TABLE big_cabinet_commands (command_id TEXT PRIMARY KEY) STRICT")
         .await
         .unwrap();
-    let error = match BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    {
+    let error = match BigNode::boot(config(Arc::clone(&secrets), sql.clone())).await {
         Err(error) => error,
         Ok((node, stop)) => {
             shutdown(node, stop).await;

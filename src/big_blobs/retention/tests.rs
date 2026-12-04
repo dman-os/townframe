@@ -96,7 +96,13 @@ impl DocsStub {
     fn inventory_drawer(self: &Arc<Self>) -> crate::retention::InventoryDrawer {
         let docs = Arc::clone(self);
         Arc::new(move |inventory: DocId| {
-            let drawer = docs.0.lock().unwrap().inventory_drawers.get(&inventory).cloned();
+            let drawer = docs
+                .0
+                .lock()
+                .unwrap()
+                .inventory_drawers
+                .get(&inventory)
+                .cloned();
             Box::pin(async move {
                 drawer
                     .map(|drawer| {

@@ -500,12 +500,10 @@ impl State {
             let dependencies = sqlite::queries::dependencies(&tx, digest.clone()).await?;
             // Through the transaction, not the database handle: on a database with one connection
             // (the browser's) a statement on the handle waits for the transaction this task holds.
-            let preclaim = !crate::pair_roots::sqlite::queries::preclaim(
-                &tx,
-                hash.to_hex().to_string(),
-            )
-            .await?
-            .is_empty();
+            let preclaim =
+                !crate::pair_roots::sqlite::queries::preclaim(&tx, hash.to_hex().to_string())
+                    .await?
+                    .is_empty();
             let pin = self
                 .store
                 .tags()
@@ -690,7 +688,8 @@ impl<W: Writer> OwnershipTransaction<W> {
         );
 
         let existing =
-            sqlite::queries::reconcile_owners(self.sql(), id.to_string(), prefix.to_owned()).await?;
+            sqlite::queries::reconcile_owners(self.sql(), id.to_string(), prefix.to_owned())
+                .await?;
         for owner in owners {
             eyre::ensure!(
                 owner.starts_with(prefix),

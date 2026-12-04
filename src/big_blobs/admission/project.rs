@@ -26,7 +26,9 @@ pub(crate) struct Projection {
 impl Projection {
     pub async fn readable(&self, inventory: &DocId) -> Res<bool> {
         // readable by any local individual: a read carries no realm
-        Ok(big_cabinet::hive::senior_reader(&self.hive, inventory).await.is_some())
+        Ok(big_cabinet::hive::senior_reader(&self.hive, inventory)
+            .await
+            .is_some())
     }
 
     /// Publish the pair as decided at `generation`; see `Admission::publish`.

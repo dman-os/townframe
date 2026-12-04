@@ -160,7 +160,10 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     for running in &running {
         identities.insert((
             running.node.core.contact_card().await.id().to_bytes(),
-            format!("{:?}", running.node.core.authority.service.node_public_key()),
+            format!(
+                "{:?}",
+                running.node.core.authority.service.node_public_key()
+            ),
         ));
     }
     assert_eq!(identities.len(), NODES);
