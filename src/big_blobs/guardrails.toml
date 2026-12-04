@@ -7,6 +7,7 @@ allowed_dependencies = [
     "big_cabinet_core",
     "big_sync_core",
     "keyed_frontier_sqlite",
+    "keyline_sqlite",
     "method_core",
     "service_client_core_rs",
     "service_utils_rs",

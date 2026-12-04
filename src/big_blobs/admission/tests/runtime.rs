@@ -118,7 +118,7 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
 async fn a_selected_inventory_is_enqueued_once_while_nothing_in_it_moves() -> Res<()> {
     let runtime = Arc::new(sqlite_rs::SqliteRuntime::new(Default::default()));
     let hive = crate::test_hive::TestHive::open(&runtime, 122).await;
-    let sql = runtime.ephemeral(&[])?;
+    let sql = hive.sql.clone();
     let (blobs, blobs_stop) = crate::boot(crate::Config {
         upload_hold_grace: None,
         storage: crate::Storage::memory().unwrap(),
@@ -147,7 +147,7 @@ async fn a_selected_inventory_is_enqueued_once_while_nothing_in_it_moves() -> Re
     let (mirrors, mirrors_stop) = InventoryMirrors::boot(
         sql.clone(),
         blobs.service,
-        hive.parts(&runtime, sql.clone()).await,
+        hive.parts().await,
         Arc::clone(&hive.hive),
         hive.acting.clone(),
         queue.clone(),
