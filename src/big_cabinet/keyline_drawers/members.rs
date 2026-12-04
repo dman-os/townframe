@@ -68,6 +68,8 @@ fn power_of(level: Level) -> Power {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DrawerError {
+    /// The hive does not hold the descriptor doc, or holds it with no descriptor in it yet (its
+    /// content has not been delivered).
     #[error("the hive does not hold the descriptor doc")]
     Absent,
     /// The hive holds the descriptor doc but the acting realm cannot read it: it has not been
@@ -155,9 +157,13 @@ impl OpenDrawer {
                 big_hive::document::Rejected::Unreadable => DrawerError::Unreadable,
                 other => DrawerError::Descriptor(format!("{other:?}")),
             })?
-            .map_err(DrawerError::Descriptor)?
-            .filter(|descriptor| descriptor.drawer_id() == reference.drawer)
-            .ok_or(DrawerError::NotADescriptor)?;
+            .map_err(DrawerError::Descriptor)?;
+        // A held doc that carries no descriptor datum is one whose content has not been delivered
+        // yet (a fresh hydration), the same as not holding it: the open is retried when it moves.
+        let descriptor = descriptor.ok_or(DrawerError::Absent)?;
+        if descriptor.drawer_id() != reference.drawer {
+            return Err(DrawerError::NotADescriptor);
+        }
         Ok(Self {
             hive: Arc::clone(hive),
             acting,
@@ -613,7 +619,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_descriptor_reads_back_and_resolves_the_roles() {
         let (hive, who) = people(1).await;
-        let (reference, _, open) = drawer(&hive, who[0]).await;
+        let (reference, realm, open) = drawer(&hive, who[0]).await;
         for role in RoleKind::FOUNDING {
             assert!(open.descriptor().role(&role).is_some(), "{role:?}");
         }
@@ -626,6 +632,21 @@ mod tests {
         assert!(matches!(
             OpenDrawer::open(&hive, other_realm, forged).await,
             Err(DrawerError::NotADescriptor)
+        ));
+        // a held doc with no descriptor in it (here the drawer's main inventory, which is founded
+        // empty) reads as a descriptor whose content has not been delivered yet: absent, to be
+        // opened again when it moves, and not somebody else's
+        let undelivered = DrawerRef {
+            drawer: reference.drawer,
+            descriptor: open
+                .descriptor()
+                .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
+                .expect("the main inventory is named")
+                .clone(),
+        };
+        assert!(matches!(
+            OpenDrawer::open(&hive, realm, undelivered).await,
+            Err(DrawerError::Absent)
         ));
         drop(open);
         hive.shutdown().await;
