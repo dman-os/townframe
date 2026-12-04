@@ -411,7 +411,7 @@ impl OpenDrawer {
                     (Principal::Id(identifier(meta)), Power::Edit),
                     (Principal::Id(identifier(owners)), Power::Edit),
                 ]),
-                content: None,
+                content: Some(super::seeded_history()),
                 reservation: Some(&reserved),
             },
         )
