@@ -1053,58 +1053,59 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
     );
     let mut waiting = Box::pin(frontier.next(RevisionReadLimits::default()));
     assert!(futures::poll!(waiting.as_mut()).is_pending());
-    // The read was polled once, so it is suspended inside its first statement and holds that
-    // statement's snapshot until it is polled again; only then does it park on the frontier's
-    // notification, holding nothing. It is polled beside this task's first write, as the task that
-    // owns a reader polls it: on a database with one connection the write waits for the snapshot.
-    let trigger = Sql::new(
-        r#"CREATE TRIGGER big_blobs_projection_fail_frontier
-             BEFORE INSERT ON generic_frontier_entries
-             WHEN NEW.frontier_id = 'big-blobs-projection-v1'
-           BEGIN
-             SELECT RAISE(ABORT, 'injected blob frontier failure');
-           END"#,
-    );
-    tokio::select! {
-        biased;
-        created = trigger.execute(&projection.sql) => {
-            created?;
-        }
-        read = waiting.as_mut() => panic!("nothing is committed for the read to return: {read:?}"),
-    }
-    let error = projection
-        .retry_parked(&docs, &capability, None, &mut shutdown)
-        .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("injected blob frontier failure"));
-    assert_eq!(projection.source_revision().await?, 2);
-    assert_eq!(projection.latest_revision().await?, 1);
-    assert_eq!(projection.parked(None).await?, vec![entry(&route, 2)]);
-    assert_eq!(
-        BlobProjection::projected_revision(&projection.sql, &route).await?,
-        Some(1)
-    );
-    assert_eq!(
-        projection.query_doc(&route.doc_id).await?,
-        vec![reference(&route, previous)]
-    );
-    assert_eq!(
-        projection.query_digest(&previous).await?,
-        vec![route.clone()]
-    );
-    assert!(projection.query_digest(&replacement).await?.is_empty());
-    assert!(futures::poll!(waiting.as_mut()).is_pending());
-    Sql::new("DROP TRIGGER big_blobs_projection_fail_frontier")
+    // The failed retry delivers nothing to the read, which stays polled beside all of it and must
+    // not return. It is not polled by hand between the statements: a read left where a poll
+    // stopped it is inside a statement, or queued for one, and on a database with one connection
+    // that snapshot (or that place in the queue) is one this task's own next statement waits for.
+    let failed_retry = async {
+        Sql::new(
+            r#"CREATE TRIGGER big_blobs_projection_fail_frontier
+                 BEFORE INSERT ON generic_frontier_entries
+                 WHEN NEW.frontier_id = 'big-blobs-projection-v1'
+               BEGIN
+                 SELECT RAISE(ABORT, 'injected blob frontier failure');
+               END"#,
+        )
         .execute(&projection.sql)
         .await?;
-    assert!(
-        projection
+        let error = projection
             .retry_parked(&docs, &capability, None, &mut shutdown)
-            .await?
-            .is_continue()
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("injected blob frontier failure"));
+        assert_eq!(projection.source_revision().await?, 2);
+        assert_eq!(projection.latest_revision().await?, 1);
+        assert_eq!(projection.parked(None).await?, vec![entry(&route, 2)]);
+        assert_eq!(
+            BlobProjection::projected_revision(&projection.sql, &route).await?,
+            Some(1)
+        );
+        assert_eq!(
+            projection.query_doc(&route.doc_id).await?,
+            vec![reference(&route, previous)]
+        );
+        assert_eq!(
+            projection.query_digest(&previous).await?,
+            vec![route.clone()]
+        );
+        assert!(projection.query_digest(&replacement).await?.is_empty());
+        Sql::new("DROP TRIGGER big_blobs_projection_fail_frontier")
+            .execute(&projection.sql)
+            .await?;
+        Ok::<_, utils_rs::prelude::eyre::Report>(())
+    };
+    tokio::select! {
+        biased;
+        failed = failed_retry => failed?,
+        read = waiting.as_mut() => panic!("a failed retry delivered to the read: {read:?}"),
+    }
+    let (read, retried) = futures::join!(
+        waiting,
+        projection.retry_parked(&docs, &capability, None, &mut shutdown)
     );
+    assert!(retried?.is_continue());
     assert_eq!(
-        waiting.await?,
+        read?,
         RevisionRead::Entries {
             revision: 2,
             entries: vec![FrontierEntry {
