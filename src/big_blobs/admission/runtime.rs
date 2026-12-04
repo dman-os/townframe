@@ -30,6 +30,9 @@ pub struct InventoryMirrors {
     pub(crate) progress: watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) completions: watch::Sender<u64>,
+    /// How many wakes of an inventory's interest discovery has handled.
+    #[cfg(test)]
+    pub(crate) discovery_wakes: watch::Sender<u64>,
     queue: WorkQueue,
 }
 
@@ -58,6 +61,8 @@ impl InventoryMirrors {
             progress: watch::channel(0).0,
             #[cfg(test)]
             completions: watch::channel(0).0,
+            #[cfg(test)]
+            discovery_wakes: watch::channel(0).0,
             queue,
         };
         for inventory in mirrors.admission.inventories().await? {
