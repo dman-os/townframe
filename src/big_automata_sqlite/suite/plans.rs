@@ -140,7 +140,7 @@ async fn open_recording(log: &Log) -> Res<SqlitePartStore<Recording>> {
             .into_iter()
             .map(|name| {
                 let rows = SqliteAccessRows::new(name.clone());
-                (name, Holding::Served(rows))
+                (name, Holding::served(rows))
             }),
     )
     .await

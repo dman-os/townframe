@@ -164,6 +164,7 @@ big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
 keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
 keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 service_port_rs = { path = "./src/service_port_rs" }
+service_port_host_rs = { path = "./src/service_port_host_rs" }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
@@ -403,9 +404,9 @@ wstd = "0.6.8"
 # exactly; this fork moves only that pin to 0.2.128 (sqlite-wasm-rs and sqlite-wasm-vfs need it),
 # because one lockfile serves every target. It brings its own
 # `wasmtime-environ` 50 and `wasmparser` 0.261 next to wasmtime 48's.
-wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
-wcmp-wasm-core-wasmi = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
-wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
+wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
+wcmp-wasm-core-wasmi = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
+wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
 wasm-bindgen = "=0.2.128"
 wasm-bindgen-futures = "0.4.77"
 web-time = "1.1"
@@ -711,6 +712,16 @@ codegen-units = 1
 lto = "thin"
 opt-level = 3
 debug = "line-tables-only"
+
+# Debug cycles of the browser hosts (`x/big-node-web.ts --dev`): a link that fits the build box, in
+# a fraction of the time. The final spec run uses wasm-release.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
+lto = false
+codegen-units = 16
+incremental = true
 
 [workspace.lints]
 clippy.clone_on_ref_ptr = "warn"

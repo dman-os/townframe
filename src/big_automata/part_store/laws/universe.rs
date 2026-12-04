@@ -8,6 +8,7 @@ use crate::part_store::PartStoreWrite;
 use crate::part_store::memory::MemoryAccessRows;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
+use crate::part_store::memory::MemoryPolicy;
 use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use big_automata_rpc_core::Namespace;
@@ -29,13 +30,13 @@ pub trait GrantStore: PartStoreWrite {
     ) -> impl Future<Output = Res<()>> + Send;
 }
 
-impl GrantStore for NamespacedMemoryStore<MemoryAccessRows> {
+impl GrantStore for NamespacedMemoryStore {
     fn grant_access(
         &self,
         tx: &mut MemoryPartTx,
         grants: &[(PartKey, PeerKey, AccessLevel)],
     ) -> impl Future<Output = Res<()>> + Send {
-        self.policy()
+        self.policy::<MemoryAccessRows>()
             .expect("a served namespace has its policy")
             .grant(tx, grants);
         std::future::ready(Ok(()))
@@ -46,7 +47,7 @@ impl GrantStore for NamespacedMemoryStore<MemoryAccessRows> {
         tx: &mut MemoryPartTx,
         revokes: &[(PartKey, PeerKey)],
     ) -> impl Future<Output = Res<()>> + Send {
-        self.policy()
+        self.policy::<MemoryAccessRows>()
             .expect("a served namespace has its policy")
             .revoke(tx, revokes);
         std::future::ready(Ok(()))
@@ -87,7 +88,7 @@ pub fn memory_store_with(
             .into_iter()
             .map(|name| {
                 let rows = MemoryAccessRows::new(name.clone());
-                (name, Holding::Served(rows))
+                (name, Holding::Served(Arc::new(rows) as MemoryPolicy))
             }),
     )
     .ns(namespace)

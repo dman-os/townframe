@@ -41,13 +41,13 @@ use crate::sqlite::queries;
 
 /// What a serving read runs against: its snapshot, the namespace it is of (the `namespace_id` every
 /// statement carries) and the principal's judge of the namespace's policy.
-pub struct Scope<'a, P, X> {
+pub struct Scope<'a, P: ?Sized, X> {
     pub x: &'a X,
     pub ns: i64,
     pub judge: Judge<'a, P, X>,
 }
 
-impl<'a, P: AccessPolicy<X>, X: QueryExecutor> Scope<'a, P, X> {
+impl<'a, P: AccessPolicy<X> + ?Sized, X: QueryExecutor> Scope<'a, P, X> {
     pub fn new(x: &'a X, ns: i64, policy: &'a P, principal: &'a PeerKey) -> Self {
         Self {
             x,
@@ -61,7 +61,7 @@ impl<'a, P: AccessPolicy<X>, X: QueryExecutor> Scope<'a, P, X> {
 /// object itself, or the object is a live member of a part the policy grants. The latter carries
 /// its member rows (removals included) in every granted part it has a row in, the former in
 /// every part it has a row in, each statement-sized group of them an arm.
-async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
+async fn object_routes<'a, P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     routes: &'a LogRoutes,
     arms: &mut Vec<Arm<'a>>,
@@ -97,7 +97,7 @@ async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
     Ok(verdicts)
 }
 
-pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
+pub async fn read_authorized<P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     routes: &LogRoutes,
     after: &Cursor<LogKey>,
@@ -192,7 +192,7 @@ async fn page_payloads(x: &impl QueryExecutor, ns: i64, page: &mut AuthorizedPag
     Ok(())
 }
 
-pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
+pub async fn part_summaries<P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     parts: &[(PartKey, Rev)],
 ) -> Res<Vec<Option<PartSummary>>> {
@@ -230,7 +230,7 @@ pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
 /// The objects' states as the principal may see them: the content, and the live parts the
 /// policy grants. `None` for an object that is a live member of none, unless the policy grants
 /// the object itself, which is readable with no granted part.
-pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
+pub async fn readable_obj_states<P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     objs: &[ObjKey],
 ) -> Res<Vec<Option<ObjState>>> {
@@ -256,7 +256,7 @@ pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
     Ok(readable_states)
 }
 
-pub async fn bucket_list<P: AccessPolicy<X>, X: QueryExecutor>(
+pub async fn bucket_list<P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     part: &PartKey,
     from: BuckId,
@@ -302,7 +302,7 @@ pub async fn bucket_list<P: AccessPolicy<X>, X: QueryExecutor>(
 /// so the bucket is never read whole.
 const LEAF_CHUNK: usize = 32;
 
-pub async fn bucket_leaves<P: AccessPolicy<X>, X: QueryExecutor>(
+pub async fn bucket_leaves<P: AccessPolicy<X> + ?Sized, X: QueryExecutor>(
     scope: &mut Scope<'_, P, X>,
     part: &PartKey,
     bucks: &[(BuckId, Option<ObjKey>)],

@@ -1190,6 +1190,101 @@ fn a_dropped_settled_wait_changes_nothing_and_a_drain_answers_the_rest() {
     });
 }
 
+/// Demanding an already-serving document or registering a `ready`/`settled` wait is a caller read,
+/// not a state change: `HubHandle::moves` stays still so a `moves()` follower that reads a held
+/// document does not wake itself in a tight loop.
+#[test]
+fn demanding_a_serving_document_or_waiting_on_it_does_not_move_the_hub() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        remote_put(&world, 0, "remote", "a").await;
+        assert_eq!(world.hub.settled(0).await, Ok(Settled::Applied));
+
+        let held = world.hub.open(0).await.unwrap();
+        let handle = held.document().open().await;
+        // settle the initial StartDocument report in the Hub loop before watching moves
+        assert_eq!(
+            held.document()
+                .read(handle, get("remote"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+
+        let mut moves = world.hub.moves();
+        let baseline = *moves.borrow_and_update();
+
+        let held_again = world.hub.open(0).await.unwrap();
+        assert_eq!(world.hub.ready(0).await, Ok(()));
+        drop(held_again);
+        // flush Undemand through the driver by round-tripping an availability query
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+        assert_eq!(
+            *moves.borrow(),
+            baseline,
+            "demands and readiness queries on a serving document do not advance HubHandle::moves"
+        );
+
+        held.document().close(handle);
+        drop(held);
+
+        // Under an active lease the Document stays running across open/close of its last handle,
+        // emitting `Report::Evictable`; that internal lifecycle report must not advance `moves`
+        // either, or a `moves()` follower that inspects a leased document spins on itself.
+        let lease = world
+            .hub
+            .lease(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await
+            .unwrap();
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+        let baseline = *moves.borrow_and_update();
+        let held_leased = world.hub.open(0).await.unwrap();
+        let handle_leased = held_leased.document().open().await;
+        held_leased.document().close(handle_leased);
+        drop(held_leased);
+        // flush `Report::Evictable` and `Undemand` through the Hub loop
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+        assert_eq!(
+            *moves.borrow(),
+            baseline,
+            "opening and closing a handle on a leased document (`Report::Evictable`) does not advance HubHandle::moves"
+        );
+        drop(lease);
+
+        world.finish().await;
+    });
+}
+
 /// Hub law 9b through the driver, and the old `KeyhiveSyncWaiterGuard`: a caller that drops its
 /// `reconcile` while a round runs is forgotten, so the follow-up round that its queued want asked
 /// for does not run. (Missed before: a dropped `reconcile` left its waiter in the Hub, and a round

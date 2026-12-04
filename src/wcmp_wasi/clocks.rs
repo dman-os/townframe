@@ -11,6 +11,8 @@ use std::time::SystemTime;
 #[cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))]
 use std::time::UNIX_EPOCH;
 
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+use wasm_bindgen::JsCast;
 use wcmp::ComponentType;
 use wcmp::Error;
 use wcmp::Lift;
@@ -123,32 +125,40 @@ fn monotonic_nanos() -> u64 {
     }
 }
 
+/// High-resolution milliseconds from the page or worker global (`web_sys::window()`
+/// is `None` inside a `WorkerGlobalScope`).
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 fn performance_ms() -> f64 {
     web_sys::window()
         .and_then(|window| window.performance())
+        .or_else(|| {
+            js_sys::global()
+                .dyn_into::<web_sys::WorkerGlobalScope>()
+                .ok()
+                .and_then(|worker| worker.performance())
+        })
         .map(|performance| performance.now())
         .unwrap_or_else(js_sys::Date::now)
 }
 
 /// Suspend for `duration`. Browser hosts cannot use `tokio::time::sleep` (no
-/// tokio reactor on the dioxus-web executor), so they wait on `setTimeout`.
+/// tokio timer on `wasm32-unknown-unknown`), so the page or worker waits on
+/// `setTimeout`.
 async fn sleep(duration: Duration) {
     #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
     {
         let promise = js_sys::Promise::new(&mut |resolve, _reject| {
             let millis = duration.as_millis().min(i32::MAX as u128) as i32;
-            match web_sys::window() {
-                Some(window) => {
-                    drop(
-                        window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                            &resolve, millis,
-                        ),
-                    );
-                }
-                None => {
-                    drop(resolve.call0(&resolve));
-                }
+            if let Some(window) = web_sys::window() {
+                drop(
+                    window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis),
+                );
+            } else if let Ok(worker) = js_sys::global().dyn_into::<web_sys::WorkerGlobalScope>() {
+                drop(
+                    worker.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis),
+                );
+            } else {
+                drop(resolve.call0(&resolve));
             }
         });
         // A setTimeout that never fires would hang wait-for forever.

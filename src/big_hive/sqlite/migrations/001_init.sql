@@ -15,6 +15,9 @@
 -- `MinimizedTreeStore` rule 3) and what makes the table a `big_automata` `RevSource`: one row per
 -- key at its latest rev, a deleted tree a kept tombstone.
 --
+-- For a publishing hive the arrival marker of a live tree is its bare tree_id in the local-only
+-- org.townframe.hive.arrivals namespace, never a prefixed object in the served docs namespace.
+-- This pre-main format is incompatible with the old arrival log and its persisted walk positions.
 -- `live` is 0 for a deleted tree. The row stays as that tombstone: deleting it would let a later
 -- registration start the tree's revs over, and a reader that held the old rev would match it.
 -- The rows accumulate, one per tree id ever written, like the keys of the tables below.

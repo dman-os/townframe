@@ -15,8 +15,8 @@ use big_cabinet_core::reference::DocId;
 use big_cartridges_core::Digest;
 use big_cartridges_core::WasmComponent;
 use big_cartridges_core::example_cartridge;
-use big_nodule_exec::executor::RoutineSpec;
 use big_nodule_exec::MissingAuthorityLookup;
+use big_nodule_exec::executor::RoutineSpec;
 use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
@@ -52,8 +52,14 @@ struct MemoryStore {
 
 #[async_trait]
 impl HandlerStore for MemoryStore {
-    async fn read_all(&self, blob: &BlobId, _max_octets: u64) -> Option<Vec<u8>> {
-        self.blobs.lock().unwrap().get(blob).cloned()
+    async fn read_all(&self, blob: &BlobId, max_octets: u64) -> HandlerBytes {
+        match self.blobs.lock().unwrap().get(blob) {
+            Some(bytes) if bytes.len() as u64 > max_octets => HandlerBytes::TooLarge {
+                octets: bytes.len() as u64,
+            },
+            Some(bytes) => HandlerBytes::Present(bytes.clone()),
+            None => HandlerBytes::Missing,
+        }
     }
 
     fn wake_on_arrival(&self, blob: BlobId, _wake: Reensure) {
@@ -172,14 +178,25 @@ impl Fixture {
                 })
                 .collect(),
             config_doc: DocId::new(b"config"),
+            config_drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                big_cabinet_core::drawer::GroupKey([0; 32]),
+            ),
             actor: self.actor.clone(),
-            routine_capabilities: BTreeMap::from([("routine".to_owned(), self.capabilities.clone())]),
+            routine_capabilities: BTreeMap::from([(
+                "routine".to_owned(),
+                self.capabilities.clone(),
+            )]),
             reensure: Reensure::detached(self.cartridge.clone()),
             missing_authority: MissingAuthorityLookup::detached(self.cartridge.clone()),
         }
     }
 
-    async fn call(&self, provider: &Arc<dyn Provider>, operation: &str, input: Value) -> Result<Body, ProviderError> {
+    async fn call(
+        &self,
+        provider: &Arc<dyn Provider>,
+        operation: &str,
+        input: Value,
+    ) -> Result<Body, ProviderError> {
         let caller = Caller {
             authorization: Authorization::identity(CapId::new_random()),
             actor: Uuid7::new(),
@@ -191,7 +208,9 @@ impl Fixture {
                 operation,
                 &RequestContext::root(),
                 &InvocationContext {
-                    http: Some(HttpForm::Post { query: String::new() }),
+                    http: Some(HttpForm::Post {
+                        query: String::new(),
+                    }),
                     ..Default::default()
                 },
                 input,
@@ -245,7 +264,9 @@ async fn scenario(runtime: Arc<dyn Runtime>) {
             assert_eq!(echo["input"], json!({ "hello": "wcmp" }));
             assert_eq!(
                 echo["noduleCapability"],
-                json!(Authorization::id_text(fixture.capabilities.dispatch.unwrap()))
+                json!(Authorization::id_text(
+                    fixture.capabilities.dispatch.unwrap()
+                ))
             );
 
             // A second call is served by an instance of its own.

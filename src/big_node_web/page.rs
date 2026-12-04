@@ -1,0 +1,767 @@
+//! The page's side of the port: a client of the node it shares a browser with, over the
+//! message-port transport (`service_port_rs`), and one scenario that shows it works end to end.
+//!
+//! The page holds typed clients (`Client<DocsProtocol>`, `Client<BlobsProtocol>`,
+//! `Client<CartridgesProtocol>`, `Client<NodulesProtocol>`) over
+//! [`MessagePortTransport`](service_port_rs::MessagePortTransport): the service protocol a native
+//! client speaks over a socket, with no browser-specific API.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use big_blobs_core::BlobInfo;
+use big_blobs_core::BlobsProtocol;
+use big_blobs_core::BlobsScope;
+use big_blobs_core::MintBlobsCapability;
+use big_blobs_core::PutBlob;
+use big_blobs_core::ReadBlob;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumPin;
+use big_cabinet_core::authority::CapId;
+use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::Nsid;
+use big_cabinet_core::dmeta::DocId;
+use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::doc::CreateDoc;
+use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::DocsProtocol;
+use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::reference::Location;
+use big_cartridges_core::Cartridge;
+use big_cartridges_core::CartridgeId;
+use big_cartridges_core::Component as ManifestComponent;
+use big_cartridges_core::ComponentExport;
+use big_cartridges_core::Digest;
+use big_cartridges_core::MicroContribution;
+use big_cartridges_core::Necessity;
+use big_cartridges_core::Nodule;
+use big_cartridges_core::Permbind;
+use big_cartridges_core::PermbindDatum;
+use big_cartridges_core::PermbindMethod;
+use big_cartridges_core::Routine;
+use big_cartridges_core::RoutineImpl;
+use big_cartridges_core::RoutineUse;
+use big_cartridges_core::Version;
+use big_cartridges_core::WasmComponent;
+use big_cartridges_core::config::Component as CartridgeComponent;
+use big_cartridges_core::config::GrantBody;
+use big_cartridges_core::config::GrantKey;
+use big_cartridges_core::protocol::CartridgesProtocol;
+use big_cartridges_core::protocol::GetCartridge;
+use big_cartridges_core::protocol::GetPublisher;
+use big_cartridges_core::protocol::InstallCartridge;
+use big_cartridges_core::protocol::PublishCartridgeVersion;
+use big_cartridges_core::protocol::SetCartridgeEnabled;
+use big_cartridges_core::protocol::SetCartridgeGrant;
+use big_cartridges_core::protocol::StageCartridgeVersion;
+use big_cartridges_core::registry::version_pin;
+use big_dispatch_core::Readiness;
+use big_node_core::GetNodeInfo;
+use big_node_core::NodeInfo;
+use big_nodule_core::protocol::GetNodule;
+use big_nodule_core::protocol::NodulesProtocol;
+use method_core::ByteBody;
+use method_core::Method;
+use serde_json::Value;
+use serde_json::json;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use service_client_core_rs::xrpc::HttpTransport as _;
+use service_client_core_rs::xrpc::XrpcBody;
+use service_client_core_rs::xrpc::XrpcRequest;
+use service_client_core_rs::xrpc::encode_request;
+use service_client_core_rs::xrpc::write_context_headers;
+use service_core_rs::HttpMetadata;
+use service_utils_rs::RequestContext;
+use wasm_bindgen::JsError;
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::node::NOTE;
+
+const TEST_AUTHORITY: &str = "org.example.test";
+const TEST_ECHO: &str = "org.example.test.echo";
+const TEST_CONFIG: &str = "org.example.test.config";
+const TEST_RELAY: &str = "org.example.test.relay";
+const TEST_SETTINGS: &str = "org.example.test.settings";
+const PEER_AUTHORITY: &str = "org.example.echo";
+const PEER_ECHO: &str = "org.example.echo.echo";
+const MICROS_HANDLES: &str = "org.example.daybook.micros.handles";
+
+fn failure(error: impl std::fmt::Debug) -> JsError {
+    JsError::new(&format!("{error:?}"))
+}
+
+fn procedure_lexicon(nsid: &str) -> Value {
+    json!({
+        "lexicon": 1,
+        "id": nsid,
+        "defs": { "main": {
+            "type": "procedure",
+            "input": {
+                "encoding": "application/json",
+                "schema": { "type": "object", "properties": {} }
+            },
+            "output": {
+                "encoding": "application/json",
+                "schema": { "type": "object", "properties": {} }
+            }
+        }}
+    })
+}
+
+fn setting_lexicon(nsid: &str) -> Value {
+    json!({
+        "lexicon": 1,
+        "id": nsid,
+        "defs": {
+            "main": {
+                "type": "object",
+                "properties": {}
+            }
+        }
+    })
+}
+
+struct PortClients {
+    transport: service_port_rs::MessagePortTransport,
+    docs: Client<DocsProtocol>,
+    blobs: Client<BlobsProtocol>,
+    cartridges: Client<CartridgesProtocol>,
+    nodules: Client<NodulesProtocol>,
+}
+
+impl PortClients {
+    fn open(port: web_sys::MessagePort) -> Self {
+        let (sink, stream) = service_port_rs::web::page_end(port);
+        let (transport, driver) = service_port_rs::client(sink, stream);
+        wasm_bindgen_futures::spawn_local(driver);
+        Self {
+            docs: Client::new(Transport::remote(transport.clone())),
+            blobs: Client::new(Transport::remote(transport.clone())),
+            cartridges: Client::new(Transport::remote(transport.clone())),
+            nodules: Client::new(Transport::remote(transport.clone())),
+            transport,
+        }
+    }
+
+    async fn call_procedure_json(&self, nsid: &str, input: Value) -> Result<Value, JsError> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        write_context_headers(
+            &mut headers,
+            &RequestContext::root(),
+            &HttpMetadata::default(),
+        )
+        .map_err(failure)?;
+        let response = self
+            .transport
+            .send(XrpcRequest {
+                method: http::Method::POST,
+                path: format!("xrpc/{nsid}"),
+                headers,
+                body: XrpcBody::Json(serde_json::to_vec(&input).map_err(failure)?),
+            })
+            .await
+            .map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure(format!("{nsid} answered with a byte body")));
+        };
+        if !response.status.is_success() {
+            return Err(failure(format!(
+                "{nsid} answered {}: {}",
+                response.status,
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        serde_json::from_slice(&body).map_err(failure)
+    }
+
+    async fn mint_doc(&self, scope: DocScope) -> Result<CapId, JsError> {
+        self.docs
+            .call(
+                RequestContext::root(),
+                MintDocCapability {
+                    capability: None,
+                    scope,
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map(|minted| minted.capability_id)
+            .map_err(failure)
+    }
+
+    async fn node_info(&self) -> Result<NodeInfo, JsError> {
+        // The node's facts are a query with no protocol behind them (see `big_node_core::info`), so
+        // the page asks it as raw XRPC, which is what every client does for it.
+        let response = self
+            .transport
+            .send(
+                encode_request(
+                    <GetNodeInfo as Method>::XRPC,
+                    &RequestContext::root(),
+                    &HttpMetadata::default(),
+                    &GetNodeInfo {},
+                )
+                .map_err(failure)?,
+            )
+            .await
+            .map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure("node info answered with a byte body"));
+        };
+        if !response.status.is_success() {
+            return Err(failure(format!(
+                "node info answered {}: {}",
+                response.status,
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        serde_json::from_slice(&body).map_err(failure)
+    }
+
+    async fn exercise_docs(&self, info: &NodeInfo, steps: &mut Vec<String>) -> Result<(), JsError> {
+        let placement = format!("drawer {}", info.default_drawer.drawer);
+        let writer = self
+            .mint_doc(DocScope {
+                create: BTreeSet::from([placement.clone()]),
+                ..DocScope::default()
+            })
+            .await?;
+        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let created = self
+            .docs
+            .call(
+                RequestContext::root(),
+                CreateDoc {
+                    capability: writer,
+                    command: CommandId::try_from("page-note".to_owned()).map_err(failure)?,
+                    placement,
+                    datums: BTreeMap::from([(
+                        key.clone(),
+                        json!({"$type": NOTE, "value": "written by the page"}),
+                    )]),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        steps.push("the page created a document in the default drawer".to_owned());
+
+        let reader = self
+            .mint_doc(DocScope {
+                read: DocScope::read_all([created.doc_id.clone()]),
+                ..DocScope::default()
+            })
+            .await?;
+        let read = self
+            .docs
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability: reader,
+                    doc_id: created.doc_id,
+                    at: At::Current,
+                    datums: Some(BTreeSet::from([key.clone()])),
+                    optimistic: false,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let datum =
+            serde_json::to_string(read.datums.get(&key).ok_or_else(|| failure("no datum"))?)
+                .map_err(failure)?;
+        if !datum.contains("written by the page") {
+            return Err(failure(format!("the document read back as {datum}")));
+        }
+        steps.push("the page read the document back".to_owned());
+        Ok(())
+    }
+
+    async fn exercise_blobs(
+        &self,
+        test_guest: &[u8],
+        steps: &mut Vec<String>,
+    ) -> Result<(), JsError> {
+        let put_cap = self
+            .blobs
+            .call(
+                RequestContext::root(),
+                MintBlobsCapability {
+                    capability: None,
+                    scope: BlobsScope {
+                        put: true,
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(failure)?
+            .capability_id;
+        let mut put_request = encode_request(
+            <PutBlob as Method>::XRPC,
+            &RequestContext::root(),
+            &HttpMetadata::default(),
+            &PutBlob {
+                capability: put_cap,
+            },
+        )
+        .map_err(failure)?;
+        put_request.headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/octet-stream"),
+        );
+        put_request.body = XrpcBody::Bytes(ByteBody::from_bytes(test_guest.to_vec()));
+        let put_response = self.transport.send(put_request).await.map_err(failure)?;
+        let XrpcBody::Json(put_body) = put_response.body else {
+            return Err(failure("blobs.put answered with a byte body"));
+        };
+        if !put_response.status.is_success() {
+            return Err(failure(format!(
+                "blobs.put answered {}: {}",
+                put_response.status,
+                String::from_utf8_lossy(&put_body)
+            )));
+        }
+        let uploaded: BlobInfo = serde_json::from_slice(&put_body).map_err(failure)?;
+        if uploaded.length_octets != test_guest.len() as u64 {
+            return Err(failure(format!(
+                "uploaded blob length {} != {}",
+                uploaded.length_octets,
+                test_guest.len()
+            )));
+        }
+        let read_cap = self
+            .blobs
+            .call(
+                RequestContext::root(),
+                MintBlobsCapability {
+                    capability: None,
+                    scope: BlobsScope {
+                        read: BTreeSet::from([uploaded.blob_id]),
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(failure)?
+            .capability_id;
+        let read_request = encode_request(
+            <ReadBlob as Method>::XRPC,
+            &RequestContext::root(),
+            &HttpMetadata::default(),
+            &ReadBlob {
+                capability: read_cap,
+                blob_id: uploaded.blob_id,
+            },
+        )
+        .map_err(failure)?;
+        let read_response = self.transport.send(read_request).await.map_err(failure)?;
+        if !read_response.status.is_success() {
+            return Err(failure(format!(
+                "blobs.read answered {}",
+                read_response.status
+            )));
+        }
+        let XrpcBody::Bytes(stream) = read_response.body else {
+            return Err(failure("blobs.read answered with a JSON body"));
+        };
+        let roundtrip = stream
+            .collect((test_guest.len() + 1) as u64)
+            .await
+            .map_err(failure)?;
+        if roundtrip.as_ref() != test_guest {
+            return Err(failure("blob read-back bytes differed from uploaded guest"));
+        }
+        steps.push("the page uploaded and read back the nodule component blob".to_owned());
+        Ok(())
+    }
+
+    async fn install_published(&self, id: &CartridgeId, version: &Version) -> Result<(), JsError> {
+        let doc_id: DocId = self
+            .cartridges
+            .call(RequestContext::root(), GetCartridge { id: id.clone() })
+            .await
+            .map_err(failure)?
+            .doc_id;
+        let reader = self
+            .mint_doc(DocScope {
+                read: DocScope::read_all([doc_id.clone()]),
+                ..DocScope::default()
+            })
+            .await?;
+        let heads = self
+            .docs
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability: reader,
+                    doc_id: doc_id.clone(),
+                    at: At::Current,
+                    datums: Some(BTreeSet::new()),
+                    optimistic: false,
+                },
+            )
+            .await
+            .map_err(failure)?
+            .heads;
+        self.nodules
+            .call(
+                RequestContext::root(),
+                InstallCartridge {
+                    cartridge: version_pin(doc_id, version, heads),
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(failure)
+    }
+
+    async fn publish_peer_echo(
+        &self,
+        publisher: &str,
+        version: &Version,
+        components: BTreeMap<String, ManifestComponent>,
+    ) -> Result<(), JsError> {
+        // Publish, install and enable `<publisher>/echo` as the target of `relay` (a cartridge only
+        // requests methods outside its own authority).
+        let peer_id = CartridgeId::new(publisher, "echo").map_err(failure)?;
+        let staged = self
+            .cartridges
+            .call(
+                RequestContext::root(),
+                StageCartridgeVersion {
+                    id: peer_id.clone(),
+                    version: version.clone(),
+                    lexicons: BTreeMap::from([(
+                        PEER_ECHO.parse().map_err(failure)?,
+                        serde_json::from_value(procedure_lexicon(PEER_ECHO)).map_err(failure)?,
+                    )]),
+                    sidecars: BTreeMap::new(),
+                    components,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let mut nodule = Nodule::default();
+        nodule.routines.insert(
+            "echo".to_owned(),
+            Routine {
+                r#impl: RoutineImpl::ComponentExport(ComponentExport {
+                    component: "handler".to_owned(),
+                    export: "handle".to_owned(),
+                    extra: Default::default(),
+                }),
+                implements: PEER_ECHO.parse().map_err(failure)?,
+                uses: BTreeMap::new(),
+                extra: Default::default(),
+            },
+        );
+        let mut envelope = Cartridge::new(peer_id.clone(), version.clone());
+        envelope.authority = Some(PEER_AUTHORITY.to_owned());
+        envelope.nodule = Some(nodule);
+        envelope.lexicons = staged.lexicons;
+        envelope.sidecars = staged.sidecars;
+        envelope.components = staged.components;
+        self.cartridges
+            .call(RequestContext::root(), PublishCartridgeVersion { envelope })
+            .await
+            .map_err(failure)?;
+        self.install_published(&peer_id, version).await?;
+        self.nodules
+            .call(
+                RequestContext::root(),
+                SetCartridgeEnabled {
+                    cartridge_id: peer_id,
+                    component: CartridgeComponent::Nodule,
+                    enabled: true,
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(failure)
+    }
+
+    async fn publish_test_cartridge(
+        &self,
+        publisher: &str,
+        version: &Version,
+        components: BTreeMap<String, ManifestComponent>,
+    ) -> Result<CartridgeId, JsError> {
+        let cartridge_id = CartridgeId::new(publisher, "test").map_err(failure)?;
+        let mut lexicons = BTreeMap::new();
+        for (nsid, file) in [
+            (TEST_ECHO, procedure_lexicon(TEST_ECHO)),
+            (TEST_CONFIG, procedure_lexicon(TEST_CONFIG)),
+            (TEST_RELAY, procedure_lexicon(TEST_RELAY)),
+            (TEST_SETTINGS, setting_lexicon(TEST_SETTINGS)),
+        ] {
+            let parsed: Nsid = nsid.parse().map_err(failure)?;
+            lexicons.insert(parsed, serde_json::from_value(file).map_err(failure)?);
+        }
+        let staged = self
+            .cartridges
+            .call(
+                RequestContext::root(),
+                StageCartridgeVersion {
+                    id: cartridge_id.clone(),
+                    version: version.clone(),
+                    lexicons,
+                    sidecars: BTreeMap::new(),
+                    components,
+                },
+            )
+            .await
+            .map_err(failure)?;
+
+        let uses = BTreeMap::from([
+            (
+                TEST_SETTINGS.to_owned(),
+                RoutineUse {
+                    read: true,
+                    write: true,
+                    ..Default::default()
+                },
+            ),
+            (PEER_ECHO.to_owned(), RoutineUse::default()),
+        ]);
+        let mut nodule = Nodule::default();
+        for (key, nsid) in [
+            ("echo", TEST_ECHO),
+            ("config", TEST_CONFIG),
+            ("relay", TEST_RELAY),
+        ] {
+            nodule.routines.insert(
+                key.to_owned(),
+                Routine {
+                    r#impl: RoutineImpl::ComponentExport(ComponentExport {
+                        component: "handler".to_owned(),
+                        export: "handle".to_owned(),
+                        extra: Default::default(),
+                    }),
+                    implements: nsid.parse().map_err(failure)?,
+                    uses: uses.clone(),
+                    extra: Default::default(),
+                },
+            );
+        }
+
+        let mut envelope = Cartridge::new(cartridge_id.clone(), version.clone());
+        envelope.authority = Some(TEST_AUTHORITY.to_owned());
+        envelope
+            .settings
+            .insert(TEST_SETTINGS.parse().map_err(failure)?);
+        envelope.permbinds.insert(
+            TEST_SETTINGS.to_owned(),
+            Permbind::Datum(PermbindDatum {
+                nsid: TEST_SETTINGS.parse().map_err(failure)?,
+                description: TEST_SETTINGS.to_owned(),
+                read: Some(Necessity::Required),
+                write: Some(Necessity::Required),
+                create: None,
+                delete: None,
+                extra: Default::default(),
+            }),
+        );
+        envelope.permbinds.insert(
+            PEER_ECHO.to_owned(),
+            Permbind::Method(PermbindMethod {
+                nsid: PEER_ECHO.parse().map_err(failure)?,
+                description: PEER_ECHO.to_owned(),
+                necessity: Necessity::Optional,
+                min_revision: None,
+                extra: Default::default(),
+            }),
+        );
+        envelope.nodule = Some(nodule);
+        envelope.micro = Some(MicroContribution {
+            uses: Default::default(),
+            component: "handler".to_owned(),
+            schema: "org.example.clay.micro.manifest".to_owned(),
+            description: Default::default(),
+            extra: Default::default(),
+        });
+        envelope.lexicons = staged.lexicons;
+        envelope.sidecars = staged.sidecars;
+        envelope.components = staged.components;
+        self.cartridges
+            .call(RequestContext::root(), PublishCartridgeVersion { envelope })
+            .await
+            .map_err(failure)?;
+        self.install_published(&cartridge_id, version).await?;
+        Ok(cartridge_id)
+    }
+
+    async fn exercise_nodules(
+        &self,
+        cartridge_id: &CartridgeId,
+        steps: &mut Vec<String>,
+    ) -> Result<(), JsError> {
+        self.nodules
+            .call(
+                RequestContext::root(),
+                SetCartridgeEnabled {
+                    cartridge_id: cartridge_id.clone(),
+                    component: CartridgeComponent::Micro,
+                    enabled: true,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let handles = self
+            .call_procedure_json(
+                MICROS_HANDLES,
+                json!({ "cartridgeId": cartridge_id.to_string() }),
+            )
+            .await?;
+        let expected_micro = format!("{cartridge_id}/micro/main");
+        if handles["micros"][0]["micro"].as_str() != Some(expected_micro.as_str())
+            || handles["micros"][0]["handles"]["dispatch"]
+                .as_str()
+                .is_none()
+        {
+            return Err(failure(format!(
+                "unexpected micros.handles output: {handles}"
+            )));
+        }
+        steps.push("the core micros nodule minted handles for the installed micro".to_owned());
+
+        self.nodules
+            .call(
+                RequestContext::root(),
+                SetCartridgeEnabled {
+                    cartridge_id: cartridge_id.clone(),
+                    component: CartridgeComponent::Nodule,
+                    enabled: true,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        self.nodules
+            .call(
+                RequestContext::root(),
+                SetCartridgeGrant {
+                    cartridge_id: cartridge_id.clone(),
+                    grant: GrantKey::Method(PEER_ECHO.to_owned()),
+                    value: Some(GrantBody::present()),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let status = self
+            .nodules
+            .call(
+                RequestContext::root(),
+                GetNodule {
+                    cartridge_id: cartridge_id.clone(),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        if status.readiness != Readiness::Ready {
+            return Err(failure(format!("test nodule not ready: {status:?}")));
+        }
+
+        let echoed = self
+            .call_procedure_json(TEST_ECHO, json!({ "hello": "browser" }))
+            .await?;
+        if echoed["input"] != json!({ "hello": "browser" })
+            || echoed["noduleCapability"].as_str().is_none()
+            || echoed["actorCapability"].as_str().is_none()
+        {
+            return Err(failure(format!("unexpected echo output: {echoed}")));
+        }
+
+        self.call_procedure_json(
+            TEST_CONFIG,
+            json!({
+                "action": "write",
+                "tag": TEST_SETTINGS,
+                "slot": "main",
+                "value": { "enabled": true },
+            }),
+        )
+        .await?;
+        let config_read = self
+            .call_procedure_json(TEST_CONFIG, json!({ "action": "read" }))
+            .await?;
+        if config_read.get("org.example.test.settings/main").is_none() {
+            return Err(failure(format!(
+                "nodule config write was not readable: {config_read}"
+            )));
+        }
+
+        let relayed = self
+            .call_procedure_json(
+                TEST_RELAY,
+                json!({
+                    "operation": PEER_ECHO,
+                    "input": { "hop": 2 },
+                }),
+            )
+            .await?;
+        if relayed["status"] != 200 || relayed["body"]["input"] != json!({ "hop": 2 }) {
+            return Err(failure(format!("unexpected relay output: {relayed}")));
+        }
+        steps.push("the test nodule answered echo, config and relay over the port".to_owned());
+        Ok(())
+    }
+}
+
+/// Runs the page's scenario against the node at the other end of `port` and returns the steps it
+/// passed as a JSON array of strings: node info, document write/read, blob put/read, core `micros`
+/// nodule invocation, and publishing/installing/enabling/invoking `test_nodule_guest.wasm`.
+#[wasm_bindgen]
+pub async fn page_scenario(
+    port: web_sys::MessagePort,
+    test_guest: Vec<u8>,
+) -> Result<String, JsError> {
+    let clients = PortClients::open(port);
+    let mut steps = Vec::new();
+    let info = clients.node_info().await?;
+    steps.push(format!(
+        "the page asked node info over the port: node {}",
+        info.node_id
+    ));
+    clients.exercise_docs(&info, &mut steps).await?;
+    clients.exercise_blobs(&test_guest, &mut steps).await?;
+
+    let publisher = clients
+        .cartridges
+        .call(RequestContext::root(), GetPublisher {})
+        .await
+        .map_err(failure)?
+        .publisher;
+    let version: Version = "1.0.0".parse().map_err(failure)?;
+    let placeholder =
+        DatumPin::new(Location::parse("dtxt:datum:self/handler/main").map_err(failure)?);
+    let components = BTreeMap::from([(
+        "handler".to_owned(),
+        ManifestComponent::Wasm(WasmComponent {
+            bytes: placeholder,
+            digest: Digest::of(&test_guest),
+            size: test_guest.len() as u64,
+            media_type: "application/wasm".to_owned(),
+            extra: Default::default(),
+        }),
+    )]);
+
+    clients
+        .publish_peer_echo(&publisher, &version, components.clone())
+        .await?;
+    let cartridge_id = clients
+        .publish_test_cartridge(&publisher, &version, components)
+        .await?;
+    clients.exercise_nodules(&cartridge_id, &mut steps).await?;
+
+    Ok(serde_json::to_string(&steps).expect("strings serialize"))
+}

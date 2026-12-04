@@ -29,14 +29,13 @@ use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch_router::Caller;
-use big_dispatch_router::Provider;
-use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Readiness;
-use service_client_core_rs::xrpc::XrpcBody;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_nodule_exec::egress::WorkloadCaller;
 use big_nodule_exec::executor::HandlerSpec;
 use big_nodule_exec::executor::Hosted;
@@ -51,6 +50,7 @@ use futures::StreamExt;
 use method_core::ByteBody;
 use serde_json::Value;
 use serde_json::json;
+use service_client_core_rs::xrpc::XrpcBody;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -81,10 +81,17 @@ pub const MAX_BODY_OCTETS: usize = 64 * 1024 * 1024;
 const MAX_MESSAGE_OCTETS: usize = 4 * 1024 * 1024;
 
 /// Where an executor reads handler component bytes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerBytes {
+    Present(Vec<u8>),
+    Missing,
+    TooLarge { octets: u64 },
+}
+
 #[async_trait]
 pub trait HandlerStore: Send + Sync + 'static {
-    /// The whole of `blob`, or `None` when it is not stored (yet).
-    async fn read_all(&self, blob: &BlobId, max_octets: u64) -> Option<Vec<u8>>;
+    /// The whole of `blob`, when it is stored and at most `max_octets` long.
+    async fn read_all(&self, blob: &BlobId, max_octets: u64) -> HandlerBytes;
 
     /// Ask `wake` to be called when `blob` becomes available. Called before
     /// [`read_all`](Self::read_all), so an arrival racing that read still wakes the reconcile.
@@ -101,10 +108,76 @@ fn component_digest(component: &ManifestComponent) -> Digest {
     component.digest
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct RuntimeHandle(Arc<dyn Runtime>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RuntimeHandle {
+    fn new(runtime: Arc<dyn Runtime>) -> Self {
+        Self(runtime)
+    }
+
+    async fn load_http(&self, spec: HttpSpec) -> Result<WorkloadHandle, wasm_rt::LoadError> {
+        self.0.load_http(spec).await.map(WorkloadHandle)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct WorkloadHandle(Arc<dyn HttpWorkload>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkloadHandle {
+    async fn call(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, Fault> {
+        self.0.call(request).await
+    }
+}
+
+/// The browser runs its worker on one thread, so the `!Send` engine and workload handles are
+/// wrapped once here (`SendWrapper` panics if touched from another thread) to satisfy the
+/// portable `Send + Sync` executor and provider traits.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct RuntimeHandle(send_wrapper::SendWrapper<Arc<dyn Runtime>>);
+
+#[cfg(target_arch = "wasm32")]
+impl RuntimeHandle {
+    fn new(runtime: Arc<dyn Runtime>) -> Self {
+        Self(send_wrapper::SendWrapper::new(runtime))
+    }
+
+    fn load_http(
+        &self,
+        spec: HttpSpec,
+    ) -> impl std::future::Future<Output = Result<WorkloadHandle, wasm_rt::LoadError>> + Send {
+        send_wrapper::SendWrapper::new(async move {
+            self.0
+                .load_http(spec)
+                .await
+                .map(|workload| WorkloadHandle(send_wrapper::SendWrapper::new(workload)))
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct WorkloadHandle(send_wrapper::SendWrapper<Arc<dyn HttpWorkload>>);
+
+#[cfg(target_arch = "wasm32")]
+impl WorkloadHandle {
+    fn call(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> impl std::future::Future<Output = Result<http::Response<Bytes>, Fault>> + Send {
+        send_wrapper::SendWrapper::new(async move { self.0.call(request).await })
+    }
+}
+
 /// Hosts nodule handlers on a [`Runtime`].
 pub struct RuntimeExecutor {
     store: Arc<dyn HandlerStore>,
-    runtime: Arc<dyn Runtime>,
+    runtime: RuntimeHandle,
     egress: Arc<dyn NoduleEgress>,
     /// The node's switch for `NetTarget::HOST_LOOPBACK`: only when it is on does that name, for
     /// the ports a cartridge holds a `grant/net` for, reach `127.0.0.1`. A guest's own `127.0.0.1`
@@ -119,23 +192,32 @@ pub struct RuntimeExecutor {
 }
 
 struct RunningComponent {
-    workload: Arc<dyn HttpWorkload>,
+    workload: WorkloadHandle,
     artifact: BlobId,
     /// Removed once the workload is retired.
     mount: Option<Arc<dyn Mount>>,
 }
 
+async fn stop_components(components: BTreeMap<String, RunningComponent>) {
+    let mounts: Vec<_> = components
+        .into_values()
+        .filter_map(|component| component.mount)
+        .collect();
+    for mount in mounts {
+        mount.remove().await.expect("removing a working mount");
+    }
+}
+
 impl Running {
     /// Stops the workloads (calls already running finish) and removes their mounts.
     async fn stop(self) {
-        let mounts: Vec<_> = self
-            .components
-            .into_values()
-            .filter_map(|component| component.mount)
-            .collect();
-        for mount in mounts {
-            mount.remove().await.expect("removing a working mount");
-        }
+        let Self {
+            components,
+            provider,
+            ..
+        } = self;
+        drop(provider);
+        stop_components(components).await;
     }
 }
 
@@ -155,7 +237,7 @@ pub fn boot(
 ) -> Arc<RuntimeExecutor> {
     Arc::new(RuntimeExecutor {
         store,
-        runtime,
+        runtime: RuntimeHandle::new(runtime),
         egress,
         allow_host_loopback,
         mounts,
@@ -164,19 +246,22 @@ pub fn boot(
 }
 
 impl RuntimeExecutor {
+    /// Stops every hosted workload and removes its working mounts.
+    pub async fn shutdown(&self) {
+        let hosted = std::mem::take(&mut *self.hosted.lock().expect("hosted lock"));
+        for running in hosted.into_values() {
+            running.stop().await;
+        }
+    }
+
     async fn load(
         &self,
         label: String,
         spec: &HandlerSpec,
         bytes: Vec<u8>,
-    ) -> Result<(Arc<dyn HttpWorkload>, Option<Arc<dyn Mount>>), wasm_rt::LoadError> {
+    ) -> Result<(WorkloadHandle, Option<Arc<dyn Mount>>), wasm_rt::LoadError> {
         let mount = match &self.mounts {
-            Some(mounts) => Some(
-                mounts
-                    .create()
-                    .await
-                    .expect("creating a working mount"),
-            ),
+            Some(mounts) => Some(mounts.create().await.expect("creating a working mount")),
             None => None,
         };
         let loaded = self
@@ -224,7 +309,7 @@ impl RuntimeExecutor {
                     operation.clone(),
                     RoutineTarget {
                         routine_key: routine.routine_key.clone(),
-                        workload: Arc::clone(&component.workload),
+                        workload: component.workload.clone(),
                         artifact: component.artifact,
                         export: routine.export.clone(),
                     },
@@ -258,7 +343,9 @@ impl NoduleExecutor for RuntimeExecutor {
                     running
                         .provider
                         .set_capabilities(spec.routine_capabilities.clone());
-                    running.provider.set_config(spec.config_doc.clone());
+                    running
+                        .provider
+                        .set_config(spec.config_doc.clone(), spec.config_drawer);
                     return Hosted::Ready(Arc::clone(&running.provider) as Arc<dyn Provider>);
                 }
                 Some(_) => hosted.remove(&spec.cartridge_id),
@@ -275,8 +362,20 @@ impl NoduleExecutor for RuntimeExecutor {
         for (key, artifact) in &spec.components {
             let blob = BlobId::new(component_digest(artifact).0);
             self.store.wake_on_arrival(blob, spec.reensure.clone());
-            let Some(component_bytes) = self.store.read_all(&blob, MAX_HANDLER_OCTETS).await else {
-                return Hosted::NotReady(Readiness::ArtifactsUnavailable);
+            let component_bytes = match self.store.read_all(&blob, MAX_HANDLER_OCTETS).await {
+                HandlerBytes::Present(component_bytes) => component_bytes,
+                HandlerBytes::Missing => {
+                    return Hosted::NotReady(Readiness::ArtifactsUnavailable);
+                }
+                HandlerBytes::TooLarge { octets } => {
+                    tracing::warn!(
+                        cartridge = %spec.cartridge_id,
+                        component = key,
+                        octets,
+                        "nodule component over the size cap"
+                    );
+                    return Hosted::NotReady(Readiness::ExecutorUnavailable);
+                }
             };
             assert_eq!(
                 blake3_check(&component_bytes),
@@ -292,13 +391,14 @@ impl NoduleExecutor for RuntimeExecutor {
             let (workload, mount) = match self.load(label, spec, component_bytes).await {
                 Ok(loaded) => loaded,
                 Err(error) => {
-                tracing::warn!(
-                    cartridge = %spec.cartridge_id,
-                    revision = %spec.revision,
-                    component = key,
-                    "nodule component failed to load: {error}"
-                );
-                return Hosted::NotReady(Readiness::ExecutorUnavailable);
+                    stop_components(components).await;
+                    tracing::warn!(
+                        cartridge = %spec.cartridge_id,
+                        revision = %spec.revision,
+                        component = key,
+                        "nodule component failed to load: {error}"
+                    );
+                    return Hosted::NotReady(Readiness::ExecutorUnavailable);
                 }
             };
             components.insert(
@@ -316,7 +416,7 @@ impl NoduleExecutor for RuntimeExecutor {
             cartridge: spec.cartridge_id.clone(),
             routines: Self::route_table(spec, &components),
             routine_capabilities: Mutex::new(spec.routine_capabilities.clone()),
-            config: Mutex::new(spec.config_doc.clone()),
+            config: Mutex::new((spec.config_doc.clone(), spec.config_drawer)),
         });
         self.hosted.lock().expect("hosted lock").insert(
             spec.cartridge_id.clone(),
@@ -356,7 +456,7 @@ fn blake3_check(bytes: &[u8]) -> [u8; 32] {
 
 /// Routes an operation to the workload for its routine's component.
 struct RoutineTarget {
-    workload: Arc<dyn HttpWorkload>,
+    workload: WorkloadHandle,
     /// The component the workload runs, which a fault names.
     artifact: BlobId,
     routine_key: String,
@@ -368,7 +468,10 @@ struct RuntimeProvider {
     cartridge: CartridgeId,
     routines: BTreeMap<String, RoutineTarget>,
     routine_capabilities: Mutex<BTreeMap<String, RoutineCapabilities>>,
-    config: Mutex<big_cabinet_core::dmeta::DocId>,
+    config: Mutex<(
+        big_cabinet_core::dmeta::DocId,
+        big_cabinet_core::drawer::node::DrawerId,
+    )>,
 }
 
 impl RuntimeProvider {
@@ -379,8 +482,12 @@ impl RuntimeProvider {
             .expect("routine capabilities lock") = capabilities;
     }
 
-    fn set_config(&self, doc_id: big_cabinet_core::dmeta::DocId) {
-        *self.config.lock().expect("config lock") = doc_id;
+    fn set_config(
+        &self,
+        doc_id: big_cabinet_core::dmeta::DocId,
+        drawer_id: big_cabinet_core::drawer::node::DrawerId,
+    ) {
+        *self.config.lock().expect("config lock") = (doc_id, drawer_id);
     }
 
     /// The answer to a call the guest failed, as the wasmtime executor gives it: `502` whose
@@ -418,7 +525,8 @@ async fn body_bytes(body: XrpcBody) -> Result<(Bytes, Option<String>), ProviderE
             let mime = body.mime.clone();
             let mut whole = Vec::new();
             while let Some(chunk) = body.next().await {
-                let chunk = chunk.map_err(|error| gateway_error(format!("request body: {error}")))?;
+                let chunk =
+                    chunk.map_err(|error| gateway_error(format!("request body: {error}")))?;
                 if whole.len() + chunk.len() > MAX_BODY_OCTETS {
                     return Err(gateway_error(format!(
                         "a request body over {MAX_BODY_OCTETS} bytes"
@@ -449,11 +557,13 @@ impl Provider for RuntimeProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => {
+                return Err(big_nodule_exec::wire::descriptor_body_refused());
+            }
         };
 
         // The guest sees the contract every XRPC hop speaks, built by the shared `wire`.
-        let config_doc = self.config.lock().expect("config lock").clone();
+        let (config_doc, config_drawer) = self.config.lock().expect("config lock").clone();
         let routine = self
             .routines
             .get(operation)
@@ -467,6 +577,7 @@ impl Provider for RuntimeProvider {
             request,
             context,
             &config_doc,
+            &config_drawer,
             self.routine_capabilities
                 .lock()
                 .expect("routine capabilities lock")
@@ -529,5 +640,5 @@ impl Provider for RuntimeProvider {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

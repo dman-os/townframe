@@ -20,11 +20,13 @@ wcmp.workspace = true
 [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))'.dependencies]
 tokio = { workspace = true, features = ["time"] }
 
-# Browser hosts (wasm32-unknown-unknown): std Instant/SystemTime panic there, so the
-# WASI clocks read performance.now / Date.now instead (ADR 018 §Phase 5).
+# Browser hosts (wasm32-unknown-unknown): std Instant/SystemTime panic there and stdio is a
+# silent sink, so the WASI clocks read performance.now / Date.now on window or worker and stdio
+# writes to the JS console (ADR 018 §Phase 5).
 [target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies]
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Window", "Performance"] }
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope", "Performance", "console"] }
 wasm-bindgen-futures.workspace = true
 getrandom = { workspace = true, features = ["wasm_js"] }
 

@@ -58,9 +58,7 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(
-    InProcessClient<big_automata_sqlite::SqlitePartStore<Db, crate::GroupPartPolicy>, RuntimeTimer>,
-);
+pub(super) struct Client(InProcessClient<big_automata_sqlite::SqlitePartStore<Db>, RuntimeTimer>);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.

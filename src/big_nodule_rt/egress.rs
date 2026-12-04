@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use big_dispatch_core::DispatchProtocol;
-use service_client_core_rs::xrpc::XrpcBody;
 use big_nodule_exec::egress;
 use big_nodule_exec::egress::WorkloadCaller;
 use bytes::Bytes;
@@ -12,6 +11,7 @@ use http::Method;
 use http::StatusCode;
 use method_core::ByteBody;
 use service_client_core_rs::transport::Client;
+use service_client_core_rs::xrpc::XrpcBody;
 use std::sync::Arc;
 use wasm_rt::Egress;
 
@@ -116,7 +116,8 @@ async fn response_of(
         .map_err(|error| format!("a malformed response: {error}"))
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Egress for WorkloadEgress {
     async fn send(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, String> {
         let this = self.clone();

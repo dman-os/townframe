@@ -407,6 +407,50 @@ async fn scenario<D: SqliteDb>(world: &mut World<D>) {
     world.quiesce().await;
 }
 
+/// A certificate commits after the last snapshot and before the policy wait starts. A poke
+/// with no listener is lost; no tree arrives and no ready() caller nudges the worker.
+#[tokio::test(start_paused = true)]
+async fn a_policy_change_before_parking_needs_no_later_wake() {
+    let runtime = sqlite_rs::SqliteRuntime::new(sqlite_rs::RuntimeConfig {
+        execution: sqlite_rs::Execution::Inline,
+        ..Default::default()
+    });
+    let db = runtime.ephemeral(crate::MIGRATIONS).unwrap();
+    crate::executor::suite::migrate(&db).await;
+    let clock: Clock = Arc::new(web_time::Instant::now);
+    let parts = crate::declared::open_parts(db.clone(), Arc::clone(&clock), Rng::os())
+        .await
+        .unwrap();
+    let env = Arc::new(Env {
+        arrivals: parts.arrivals(),
+        parts,
+        db: db.clone(),
+        clock,
+        heads: ScopeWatch::default(),
+        tuning: tiny().tuning,
+    });
+    let snapshot = env.snapshot().await;
+    assert_eq!(snapshot.keyline, 0);
+    let doc = docs()[0];
+    let certificate = signed(delegation(doc, principals()[0], doc, Power::Read));
+    Keyline::<Sendable>::insert(&SqliteKeyline::<(), _>::new(db), vec![certificate])
+        .await
+        .unwrap();
+    env.parts
+        .policy_changed(big_automata::part_store::PolicyChange::Any);
+
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        call(env, Call::AwaitPolicy(snapshot.keyline)).await,
+        Outcome::Policy
+    ));
+    assert_eq!(
+        start.elapsed(),
+        std::time::Duration::ZERO,
+        "missed the policy commit and waited for the deadline"
+    );
+}
+
 #[tokio::test]
 async fn membership_is_what_a_naive_recompute_says() {
     let dir = tempfile::tempdir().unwrap();

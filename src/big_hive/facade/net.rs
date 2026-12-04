@@ -137,6 +137,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::GroupPartPolicy;
+use crate::HIVE_DOCS;
 use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::facade::spawn::NodeSpawn;
@@ -2207,12 +2208,14 @@ impl<D: SqliteDb> ServingNode<D> {
     /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
     /// parts from. It is the hive's one store read as this individual: what it lists a peer is what
     /// the individual could also serve that peer ([`GroupPartPolicy`] is two-sided), so a peer of
-    /// one individual learns nothing of the documents only a sibling holds.
-    pub fn part_store(&self) -> big_automata_sqlite::SqlitePartStore<D, GroupPartPolicy> {
+    /// one individual learns nothing of the documents only a sibling holds. Only [`HIVE_DOCS`] is
+    /// read as the individual: every other served namespace (one added with
+    /// [`BigHive::add_namespace`]) keeps the policy it was registered with, whoever serves.
+    pub fn part_store(&self) -> big_automata_sqlite::SqlitePartStore<D> {
         self.peers
             .parts
             .store()
-            .with_policy(GroupPartPolicy::serving(self.peers.me.into()))
+            .with_policy_for(&HIVE_DOCS, GroupPartPolicy::serving(self.peers.me.into()))
     }
 
     /// Dial `peer` over `transport`, an open byte transport to it: sign the handshake as this node
