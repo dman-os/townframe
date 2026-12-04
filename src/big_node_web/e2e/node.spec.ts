@@ -56,3 +56,23 @@ test("an ephemeral node boots only when the page asks for one", async ({
   ]);
   expect(failures).toEqual([]);
 });
+
+test("a page holds a client of the node over a MessagePort: node info, and a document created in the default drawer and read back", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  await page.goto("/?ephemeral&port");
+  await expect(page.locator("#status")).toHaveText("ok", {
+    timeout: 5 * 60_000,
+  });
+  await expect(page.getByRole("listitem")).toHaveText([
+    "the worker holds the leader lock",
+    "the node booted (ephemeral)",
+    "the node serves the page's port",
+    /^the page asked node info over the port: node [0-9a-f]{64}$/,
+    "the page created a document in the default drawer",
+    "the page read the document back",
+    "the node stopped",
+  ]);
+  expect(failures).toEqual([]);
+});

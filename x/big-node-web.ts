@@ -4,6 +4,7 @@
 //
 //   deno run --allow-all x/big-node-web.ts            build and serve on HOST:PORT
 //   deno run --allow-all x/big-node-web.ts --build    build only
+//   ... --dev                                         the lighter wasm-dev profile, for debug cycles
 //
 // The page starts a dedicated worker that takes the origin's leader lock, boots `big_node_core` over
 // OPFS (`?ephemeral` asks for a node that forgets everything), asks it for its node info in process
@@ -13,6 +14,8 @@
 import { $ } from "./utils.ts";
 
 const buildOnly = Deno.args.includes("--build");
+// `--dev` builds the `wasm-dev` profile: a faster, lighter link for debug cycles.
+const profile = Deno.args.includes("--dev") ? "wasm-dev" : "wasm-release";
 const root = $.relativeDir("../");
 
 // Web builds resolve features in isolation (see CONTRIBUTING.md on
@@ -21,7 +24,7 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 
 // SQLite's C amalgamation is compiled for wasm32 by `sqlite-wasm-rs`: see `x/big-hive-web.ts` for
 // why the compiler and its flags are named here.
-await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile wasm-release`
+await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`
   .env({
     CC_wasm32_unknown_unknown: "clang",
     CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
@@ -44,7 +47,7 @@ const site = target.join("big_node_web/site");
 await $`rm -rf ${site}`;
 await Deno.mkdir(site.toString(), { recursive: true });
 await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${
-  target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
+  target.join(`wasm32-unknown-unknown/${profile}/big_node_web.wasm`)
 }`;
 // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
 // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
@@ -52,8 +55,21 @@ await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name b
 await site.join("worker.js").writeText(
   `import init, { boot, trace_to_console } from "./big_node_web.js";
 const post = (message) => self.postMessage(JSON.stringify(message));
+const params = new URL(self.location.href).searchParams;
+// Messages from the page wait here from the first line: a module worker that awaits at its top level
+// can miss one that arrives before its listener is added.
+const inbox = [];
+let wake = () => {};
+self.addEventListener("message", (event) => {
+  inbox.push(event.data);
+  wake();
+});
+const next = async () => {
+  while (inbox.length === 0) await new Promise((resolve) => (wake = resolve));
+  return inbox.shift();
+};
 await init();
-trace_to_console(new URL(self.location.href).searchParams.get("trace") ?? "info");
+trace_to_console(params.get("trace") ?? "info");
 await new Promise((granted) =>
   navigator.locks.request("big-node-web", () => {
     granted();
@@ -63,15 +79,24 @@ await new Promise((granted) =>
 );
 post({ step: "the worker holds the leader lock" });
 try {
-  const ephemeral = new URL(self.location.href).searchParams.has("ephemeral");
+  const ephemeral = params.has("ephemeral");
   const node = await boot(ephemeral);
   post({ step: ephemeral ? "the node booted (ephemeral)" : "the node booted" });
-  const info = JSON.parse(await node.node_info());
-  post({
-    step: \`node info answered in process: node \${info.nodeId}, \${
-      info.peers === null ? "no peers" : "peers"
-    }\`,
-  });
+  if (params.has("port")) {
+    // the page hands over one end of a MessageChannel, the node serves its XRPC on it, and the
+    // page says when it is done
+    const { port } = await next();
+    node.serve_port(port);
+    post({ step: "the node serves the page's port" });
+    await next();
+  } else {
+    const info = JSON.parse(await node.node_info());
+    post({
+      step: \`node info answered in process: node \${info.nodeId}, \${
+        info.peers === null ? "no peers" : "peers"
+      }\`,
+    });
+  }
   await node.stop();
   post({ step: "the node stopped" });
   post({ done: true });
@@ -92,31 +117,44 @@ await site.join("index.html").writeText(`<!doctype html>
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
+      import init, { page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
+      const step = (text) => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        steps.appendChild(item);
+      };
+      const fail = (reason) => { status.textContent = "failed: " + reason; };
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
-      worker.onmessage = (event) => {
+      const port = location.search.includes("port") ? new MessageChannel() : null;
+      if (port) worker.postMessage({ port: port.port2 }, [port.port2]);
+      worker.onmessage = async (event) => {
         const message = JSON.parse(event.data);
         if (message.step) {
-          const item = document.createElement("li");
-          item.textContent = message.step;
-          steps.appendChild(item);
+          step(message.step);
+          if (port && message.step === "the node serves the page's port") {
+            try {
+              await init();
+              for (const text of JSON.parse(await page_scenario(port.port1))) step(text);
+              worker.postMessage({ stop: true });
+            } catch (error) {
+              fail(String(error?.message ?? error));
+            }
+          }
         } else if (message.done) {
           status.textContent = "ok";
         } else if (message.failed) {
-          status.textContent = "failed: " + message.failed;
+          fail(message.failed);
         }
       };
       worker.onerror = (event) => {
-        if (status.textContent === "running") {
-          status.textContent = "failed: " + event.message;
-        }
+        if (status.textContent === "running") fail(event.message);
       };
     </script>
   </body>
 </html>
 `);
-
 if (!buildOnly) {
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",

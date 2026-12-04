@@ -164,6 +164,7 @@ big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
 keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
 keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 service_port_rs = { path = "./src/service_port_rs" }
+service_port_host_rs = { path = "./src/service_port_host_rs" }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
@@ -711,6 +712,16 @@ codegen-units = 1
 lto = "thin"
 opt-level = 3
 debug = "line-tables-only"
+
+# Debug cycles of the browser hosts (`x/big-node-web.ts --dev`): a link that fits the build box, in
+# a fraction of the time. The final spec run uses wasm-release.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
+lto = false
+codegen-units = 16
+incremental = true
 
 [workspace.lints]
 clippy.clone_on_ref_ptr = "warn"
