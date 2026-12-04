@@ -14,6 +14,7 @@ workspace = true
 #
 # internal
 big_blobs.workspace = true
+big_blobs_core.workspace = true
 big_blobs_web.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core.workspace = true
@@ -22,8 +23,11 @@ big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_hive.workspace = true
 big_node_core.workspace = true
-method_core.workspace = true
+big_nodule_blobs.workspace = true
+big_nodule_core.workspace = true
 big_nodule_exec.workspace = true
+big_nodule_rt.workspace = true
+method_core.workspace = true
 secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
 service_core_rs.workspace = true
@@ -32,11 +36,14 @@ service_port_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs.workspace = true
+wasm_rt.workspace = true
+wasm_rt_wcmp.workspace = true
 
 #
 # misc
 async-trait.workspace = true
 futures.workspace = true
+http.workspace = true
 console_error_panic_hook = "0.1.7"
 tracing.workspace = true
 tracing-subscriber.workspace = true

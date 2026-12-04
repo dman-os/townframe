@@ -31,6 +31,9 @@ pub(crate) enum Command {
         request: http::Request<Bytes>,
         reply: oneshot::Sender<Result<http::Response<Bytes>, CallError>>,
     },
+    /// Stop taking new commands and forget loaded workloads so the driver exits once in-flight
+    /// calls finish.
+    Shutdown,
 }
 
 /// `wasm_rt`'s egress as the polyfill WASI host's.
@@ -59,8 +62,9 @@ enum Done {
 }
 
 /// Runs the guests of one [`WcmpRuntime`](crate::WcmpRuntime). Poll it to completion on the
-/// thread the engine belongs on; it ends when the runtime and every workload are dropped and
-/// the calls it already took have been answered.
+/// thread the engine belongs on; it ends when [`WcmpRuntime::shutdown`](crate::WcmpRuntime::shutdown)
+/// is called (or when the runtime and every workload are dropped) and the calls it already took
+/// have been answered.
 pub struct Driver {
     engine: wcmp::Engine,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -75,10 +79,14 @@ impl Driver {
         let mut workloads: HashMap<u64, Loaded> = HashMap::new();
         let mut running: FuturesUnordered<LocalBoxFuture<'_, Done>> = FuturesUnordered::new();
         let mut open = true;
-        while open || !running.is_empty() {
+        while open {
             futures::select! {
                 command = self.commands.recv().fuse() => match command {
                     None => open = false,
+                    Some(Command::Shutdown) => {
+                        open = false;
+                        workloads.clear();
+                    }
                     Some(Command::Load { id, label, bytes, egress, max_body_octets, reply }) => {
                         let engine = self.engine.clone();
                         running.push(
@@ -126,6 +134,13 @@ impl Driver {
                         reply.send(answer).expect("a load waits for its answer");
                     }
                 },
+            }
+        }
+        self.commands.close();
+        workloads.clear();
+        while let Some(done) = running.next().await {
+            if let Done::Loaded(_id, _loaded, reply) = done {
+                drop(reply.send(Err("wasm runtime shut down".to_owned())));
             }
         }
     }

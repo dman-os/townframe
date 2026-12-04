@@ -2079,6 +2079,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "big_blobs",
+ "big_blobs_core",
  "big_blobs_web",
  "big_cabinet",
  "big_cabinet_core",
@@ -2087,10 +2088,14 @@ dependencies = [
  "big_dispatch_core",
  "big_hive",
  "big_node_core",
+ "big_nodule_blobs",
+ "big_nodule_core",
  "big_nodule_exec",
+ "big_nodule_rt",
  "console_error_panic_hook",
  "futures",
  "getrandom 0.4.3",
+ "http",
  "js-sys",
  "method_core",
  "secret_utils_rs",
@@ -2107,6 +2112,8 @@ dependencies = [
  "utils_rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_rt",
+ "wasm_rt_wcmp",
  "web-sys",
 ]
 
@@ -2165,9 +2172,14 @@ dependencies = [
  "big_blobs_core",
  "big_blobs_native",
  "big_cabinet_core",
+ "big_cartridges_core",
+ "big_nodule_exec",
  "big_nodule_rt",
+ "big_sync_core",
+ "futures",
  "service_utils_rs",
  "tokio",
+ "utils_rs",
 ]
 
 [[package]]
@@ -2229,6 +2241,7 @@ dependencies = [
  "hyper-util",
  "method_core",
  "rustls",
+ "send_wrapper",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -16679,6 +16692,7 @@ dependencies = [
  "wasm_rt",
  "wcmp",
  "wcmp-wasm-core-wasmi",
+ "wcmp-wasm-core-web",
  "wcmp_wasi",
 ]
 
@@ -17392,6 +17406,7 @@ dependencies = [
  "js-sys",
  "thiserror 2.0.21",
  "tokio",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "wcmp",
  "web-sys",

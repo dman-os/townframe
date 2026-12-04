@@ -17,56 +17,83 @@
 //! reimplemented here because this crate must not depend on wash.
 //!
 //! The machine's own loopback is the one thing outside that policy a guest can be given, and
-//! only by name: [`NetTarget::HOST_LOOPBACK`] resolves to `127.0.0.1` when the node's switch is
+//! only by name: `NetTarget::HOST_LOOPBACK` resolves to `127.0.0.1` when the node's switch is
 //! on, and a guest's own `127.0.0.1` or `localhost` never does.
 //!
 //! What crosses the runtime seam is a buffered `http::Request<Bytes>`, so a guest's per-request
 //! `wasi:http` timeouts do not reach this client: the head of the response (connect plus first
-//! byte) is bounded by [`HEAD_TIMEOUT`], which is what wash's two default timeouts add up to,
-//! and the body read by [`BODY_TIMEOUT`] and the executor's body cap.
+//! byte) is bounded by `HEAD_TIMEOUT`, which is what wash's two default timeouts add up to,
+//! and the body read by `BODY_TIMEOUT` and the executor's body cap. In a browser (`wasm32`),
+//! `#net` egress is refused outright.
 
+#[cfg(not(target_arch = "wasm32"))]
 use big_cartridges_core::config::NetTarget;
 use bytes::Bytes;
+#[cfg(not(target_arch = "wasm32"))]
 use http_body_util::BodyExt;
+#[cfg(not(target_arch = "wasm32"))]
 use http_body_util::Full;
+#[cfg(not(target_arch = "wasm32"))]
 use http_body_util::Limited;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_rustls::HttpsConnector;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_rustls::HttpsConnectorBuilder;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::client::legacy::Client;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::client::legacy::connect::HttpConnector;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::client::legacy::connect::dns::Name;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::rt::TokioExecutor;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_util::rt::TokioTimer;
+use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io;
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
+#[cfg(not(target_arch = "wasm32"))]
 use std::net::SocketAddr;
+#[cfg(not(target_arch = "wasm32"))]
 use std::pin::Pin;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::task::Context;
+#[cfg(not(target_arch = "wasm32"))]
 use std::task::Poll;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 /// The connect and the response head together: the 600 s wash gives each when a request sets
 /// none.
+#[cfg(not(target_arch = "wasm32"))]
 const HEAD_TIMEOUT: Duration = Duration::from_secs(1200);
 
 /// Reading the response body once its head arrived.
+#[cfg(not(target_arch = "wasm32"))]
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How long an idle keep-alive connection is kept, as in wash's pools.
+#[cfg(not(target_arch = "wasm32"))]
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The cloud instance-metadata address over IPv6, which sits inside the unique-local range and is
 /// denied on its own account.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
 
 /// Which addresses a guest's request may dial: the public internet and nothing else.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 struct AddressPolicy;
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl AddressPolicy {
     /// Whether `addr` may be dialed. Judged in canonical form, so an IPv4-mapped IPv6 address
     /// is the IPv4 address it is.
@@ -124,12 +151,27 @@ impl AddressPolicy {
 }
 
 /// The destination a request named resolved only to addresses the policy refuses, or is one.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("the network policy refuses `{host}`, which is or resolves only to {addresses:?}")]
+#[derive(Debug, Clone)]
 pub(crate) struct Refused {
     host: String,
     addresses: Vec<IpAddr>,
 }
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.addresses.is_empty() {
+            write!(f, "the network policy refuses `{}`", self.host)
+        } else {
+            write!(
+                f,
+                "the network policy refuses `{}`, which is or resolves only to {:?}",
+                self.host, self.addresses
+            )
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// Why a send did not produce a response.
 #[derive(Debug, thiserror::Error)]
@@ -139,12 +181,14 @@ pub(crate) enum NetError {
     #[error(transparent)]
     Refused(#[from] Refused),
     /// Anything else: the guest's transport error.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[error("{0}")]
     Transport(String),
 }
 
 /// Resolves a name for the HTTP client's connector and keeps only the addresses the policy
 /// permits. A name with none left is [`Refused`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 struct CheckedResolver {
     policy: AddressPolicy,
@@ -152,6 +196,7 @@ struct CheckedResolver {
     host_loopback: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl tower::Service<Name> for CheckedResolver {
     type Response = std::vec::IntoIter<SocketAddr>;
     type Error = io::Error;
@@ -210,11 +255,13 @@ impl tower::Service<Name> for CheckedResolver {
 /// (cookies tied to a connection, rate-limit attribution) never crosses from one nodule to
 /// another. The pool lives as long as the workload's egress, so there is nothing to forget when
 /// the workload stops.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct NetClient {
     policy: AddressPolicy,
     client: Client<HttpsConnector<HttpConnector<CheckedResolver>>, Full<Bytes>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl NetClient {
     /// `host_loopback` is the node's switch for [`NetTarget::HOST_LOOPBACK`].
     pub(crate) fn new(host_loopback: bool) -> Self {
@@ -289,16 +336,41 @@ impl NetClient {
             }
         };
         let (parts, body) = response.into_parts();
-        let body = tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, max_body_octets).collect())
-            .await
-            .map_err(|_elapsed| NetError::Transport("the response body timed out".to_owned()))?
-            .map_err(|error| NetError::Transport(format!("the response body failed: {error}")))?
-            .to_bytes();
+        let body =
+            tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, max_body_octets).collect())
+                .await
+                .map_err(|_elapsed| NetError::Transport("the response body timed out".to_owned()))?
+                .map_err(|error| NetError::Transport(format!("the response body failed: {error}")))?
+                .to_bytes();
         Ok(http::Response::from_parts(parts, body))
     }
 }
 
+/// A browser node performs no `#net` egress: every destination is refused as policy.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct NetClient;
+
+#[cfg(target_arch = "wasm32")]
+impl NetClient {
+    pub(crate) fn new(_host_loopback: bool) -> Self {
+        Self
+    }
+
+    pub(crate) async fn send(
+        &self,
+        request: http::Request<Bytes>,
+        _max_body_octets: usize,
+    ) -> Result<http::Response<Bytes>, NetError> {
+        Err(Refused {
+            host: request.uri().host().unwrap_or("<unknown>").to_owned(),
+            addresses: Vec::new(),
+        }
+        .into())
+    }
+}
+
 /// The [`Refused`] a failed send carries, whichever layer of the client wrapped it.
+#[cfg(not(target_arch = "wasm32"))]
 fn refusal(error: &(dyn std::error::Error + 'static)) -> Option<Refused> {
     let mut current = Some(error);
     while let Some(error) = current {
@@ -317,6 +389,7 @@ fn refusal(error: &(dyn std::error::Error + 'static)) -> Option<Refused> {
 }
 
 /// The error and its causes, which is where hyper keeps the useful part.
+#[cfg(not(target_arch = "wasm32"))]
 fn transport_message(error: &(dyn std::error::Error + 'static)) -> String {
     let mut message = error.to_string();
     let mut current = error.source();
@@ -332,6 +405,7 @@ fn transport_message(error: &(dyn std::error::Error + 'static)) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn request(url: &str) -> http::Request<Bytes> {
         http::Request::get(url).body(Bytes::new()).unwrap()
     }
@@ -339,6 +413,7 @@ mod tests {
     /// A destination is refused before anything is dialed, whether the URL names an address or a
     /// name that resolves to one (here `localhost`, with a listener on it that must never see a
     /// connection): the machine, its link and metadata, and every private range.
+    #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
     async fn a_destination_in_a_refused_range_is_never_dialed() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -415,7 +490,10 @@ mod tests {
             "::ffff:10.0.0.1",
             "::ffff:169.254.169.254",
         ] {
-            assert!(!AddressPolicy.permits(address.parse().unwrap()), "{address}");
+            assert!(
+                !AddressPolicy.permits(address.parse().unwrap()),
+                "{address}"
+            );
         }
         // The edges just outside the CGNAT and 172.16/12 ranges are public.
         for address in ["100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1"] {
@@ -425,6 +503,7 @@ mod tests {
 
     /// The host-loopback sentinel resolves to the machine only when the node's switch is on, and
     /// is refused like any other loopback otherwise; neither ever reaches DNS.
+    #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
     async fn the_host_loopback_sentinel_needs_the_nodes_switch() {
         use std::str::FromStr as _;

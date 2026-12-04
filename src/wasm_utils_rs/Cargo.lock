@@ -4831,6 +4831,7 @@ dependencies = [
  "js-sys",
  "thiserror 2.0.21",
  "tokio",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "wcmp",
  "web-sys",

@@ -8,7 +8,8 @@
 //! - the secret store: [`SecretStore`] rows sealed by a non-extractable WebCrypto key;
 //! - the blob store: [`big_blobs_web::opfs`], or [`big_blobs_web::memory`] only when the page asks
 //!   for an ephemeral node (a durable node never silently falls back to it);
-//! - the nodule executor: none yet, see [`NoExecutor`].
+//! - the nodule executor: [`big_nodule_rt`] over [`wasm_rt_wcmp::web`] and
+//!   [`big_nodule_blobs::handlers`].
 //!
 //! The node has no network attachment here (`Config::peers` is `None`): a complete node that
 //! talks to no other. The relay-only iroh endpoint is a later port.
@@ -19,9 +20,7 @@ use async_trait::async_trait;
 use big_blobs::Storage;
 use big_cabinet::SchemaRepo;
 use big_cabinet_core::authority::Authorization;
-use big_cartridges_core::CartridgeId;
 use big_dispatch_core::Invoke;
-use big_dispatch_core::Readiness;
 use big_node_core::BlobsBackend;
 use big_node_core::Config;
 use big_node_core::CoreNode;
@@ -30,8 +29,6 @@ use big_node_core::GET_NODE_INFO;
 use big_node_core::HostedExecutor;
 use big_node_core::NodeComposition;
 use big_node_core::StopToken;
-use big_nodule_exec::executor::HandlerSpec;
-use big_nodule_exec::executor::Hosted;
 use big_nodule_exec::executor::NoduleExecutor;
 use secret_utils_rs::SecretStore;
 use secret_utils_rs::WebCryptoKek;
@@ -56,11 +53,6 @@ const KEK_DATABASE: &str = "big-node-web-kek";
 const IDENTITY_SERVICE: &str = "big_node_web";
 const IDENTITY_NAME: &str = "identity-seed";
 
-/// The core cartridge's component. The native node embeds the guest its build script compiles for
-/// `wasm32-wasip3`; the browser build has no such step yet, and with [`NoExecutor`] nothing runs
-/// it, so this is the empty component, which the registry only digests.
-const CORE_COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
-
 /// Whether this is the node's dedicated worker (the module also runs in the page, as the port client).
 pub(crate) fn in_worker() -> bool {
     js_sys::global()
@@ -78,30 +70,8 @@ pub(crate) fn failed(reason: &str) {
         .expect("the page takes a message");
 }
 
-/// A nodule executor that hosts nothing: a browser has no wasmtime, and the component-model
-/// polyfill's executor is not wired here yet. Every handler is reported as one the host cannot
-/// run, which the nodule service treats as waiting (the trait's `ExecutorUnavailable`), not a fault.
-struct NoExecutor;
-
-#[async_trait]
-impl NoduleExecutor for NoExecutor {
-    fn kind(&self) -> &'static str {
-        "browser-none"
-    }
-
-    async fn ensure(&self, _spec: &HandlerSpec) -> Hosted {
-        Hosted::NotReady(Readiness::ExecutorUnavailable)
-    }
-
-    fn hosts(&self, _cartridge_id: &CartridgeId) -> bool {
-        false
-    }
-
-    async fn retire(&self, _cartridge_id: &CartridgeId) {}
-}
-
-/// The browser's answers to [`NodeComposition`]: the blob store opened in [`assemble`], and
-/// [`NoExecutor`].
+/// The browser's answers to [`NodeComposition`]: the blob store opened in [`assemble`], and the
+/// Wasm nodule executor over the worker's `WebAssembly` engine ([`wasm_rt_wcmp::web`]).
 struct WebComposition {
     storage: Option<Storage>,
 }
@@ -115,9 +85,49 @@ impl NodeComposition for WebComposition {
         })
     }
 
-    async fn executor(&mut self, _deps: ExecutorDeps) -> Res<HostedExecutor> {
-        let (stop, _spawner) = service_utils_rs::StopToken::new();
-        Ok((Arc::new(NoExecutor), stop))
+    async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
+        let (handlers, handlers_stop) = big_nodule_blobs::handlers(deps.blobs).await?;
+        let (runtime, driver) =
+            wasm_rt_wcmp::web().map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))?;
+        let (driver_done_tx, driver_done_rx) = futures::channel::oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            driver.run().await;
+            let _ = driver_done_tx.send(());
+        });
+        let (driver_stop, driver_spawner) = service_utils_rs::StopToken::new();
+        let runtime_stop = send_wrapper::SendWrapper::new(Arc::clone(&runtime));
+        let driver_wait = driver_spawner.clone();
+        driver_spawner
+            .spawn(async move {
+                driver_wait.cancelled().await;
+                runtime_stop.shutdown();
+                let _ = driver_done_rx.await;
+            })
+            .expect("driver spawner is open");
+
+        let executor = big_nodule_rt::boot(
+            handlers,
+            Arc::new(big_nodule_rt::DispatchEgress(deps.dispatch)),
+            runtime as Arc<dyn wasm_rt::Runtime>,
+            false,
+            None,
+        );
+        let (exec_stop, exec_spawner) = service_utils_rs::StopToken::new();
+        let exec_shutdown = Arc::clone(&executor);
+        let exec_wait = exec_spawner.clone();
+        exec_spawner
+            .spawn(async move {
+                exec_wait.cancelled().await;
+                exec_shutdown.shutdown().await;
+            })
+            .expect("executor spawner is open");
+
+        // Reverse of construction: unload workloads first, then shut down the polyfill driver and
+        // join its local task, then stop the blob availability watcher.
+        Ok((
+            executor as Arc<dyn NoduleExecutor>,
+            exec_stop.then(driver_stop).then(handlers_stop),
+        ))
     }
 }
 
@@ -133,15 +143,16 @@ pub struct WebNode {
 /// Boots the node of this origin. Must run in a dedicated worker that holds the origin's leader
 /// lock (OPFS's synchronous handles exist only there, and one worker owns the files).
 /// `ephemeral` is the page explicitly asking for a node that forgets everything on reload: memory
-/// databases and blob store, and a seed that is not kept.
+/// databases and blob store, and a seed that is not kept. `core_component` is the fetched
+/// `micros_nodule_guest.wasm` asset for `<publisher>/core`.
 #[wasm_bindgen]
-pub async fn boot(ephemeral: bool) -> Result<WebNode, JsError> {
-    assemble(ephemeral)
+pub async fn boot(ephemeral: bool, core_component: Vec<u8>) -> Result<WebNode, JsError> {
+    assemble(ephemeral, core_component)
         .await
         .map_err(|error| JsError::new(&format!("{error:#}")))
 }
 
-async fn assemble(ephemeral: bool) -> Res<WebNode> {
+async fn assemble(ephemeral: bool, core_component: Vec<u8>) -> Res<WebNode> {
     let kek = WebCryptoKek::open(KEK_DATABASE)
         .await
         .map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))
@@ -183,7 +194,7 @@ async fn assemble(ephemeral: bool) -> Res<WebNode> {
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
             peers: None,
             allow_slot_takeover: false,
-            core_component: Arc::from(CORE_COMPONENT),
+            core_component: Arc::from(core_component),
         },
         WebComposition {
             storage: Some(storage),
@@ -297,7 +308,7 @@ impl WebNode {
             futures::future::abortable(service_port_host_rs::serve_port(sink, stream, router));
         wasm_bindgen_futures::spawn_local(async move {
             // aborted when the node stops
-            drop(serve.await);
+            let _ = serve.await;
         });
         self.serving.push(abort);
     }
