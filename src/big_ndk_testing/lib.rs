@@ -430,9 +430,6 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: Arc::new(SchemaRepo::open([]).expect("an empty schema repo")),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
-        blob_parts: sqlite_rs::SqliteRuntime::new(Default::default())
-            .ephemeral(&[])
-            .expect("an in-memory database"),
         blob_storage: big_blobs_native::memory().unwrap(),
         listeners: Default::default(),
         peers: None,

@@ -61,10 +61,6 @@ pub struct Config {
     pub index_concurrency: NonZeroUsize,
     /// The blob store, opened by the composition root.
     pub blob_storage: big_blobs_native::NativeStorage,
-    /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
-    /// part store's tables are named by its migrations, so the hive's database cannot hold a second
-    /// one. One per node.
-    pub blob_parts: Database,
     /// The attachments that serve the node's router. Empty is a complete node.
     pub listeners: Listeners,
     /// The network attachment: the Iroh endpoint and the peers service. `None` is a
@@ -92,21 +88,18 @@ pub struct Config {
 /// ```text
 /// Config {
 ///     sql: bindings.sql,
-///     blob_parts: bindings.blob_parts,
 ///     blob_storage: bindings.blobs,
 ///     ..
 /// }
 /// ```
 pub struct Bindings {
     pub sql: Database,
-    /// The database of the blob part store.
-    pub blob_parts: Database,
     pub blobs: big_blobs_native::NativeStorage,
 }
 
 impl Bindings {
-    /// Opens the node's databases and blob store under `directory`: `node.sqlite` (the hive's tables
-    /// are in it), `blob-parts.sqlite` and `blobs/`.
+    /// Opens the node's database and blob store under `directory`: `node.sqlite` (the hive's
+    /// tables, the blob part store among them, are in it) and `blobs/`.
     pub async fn in_directory(
         runtime: &SqliteRuntime,
         directory: &Path,
@@ -114,11 +107,6 @@ impl Bindings {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
-            blob_parts: runtime.database(
-                directory.join("blob-parts.sqlite"),
-                &[],
-                "_sqlite_rs_migrations",
-            ),
             blobs: big_blobs_native::filesystem(directory.join("blobs")).await?,
         })
     }
@@ -186,18 +174,15 @@ struct NativeComposition {
     storage: Option<big_blobs::Storage>,
     /// The mounts beside the store, which the executor's workloads read blobs from.
     mounts: Arc<big_blobs_native::WorkingMounts>,
-    parts: Option<Database>,
     upload_hold_grace: Option<std::time::Duration>,
     host: Option<Host>,
 }
 
 #[async_trait]
 impl NodeComposition for NativeComposition {
-    async fn boot_blobs(&mut self, node_sql: &Database) -> Res<BlobsBackend> {
+    async fn boot_blobs(&mut self) -> Res<BlobsBackend> {
         Ok(BlobsBackend {
             storage: self.storage.take().expect("blobs boot once"),
-            sql: node_sql.clone(),
-            parts: self.parts.take().expect("blobs boot once"),
             upload_hold_grace: self.upload_hold_grace,
         })
     }
@@ -233,7 +218,6 @@ impl BigNode {
         let composition = NativeComposition {
             storage: Some(config.blob_storage.storage),
             mounts: config.blob_storage.mounts,
-            parts: Some(config.blob_parts),
             upload_hold_grace: config.upload_hold_grace,
             host: Some(Box::new(move |deps, mounts| Box::pin(host(deps, mounts)))),
         };

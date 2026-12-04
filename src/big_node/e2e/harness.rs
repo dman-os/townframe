@@ -259,7 +259,6 @@ impl Cluster {
             .await
             .unwrap();
         let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
-        cfg.blob_parts = bindings.blob_parts;
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
         cfg.peers = network::peers();

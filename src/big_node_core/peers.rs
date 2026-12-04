@@ -37,16 +37,14 @@
 //! between nodes outside tests is not settled.
 //!
 //! **Blob transfer** rides the same endpoint: the iroh-blobs protocol is served from the router so
-//! peers can fetch, the blob part store is a second part-store service on the router under its own
-//! ALPN, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
+//! peers can fetch, the hive's own part-store service answers for the blobs namespace its store
+//! holds, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
 //! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
 //! when that connection ends.
 
-use crate::blob_boot::BLOB_PARTS_ALPN;
 use crate::blob_boot::BlobTransfer;
 use big_automata_rpc_core::PeerKey;
 use big_blobs::sync::BlobSyncBackend;
-use big_hive_iroh::PartStoreHost;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use keyhive_core::contact_card::ContactCard;
@@ -349,8 +347,6 @@ pub(crate) struct PeersStop {
     individual: IndividualId,
     /// The realm devices on `iroh`, removed with it.
     realms: Arc<crate::realm_serving::RealmServing>,
-    /// The blob part store's service, which stops with the router and before the iroh half.
-    blob_parts: PartStoreHost,
 }
 
 impl PeersStop {
@@ -361,7 +357,6 @@ impl PeersStop {
             iroh,
             individual,
             realms,
-            blob_parts,
         } = self;
         // The router first: no connection is accepted (and so no accept holds the serving node)
         // once it is down. Then the actor, which closes its connections; then the part-store
@@ -375,7 +370,6 @@ impl PeersStop {
         for serving in realms.all().await {
             drop(iroh.remove(Identifier::from(serving.individual())).await);
         }
-        blob_parts.stop().await;
         Arc::into_inner(iroh)
             .expect("the actor stopped before the iroh half")
             .stop()
@@ -500,7 +494,6 @@ pub(crate) async fn boot(
                 None,
             )),
         )
-        .accept(BLOB_PARTS_ALPN, blob.host.handler())
         .spawn();
     let (events, _) = broadcast::channel(1024);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
@@ -543,7 +536,6 @@ pub(crate) async fn boot(
             router,
             iroh,
             individual: node.serving.individual(),
-            blob_parts: blob.host,
         },
     ))
 }

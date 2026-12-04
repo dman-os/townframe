@@ -91,9 +91,6 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: schemas(),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
-        blob_parts: SqliteRuntime::new(Default::default())
-            .ephemeral(&[])
-            .unwrap(),
         blob_storage: big_blobs_native::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
