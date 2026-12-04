@@ -78,6 +78,7 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::realm::Realm;
+use crate::hive::Founding;
 use crate::hive::Hive;
 
 /// What a new drawer is founded as.
@@ -266,20 +267,19 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     plan.memberships(by, batch);
     plan.found(
         by,
-        NewDoc {
-            parents: Vec::new(),
-            // Meta is the root audience, so every role that reads metadata reads the descriptor.
+        // Meta is the root audience, so every role that reads metadata reads the descriptor.
             // Owners is a root audience too, because keyhive lets a document's history be started
             // only by an Admin of a root audience (the steward administers Owners through its
             // group, not Meta). It adds no one: Owners already holds Edit over Meta, and never
             // rotates.
-            roots: Some(vec![
+        Founding::new()
+            .rooted(vec![
                 (Principal::Founded(meta_ref), Power::Edit),
                 (Principal::Founded(owners_ref), Power::Edit),
-            ]),
-            content: Some(first_history),
-            reservation: Some(&descriptor_doc),
-        },
+            ])
+            .with_history(first_history)
+            .reserved(&descriptor_doc)
+            .into_new_doc(),
     )
     .map_err(|_| FoundError::Unstorable)?;
     // The main blob inventory is founded with the drawer: a doc rooted in Meta, like the
@@ -287,15 +287,13 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     // the blob workers write it.
     plan.found(
         by,
-        NewDoc {
-            parents: Vec::new(),
-            roots: Some(vec![
+        Founding::new()
+            .rooted(vec![
                 (Principal::Founded(meta_ref), Power::Edit),
                 (Principal::Founded(owners_ref), Power::Edit),
-            ]),
-            content: None,
-            reservation: Some(&main_inventory),
-        },
+            ])
+            .reserved(&main_inventory)
+            .into_new_doc(),
     )
     .map_err(|_| FoundError::Unstorable)?;
     hive.write_docs(plan).await.map_err(FoundError::Plan)?;

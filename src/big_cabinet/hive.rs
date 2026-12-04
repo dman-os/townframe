@@ -25,6 +25,78 @@ use sqlite_rs::Database;
 pub type Hive = BigHive<Database>;
 pub type DocHandle = BigDocHandle<Database>;
 
+/// How every document of this cabinet is founded: the one place a doc is built for the hive, so that
+/// none can be founded unseeded. A doc founded with no history at all reads as `Missing` (nothing
+/// readable) and the docs service answers every read of it `Pending`, which fails any service that
+/// reads a doc before its first write (the blob inventories). So a founding with no content of its
+/// own gets the one change the docs service gives every document, an empty `datums` map; content a
+/// caller brings is its whole history and stays as it is.
+///
+/// A founding is signed by the individual that founds it: the realm device of the drawer a doc is
+/// placed in for the docs service, the drawer's device or steward for the drawer layer.
+#[derive(Default)]
+pub struct Founding<'a> {
+    roots: Option<Vec<(big_hive::Principal, keyline::power::Power)>>,
+    content: Option<automerge::Automerge>,
+    reservation: Option<&'a big_hive::DocReservation>,
+}
+
+impl<'a> Founding<'a> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Exactly these root edges instead of the founder as the only root.
+    pub fn rooted(mut self, roots: Vec<(big_hive::Principal, keyline::power::Power)>) -> Self {
+        self.roots = Some(roots);
+        self
+    }
+
+    /// The doc's whole first history.
+    pub fn with_history(mut self, history: automerge::Automerge) -> Self {
+        self.content = Some(history);
+        self
+    }
+
+    /// The identity the doc is founded under, reserved ahead of the founding.
+    pub fn reserved(mut self, reservation: &'a big_hive::DocReservation) -> Self {
+        self.reservation = Some(reservation);
+        self
+    }
+
+    /// The hive's description of this founding, for a plan that founds the doc with a batch.
+    pub fn into_new_doc(self) -> big_hive::NewDoc<'a> {
+        big_hive::NewDoc {
+            parents: Vec::new(),
+            roots: self.roots,
+            content: Some(self.content.unwrap_or_else(seeded_history)),
+            reservation: self.reservation,
+        }
+    }
+
+    /// Founds the doc as `by`.
+    pub async fn found(
+        self,
+        hive: &Hive,
+        by: IndividualId,
+    ) -> Result<DocumentId, big_hive::CreateError> {
+        hive.create_doc(by, self.into_new_doc()).await
+    }
+}
+
+/// The one change the docs service gives every document: an empty `datums` map.
+pub fn seeded_history() -> automerge::Automerge {
+    use automerge::transaction::Transactable as _;
+    let mut seed = automerge::Automerge::new();
+    {
+        let mut tx = seed.transaction();
+        tx.put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+            .expect("a fresh document takes its datums map");
+        tx.commit();
+    }
+    seed
+}
+
 /// The node's realm proxies as the docs layers see them: which of the node's individuals acts on
 /// a document, and signing as one of them. Implemented by the drawer service
 /// ([`KeylineDrawers`](crate::keyline_drawers::host::KeylineDrawers)) and bound to [`Acting`] once
