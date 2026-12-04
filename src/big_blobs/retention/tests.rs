@@ -96,7 +96,13 @@ impl DocsStub {
     fn inventory_drawer(self: &Arc<Self>) -> crate::retention::InventoryDrawer {
         let docs = Arc::clone(self);
         Arc::new(move |inventory: DocId| {
-            let drawer = docs.0.lock().unwrap().inventory_drawers.get(&inventory).cloned();
+            let drawer = docs
+                .0
+                .lock()
+                .unwrap()
+                .inventory_drawers
+                .get(&inventory)
+                .cloned();
             Box::pin(async move {
                 drawer
                     .map(|drawer| {
@@ -270,7 +276,8 @@ struct Harness {
 impl Harness {
     async fn new() -> Res<Self> {
         let runtime = SqliteRuntime::new(Default::default());
-        let sql = runtime.ephemeral(&[])?;
+        let hive = TestHive::open(&runtime, 31).await;
+        let sql = hive.sql.clone();
         let (blobs, stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
@@ -285,8 +292,7 @@ impl Harness {
             },
         })
         .await?;
-        let hive = TestHive::open(&runtime, 31).await;
-        let parts = hive.parts(&runtime, sql.clone()).await;
+        let parts = hive.parts().await;
         Ok(Self {
             sql,
             docs: Arc::new(DocsStub::default()),

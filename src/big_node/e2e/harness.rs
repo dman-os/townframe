@@ -6,10 +6,12 @@
 //! The nodes meet the way two nodes outside a test do: the dialer holds the listener's node ticket
 //! and the listener is introduced to the dialer's contact card ([`network::link`]). Who is served
 //! what is keyhive standing, so a scenario changes standing (a member added to a drawer) and waits
-//! for the other node to read; there is no mirroring to ask for and no keyhive round to drive.
+//! for the other node to read; there is no mirroring of documents to ask for and no keyhive round
+//! to drive.
 //!
-//! Blobs are not part of the arena yet: the blob sync is the blobs lane's, and its scenarios
-//! (`add_blob`, `blob_arrives`) return to the arena with it.
+//! Of blobs the arena has only [`Cluster::mirror_blobs`], as the bytes a drawer's documents
+//! reference are mirrored by the nodes that ask for them: the blob sync is the blobs lane's, and
+//! its scenarios (`add_blob`, `blob_arrives`) return to the arena with it.
 
 use super::*;
 use big_cabinet_core::doc::BranchDoc;
@@ -138,7 +140,8 @@ struct Admission {
 /// node holds a realm in.
 async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
     for drawer in node
-        .core.drawers
+        .core
+        .drawers
         .drawers
         .listing()
         .drawers_listing(doc)
@@ -259,7 +262,6 @@ impl Cluster {
             .await
             .unwrap();
         let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
-        cfg.blob_parts = bindings.blob_parts;
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
         cfg.peers = network::peers();
@@ -410,7 +412,8 @@ impl Cluster {
         access: DrawerAccess,
     ) -> CapId {
         let node = self.node(index);
-        node.core.drawers
+        node.core
+            .drawers
             .mint_capability(
                 &RequestContext::root(),
                 operator(node),
@@ -431,7 +434,8 @@ impl Cluster {
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
         let reference = node
-            .core.drawers
+            .core
+            .drawers
             .client
             .call_with(
                 RequestContext::root(),
@@ -454,7 +458,13 @@ impl Cluster {
     /// to admit members to.
     pub(super) async fn default_drawer(&self, owner: usize) -> SharedDrawer {
         SharedDrawer {
-            reference: self.node(owner).core.drawers.node_default_drawer().await.unwrap(),
+            reference: self
+                .node(owner)
+                .core
+                .drawers
+                .node_default_drawer()
+                .await
+                .unwrap(),
             owner,
         }
     }
@@ -478,6 +488,27 @@ impl Cluster {
     /// read it.
     pub(super) async fn admit_relay(&self, owner: usize, relay: usize, drawer: &SharedDrawer) {
         self.admit_as(owner, relay, drawer, AdmittedAs::Relay).await;
+    }
+
+    /// Node `index` asks to mirror `drawer`'s main blob inventory. Which inventories a node
+    /// mirrors is its own choice ([`big_blobs::InventoryMirrors::select_drawer`]) and nothing
+    /// makes it for a node: standing in a drawer brings its documents, and the bytes they reference
+    /// only once the node asks. Safe to call before the node follows the drawer: the selection
+    /// is kept and takes the inventory when the drawer's descriptor names it.
+    pub(super) async fn mirror_blobs(&self, index: usize, drawer: &SharedDrawer) {
+        self.node(index)
+            .core
+            .blob_workers
+            .mirrors
+            .select_drawer(
+                DocId::new(drawer.id().node().0),
+                Some(big_blobs::InventorySelection {
+                    root: big_cabinet_core::drawer::MetaRoot::Public,
+                    name: big_cabinet_core::drawer::node::MAIN_INVENTORY.into(),
+                }),
+            )
+            .await
+            .unwrap();
     }
 
     async fn admit_as(
@@ -513,7 +544,8 @@ impl Cluster {
                 Some(group) => group,
                 None => {
                     let prepared = member
-                        .core.drawers
+                        .core
+                        .drawers
                         .client
                         .call_with(
                             RequestContext::root(),
@@ -541,7 +573,8 @@ impl Cluster {
                     admission.card =
                         Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
                     owner
-                        .core.welcome_group(&prepared.group, admission.card.as_ref().unwrap(), &proof)
+                        .core
+                        .welcome_group(&prepared.group, admission.card.as_ref().unwrap(), &proof)
                         .await
                         .unwrap();
                     self.realm_meets.lock().unwrap().push(RealmMeet {
@@ -564,7 +597,8 @@ impl Cluster {
                 AdmittedAs::Relay => MemberChange::AddRelay { who: group },
             };
             match owner
-                .core.drawers
+                .core
+                .drawers
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -599,14 +633,16 @@ impl Cluster {
             let (owner, member) = (self.node(meet.owner), self.node(meet.member));
             let owner_card = owner.core.realm_card(meet.drawer).await.unwrap();
             owner
-                .core.peers
+                .core
+                .peers
                 .as_ref()
                 .unwrap()
                 .introduce_realm(meet.member_card.clone())
                 .await
                 .unwrap();
             member
-                .core.peers
+                .core
+                .peers
                 .as_ref()
                 .unwrap()
                 .introduce_realm(owner_card)
@@ -616,14 +652,16 @@ impl Cluster {
                 || self.links.contains(&(meet.member, meet.owner));
             if linked {
                 let device = owner
-                    .core.drawers
+                    .core
+                    .drawers
                     .drawers
                     .realm(meet.drawer)
                     .await
                     .unwrap()
                     .device;
                 owner
-                    .core.peers
+                    .core
+                    .peers
                     .as_ref()
                     .unwrap()
                     .connect_realm(
@@ -669,7 +707,8 @@ impl Cluster {
         }
         let held = self
             .node(index)
-            .core.drawers
+            .core
+            .drawers
             .drawers
             .held_drawers()
             .await
@@ -722,7 +761,8 @@ impl Cluster {
         )
         .await;
         match node
-            .core.docs
+            .core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -769,7 +809,8 @@ impl Cluster {
             ),
         };
         match node
-            .core.docs
+            .core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -830,7 +871,8 @@ impl Cluster {
             },
         )
         .await;
-        node.core.docs
+        node.core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -875,7 +917,8 @@ impl Cluster {
             },
         )
         .await;
-        node.core.docs
+        node.core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -909,7 +952,8 @@ impl Cluster {
             },
         )
         .await;
-        node.core.docs
+        node.core
+            .docs
             .client
             .call(
                 RequestContext::root(),

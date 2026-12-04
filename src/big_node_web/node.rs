@@ -93,20 +93,17 @@ impl NoduleExecutor for NoExecutor {
     async fn retire(&self, _cartridge_id: &CartridgeId) {}
 }
 
-/// The browser's answers to [`NodeComposition`]: the blob store and databases opened in
-/// [`assemble`], and [`NoExecutor`].
+/// The browser's answers to [`NodeComposition`]: the blob store opened in [`assemble`], and
+/// [`NoExecutor`].
 struct WebComposition {
     storage: Option<Storage>,
-    parts: Option<WebDb>,
 }
 
 #[async_trait]
 impl NodeComposition for WebComposition {
-    async fn boot_blobs(&mut self, node_sql: &sqlite_rs::Database) -> Res<BlobsBackend> {
+    async fn boot_blobs(&mut self) -> Res<BlobsBackend> {
         Ok(BlobsBackend {
             storage: self.storage.take().expect("blobs boot once"),
-            sql: node_sql.clone(),
-            parts: self.parts.take().expect("blobs boot once"),
             upload_hold_grace: None,
         })
     }
@@ -135,7 +132,9 @@ pub async fn boot(ephemeral: bool) -> Result<WebNode, JsError> {
         .map_err(|error| JsError::new(&format!("{error:#}")))
 }
 
-fn mark(what: &str) { web_sys::console::log_1(&JsValue::from_str(what)); }
+fn mark(what: &str) {
+    web_sys::console::log_1(&JsValue::from_str(what));
+}
 async fn assemble(ephemeral: bool) -> Res<WebNode> {
     mark("assemble");
     let kek = WebCryptoKek::open(KEK_DATABASE)
@@ -143,10 +142,9 @@ async fn assemble(ephemeral: bool) -> Res<WebNode> {
         .map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))
         .wrap_err("the browser's key store opens")?;
     mark("kek open");
-    let (node_sql, parts, blob_db, secrets_db) = if ephemeral {
+    let (node_sql, blob_db, secrets_db) = if ephemeral {
         (
             WebDb::open_memory("node")?,
-            WebDb::open_memory("blob-parts")?,
             WebDb::open_memory("blobs")?,
             WebDb::open_memory("secrets")?,
         )
@@ -156,7 +154,6 @@ async fn assemble(ephemeral: bool) -> Res<WebNode> {
             .wrap_err("the OPFS database pool installs")?;
         (
             WebDb::open_opfs("node.sqlite")?,
-            WebDb::open_opfs("blob-parts.sqlite")?,
             WebDb::open_opfs("blobs.sqlite")?,
             WebDb::open_opfs("secrets.sqlite")?,
         )
@@ -190,7 +187,6 @@ async fn assemble(ephemeral: bool) -> Res<WebNode> {
         },
         WebComposition {
             storage: Some(storage),
-            parts: Some(parts),
         },
     )
     .await?;
@@ -260,12 +256,14 @@ pub fn trace_to_console(level: &str) {
     // The panic hook reports `Error().stack`, which V8 cuts at ten frames: too few to see who
     // reached a panic through the executor.
     js_sys::Error::set_stack_trace_limit(&JsValue::from_f64(200.0));
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(
-        ConsoleLayer.with_filter(
-            level
-                .parse::<tracing_subscriber::filter::LevelFilter>()
-                .expect("the trace level is a tracing level"),
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::registry().with(
+            ConsoleLayer.with_filter(
+                level
+                    .parse::<tracing_subscriber::filter::LevelFilter>()
+                    .expect("the trace level is a tracing level"),
+            ),
         ),
-    ))
+    )
     .expect("the worker sets its subscriber once");
 }

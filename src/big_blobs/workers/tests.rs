@@ -524,7 +524,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
 {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let hive = crate::test_hive::TestHive::open(&runtime, 126).await;
-    let sql = runtime.ephemeral(&[])?;
+    let sql = hive.sql.clone();
     let (blobs, blobs_stop) = crate::boot(crate::Config {
         upload_hold_grace: None,
         storage: crate::Storage::memory().unwrap(),
@@ -548,7 +548,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::clone(&docs_stub),
         CallOrigin::LocalNode,
     ));
-    let parts = hive.parts(&runtime, sql.clone()).await;
+    let parts = hive.parts().await;
     let queue = WorkQueue::new(sql.clone()).await?;
     sql.apply_migrations(
         sqlite::queries::MIGRATION_TABLE,
@@ -614,6 +614,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         retention,
         adapter,
         projection,
+        tracing::Span::none(),
     );
 
     // The member doc exists in the repo (the drawer lists it) but its datums are not readable.

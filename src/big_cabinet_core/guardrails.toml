@@ -7,15 +7,15 @@ allow_external_api_types = false
 [api]
 target = "x86_64-unknown-linux-gnu"
 default_features = true
-features = ["manifest", "schemars"]
+features = ["manifest"]
 
 [builds.native]
-features = ["manifest", "schemars"]
+features = ["manifest"]
 
 [builds.wasm32-wasip3]
 features = ["manifest"]
 
 [builds.wasm32-unknown-unknown]
-features = ["manifest", "schemars"]
+features = ["manifest"]
 required_features = []
 default_features = true
