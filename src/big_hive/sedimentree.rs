@@ -96,7 +96,6 @@ pub use storage::Skeleton;
 pub use storage::Unseen;
 pub use tree::Generation;
 pub use write::Applied;
-pub use write::Arrivals;
 pub use write::Batch;
 pub use write::Mutation;
 pub use write::Save;

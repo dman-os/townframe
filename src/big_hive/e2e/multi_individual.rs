@@ -1165,3 +1165,76 @@ async fn an_endpoint_retracts_a_listing_once_its_individual_loses_standing() {
         host.shutdown().await;
     }
 }
+
+/// A namespace a consumer adds to the hive ([`crate::BigHive::add_namespace`]) is served from
+/// every individual's endpoint under the policy it was registered with: the individual's serving
+/// view overrides only [`crate::HIVE_DOCS`]. Holding the name again as it is held returns the
+/// handle.
+#[tokio::test]
+async fn a_namespace_added_to_the_hive_is_served_under_its_own_policy_by_every_individual() {
+    use big_automata::part_store::AccessLevel;
+    use big_automata::part_store::Holding;
+    use big_automata::part_store::PartStoreHost as _;
+    use big_automata::part_store::PartStoreServe as _;
+    use big_automata::part_store::PartStoreWrite as _;
+    use big_automata::part_store::Verdict;
+    use big_automata::part_store::laws::MapPolicy;
+
+    let (hive, who) = hive_of(&[1, 2]).await;
+    let late = big_automata_rpc_core::Namespace::literal("org.townframe.hive.test.late");
+    let part = big_automata_rpc_core::PartKey::new(b"late-part");
+    let obj = big_automata_rpc_core::ObjKey::new(b"late-obj");
+    let (reader, stranger) = (
+        big_automata_rpc_core::PeerKey::new(b"reader"),
+        big_automata_rpc_core::PeerKey::new(b"stranger"),
+    );
+    let policy = MapPolicy::default();
+    policy.set(
+        part.clone(),
+        reader.clone(),
+        Verdict::Granted(AccessLevel::Read),
+    );
+
+    let handle = hive
+        .add_namespace(late.clone(), Holding::served(policy.clone()))
+        .await;
+    let mut tx = handle.begin().await.unwrap();
+    handle
+        .set_payloads(&mut tx, vec![(obj.clone(), serde_json::json!(1))])
+        .await
+        .unwrap();
+    handle
+        .add_members(&mut tx, &[(obj, part.clone())])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    for individual in &who {
+        let node = hive
+            .serve(*individual)
+            .await
+            .expect("the individual serves");
+        let served = node.part_store().serve(&late);
+        let asked = async |principal: &big_automata_rpc_core::PeerKey| {
+            served
+                .part_summaries(principal, &[(part.clone(), 0)])
+                .await
+                .unwrap()
+                .remove(0)
+        };
+        assert!(
+            asked(&reader).await.is_some(),
+            "the namespace's policy grants its reader at every individual's endpoint"
+        );
+        assert!(asked(&stranger).await.is_none(), "and refuses the others");
+        drop(served);
+        node.shutdown().await;
+    }
+
+    let again = hive
+        .add_namespace(late.clone(), Holding::served(MapPolicy::default()))
+        .await;
+    assert_eq!(again.namespace_id(), handle.namespace_id());
+    drop((again, handle));
+    hive.shutdown().await;
+}

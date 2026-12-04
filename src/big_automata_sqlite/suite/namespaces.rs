@@ -4,17 +4,26 @@
 use big_automata::driver::PeerCursors;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::Holding;
+use big_automata::part_store::LogSelector;
+use big_automata::part_store::PartStoreHost;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::SharedPolicy;
 use big_automata::part_store::laws;
 use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::OTHER_NAMESPACE;
+use big_automata::rev::Cursor;
+use big_automata::rev::Limits;
+use big_automata::rev::Page;
+use big_automata::rev::RevSource;
 use big_automata::sync::PeerCursor;
 use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
 use sqlite_rs::Database;
+use std::num::NonZeroUsize;
 
 use super::RUNTIME;
 use super::Store;
@@ -46,7 +55,7 @@ impl laws::NamespaceBackend for SqliteNamespaces {
             [
                 (
                     NAMESPACE.clone(),
-                    Holding::Served(SqliteAccessRows::new(NAMESPACE.clone())),
+                    Holding::served(SqliteAccessRows::new(NAMESPACE.clone())),
                 ),
                 (OTHER_NAMESPACE.clone(), Holding::LocalOnly),
             ],
@@ -133,7 +142,10 @@ fn namespaces_survive_reopening() -> Res<()> {
     block_on(async {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("parts.sqlite");
-        let open = async |namespaces: Vec<(Namespace, Holding<SqliteAccessRows>)>| {
+        let open = async |namespaces: Vec<(
+            Namespace,
+            Holding<SharedPolicy<<Database as sqlite_rs::SqliteDb>::Read>>,
+        )>| {
             SqlitePartStore::open(
                 RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE),
                 super::clock(),
@@ -145,7 +157,7 @@ fn namespaces_survive_reopening() -> Res<()> {
         let served = |name: &Namespace| {
             (
                 name.clone(),
-                Holding::Served(SqliteAccessRows::new(name.clone())),
+                Holding::served(SqliteAccessRows::new(name.clone())),
             )
         };
         let (one, two) = (NAMESPACE.clone(), OTHER_NAMESPACE.clone());
@@ -251,6 +263,239 @@ fn peer_cursors_are_per_namespace() -> Res<()> {
             two.read(&peer, "main", std::slice::from_ref(&part)).await?,
             vec![Some(second)]
         );
+        Ok(())
+    })
+}
+
+/// Writes `part` with one member object in `handle`'s namespace through `tx`.
+async fn write_one(handle: &Store, tx: &mut SqlitePartTx<Database>, value: u8) -> Res<()> {
+    handle
+        .set_payloads(tx, vec![(laws::obj(0), laws::payload(value))])
+        .await?;
+    handle
+        .add_members(tx, &[(laws::obj(0), laws::part(0))])
+        .await
+}
+
+/// Whether `who` is served `part(0)` of `handle`'s namespace.
+async fn served_part(handle: &Store, who: &PeerKey) -> Res<bool> {
+    Ok(handle.part_summaries(who, &[(laws::part(0), 0)]).await?[0].is_some())
+}
+
+/// The revs of the rows of `handle`'s namespace's log.
+async fn log_revs(handle: &Store) -> Res<Vec<Rev>> {
+    let head = RevSource::latest_rev(handle).await?;
+    let mut page = Page::default();
+    handle
+        .read(
+            &LogSelector::All,
+            &Cursor::whole(0),
+            head,
+            Limits {
+                max_entries: NonZeroUsize::MAX,
+                max_bytes: None,
+            },
+            &mut page,
+        )
+        .await?;
+    Ok(page.entries.into_iter().map(|entry| entry.rev).collect())
+}
+
+/// Two served namespaces hold policies of different types, and each judges its own: a principal
+/// the stock rows grant in A and the map table does not grant in B is served A's part and not B's
+/// (the same key in both), and the other principal the reverse.
+#[test]
+fn each_served_namespace_is_judged_by_its_own_policy_type() -> Res<()> {
+    block_on(async {
+        let (one, two) = (NAMESPACE.clone(), OTHER_NAMESPACE.clone());
+        let map = laws::MapPolicy::default();
+        let store = SqlitePartStore::open(
+            RUNTIME.ephemeral(MIGRATIONS)?,
+            super::clock(),
+            super::rng(),
+            [
+                (
+                    one.clone(),
+                    Holding::served(SqliteAccessRows::new(one.clone())),
+                ),
+                (two.clone(), Holding::served(map.clone())),
+            ],
+        )
+        .await?;
+        let (a, b) = (store.ns(&one), store.ns(&two));
+        let (rows_principal, map_principal) = (laws::principal(1), laws::principal(2));
+        let mut tx = store.begin().await?;
+        write_one(&a, &mut tx, 1).await?;
+        write_one(&b, &mut tx, 2).await?;
+        a.policy::<SqliteAccessRows>()
+            .expect("A holds the stock rows")
+            .grant(
+                &mut tx,
+                &[(laws::part(0), rows_principal.clone(), AccessLevel::Read)],
+            )
+            .await?;
+        tx.commit().await?;
+        map.set(
+            laws::part(0),
+            map_principal.clone(),
+            big_automata::part_store::Verdict::Granted(AccessLevel::Read),
+        );
+
+        assert!(a.policy::<laws::MapPolicy>().is_none());
+        assert!(b.policy::<SqliteAccessRows>().is_none());
+        assert!(served_part(&a, &rows_principal).await?);
+        assert!(!served_part(&b, &rows_principal).await?);
+        assert!(!served_part(&a, &map_principal).await?);
+        assert!(served_part(&b, &map_principal).await?);
+        Ok(())
+    })
+}
+
+/// A namespace added after the store opened is held from then on: a serving handle asked for it
+/// before was a refusing one and the same host answers a serving one after (the service resolves
+/// the name on each request), its own policy applies, its rows commit in one transaction with
+/// another namespace's, and the registration is idempotent for the same holding.
+#[test]
+fn a_namespace_added_after_open_is_served_under_its_own_policy() -> Res<()> {
+    block_on(async {
+        let late = Namespace::literal("org.townframe.part.test.late");
+        let host = super::open_store(RUNTIME.ephemeral(MIGRATIONS)?).await?;
+        let a = host.ns(&NAMESPACE);
+        let who = laws::principal(1);
+        assert!(!served_part(&host.serve(&late), &who).await?);
+
+        let map = laws::MapPolicy::default();
+        let added = host
+            .add_namespace(late.clone(), Holding::served(map.clone()))
+            .await?;
+        assert_eq!(added.namespace(), &late);
+        // The id is the database's, a new one.
+        assert_ne!(added.namespace_id(), a.namespace_id());
+
+        let mut tx = host.begin().await?;
+        write_one(&a, &mut tx, 1).await?;
+        write_one(&added, &mut tx, 2).await?;
+        let rev = tx.commit().await?.expect("rows changed");
+        assert_eq!(log_revs(&a).await?, [rev]);
+        assert_eq!(log_revs(&added).await?, [rev]);
+
+        // Not granted yet: the map is empty, so the late namespace answers its policy's refusal.
+        let served = host.serve(&late);
+        assert!(!served_part(&served, &who).await?);
+        map.set(
+            laws::part(0),
+            who.clone(),
+            big_automata::part_store::Verdict::Granted(AccessLevel::Read),
+        );
+        assert!(served_part(&host.serve(&late), &who).await?);
+        // Another namespace of the store is not served by that policy.
+        assert!(!served_part(&host.serve(&NAMESPACE), &who).await?);
+
+        // The same holding again returns the handle on the same namespace, keeping the policy.
+        let again = host
+            .add_namespace(late.clone(), Holding::served(laws::MapPolicy::default()))
+            .await?;
+        assert_eq!(again.namespace_id(), added.namespace_id());
+        assert!(served_part(&again, &who).await?);
+        Ok(())
+    })
+}
+
+/// Whether a namespace is served is fixed: holding a held name as the other kind is a
+/// programming error.
+#[test]
+#[should_panic(expected = "already held as the other kind")]
+fn a_namespace_added_again_with_another_holding_panics() {
+    block_on(async {
+        let host = super::open_store(RUNTIME.ephemeral(MIGRATIONS)?).await?;
+        host.add_namespace(NAMESPACE.clone(), Holding::LocalOnly)
+            .await?;
+        eyre::Ok(())
+    })
+    .unwrap();
+}
+
+/// A namespace added local-only after open is refused to every remote like one opened so.
+#[test]
+fn a_local_only_namespace_added_late_refuses_every_remote_read() -> Res<()> {
+    block_on(async {
+        let late = Namespace::literal("org.townframe.part.test.latelocal");
+        let host = super::open_store(RUNTIME.ephemeral(MIGRATIONS)?).await?;
+        let added = host.add_namespace(late.clone(), Holding::LocalOnly).await?;
+        let mut tx = host.begin().await?;
+        write_one(&added, &mut tx, 1).await?;
+        SqliteAccessRows::new(late.clone())
+            .grant(
+                &mut tx,
+                &[(laws::part(0), laws::principal(1), AccessLevel::Read)],
+            )
+            .await?;
+        tx.commit().await?;
+        assert!(added.policy::<SqliteAccessRows>().is_none());
+        assert!(!served_part(&host.serve(&late), &laws::principal(1)).await?);
+        Ok(())
+    })
+}
+
+/// The per-individual serving override replaces the policy of the one namespace it names and of
+/// no other: a view overriding `NAMESPACE` with a map judges it by the map while `OTHER_NAMESPACE`
+/// keeps its stock rows, and the original store is untouched.
+#[test]
+fn a_policy_override_replaces_one_namespaces_policy_only() -> Res<()> {
+    block_on(async {
+        let host = super::open_store(RUNTIME.ephemeral(MIGRATIONS)?).await?;
+        let (a, b) = (host.ns(&NAMESPACE), host.ns(&OTHER_NAMESPACE));
+        let (via_rows, via_map) = (laws::principal(1), laws::principal(2));
+        let mut tx = host.begin().await?;
+        write_one(&a, &mut tx, 1).await?;
+        write_one(&b, &mut tx, 2).await?;
+        for handle in [&a, &b] {
+            handle
+                .policy::<SqliteAccessRows>()
+                .expect("stock rows")
+                .grant(
+                    &mut tx,
+                    &[(laws::part(0), via_rows.clone(), AccessLevel::Read)],
+                )
+                .await?;
+        }
+        tx.commit().await?;
+
+        let map = laws::MapPolicy::default();
+        map.set(
+            laws::part(0),
+            via_map.clone(),
+            big_automata::part_store::Verdict::Granted(AccessLevel::Read),
+        );
+        let view = host.with_policy_for(&NAMESPACE, map);
+        let (view_a, view_b) = (view.serve(&NAMESPACE), view.serve(&OTHER_NAMESPACE));
+        assert!(!served_part(&view_a, &via_rows).await?);
+        assert!(served_part(&view_a, &via_map).await?);
+        assert!(served_part(&view_b, &via_rows).await?);
+        assert!(!served_part(&view_b, &via_map).await?);
+        // The store the view was made from is as it was.
+        assert!(served_part(&host.serve(&NAMESPACE), &via_rows).await?);
+        assert!(!served_part(&host.serve(&NAMESPACE), &via_map).await?);
+        // A namespace added through the store is held by the view too, under its own policy.
+        let late = Namespace::literal("org.townframe.part.test.lateview");
+        let added = host
+            .add_namespace(
+                late.clone(),
+                Holding::served(SqliteAccessRows::new(late.clone())),
+            )
+            .await?;
+        let mut tx = host.begin().await?;
+        write_one(&added, &mut tx, 3).await?;
+        added
+            .policy::<SqliteAccessRows>()
+            .expect("stock rows")
+            .grant(
+                &mut tx,
+                &[(laws::part(0), via_rows.clone(), AccessLevel::Read)],
+            )
+            .await?;
+        tx.commit().await?;
+        assert!(served_part(&view.serve(&late), &via_rows).await?);
         Ok(())
     })
 }

@@ -81,9 +81,9 @@ impl State {
     /// The object's content and the live parts the policy grants, when there is one: an object
     /// the policy grants on its own is readable with no granted part, and names only granted
     /// parts all the same.
-    pub(super) fn readable_obj_state<P: for<'a> AccessPolicy<MemoryRead<'a>>>(
+    pub(super) fn readable_obj_state<'s, P: AccessPolicy<MemoryRead<'s>> + ?Sized>(
         &self,
-        judge: &mut Judge<'_, P, MemoryRead<'_>>,
+        judge: &mut Judge<'_, P, MemoryRead<'s>>,
         obj: &ObjKey,
     ) -> Res<Option<ObjState>> {
         let Some(row) = self.objs.get(obj) else {

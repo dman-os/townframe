@@ -20,7 +20,7 @@ required_features = []
 default_features = true
 
 [migrations]
-"src/big_hive/sqlite/migrations/001_init.sql" = "f5a701df42cb8029734dabc4c941fe78485042d014b0284f3908ea1ccb30ae22"
+"src/big_hive/sqlite/migrations/001_init.sql" = "665a30a77b149c595ade3947dc9e62e0001b70e4caa2a49dfb784ace31e3fa47"
 "src/big_hive/sqlite/migrations/002_hub_feed_cursor.sql" = "446dc1d0330aaca854a0e65758b221fa64ebdaa5fa348dfd2d72cc47268b465f"
 "src/big_hive/sqlite/migrations/003_hive_document.sql" = "07170718cc267475a01a8820bdfe975638b597fc0a517a730c3b2d48d0dad3a5"
 "src/big_hive/sqlite/migrations/004_fragment_covers.sql" = "062902b1e7e5e920b94434e8856fe4e8ad699f667b03e26d8d8b4ab593ed55f6"

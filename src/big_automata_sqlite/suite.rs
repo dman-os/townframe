@@ -42,7 +42,7 @@ impl<D: SqliteDb> GrantStore for NamespacedStore<D> {
         tx: &mut SqlitePartTx<D>,
         grants: &[(PartKey, PeerKey, AccessLevel)],
     ) -> Res<()> {
-        self.policy()
+        self.policy::<SqliteAccessRows>()
             .expect("a served namespace has its policy")
             .grant(tx, grants)
             .await
@@ -53,7 +53,7 @@ impl<D: SqliteDb> GrantStore for NamespacedStore<D> {
         tx: &mut SqlitePartTx<D>,
         revokes: &[(PartKey, PeerKey)],
     ) -> Res<()> {
-        self.policy()
+        self.policy::<SqliteAccessRows>()
             .expect("a served namespace has its policy")
             .revoke(tx, revokes)
             .await
@@ -92,7 +92,7 @@ pub(crate) async fn open_store_on(db: Database, clock: Clock) -> Res<SqlitePartS
             .into_iter()
             .map(|name| {
                 let rows = SqliteAccessRows::new(name.clone());
-                (name, Holding::Served(rows))
+                (name, Holding::served(rows))
             }),
     )
     .await
@@ -203,7 +203,7 @@ struct SqlitePolicy;
 
 #[async_trait]
 impl laws::PolicyBackend for SqlitePolicy {
-    type Store = NamespacedStore<Database, laws::MapPolicy>;
+    type Store = NamespacedStore<Database>;
 
     async fn open(&self, policy: laws::MapPolicy) -> Res<Self::Store> {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
@@ -212,7 +212,7 @@ impl laws::PolicyBackend for SqlitePolicy {
             clock(),
             rng(),
             [
-                (laws::NAMESPACE.clone(), Holding::Served(policy)),
+                (laws::NAMESPACE.clone(), Holding::served(policy)),
                 (laws::OTHER_NAMESPACE.clone(), Holding::LocalOnly),
             ],
         )
