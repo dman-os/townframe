@@ -52,6 +52,97 @@ async fn file_blob_doc(
         .doc_id
 }
 
+// INSTR: who stands where over `drawer`'s main blob inventory, as each node's Keyline answers, and
+// which individuals each node is connected to.
+async fn inventory_standing(cluster: &Cluster, drawer: &SharedDrawer) -> String {
+    use keyhive_crypto::identifier::Identifier;
+    use std::fmt::Write;
+    let hex = |id: Identifier| -> String {
+        id.to_bytes()[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let nodes = [("alice", cluster.node(0)), ("bob", cluster.node(1))];
+    let inventory = nodes[0]
+        .1
+        .core
+        .drawers
+        .drawers
+        .get(drawer.reference.clone())
+        .await
+        .unwrap()
+        .descriptor()
+        .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
+        .expect("the main inventory is named")
+        .clone();
+    let resource = Identifier::from_bytes(inventory.to_bytes32().unwrap()).unwrap();
+    let mut out = format!("inventory={inventory}");
+    let mut subjects = Vec::new();
+    for (name, node) in nodes {
+        let core = &node.core;
+        let identity = Identifier::from(core.acting.identity());
+        subjects.push((format!("{name}.identity"), identity));
+        write!(out, " | {name}: identity={}", hex(identity)).unwrap();
+        for entry in core.drawers.drawers.realm_entries().await.unwrap() {
+            if entry.realm.drawer != drawer.id() {
+                continue;
+            }
+            let group = Identifier::from_bytes(entry.realm.group.0).unwrap();
+            let (steward, device) = (
+                Identifier::from(entry.realm.steward),
+                Identifier::from(entry.realm.device),
+            );
+            write!(
+                out,
+                " realm(group={} steward={} device={})",
+                hex(group),
+                hex(steward),
+                hex(device)
+            )
+            .unwrap();
+            subjects.push((format!("{name}.group"), group));
+            subjects.push((format!("{name}.steward"), steward));
+            subjects.push((format!("{name}.device"), device));
+        }
+        let readers: Vec<String> = big_cabinet::hive::readers(&core.hive, &inventory)
+            .await
+            .into_iter()
+            .map(|who| hex(Identifier::from(who)))
+            .collect();
+        let acting = core
+            .acting
+            .for_doc(&core.hive, &inventory)
+            .await
+            .map(|who| hex(Identifier::from(who)));
+        let connected: Vec<String> = core
+            .peers
+            .as_ref()
+            .expect("the cluster's nodes have peers")
+            .connected()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(hex)
+            .collect();
+        write!(
+            out,
+            " local_readers={readers:?} acting_for_doc={acting:?} connected_to={connected:?}"
+        )
+        .unwrap();
+    }
+    out.push_str(" | power over the inventory");
+    for (label, subject) in subjects {
+        write!(out, " {label}({}):", hex(subject)).unwrap();
+        for (name, node) in nodes {
+            let power = node.core.hive.agent_access_on(subject, resource).await;
+            write!(out, " {name} says {power:?}").unwrap();
+        }
+        out.push(';');
+    }
+    out
+}
+
 async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(level: MemberLevel) {
     let mut cluster = Cluster::boot(&["alice", "bob"]).await;
     cluster.connect(Topology::Pair).await;
@@ -69,6 +160,7 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
     // its store, so each move of that state is a moment to look again and nothing is slept on: a
     // transfer that never happens runs into nextest's kill.
     let mut changes = member.core.blob_workers.mirrors.subscribe_changes();
+    let mut standing = String::new(); // INSTR
     while member
         .core
         .blobs
@@ -78,6 +170,11 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
         .unwrap()
         .is_none()
     {
+        let now = inventory_standing(&cluster, &drawer).await; // INSTR
+        if now != standing {
+            tracing::info!(target: "instr", standing = %now, "INSTR standing over the inventory"); // INSTR
+            standing = now; // INSTR
+        }
         changes
             .changed()
             .await
