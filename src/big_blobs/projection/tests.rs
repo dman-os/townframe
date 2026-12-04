@@ -1053,16 +1053,25 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
     );
     let mut waiting = Box::pin(frontier.next(RevisionReadLimits::default()));
     assert!(futures::poll!(waiting.as_mut()).is_pending());
-    Sql::new(
+    // The read was polled once, so it is suspended inside its first statement and holds that
+    // statement's snapshot until it is polled again; only then does it park on the frontier's
+    // notification, holding nothing. It is polled beside this task's first write, as the task that
+    // owns a reader polls it: on a database with one connection the write waits for the snapshot.
+    let trigger = Sql::new(
         r#"CREATE TRIGGER big_blobs_projection_fail_frontier
              BEFORE INSERT ON generic_frontier_entries
              WHEN NEW.frontier_id = 'big-blobs-projection-v1'
            BEGIN
              SELECT RAISE(ABORT, 'injected blob frontier failure');
            END"#,
-    )
-    .execute(&projection.sql)
-    .await?;
+    );
+    tokio::select! {
+        biased;
+        created = trigger.execute(&projection.sql) => {
+            created?;
+        }
+        read = waiting.as_mut() => panic!("nothing is committed for the read to return: {read:?}"),
+    }
     let error = projection
         .retry_parked(&docs, &capability, None, &mut shutdown)
         .await
@@ -1188,11 +1197,16 @@ async fn frontier_handoff_observes_commits_before_and_during_wait() -> Res<()> {
     );
     let mut waiting = Box::pin(reader.next(RevisionReadLimits::default()));
     assert!(futures::poll!(waiting.as_mut()).is_pending());
-    projection
-        .settle(&route, None, 2, Progress::Complete(2))
-        .await?;
+    // The read stays polled while the commit it waits for is made, as the task that owns a
+    // reader polls it: polled once, it is suspended inside its first statement and holds that
+    // statement's snapshot, which a write on a database with one connection waits for.
+    let (read, settled) = futures::join!(
+        waiting,
+        projection.settle(&route, None, 2, Progress::Complete(2))
+    );
+    settled?;
     assert_eq!(
-        waiting.await?,
+        read?,
         RevisionRead::Entries {
             revision: 2,
             entries: vec![FrontierEntry {
