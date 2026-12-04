@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 
 use big_automata::kit::Clock;
 use big_automata::part_store::AccessLevel;
+use big_automata::part_store::Holding;
 use big_automata::part_store::laws::Backend;
 use big_automata::part_store::laws::GrantStore;
 use big_automata::part_store::laws::LogStreams;
 use big_automata::part_store::laws::{self};
 use big_automata::rev::laws::{self as stream_laws};
+use big_automata_rpc_core::Namespace;
 use futures::executor::block_on;
 use proptest::prelude::*;
 use sqlite_rs::Database;
@@ -24,20 +26,26 @@ mod bench;
 mod crash;
 mod cursors;
 mod invariants;
+mod namespaces;
 mod okv;
 mod plans;
 mod stress;
 
-pub(crate) type Store = SqlitePartStore<Database>;
+/// The store of the tests that need one namespace: a handle on [`laws::NAMESPACE`] of a store that
+/// also holds [`laws::OTHER_NAMESPACE`] (see [`open_on`]).
+pub(crate) type Store = NamespacedStore<Database>;
 
 /// The stock policy's grants, written the way a law writes them: in the store's transactions.
-impl<D: SqliteDb> GrantStore for SqlitePartStore<D> {
+impl<D: SqliteDb> GrantStore for NamespacedStore<D> {
     async fn grant_access(
         &self,
         tx: &mut SqlitePartTx<D>,
         grants: &[(PartKey, PeerKey, AccessLevel)],
     ) -> Res<()> {
-        self.policy().grant(tx, grants).await
+        self.policy()
+            .expect("a served namespace has its policy")
+            .grant(tx, grants)
+            .await
     }
 
     async fn revoke_access(
@@ -45,7 +53,10 @@ impl<D: SqliteDb> GrantStore for SqlitePartStore<D> {
         tx: &mut SqlitePartTx<D>,
         revokes: &[(PartKey, PeerKey)],
     ) -> Res<()> {
-        self.policy().revoke(tx, revokes).await
+        self.policy()
+            .expect("a served namespace has its policy")
+            .revoke(tx, revokes)
+            .await
     }
 }
 
@@ -65,21 +76,53 @@ pub(crate) fn rng() -> big_automata::kit::Rng {
     big_automata::kit::Rng::os()
 }
 
-/// A new, empty store on its own ephemeral database file.
-pub(crate) async fn fresh() -> Res<Store> {
-    let db = RUNTIME.ephemeral(MIGRATIONS)?;
-    Store::open(db, clock(), rng(), SqliteAccessRows).await
+/// A store over `db` holding [`laws::NAMESPACE`] and [`laws::OTHER_NAMESPACE`], both served under
+/// their stock access rows, on the wall clock.
+pub(crate) async fn open_store(db: Database) -> Res<SqlitePartStore<Database>> {
+    open_store_on(db, clock()).await
 }
 
+/// [`open_store`] on `clock`.
+pub(crate) async fn open_store_on(db: Database, clock: Clock) -> Res<SqlitePartStore<Database>> {
+    SqlitePartStore::open(
+        db,
+        clock,
+        rng(),
+        [laws::NAMESPACE.clone(), laws::OTHER_NAMESPACE.clone()]
+            .into_iter()
+            .map(|name| {
+                let rows = SqliteAccessRows::new(name.clone());
+                (name, Holding::Served(rows))
+            }),
+    )
+    .await
+}
+
+/// The handle on `namespace` of a store over `db` ([`open_store`]).
+pub(crate) async fn open_on(db: Database, namespace: &Namespace) -> Res<Store> {
+    Ok(open_store(db).await?.ns(namespace))
+}
+
+/// A new, empty store on its own ephemeral database file, as a handle on `namespace`.
+pub(crate) async fn fresh_on(namespace: &Namespace) -> Res<Store> {
+    open_on(RUNTIME.ephemeral(MIGRATIONS)?, namespace).await
+}
+
+/// A new, empty store on its own ephemeral database file, as a handle on [`laws::NAMESPACE`].
+pub(crate) async fn fresh() -> Res<Store> {
+    fresh_on(&laws::NAMESPACE).await
+}
+
+/// The store laws' backend: a store of two namespaces, on one of them.
 #[derive(Clone)]
-pub(crate) struct Sqlite;
+pub(crate) struct Sqlite(pub(crate) Namespace);
 
 #[async_trait]
 impl Backend for Sqlite {
     type Store = Store;
 
     async fn open(&self) -> Res<Store> {
-        fresh().await
+        fresh_on(&self.0).await
     }
 
     async fn begin(&self, store: &Store) -> Res<SqlitePartTx<Database>> {
@@ -96,16 +139,32 @@ impl Backend for Sqlite {
     }
 }
 
+/// The store laws, once on each of the two namespaces of a store that holds both: a law that passes
+/// on both, with the other present and untouched, is the first half of namespace isolation (the
+/// second half is in `namespaces`).
 macro_rules! store_laws {
-    ($($law:ident),+ $(,)?) => {$(
-        #[test]
-        fn $law() -> Res<()> {
-            block_on(laws::$law(&Sqlite))
+    ($module:ident on $namespace:expr; $($law:ident),+ $(,)?) => {
+        mod $module {
+            use super::*;
+
+            $(
+                #[test]
+                fn $law() -> Res<()> {
+                    block_on(laws::$law(&Sqlite($namespace.clone())))
+                }
+            )+
         }
-    )+};
+    };
 }
 
-store_laws!(
+macro_rules! both_namespaces {
+    ($($law:ident),+ $(,)?) => {
+        store_laws!(first_namespace on laws::NAMESPACE; $($law),+);
+        store_laws!(second_namespace on laws::OTHER_NAMESPACE; $($law),+);
+    };
+}
+
+both_namespaces!(
     replay_reconstructs_membership,
     collapse_and_tombstones,
     pending_goes_live_once,
@@ -130,6 +189,7 @@ store_laws!(
     a_dropped_part_is_gone,
     a_revision_ten_times_the_page_pages_out_and_converges,
     a_part_made_again_is_a_new_generation,
+    a_regrant_after_a_drop_makes_the_part_known_again,
     a_read_names_the_generation_of_each_part_it_reads,
     a_client_of_the_old_generation_ends_with_the_new_membership,
     a_remint_gives_every_part_a_new_generation,
@@ -143,11 +203,21 @@ struct SqlitePolicy;
 
 #[async_trait]
 impl laws::PolicyBackend for SqlitePolicy {
-    type Store = SqlitePartStore<Database, laws::MapPolicy>;
+    type Store = NamespacedStore<Database, laws::MapPolicy>;
 
     async fn open(&self, policy: laws::MapPolicy) -> Res<Self::Store> {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
-        SqlitePartStore::open(db, clock(), rng(), policy).await
+        Ok(SqlitePartStore::open(
+            db,
+            clock(),
+            rng(),
+            [
+                (laws::NAMESPACE.clone(), Holding::Served(policy)),
+                (laws::OTHER_NAMESPACE.clone(), Holding::LocalOnly),
+            ],
+        )
+        .await?
+        .ns(&laws::NAMESPACE))
     }
 
     async fn begin(&self, store: &Self::Store) -> Res<SqlitePartTx<Database>> {
@@ -184,35 +254,46 @@ fn policy_changed_wakes_a_parked_session_that_rejudges() -> Res<()> {
     ))
 }
 
-#[test]
-#[should_panic(expected = "live member")]
-fn dropping_the_payload_of_a_member_is_a_caller_bug() {
-    block_on(laws::dropping_the_payload_of_a_member_is_a_caller_bug(
-        &Sqlite,
-    ))
-    .unwrap();
+macro_rules! stream_laws_on {
+    ($module:ident, $namespace:expr) => {
+        mod $module {
+            use super::*;
+
+            #[test]
+            #[should_panic(expected = "live member")]
+            fn dropping_the_payload_of_a_member_is_a_caller_bug() {
+                block_on(laws::dropping_the_payload_of_a_member_is_a_caller_bug(
+                    &Sqlite($namespace.clone()),
+                ))
+                .unwrap();
+            }
+
+            #[test]
+            fn log_stream_commit_during_replay() -> Res<()> {
+                block_on(stream_laws::stream_commit_during_replay(&LogStreams::new(
+                    Sqlite($namespace.clone()),
+                )))
+            }
+
+            #[test]
+            fn log_stream_overwrite_of_unread_key() -> Res<()> {
+                block_on(stream_laws::stream_overwrite_of_unread_key(
+                    &LogStreams::new(Sqlite($namespace.clone())),
+                ))
+            }
+
+            #[test]
+            fn log_stream_commit_during_read() -> Res<()> {
+                block_on(stream_laws::stream_commit_during_read(&LogStreams::new(
+                    Sqlite($namespace.clone()),
+                )))
+            }
+        }
+    };
 }
 
-#[test]
-fn log_stream_commit_during_replay() -> Res<()> {
-    block_on(stream_laws::stream_commit_during_replay(&LogStreams::new(
-        Sqlite,
-    )))
-}
-
-#[test]
-fn log_stream_overwrite_of_unread_key() -> Res<()> {
-    block_on(stream_laws::stream_overwrite_of_unread_key(
-        &LogStreams::new(Sqlite),
-    ))
-}
-
-#[test]
-fn log_stream_commit_during_read() -> Res<()> {
-    block_on(stream_laws::stream_commit_during_read(&LogStreams::new(
-        Sqlite,
-    )))
-}
+stream_laws_on!(first_namespace_streams, laws::NAMESPACE);
+stream_laws_on!(second_namespace_streams, laws::OTHER_NAMESPACE);
 
 /// Each case opens a database and checks the store against the oracle after every commit, so
 /// the default is smaller than proptest's; `PROPTEST_CASES` overrides it.
@@ -231,14 +312,18 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn differential(ops in laws::part_ops()) {
-        block_on(laws::differential(&Sqlite, ops))
+    fn differential(ops in laws::part_ops(), second in proptest::bool::ANY) {
+        let namespace = if second { laws::OTHER_NAMESPACE.clone() } else { laws::NAMESPACE.clone() };
+        block_on(laws::differential(&Sqlite(namespace), ops))
             .map_err(|err| TestCaseError::fail(format!("{err:?}")))?;
     }
 
     #[test]
     fn log_stream_follows(script in stream_laws::stream_scripts()) {
-        block_on(stream_laws::stream_follows(&LogStreams::new(Sqlite), script))
+        block_on(stream_laws::stream_follows(
+            &LogStreams::new(Sqlite(laws::NAMESPACE.clone())),
+            script,
+        ))
             .map_err(|err| TestCaseError::fail(format!("{err:?}")))?;
     }
 }

@@ -178,6 +178,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "bs58",
+ "datum_core",
  "irpc",
  "json-canon",
  "method_core",
@@ -319,6 +320,7 @@ dependencies = [
  "async-trait",
  "bs58",
  "datum_core",
+ "getrandom 0.3.4",
  "rand 0.9.5",
  "schemars",
  "serde",
@@ -575,6 +577,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen-futures",
  "wcmp",
+ "wcmp_wasi",
  "web-sys",
 ]
 
@@ -2142,10 +2145,11 @@ dependencies = [
 
 [[package]]
 name = "irpc"
-version = "0.17.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3623d6ff582b415904b29bbe6ebcb4a4f9a262ccdee05a45fdd003ef0950c386"
+checksum = "fecfcc2a6db86a2a0c1d8138fd58cd83e882e9923cb9e4faf5962ffa2b5a6f7e"
 dependencies = [
+ "derive_more",
  "irpc-derive",
  "n0-error",
  "n0-future",
@@ -2160,13 +2164,13 @@ dependencies = [
 
 [[package]]
 name = "irpc-derive"
-version = "0.17.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35c254013736de16472140d26904e6ac98e8f3887284dcf4af40f88c77411b56"
+checksum = "9c29e19b1a86c662125cdaa33860723dc966c4f50cad207d21ea64b4a14b51aa"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -2194,10 +2198,12 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -3573,7 +3579,9 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "http",
+ "irpc",
  "method_core",
+ "n0-future",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -4838,6 +4846,21 @@ dependencies = [
  "wasmparser 0.261.0",
  "wcmp-macros",
  "wcmp-wasm-core",
+]
+
+[[package]]
+name = "wcmp_wasi"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "http",
+ "js-sys",
+ "thiserror 2.0.20",
+ "tokio",
+ "wasm-bindgen-futures",
+ "wcmp",
+ "web-sys",
 ]
 
 [[package]]

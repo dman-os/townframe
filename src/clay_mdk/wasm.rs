@@ -17,9 +17,10 @@ use clay_host::Factory;
 use clay_host::Host;
 use clay_host::Instance;
 use clay_host::LocalFuture;
+pub use clay_rt_wasmtime::WasmEngine;
 pub use clay_rt_wasmtime::WasmPackage;
-pub use clay_rt_wasmtime::set_component_cache_directory;
 use clay_rt_wasmtime::WasmRuntime;
+pub use clay_rt_wasmtime::set_component_cache_directory;
 use clay_surface::PresentationError;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
@@ -27,27 +28,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-
-/// The cached package for one prepared guest component. The host process compiles a component
-/// once and reuses the linker across incarnations, so composition code caches per guest name.
-/// `x/check-dayframe.ts` prepares the artifact and exports its path. Compilation happens
-/// outside the cache lock so concurrent activations do not serialize on it. A missing or
-/// invalid artifact is an initialization failure the supervisor records as `Faulted`, not a
-/// host panic: the shell stays up and reports it.
-pub async fn component_package(name: &'static str) -> Result<WasmPackage, String> {
-    static CACHE: std::sync::Mutex<BTreeMap<&'static str, WasmPackage>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    if let Some(package) = CACHE.lock().unwrap().get(name) {
-        return Ok(package.clone());
-    }
-    let package = WasmPackage::from_env(name).await?;
-    Ok(CACHE
-        .lock()
-        .unwrap()
-        .entry(name)
-        .or_insert_with(|| package.clone())
-        .clone())
-}
 
 struct Wasmtime;
 

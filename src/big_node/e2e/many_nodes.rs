@@ -74,7 +74,7 @@ impl Fleet {
             let mut config = config(Arc::clone(&self.secrets[index]), sql);
             // Its database outlives the node, and with it the blob pairs the core cartridge's
             // handler artifact recorded: the blob store they point into must outlive it too.
-            config.blob_storage = big_blobs::Storage::filesystem(home.join("blobs"))
+            config.blob_storage = big_blobs_native::filesystem(home.join("blobs"))
                 .await
                 .unwrap();
             config
@@ -160,8 +160,8 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     let mut identities = BTreeSet::new();
     for running in &running {
         identities.insert((
-            running.node.contact_card().await.id().to_bytes(),
-            format!("{:?}", running.node.authority.service.node_public_key()),
+            running.node.core.contact_card().await.id().to_bytes(),
+            format!("{:?}", running.node.core.authority.service.node_public_key()),
         ));
     }
     assert_eq!(identities.len(), NODES);

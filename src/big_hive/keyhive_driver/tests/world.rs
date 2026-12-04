@@ -2,9 +2,6 @@
 
 use std::sync::Arc;
 
-use big_automata_sqlite::SqlitePartStore;
-
-use crate::GroupPartPolicy;
 use crate::HivePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
@@ -262,11 +259,10 @@ impl<D: SqliteDb> World<D> {
             .lock()
             .expect("never held across a panic")
             .insert(us, signer.clone());
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -451,8 +447,34 @@ impl Mine {
         }
     }
 
+    /// Encrypt `plains` for `doc` as the individual this handle acts as, which is the one the
+    /// tests name their documents as ([`Mine::name_doc`]).
+    pub(crate) async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        plains: Vec<Plain>,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        crate::cipher::Cipher::prepare_encrypt(self, doc, self.us, plains).await
+    }
+
     pub(crate) async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
-        self.handle.name_doc(doc, keyhive_doc, self.us).await;
+        self.handle.name_doc(doc, keyhive_doc).await;
+    }
+
+    /// [`Handle::epoch_key`](crate::keyhive_driver::Handle::epoch_key) for the individual this
+    /// handle acts as.
+    pub(crate) async fn epoch_key(&self, doc: DocId) -> Option<crate::keyhive_driver::EpochKey> {
+        self.handle.epoch_key(doc, self.us).await
+    }
+
+    /// [`Handle::epoch_key_for`](crate::keyhive_driver::Handle::epoch_key_for) for the individual
+    /// this handle acts as.
+    pub(crate) async fn epoch_key_for(
+        &self,
+        doc: DocId,
+        epoch: crate::keyhive_driver::EpochId,
+    ) -> Option<keyhive_crypto::symmetric_key::SymmetricKey> {
+        self.handle.epoch_key_for(doc, self.us, epoch).await
     }
 
     pub(crate) async fn membership(
@@ -477,6 +499,15 @@ impl Mine {
             StaticEvent::Revoked(signed) => signed.issuer().to_bytes(),
         });
         self.handle.ingest(self.us, from, peer, events).await
+    }
+
+    pub(crate) async fn welcome(
+        &self,
+        group: Identifier,
+        device: Identifier,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
+        self.handle.welcome(self.us, group, device, events).await
     }
 
     pub(crate) async fn serve(
@@ -527,9 +558,10 @@ impl crate::cipher::Cipher for Mine {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.handle.prepare_encrypt(doc, plains).await
+        self.handle.prepare_encrypt(doc, by, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -557,7 +589,7 @@ impl crate::cipher::Cipher for Mine {
         &self,
         doc: DocId,
         heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, crate::cipher::Refused> {
         self.handle.checkpoint(doc, heads).await
     }
 }

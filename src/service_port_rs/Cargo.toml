@@ -1,0 +1,28 @@
+[package]
+name = "service_port_rs"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+method_core.workspace = true
+service_client_core_rs.workspace = true
+
+#
+# misc
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+
+# The browser's `MessagePort` as a channel.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["MessagePort", "MessageEvent"] }

@@ -547,7 +547,7 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             .await
             .expect("the retry commits");
         let handle = hive
-            .get_doc(me, &id, crate::OpenOptions::default())
+            .get_doc(&id, crate::OpenOptions::default())
             .await
             .unwrap();
         let mut heads = handle

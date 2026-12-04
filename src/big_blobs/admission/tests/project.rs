@@ -7,9 +7,9 @@ use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
 use futures::future::BoxFuture;
 use iroh_blobs::Hash;
-use service_client_native_rs::Client;
-use service_client_native_rs::InlineRoute;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::InlineRoute;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 
@@ -98,10 +98,7 @@ async fn cached_bytes_do_not_publish_until_physical_bytes_exist() -> Res<()> {
     harness.pin(&inventory, digest, bytes.len() as u64).await?;
     harness.apply(&inventory, digest).await?;
     let part = crate::workers::inventory_part(&inventory);
-    assert_eq!(
-        harness.projection.parts.member_count(&part).await?,
-        0
-    );
+    assert_eq!(harness.projection.parts.member_count(&part).await?, 0);
     assert!(
         harness
             .projection

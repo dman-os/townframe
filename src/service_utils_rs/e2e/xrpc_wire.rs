@@ -11,8 +11,8 @@ use crate::sample::SampleError;
 use crate::sample::SampleProtocol;
 use crate::xrpc::DOMAIN_ERROR_FIELD;
 use crate::xrpc::DOMAIN_ERROR_STATUS;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use url::Url;
 
@@ -49,7 +49,7 @@ async fn connection_loss_is_outcome_unknown_only_for_procedures() {
         .expect("reserve a port");
     let address = listener.local_addr().expect("address");
     drop(listener);
-    let client = Client::new(Transport::<SampleProtocol>::xrpc(
+    let client = Client::new(Transport::<SampleProtocol>::remote(
         XrpcClient::new(
             Url::parse(&format!("http://{address}/")).expect("base URL"),
             1024,

@@ -96,11 +96,11 @@ pub(super) fn plan(
             fragments: vec![],
             frontier: None,
             keyhive_doc: doc,
-            individual: who,
             if_epoch: Some(change.epoch),
         }],
         certificates: vec![],
         keyhive: std::collections::BTreeMap::from([(who, change.rows.clone())]),
+        content_heads: Vec::new(),
         rows: None,
         parts: Default::default(),
     }
@@ -262,7 +262,9 @@ async fn an_encryption_names_the_callers_head_and_carries_its_rows() {
 /// whose group-secret header names an epoch the CGKA group has no secret for, under the key B's
 /// envelope lists for it: a key that is reachable only through B, as for content written in an
 /// update our membership was not part of.
-async fn concurrent_epoch_pair(world: &World<Database>) -> (Scene, Plain, Plain, Sealed, Sealed) {
+pub(super) async fn concurrent_epoch_pair(
+    world: &World<Database>,
+) -> (Scene, Plain, Plain, Sealed, Sealed) {
     let scene = world.founded().await;
     let a = Author::new().change("a");
     let (written, a_key) = scene
@@ -389,7 +391,7 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
     .0;
     // the cipher answers the same from our own graph: a checkpoint covering the head, a commit
     // whose id says so and whose parent is the head (we are a reader and cannot write it)
-    let due = due.unwrap().expect("a checkpoint is due");
+    let (_, due) = due.unwrap().expect("a checkpoint is due");
     assert_eq!(due.parents, BTreeSet::from([a.head]));
     assert!(due.head.as_bytes().starts_with(b"ckpt"));
     assert_eq!(due.bytes, crate::cipher::CHECKPOINT);
@@ -1026,7 +1028,7 @@ async fn checkpoint_for_a_reader_admitted_early(how: Admitted) -> (bool, bool) {
             Ok(vec![Opened::Plain(change.bytes.clone())])
         );
         let due = handle.checkpoint(DOC, heads.clone()).await.unwrap();
-        let Some(checkpoint) = due else {
+        let Some((_, checkpoint)) = due else {
             return (false, false);
         };
         // the write that carries the checkpoint adds the reader first

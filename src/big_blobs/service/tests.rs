@@ -11,8 +11,8 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::store::virtual_blob::Provider as _;
-use service_client_native_rs::InlineRoute;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::InlineRoute;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 
 struct UnusedAuthority;
@@ -23,6 +23,18 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
     }
 }
 
+/// A filesystem store as a composition builds one, without the owner lock `big_blobs_native` adds:
+/// what the restart tests here need is a store that outlives a service, not the lock.
+pub(crate) async fn filesystem_storage(root: std::path::PathBuf) -> Res<Storage> {
+    tokio::fs::create_dir_all(&root).await?;
+    let (filesystem, virtuals) = iroh_blobs::store::fs::FsStore::load_with_virtuals(
+        root.join("blobs.db"),
+        iroh_blobs::store::fs::options::Options::new(&root),
+    )
+    .await?;
+    Storage::new(Store::from(filesystem), &virtuals)
+}
+
 async fn reopen(
     runtime: &sqlite_rs::SqliteRuntime,
     directory: &std::path::Path,
@@ -30,7 +42,7 @@ async fn reopen(
     let sql = runtime.database(directory.join("local.sqlite"), &[], "test_migrations");
     let (blobs, stop) = boot(Config {
         upload_hold_grace: None,
-        storage: Storage::filesystem(directory.join("store")).await?,
+        storage: filesystem_storage(directory.join("store")).await?,
         sql: sql.clone(),
         authority: Client::new(Transport::direct(
             Arc::new(UnusedAuthority),
@@ -155,7 +167,7 @@ async fn shutdown_recovers_pending_effects_after_service_handles_drop() -> Res<(
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     for storage in [
         Storage::memory().unwrap(),
-        Storage::filesystem(directory.path().join("store")).await?,
+        filesystem_storage(directory.path().join("store")).await?,
     ] {
         let sql = runtime.ephemeral(&[])?;
         let (blobs, stop) = boot(Config {
@@ -731,5 +743,127 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
     drop(blobs);
     stop.stop().await;
     admission_stop.stop().await;
+    Ok(())
+}
+
+/// A blob the node does not hold yet is waited for, and the wait ends with the call's deadline.
+#[tokio::test]
+async fn a_blob_that_is_not_local_is_waited_for_until_it_arrives_or_the_call_expires() -> Res<()> {
+    let directory = tempfile::tempdir()?;
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let (blobs, stop, _sql) = reopen(&runtime, directory.path()).await?;
+    let service = Arc::clone(&blobs.service);
+    let bytes = b"arrives after the call began".to_vec();
+    let blob_id = BlobId::new(*Hash::new(&bytes).as_bytes());
+
+    let expiring = RequestContext::root().with_time_budget(std::time::Duration::from_millis(50));
+    assert_eq!(
+        service.local(&expiring, &blob_id).await.unwrap_err(),
+        BlobsError::Context(method_core::ContextError::DeadlineExceeded)
+    );
+
+    let waiting = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { service.local(&RequestContext::root(), &blob_id).await }
+    });
+    // Whether the put lands before or after the waiter looks, it is found: the waiter reads the
+    // feed's position before its first look.
+    let info = service
+        .put(ByteBody::from_bytes(Bytes::from(bytes)), MAX_PUT_OCTETS)
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), info);
+
+    drop(blobs);
+    drop(service);
+    stop.stop().await;
+    Ok(())
+}
+
+/// A store that lost the bytes of an upload between runs (a browser evicted them): the upload
+/// cannot be fetched again, so reading it answers `Lost` and not a plain absence. A blob the store
+/// lost that nothing but a pin could want is an ordinary absence the workers fill.
+#[tokio::test]
+async fn an_upload_the_store_lost_answers_lost() -> Res<()> {
+    let directory = tempfile::tempdir()?;
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let (blobs, stop, _) = reopen(&runtime, directory.path()).await?;
+    let staged = blobs
+        .service
+        .put(
+            ByteBody::from_bytes(Bytes::from_static(b"staged bytes")),
+            64,
+        )
+        .await
+        .unwrap();
+    let held = Hash::from(staged.blob_id.to_bytes32());
+    stop.stop().await;
+    drop(blobs);
+
+    // The second run has an empty store that reports the upload's hash (and one nobody holds) lost.
+    let unheld = Hash::new(b"nobody holds this");
+    let sql = runtime.database(
+        directory.path().join("local.sqlite"),
+        &[],
+        "test_migrations",
+    );
+    let (blobs, stop) = boot(Config {
+        upload_hold_grace: None,
+        storage: Storage::memory()?.with_lost(vec![held, unheld]),
+        sql,
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
+        namespace: Namespace {
+            namespace_id: Uuid7::new(),
+            capability: CapId::from_bytes([7; 16]),
+        },
+    })
+    .await?;
+    assert_eq!(blobs.lost_at_boot(), &[held, unheld]);
+    assert_eq!(
+        blobs.lost_digests(),
+        &std::collections::HashSet::from([staged.blob_id, BlobId::new(*unheld.as_bytes())])
+    );
+    assert!(blobs.service.stat(&staged.blob_id).await?.is_none());
+    assert_eq!(
+        blobs
+            .service
+            .local(&RequestContext::root(), &staged.blob_id)
+            .await
+            .unwrap_err(),
+        BlobsError::Lost,
+        "the staged upload is not coming back"
+    );
+    // Nothing but a pin could hold the other: the call waits for the workers, as for any blob not
+    // here yet, and so runs out its deadline.
+    let expiring = RequestContext::root().with_time_budget(std::time::Duration::from_millis(50));
+    assert!(matches!(
+        blobs
+            .service
+            .local(&expiring, &BlobId::new(*unheld.as_bytes()))
+            .await
+            .unwrap_err(),
+        BlobsError::Context(_)
+    ));
+    // Putting the bytes again is the owner re-putting: the blob is here and reads as any blob does.
+    let again = blobs
+        .service
+        .put(
+            ByteBody::from_bytes(Bytes::from_static(b"staged bytes")),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.blob_id, staged.blob_id);
+    assert!(
+        blobs
+            .service
+            .local(&RequestContext::root(), &staged.blob_id)
+            .await
+            .is_ok()
+    );
+    stop.stop().await;
     Ok(())
 }

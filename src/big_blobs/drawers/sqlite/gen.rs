@@ -75,6 +75,12 @@ pub async fn drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResu
     set.all()
 }
 
+pub const DRAWERS_LISTING_SQL: &str = include_str!("queries/drawers_listing.sql");
+pub async fn drawers_listing(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<String>> {
+    let set = db.query(DRAWERS_LISTING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
+    set.all()
+}
+
 pub const INSERT_DRAWER_SQL: &str = include_str!("queries/insert_drawer.sql");
 pub async fn insert_drawer(db: &impl crate::sqlite_rs_alias::Executor, drawer_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await

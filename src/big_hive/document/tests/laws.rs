@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use super::super::ActorOf;
 use super::super::sim::Sim;
 use super::super::sim::WriteKind;
 
@@ -95,6 +96,194 @@ fn law_2_a_commit_that_landed_but_was_reported_failed() {
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
     assert_eq!(sim.world.visible(0), keys(&["l1", "l2"]));
+}
+
+/// Law 12 is per writer: one machine serves two writers, each under an actor of its own. A commit
+/// by the first that failed gets another actor for it alone: the second's next change stays under
+/// its own actor, and the first's next change is made under the replacement.
+#[test]
+fn law_12_a_failed_commit_replaces_the_actor_of_its_writer_alone() {
+    let mut sim = live();
+    sim.writers = 2;
+    // the writers take turns by ticket: writer 1, then writer 0, then writer 1 again
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", true));
+    assert_eq!(
+        sim.in_flight(0),
+        ["actor"],
+        "waits for a fresh actor before it hydrates"
+    );
+    sim.write(0, WriteKind::Normal);
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "actor", false));
+    assert!(sim.complete_kind(0, "hydrate", false));
+    for _ in 0..2 {
+        assert!(sim.complete_kind(0, "encrypt", false));
+        assert!(sim.complete_kind(0, "commit", false));
+    }
+    assert_eq!(
+        sim.made_under,
+        [(0, 1, 0xa0), (0, 0, 0xa0), (0, 1, 0xa1)],
+        "writer 1 on its base, writer 0 on its base (the failed commit was not its), writer 1 on \
+         the replacement"
+    );
+    assert_eq!(sim.world.visible(0), keys(&["l2", "l3"]));
+}
+
+/// A writer whose own change the live document was given and does not hold (it waits behind a
+/// change that never came) takes another actor before its first write: its actor was not known
+/// before that write, so the machine keeps the actors of the changes it holds back and finds out
+/// then. Another writer's first write is not held up.
+#[test]
+fn law_12_a_writer_whose_own_change_is_held_back_takes_another_actor_before_it_writes() {
+    use automerge::ActorId;
+    use automerge::Automerge;
+    use automerge::ROOT;
+    use automerge::transaction::Transactable;
+
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::Document;
+    use crate::document::Edit;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+    use crate::document::tests::writer;
+
+    let (first, second) = (writer(0), writer(1));
+    // the second writer's actor is [2]; its second change is all the hydration gives, and the
+    // first, which it depends on, is not there
+    let mut author = Automerge::new().with_actor(ActorId::from(vec![2]));
+    let mut changes = vec![];
+    for key in ["a", "b"] {
+        let mut tx = author.transaction();
+        tx.put(ROOT, key, 0_i64).expect("the author writes");
+        tx.commit();
+        changes.push(
+            author
+                .get_last_local_change()
+                .expect("the change just made"),
+        );
+    }
+    let mut doc = Document::<()>::new(
+        Config::default(),
+        Start {
+            generation: 1,
+            actors: crate::document::ActorOf::new(move |by| {
+                ActorId::from(vec![if by == first { 1 } else { 2 }])
+            }),
+            readable: true,
+            heads: true,
+            known_rev: 1,
+            epoch: 0,
+            frontier_epoch: 0,
+            frontier_rev: 0,
+        },
+    );
+    let put = |key: &'static str| {
+        Edit::new(move |tx| {
+            tx.put(ROOT, key, 1_i64)?;
+            Ok(())
+        })
+    };
+    let now = web_time::Instant::now();
+    let mut out = vec![];
+    let handle = doc.opened();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a handle hydrates: {out:?}");
+    };
+    // what a hydrated, readable document asks beside its writes: the frontier is published and
+    // the checkpoint question asked, and a write waits for the publication
+    let background = |doc: &mut Document<()>, out: &mut Vec<Command<()>>| {
+        for command in std::mem::take(out) {
+            match command {
+                Command::PublishFrontier { call, .. } => doc.published(call, Outcome::Done(())),
+                Command::Cover { call } => doc.covered(call, Outcome::Done(())),
+                _ => {}
+            }
+        }
+        doc.flush(now, out);
+    };
+    let materialized = Materialized {
+        changes: changes[1..].to_vec(),
+        bundles: vec![],
+        rev: 1,
+        frontier_rev: 0,
+        frontier_epoch: 0,
+        blocked: vec![],
+        withheld: false,
+    };
+    doc.hydrated(call, Outcome::Done(materialized.clone()));
+    out.clear();
+    doc.flush(now, &mut out);
+    background(&mut doc, &mut out);
+
+    // the first writer is not the one whose change is held back: its write goes out
+    doc.write(1, handle, first, put("x"));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::PrepareEncrypt { call, by, changes }] = &out[..] else {
+        panic!("the first writer's change is encrypted: {out:?}");
+    };
+    assert_eq!(*by, first);
+    assert_eq!(
+        automerge::Change::from_bytes(changes[0].bytes.clone())
+            .expect("a change")
+            .actor_id(),
+        &ActorId::from(vec![1]),
+        "under its own actor"
+    );
+    doc.encrypted(*call, Outcome::Failed);
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        !out.iter()
+            .any(|command| matches!(command, Command::NewActor { .. })),
+        "a refused encryption wrote nothing, so no actor is at risk: {out:?}"
+    );
+    // the machine hydrates again
+    let Some(Command::Hydrate { call }) = out
+        .iter()
+        .find(|command| matches!(command, Command::Hydrate { .. }))
+    else {
+        panic!("the failed write is forgotten with the document: {out:?}");
+    };
+    doc.hydrated(*call, Outcome::Done(materialized.clone()));
+    out.clear();
+    doc.flush(now, &mut out);
+    background(&mut doc, &mut out);
+
+    // the second writer's own change is held back, so it takes another actor first
+    doc.write(2, handle, second, put("y"));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::NewActor { call, by }] = &out[..] else {
+        panic!("a writer whose change is held back asks for another actor: {out:?}");
+    };
+    assert_eq!(*by, second);
+    doc.actor_assigned(*call, ActorId::from(vec![3]));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("it hydrates again under the new actor: {out:?}");
+    };
+    doc.hydrated(call, Outcome::Done(materialized));
+    out.clear();
+    doc.flush(now, &mut out);
+    // (the write is queued, so nothing is published ahead of it)
+    let [Command::PrepareEncrypt { by, changes, .. }] = &out[..] else {
+        panic!("and then writes: {out:?}");
+    };
+    assert_eq!(*by, second);
+    assert_eq!(
+        automerge::Change::from_bytes(changes[0].bytes.clone())
+            .expect("a change")
+            .actor_id(),
+        &ActorId::from(vec![3]),
+        "under the actor it was given, not the one whose change is held back"
+    );
 }
 
 /// A commit reported failed that only runs later: the next write was made after a hydration
@@ -684,7 +873,7 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
         Config::default(),
         Start {
             generation: 1,
-            actor: ActorId::from(vec![1]),
+            actors: ActorOf::new(|_| ActorId::from(vec![1])),
             readable: true,
             heads: true,
             known_rev: 1,
@@ -837,7 +1026,7 @@ fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
             Config::default(),
             Start {
                 generation: 1,
-                actor: ActorId::from(vec![1]),
+                actors: ActorOf::new(|_| ActorId::from(vec![1])),
                 readable: true,
                 heads: true,
                 epoch: 0,
@@ -964,7 +1153,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
         Config::default(),
         Start {
             generation: 1,
-            actor: automerge::ActorId::from(vec![1]),
+            actors: ActorOf::new(|_| automerge::ActorId::from(vec![1])),
             readable: true,
             heads: true,
             epoch: 0,
@@ -1311,7 +1500,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
         Config::default(),
         Start {
             generation: 1,
-            actor: automerge::ActorId::from(vec![1]),
+            actors: ActorOf::new(|_| automerge::ActorId::from(vec![1])),
             readable: true,
             epoch: 0,
             frontier_epoch: 0,
@@ -1385,7 +1574,7 @@ mod checkpoint_trigger {
             Config::default(),
             Start {
                 generation: 1,
-                actor: automerge::ActorId::from(vec![1]),
+                actors: crate::document::ActorOf::new(|_| automerge::ActorId::from(vec![1])),
                 epoch: 0,
                 frontier_epoch: 0,
                 readable: true,

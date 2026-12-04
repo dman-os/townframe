@@ -69,6 +69,10 @@ use super::members::OpenDrawer;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "generated statements take their arity from the query (`put_entry` binds eight columns)"
+)]
 pub mod sqlite {
     include!("listing/sqlite/gen.rs");
 }

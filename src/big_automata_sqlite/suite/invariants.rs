@@ -168,6 +168,7 @@ proptest! {
                 oracle.commit(writes);
             }
             let wrong = store
+                .store()
                 .db
                 .query(
                     "SELECT o.obj_key
@@ -175,7 +176,8 @@ proptest! {
                       WHERE o.part_count != (
                             SELECT COUNT(*)
                               FROM big_automata_members AS m
-                             WHERE m.obj_key = o.obj_key
+                             WHERE m.namespace_id = o.namespace_id
+                               AND m.obj_key = o.obj_key
                                AND m.live = 1
                             )",
                     (),

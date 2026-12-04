@@ -11,7 +11,7 @@ use big_sync_core::keyed_frontier::KeyedFrontierReader;
 use big_sync_core::keyed_frontier::KeyedFrontierResult;
 use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::keyed_frontier::TransactionIsolation;
-use sqlite_rs::Database;
+use crate::db::Database;
 use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb as _;
 use sqlite_rs::Tx;
@@ -163,9 +163,6 @@ impl<C: SqliteFrontierCodec> SqliteReadSource for SqliteKeyedFrontier<C> {
     type Row = GenericRow;
     type Key = C::Key;
     type Value = C::Value;
-    fn database(&self) -> &Database {
-        &self.sql
-    }
     fn changed(&self) -> &Notify {
         &self.changed
     }

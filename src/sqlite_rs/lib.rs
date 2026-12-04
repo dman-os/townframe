@@ -1,6 +1,6 @@
 //! Portable SQLite query and result abstractions.
 //!
-//! The browser (`wasm32-unknown-unknown`) has `WebDb`, SQLite compiled from Rust over an in-memory
+//! The browser (`wasm32-unknown-unknown`) has `WebDb`, SQLite compiled from Rust over an in-memory or OPFS
 //! VFS (`web.rs`). Native builds additionally expose `SqliteRuntime`, which runs SQLite either on a pool of
 //! worker threads or inline on the calling task (`Execution`). WASM builds use the same
 //! values, row decoding, cardinality checks, and executor traits over the `townframe:sqlite`
@@ -28,6 +28,16 @@ pub use web::WebRead;
 pub use web::WebWrite;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::install_opfs_pool;
+/// The database handle, under one name on every target: [`WebDb`] in the browser, and the
+/// native `Database` elsewhere. A caller names `sqlite_rs::Database` and needs no `cfg`.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub type Database = WebDb;
+/// The write transaction under one name on every target: [`WebWrite`] in the browser.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub type Tx = WebWrite;
+/// The read snapshot under one name on every target: [`WebRead`] in the browser.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub type ReadTx = WebRead;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

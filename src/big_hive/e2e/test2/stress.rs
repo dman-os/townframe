@@ -501,6 +501,38 @@ impl Cluster {
             .collect()
     }
 
+    /// Whether some individual of `node`'s hive stands over `doc` now. A read names no individual
+    /// (one Document machine per document): the hive reads a document while any of its
+    /// individuals stands over it, so a read is judged per hive, and a write per individual.
+    fn hive_may_read(&self, doc: usize, node: usize) -> bool {
+        self.individuals_of(self.host_of(node))
+            .into_iter()
+            .any(|seat| self.acl.may_read(doc, seat))
+    }
+
+    /// Whether some individual of `node`'s hive ever stood over `doc`.
+    fn hive_ever(&self, doc: usize, node: usize) -> bool {
+        self.individuals_of(self.host_of(node))
+            .into_iter()
+            .any(|seat| self.acl.ever.contains(&(doc, seat)))
+    }
+
+    /// What `node`'s hive must not hold of `doc`: the writes past the access of every individual
+    /// of the hive that ever stood over it (the intersection of their poison), or nothing while one
+    /// of them still reads.
+    fn hive_poison(&self, doc: usize, node: usize) -> Option<BTreeSet<String>> {
+        if self.hive_may_read(doc, node) {
+            return None;
+        }
+        let ledger = &self.ledgers[doc];
+        self.individuals_of(self.host_of(node))
+            .into_iter()
+            .filter(|seat| self.acl.ever.contains(&(doc, *seat)))
+            .map(|seat| ledger.poison.get(&seat).cloned().unwrap_or_default())
+            .reduce(|held, next| held.intersection(&next).cloned().collect())
+            .filter(|poison| !poison.is_empty())
+    }
+
     fn is_relay(&self, node: usize) -> bool {
         Some(self.host_of(node)) == self.relay_host
     }
@@ -1049,7 +1081,7 @@ impl Cluster {
         self.ledgers[doc].tokens.insert(token, owner);
     }
 
-    async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<Db> {
+    async fn handle(&self, node: usize, doc: usize) -> super::super::nodes::ActingHandle {
         let id = self.ledgers[doc].id;
         let handle = self
             .who(node)
@@ -1332,7 +1364,11 @@ impl Cluster {
         node: usize,
         doc: usize,
         count: usize,
-    ) -> (crate::BigDocHandle<Db>, Vec<automerge::Change>, Vec<String>) {
+    ) -> (
+        super::super::nodes::ActingHandle,
+        Vec<automerge::Change>,
+        Vec<String>,
+    ) {
         let handle = self.handle(node, doc).await;
         let bytes = handle
             .export()
@@ -1596,9 +1632,13 @@ impl Cluster {
         }
         let (node, doc) = held[self.rng.gen_range(0..held.len())];
         let id = self.ledgers[doc].id;
-        if let Ok(obs) = observe(&self.who(node), id, true).await {
+        // a sibling's standing makes the hive read it, which is no leak: the read is refused only
+        // when no individual of the hive ever stood over the document
+        if !self.hive_ever(doc, node)
+            && let Ok(obs) = observe(&self.who(node), id, true).await
+        {
             self.fail(format!(
-                "isolation: individual {node} has no standing over d{doc} and reads it ({:?})",
+                "isolation: individual {node} has no standing over d{doc}, nor has its hive, and reads it ({:?})",
                 obs.tokens
             ));
         }
@@ -1713,7 +1753,7 @@ impl Cluster {
         let acting = self.who(node);
         let hive: &std::sync::Arc<crate::BigHive<Db>> = &acting;
         let handle = hive
-            .get_doc(acting.me, &id, crate::OpenOptions::interested())
+            .get_doc(&id, crate::OpenOptions::interested(acting.me))
             .await
             .expect("the hive is not draining");
         self.interested.push((node, doc, handle));
@@ -1833,11 +1873,11 @@ impl Cluster {
             if self.is_relay(node) {
                 continue;
             }
-            let Some(poison) = self.ledgers[doc].poison.get(&node) else {
+            let Some(poison) = self.hive_poison(doc, node) else {
                 continue;
             };
             if let Ok(obs) = observe(&self.who(node), self.ledgers[doc].id, true).await {
-                let leaked: Vec<_> = obs.tokens.intersection(poison).collect();
+                let leaked: Vec<_> = obs.tokens.intersection(&poison).collect();
                 if !leaked.is_empty() {
                     self.fail(format!(
                         "node {node} read d{doc} after its revocation: it holds {leaked:?}"
@@ -2143,8 +2183,11 @@ impl Cluster {
                     }
                 }
             } else if !self.acl.ever.contains(&(doc, node)) {
-                // isolation: no standing was ever held, and no sibling's changes that
-                if let Ok(obs) = observe(&self.who(node), id, true).await {
+                // isolation: no individual of the hive ever stood over it, so the hive reads none
+                // of it (a sibling's standing makes the hive read it, which is no leak)
+                if !self.hive_ever(doc, node)
+                    && let Ok(obs) = observe(&self.who(node), id, true).await
+                {
                     self.fail(format!(
                         "isolation: node {node} never had standing over d{doc} and reads it ({:?})",
                         obs.tokens
@@ -2163,15 +2206,18 @@ impl Cluster {
                         "d{doc}: revoked node {node} has not learned it ({told:?}); {diag}"
                     ));
                 }
+                // while a sibling still stands the hive reads the document, which is no leak
+                let poison = self.hive_poison(doc, node);
                 match observe(&self.who(node), id, true).await {
                     Err(Unready::Unreadable | Unready::NotHeld | Unready::Waiting) => {}
+                    Ok(_) if self.hive_may_read(doc, node) => {}
                     Ok(obs) => {
                         if told.is_none() {
                             pending.push(format!(
                                 "d{doc}: revoked node {node} knows it is revoked and still reads"
                             ));
                         }
-                        if let Some(poison) = ledger.poison.get(&node) {
+                        if let Some(poison) = &poison {
                             let leaked: Vec<_> = obs.tokens.intersection(poison).collect();
                             if !leaked.is_empty() {
                                 self.fail(format!(

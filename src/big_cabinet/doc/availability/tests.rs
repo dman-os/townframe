@@ -1,8 +1,8 @@
 use super::*;
 use crate::authority::Authority;
 use crate::authority::Holder;
-use big_cabinet_core::authority::RetractCapability;
 use crate::hive::test_support::TestHive;
+use big_cabinet_core::authority::RetractCapability;
 use big_hive::NewDoc;
 use big_hive::Subject;
 use secret_utils_rs::SecretStore;
@@ -95,7 +95,8 @@ impl Node {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node", [7; 32],
+            "test-node",
+            [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await
@@ -141,7 +142,7 @@ impl Node {
                 RequestContext::root(),
                 Authorization::identity(self.authority.root).metadata(),
                 MintDocCapability {
- capability: None,
+                    capability: None,
                     scope,
                     rights: Rights::USE,
                     subject: None,
@@ -214,7 +215,7 @@ impl Node {
         // a founded document is readable once its first materialization is done
         self.hive
             .hive
-            .get_doc(self.hive.who, &document, big_hive::OpenOptions::default())
+            .get_doc(&document, big_hive::OpenOptions::default())
             .await
             .unwrap()
             .ready()
@@ -283,10 +284,7 @@ async fn passive_query_neither_creates_workers_nor_acquires_demand() {
         assert!(!node.holds(&doc_id).await);
         assert!(hive.interests(by).borrow().is_empty());
     }
-    let interest = hive
-        .interest(by, Node::subject(&doc_id))
-        .await
-        .unwrap();
+    let interest = hive.interest(by, Node::subject(&doc_id)).await.unwrap();
     assert_eq!(
         node.query(params).await,
         Ok(DocAvailability {

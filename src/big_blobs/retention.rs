@@ -1,8 +1,10 @@
 use crate::documents::RetainedRepresentation;
 mod sqlite;
 use crate::ownership::OwnershipTransaction;
+use crate::parts::Parts;
 use crate::service::BlobService;
 use crate::workers::MetadataCapabilities;
+use big_automata_rpc_core::ObjKey;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobPin;
 use big_cabinet_core::DatumKey;
@@ -16,10 +18,8 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use crate::parts::Parts;
-use big_automata_rpc_core::ObjKey;
 use futures::future::BoxFuture;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
@@ -122,14 +122,7 @@ impl Retention {
             let claims = sqlite::queries::writer_claims_by_digest(ownership.sql(), digest.clone())
                 .await?
                 .into_iter()
-                .map(|row| {
-                    (
-                        row.doc_id,
-                        row.drawer_id,
-                        row.name,
-                        row.inventory_id,
-                    )
-                })
+                .map(|row| (row.doc_id, row.drawer_id, row.name, row.inventory_id))
                 .collect::<Vec<_>>();
             let effects =
                 sqlite::queries::writer_effects_by_digest(ownership.sql(), digest).await?;
@@ -276,10 +269,10 @@ impl Retention {
                     .collect::<Vec<_>>();
                     let desired = if inventory.is_some() {
                         sqlite::queries::target_retention(tx, doc.to_string())
-                        .await?
-                        .into_iter()
-                        .map(|row| (row.digest, row.length_octets as u64))
-                        .collect()
+                            .await?
+                            .into_iter()
+                            .map(|row| (row.digest, row.length_octets as u64))
+                            .collect()
                     } else {
                         Vec::new()
                     };

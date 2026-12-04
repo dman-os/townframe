@@ -83,9 +83,9 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
 }
 
 /// Asks the node who it is and what it is connected to.
-pub async fn node_info(client: &NodeClient) -> Res<big_node::NodeInfo> {
+pub async fn node_info(client: &NodeClient) -> Res<big_node_core::NodeInfo> {
     client
-        .call(big_node::GetNodeInfo {})
+        .call(big_node_core::GetNodeInfo {})
         .await
         .wrap_err("getNodeInfo failed")
 }

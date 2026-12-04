@@ -17,8 +17,9 @@ method_lexicon.workspace = true
 # internal
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_dispatch_router.workspace = true
 big_dispatch_core.workspace = true
-service_client_native_rs.workspace = true
+service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
 
 #
@@ -34,6 +35,7 @@ futures.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

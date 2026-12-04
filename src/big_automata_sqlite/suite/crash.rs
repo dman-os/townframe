@@ -4,6 +4,7 @@ use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::add;
 use big_automata::part_store::laws::grant;
 use big_automata::part_store::laws::obj;
@@ -92,13 +93,7 @@ fn an_interrupted_write_leaves_nothing_and_reopening_sees_the_committed_state() 
         let path = dir.path().join("parts.sqlite");
         let mut oracle = PartOracle::default();
 
-        let store = Store::open(
-            open_file(&path),
-            super::clock(),
-            super::rng(),
-            SqliteAccessRows,
-        )
-        .await?;
+        let store = super::open_on(open_file(&path), &NAMESPACE).await?;
         let committed = vec![
             vec![set(&[(0, 1), (1, 2)]), add(&[(0, 0), (1, 0), (1, 1)])],
             vec![grant(&[(0, 0)]), remove(&[(1, 0)])],
@@ -122,13 +117,7 @@ fn an_interrupted_write_leaves_nothing_and_reopening_sees_the_committed_state() 
         assert_state(&store, &oracle).await?;
         drop(store);
 
-        let reopened = Store::open(
-            open_file(&path),
-            super::clock(),
-            super::rng(),
-            SqliteAccessRows,
-        )
-        .await?;
+        let reopened = super::open_on(open_file(&path), &NAMESPACE).await?;
         assert_state(&reopened, &oracle).await?;
         // And it carries on from the committed rev.
         let writes = vec![set(&[(2, 3)]), add(&[(2, 2)])];
@@ -164,7 +153,7 @@ fn migrations_apply_from_empty_and_are_idempotent() -> Res<()> {
         let path = dir.path().join("parts.sqlite");
         let db = open_file(&path);
         assert!(
-            db.migration_status()
+            db.migration_status(MIGRATION_TABLE, MIGRATIONS)
                 .await?
                 .iter()
                 .all(|(_, state)| *state == MigrationState::Pending),
@@ -173,7 +162,7 @@ fn migrations_apply_from_empty_and_are_idempotent() -> Res<()> {
         db.migrate().await?;
         db.migrate().await?;
         db.apply_migrations(MIGRATION_TABLE, MIGRATIONS).await?;
-        let status = db.migration_status().await?;
+        let status = db.migration_status(MIGRATION_TABLE, MIGRATIONS).await?;
         assert_eq!(status.len(), MIGRATIONS.len());
         assert!(
             status
@@ -183,12 +172,12 @@ fn migrations_apply_from_empty_and_are_idempotent() -> Res<()> {
 
         // Data survives a second registration of the same file, and its seed row is not
         // inserted again.
-        let store = Store::open(db, super::clock(), super::rng(), SqliteAccessRows).await?;
+        let store = super::open_on(db, &NAMESPACE).await?;
         commit(&store, vec![set(&[(0, 1)]), add(&[(0, 0)])]).await?;
         drop(store);
         let again = open_file(&path);
         again.migrate().await?;
-        let store = Store::open(again, super::clock(), super::rng(), SqliteAccessRows).await?;
+        let store = super::open_on(again, &NAMESPACE).await?;
         assert_eq!(RevSource::latest_rev(&store).await?, 1);
         Ok(())
     })
@@ -222,15 +211,7 @@ fn a_parts_generation_and_its_remints_survive_reopening() -> Res<()> {
             let summaries = store.part_summaries(&principal(0), &[(part(0), 0)]).await?;
             Ok(summaries[0].expect("the part is readable").generation)
         };
-        let open = async || {
-            Store::open(
-                open_file(&path),
-                super::clock(),
-                super::rng(),
-                SqliteAccessRows,
-            )
-            .await
-        };
+        let open = async || super::open_on(open_file(&path), &NAMESPACE).await;
         let store = open().await?;
         commit(
             &store,

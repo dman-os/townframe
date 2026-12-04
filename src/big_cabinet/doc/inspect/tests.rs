@@ -34,8 +34,8 @@ use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use method_core::ContextError;
 use secret_utils_rs::SecretStore;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Admission;
 use service_utils_rs::CallOrigin;
@@ -708,7 +708,7 @@ async fn inspection_scope_is_distinct_and_retracting_the_introduced_actor_revoke
             }
             .metadata(),
             MintDocCapability {
- capability: None,
+                capability: None,
                 scope: DocScope {
                     read: DocScope::read_all([document.clone()]),
                     ..DocScope::default()
@@ -895,7 +895,7 @@ async fn direct_irpc_and_xrpc_share_exact_heads_evidence_and_denials() {
     let transports = [
         fixture.docs.client.clone(),
         Client::new(Transport::irpc(irpc, CallOrigin::LocalNode)),
-        Client::new(Transport::xrpc(XrpcClient::new(base, BODY_LIMIT).unwrap())),
+        Client::new(Transport::remote(XrpcClient::new(base, BODY_LIMIT).unwrap())),
     ];
     for client in &transports {
         assert_eq!(

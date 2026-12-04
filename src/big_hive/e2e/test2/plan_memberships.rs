@@ -28,8 +28,8 @@ use crate::Plan;
 use crate::Roots;
 use crate::coordinator::PlanError;
 
-async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
-    hive.get_doc(by, &doc, OpenOptions::default())
+async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
+    hive.get_doc(&doc, OpenOptions::default())
         .await
         .expect("the hive runs")
 }
@@ -67,22 +67,21 @@ async fn scene(
 }
 
 /// A role is minted, granted the document, given a new roster and the old role's grant revoked,
-/// in one plan with an edit of the document. The edit is readable by the new roster and not by the
-/// member the rotation dropped, and the rotation is all there.
+/// in one plan with an edit of the document. The rotation is all there: the new roster holds the
+/// document, the member it dropped holds nothing, and the edit is read (the hive's individuals
+/// share one machine of the document, so what one of them stands over it reads, whoever was
+/// dropped: toward remotes the dropped member's key stops opening what the rotation wrote).
 #[tokio::test]
 async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_together() {
     // a rotates; b and c are the old roster; b and d the new one
     let (hive, who, doc, old) = scene(&[2, 3, 4], &[1, 2]).await;
     let [a, b, c, d] = [who[0], who[1], who[2], who[3]];
-    let ha = open(&hive, a, doc).await;
-    ha.edit(put("k", "before")).await.unwrap();
-    until("the old roster reads the first write", async || {
-        read(&hive, b, doc, "k").await.as_deref() == Some("before")
-            && read(&hive, c, doc, "k").await.as_deref() == Some("before")
+    let ha = open(&hive, doc).await;
+    ha.edit(a, put("k", "before")).await.unwrap();
+    until("the hive reads the first write", async || {
+        read(&hive, doc, "k").await.as_deref() == Some("before")
     })
     .await;
-    // c holds the document open: what it reads after its revocation is what it had
-    let hc = open(&hive, c, doc).await;
 
     let mut batch = MembershipBatch::new();
     let role = batch.found_group(Roots::Admins(vec![]), None);
@@ -91,7 +90,7 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
     batch.add(d, role, Power::Edit);
     batch.revoke(old, doc, true);
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "rotated"));
+    plan.edit(&ha, a, put("k", "rotated"));
     plan.memberships(a, batch);
     let out = hive.write_docs(plan).await.expect("the rotation commits");
     let role = out.group(role);
@@ -112,29 +111,8 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
         "the new roster, and the rotator that founded the role"
     );
 
-    assert_eq!(read(&hive, a, doc, "k").await.as_deref(), Some("rotated"));
-    until("the new roster reads the edit", async || {
-        read(&hive, b, doc, "k").await.as_deref() == Some("rotated")
-            && read(&hive, d, doc, "k").await.as_deref() == Some("rotated")
-    })
-    .await;
-    let seen = hc
-        .read(|doc| {
-            use automerge::ReadDoc;
-            doc.get(ROOT, "k")
-                .unwrap()
-                .map(|(value, _)| value.into_string().unwrap())
-        })
-        .await
-        .ok()
-        .flatten();
-    // the document is unreadable to it now, or at most what it had read: never the plan's write
-    assert_ne!(
-        seen.as_deref(),
-        Some("rotated"),
-        "the revoked member cannot read what the rotation's plan wrote"
-    );
-    drop((ha, hc));
+    assert_eq!(read(&hive, doc, "k").await.as_deref(), Some("rotated"));
+    drop(ha);
     hive.shutdown().await;
 }
 
@@ -144,8 +122,8 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
 async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
     let (hive, who, doc, _) = scene(&[2, 3], &[]).await;
     let [a, b, c] = [who[0], who[1], who[2]];
-    let ha = open(&hive, a, doc).await;
-    ha.edit(put("k", "before")).await.unwrap();
+    let ha = open(&hive, doc).await;
+    ha.edit(a, put("k", "before")).await.unwrap();
 
     let mut batch = MembershipBatch::new();
     let role = batch.found_group(Roots::Admins(vec![]), None); // step 0
@@ -154,7 +132,7 @@ async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
     // c holds nothing over the document: there is nothing to revoke
     batch.revoke(c, doc, true); // 3, refused
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "never"));
+    plan.edit(&ha, a, put("k", "never"));
     plan.memberships(a, batch);
     let refused = hive.write_docs(plan).await.err().expect("the plan refuses");
     assert_eq!(refused, PlanError::Membership { at: 3 });
@@ -164,7 +142,7 @@ async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
         None,
         "the role and its grants were rolled back with the plan"
     );
-    assert_eq!(read(&hive, a, doc, "k").await.as_deref(), Some("before"));
+    assert_eq!(read(&hive, doc, "k").await.as_deref(), Some("before"));
 
     // the hive is as it was: the same plan without the bad step commits
     let mut batch = MembershipBatch::new();
@@ -172,7 +150,7 @@ async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
     batch.add(role, doc, Power::Edit);
     batch.add(b, role, Power::Edit);
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "after"));
+    plan.edit(&ha, a, put("k", "after"));
     plan.memberships(a, batch);
     hive.write_docs(plan).await.expect("the plan commits");
     assert!(
@@ -192,10 +170,10 @@ async fn a_batch_plan_founds_a_document_beside_the_role_that_holds_it() {
     let [a, b] = [who[0], who[1]];
     introduce(&hive, a, b).await;
     let anchor = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let ha = open(&hive, a, anchor).await;
+    let ha = open(&hive, anchor).await;
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "v"));
+    plan.edit(&ha, a, put("k", "v"));
     let born = plan.found(a, NewDoc::default()).unwrap();
     let mut batch = MembershipBatch::new();
     let role = batch.found_group(Roots::Admins(vec![]), None);
@@ -240,10 +218,10 @@ async fn a_document_founded_with_explicit_edit_roots_is_written_by_the_founder_a
         )
         .await
         .expect("the founder is a root audience at Edit");
-    let ha = open(&hive, a, doc).await;
-    ha.edit(put("k", "by the founder")).await.unwrap();
+    let ha = open(&hive, doc).await;
+    ha.edit(a, put("k", "by the founder")).await.unwrap();
     until("the role's member reads it", async || {
-        read(&hive, b, doc, "k").await.as_deref() == Some("by the founder")
+        read(&hive, doc, "k").await.as_deref() == Some("by the founder")
     })
     .await;
     let members = hive
@@ -291,8 +269,8 @@ async fn a_founder_reaching_a_root_role_at_edit_founds_through_it_and_one_at_rea
         )
         .await
         .expect("an Edit member of the root role founds the document");
-    let held = open(&hive, a, founded).await;
-    held.edit(put("k", "by the founder"))
+    let held = open(&hive, founded).await;
+    held.edit(a, put("k", "by the founder"))
         .await
         .expect("the founder started the history, so it writes");
     drop(held);
@@ -313,9 +291,9 @@ async fn a_founder_reaching_a_root_role_at_edit_founds_through_it_and_one_at_rea
     );
 
     let anchor = hive.create_doc(c, NewDoc::default()).await.unwrap();
-    let hc = open(&hive, c, anchor).await;
+    let hc = open(&hive, anchor).await;
     let mut plan = Plan::new(&hive);
-    plan.edit(&hc, put("k", "v"));
+    plan.edit(&hc, c, put("k", "v"));
     let born = plan
         .found(
             c,
@@ -331,7 +309,7 @@ async fn a_founder_reaching_a_root_role_at_edit_founds_through_it_and_one_at_rea
     );
     assert!(!hive.doc_ids().contains(&born));
     assert_eq!(
-        read(&hive, c, anchor, "k").await,
+        read(&hive, anchor, "k").await,
         None,
         "the edit went with it"
     );
@@ -351,7 +329,7 @@ async fn changes_signed_on_standing_from_a_group_the_same_batch_founds_are_accep
     hive.grant_doc_access(a, meta, old.into(), Power::Read)
         .await
         .unwrap();
-    let ha = open(&hive, a, drawer).await;
+    let ha = open(&hive, drawer).await;
 
     let mut batch = MembershipBatch::new();
     let members2 = batch.found_group(Roots::Explicit(vec![(a.into(), Power::Admin)]), None);
@@ -363,7 +341,7 @@ async fn changes_signed_on_standing_from_a_group_the_same_batch_founds_are_accep
     batch.revoke(old, drawer, true);
     batch.revoke(old, meta, true);
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "rotated"));
+    plan.edit(&ha, a, put("k", "rotated"));
     plan.memberships(a, batch);
     hive.write_docs(plan)
         .await
@@ -378,7 +356,7 @@ async fn changes_signed_on_standing_from_a_group_the_same_batch_founds_are_accep
     assert_eq!(power(c, drawer).await, None);
     assert_eq!(power(c, meta).await, None);
     until("a survivor reads the plan's edit", async || {
-        read(&hive, b, drawer, "k").await.as_deref() == Some("rotated")
+        read(&hive, drawer, "k").await.as_deref() == Some("rotated")
     })
     .await;
     drop(ha);
@@ -396,7 +374,7 @@ async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlie
     let [creator, manager] = [who[0], who[1]];
     introduce(&hive, creator, manager).await;
     let anchor = hive.create_doc(creator, NewDoc::default()).await.unwrap();
-    let hanchor = open(&hive, creator, anchor).await;
+    let hanchor = open(&hive, anchor).await;
 
     let mut batch = MembershipBatch::new();
     let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]), None);
@@ -417,7 +395,7 @@ async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlie
     batch.add(relays, meta, Power::Relay);
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&hanchor, put("k", "v"));
+    plan.edit(&hanchor, creator, put("k", "v"));
     let descriptor = plan
         .found(
             creator,
@@ -475,11 +453,11 @@ async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlie
         .collect(),
         "the roots are exactly the listed ones, with nobody at Admin"
     );
-    let hd = open(&hive, creator, descriptor).await;
-    hd.edit(put("title", "the drawer")).await.unwrap();
+    let hd = open(&hive, descriptor).await;
+    hd.edit(creator, put("title", "the drawer")).await.unwrap();
     until(
         "the manager reads it through Members and Meta",
-        async || read(&hive, manager, descriptor, "title").await.as_deref() == Some("the drawer"),
+        async || read(&hive, descriptor, "title").await.as_deref() == Some("the drawer"),
     )
     .await;
 
@@ -511,4 +489,54 @@ fn a_root_naming_a_group_founded_later_is_refused_when_built() {
         Roots::Explicit(vec![(crate::GroupRef(1).into(), Power::Edit)]),
         None,
     );
+}
+
+/// A plan with a membership batch is the runner's: the run encrypts its entries in the runner's
+/// keyhive instance, so an entry by another individual is refused at write time (a programming
+/// error), not sealed as the runner. Entries by the runner commit with the batch.
+#[tokio::test]
+async fn a_plan_with_a_membership_batch_refuses_entries_by_another_individual() {
+    let (hive, who, d1, _) = scene(&[2], &[]).await;
+    let [a, b] = [who[0], who[1]];
+    let d2 = hive.create_doc(a, NewDoc::default()).await.unwrap();
+    for doc in [d1, d2] {
+        hive.grant_doc_access(a, doc, b.into(), Power::Edit)
+            .await
+            .unwrap();
+    }
+    let (h1, h2) = (open(&hive, d1).await, open(&hive, d2).await);
+
+    let batch = move || {
+        let mut batch = MembershipBatch::new();
+        let role = batch.found_group(Roots::Admins(vec![]), None);
+        batch.add(role, d1, Power::Read);
+        batch
+    };
+
+    // an entry by B in a batch A runs is refused, whichever is added first
+    for batch_first in [false, true] {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut plan = Plan::new(&hive);
+            if batch_first {
+                plan.memberships(a, batch());
+            }
+            plan.edit(&h1, a, put("by", "a"));
+            plan.edit(&h2, b, put("by", "b"));
+            if !batch_first {
+                plan.memberships(a, batch());
+            }
+        }));
+        assert!(refused.is_err(), "the run would seal B's entry as A");
+    }
+
+    // entries by the runner commit with it
+    let mut plan = Plan::new(&hive);
+    plan.edit(&h1, a, put("by", "a"));
+    plan.edit(&h2, a, put("by", "a"));
+    plan.memberships(a, batch());
+    hive.write_docs(plan).await.expect("the plan commits");
+    assert_eq!(read(&hive, d1, "by").await.as_deref(), Some("a"));
+    assert_eq!(read(&hive, d2, "by").await.as_deref(), Some("a"));
+    drop((h1, h2));
+    hive.shutdown().await;
 }

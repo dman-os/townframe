@@ -17,11 +17,11 @@ pub use crate::native::runtime_scope;
 #[cfg(feature = "wasmtime")]
 pub use crate::wasm::WasmPackage;
 #[cfg(feature = "wasmtime")]
-pub use crate::wasm::component_package;
-#[cfg(feature = "wasmtime")]
-pub use crate::wasm::set_component_cache_directory;
+pub use crate::wasm::WasmEngine;
 #[cfg(feature = "wasmtime")]
 pub use crate::wasm::factory as wasm_factory;
+#[cfg(feature = "wasmtime")]
+pub use crate::wasm::set_component_cache_directory;
 #[cfg(feature = "wcmp")]
 pub use crate::wcmp::WcmpPackage;
 #[cfg(feature = "wcmp")]

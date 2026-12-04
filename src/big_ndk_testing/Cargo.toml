@@ -15,18 +15,19 @@ path = "lib.rs"
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest"] }
 big_blobs.workspace = true
+big_dispatch_router.workspace = true
 big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_ndk.workspace = true
 big_node = { workspace = true, features = ["test-support"] }
-big_nodule.workspace = true
+big_blobs_native.workspace = true
+big_nodule_exec.workspace = true
 big_nodule_core.workspace = true
 big_nodule_wasm.workspace = true
 big_cartridges_core = { workspace = true, features = ["test-support"] }
 method_core.workspace = true
 secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
-service_client_native_rs.workspace = true
 service_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true

@@ -43,7 +43,7 @@ use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::TempTag;
 use serde_json::Value;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
@@ -816,12 +816,18 @@ impl DocumentBlobs {
                     if offset == reader.plaintext_len() {
                         return Ok(None);
                     }
+                    // `read_plaintext_at` reads through the store's synchronous reader (a pread on the
+                    // filesystem store), so native hands it to the blocking pool; a browser has none,
+                    // and its in-memory store reads without blocking.
+                    #[cfg(not(target_arch = "wasm32"))]
                     let (reader, chunk) = tokio::task::spawn_blocking(move || {
                         let chunk = reader.read_plaintext_at(offset, 64 * 1024);
                         (reader, chunk)
                     })
                     .await
                     .expect("plaintext decoding task panicked");
+                    #[cfg(target_arch = "wasm32")]
+                    let chunk = reader.read_plaintext_at(offset, 64 * 1024);
                     let chunk = chunk.map_err(std::io::Error::other)?;
                     let next = offset + chunk.len() as u64;
                     Ok(Some((chunk, (reader, next))))

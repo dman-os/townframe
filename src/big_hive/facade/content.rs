@@ -91,7 +91,6 @@ use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
-use big_automata_sqlite::SqlitePeerCursors;
 use futures::future::BoxFuture;
 use n0_future::task::JoinSet;
 use sedimentree_core::depth::CountLeadingZeroBytes;
@@ -268,20 +267,14 @@ impl<D: SqliteDb> Documents for Naming<D> {
     }
 
     async fn register(&self, names: &DocNames) {
-        let doc = self
-            .docs
-            .directory
-            .register(names.keyhive, names.individual)
-            .await;
+        let doc = self.docs.directory.register(names.keyhive).await;
         let known = self
             .named
             .lock()
             .expect("never held across a panic")
             .contains(&doc);
         if !known {
-            self.keyhive
-                .name_doc(doc, names.keyhive, names.individual)
-                .await;
+            self.keyhive.name_doc(doc, names.keyhive).await;
             self.named
                 .lock()
                 .expect("never held across a panic")
@@ -313,7 +306,6 @@ type ObjectRoutes = BTreeMap<[u8; 32], BTreeMap<ObjKey, BTreeSet<Subject>>>;
 /// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
     sync: SyncOf<D>,
-    db: D,
     parts: HivePartStore<D>,
     clock: Clock,
     /// Each driver's entropy.
@@ -355,7 +347,6 @@ impl<D: SqliteDb> Content<D> {
     /// Open the content path over `parts`. No peer is connected yet.
     #[expect(clippy::too_many_arguments, reason = "the pieces of one content path")]
     pub(super) fn start(
-        db: D,
         parts: HivePartStore<D>,
         clock: Clock,
         rng: big_automata::kit::Rng,
@@ -387,7 +378,6 @@ impl<D: SqliteDb> Content<D> {
         );
         Self {
             sync,
-            db,
             parts,
             clock,
             rng,
@@ -595,7 +585,12 @@ impl<D: SqliteDb> Drivers<D> {
     async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
         let content = &self.content;
         let key = PeerKey::new(peer.as_bytes());
-        let mut config = DriverConfig::new(key.clone(), "hive", content.rng.clone());
+        let mut config = DriverConfig::new(
+            key.clone(),
+            content.parts.namespace().clone(),
+            "hive",
+            content.rng.clone(),
+        );
         config.min_backoff = content.backoff.min;
         config.max_backoff = content.backoff.max;
         let (driver, run) = PeerDriver::start(
@@ -603,7 +598,7 @@ impl<D: SqliteDb> Drivers<D> {
             Arc::clone(&content.clock),
             content.facts.clone(),
             content.sync.peer(key.clone()),
-            SqlitePeerCursors::new(content.db.clone()),
+            content.parts.peer_cursors(),
             content.parts.clone(),
         );
         self.loops.spawn(run);

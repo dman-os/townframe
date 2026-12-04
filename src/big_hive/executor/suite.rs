@@ -26,7 +26,6 @@ use big_automata::rev::RevSource;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use ed25519_dalek::SigningKey;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
@@ -59,6 +58,7 @@ use super::Executor;
 use super::Frontier;
 use super::FrontierWrite;
 use super::Verdict;
+use crate::HiveNamespaces as _;
 use crate::coordinator::DocId;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
@@ -68,7 +68,6 @@ mod arrivals;
 mod atomic;
 mod differential;
 mod epoch;
-pub(crate) mod exclusive;
 mod frontier;
 
 pub(crate) type Ref = [u8; 32];
@@ -167,11 +166,10 @@ impl<D: SqliteDb> Rig<D> {
     ) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
         let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), who, Kek::new(1, [7; 32]));
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -223,11 +221,7 @@ impl<D: SqliteDb> Rig<D> {
 
     /// A plan of just these documents, as the rig's individual.
     pub(crate) async fn plan(&self, docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
-        let mut plan = plan(docs).await;
-        for doc in &mut plan.docs {
-            doc.individual = self.who;
-        }
-        plan
+        plan(docs).await
     }
 
     pub(crate) async fn run(&self, docs: Vec<Doc>) -> Executed {
@@ -251,6 +245,7 @@ impl<D: SqliteDb> Rig<D> {
     pub(crate) async fn frontier(&self, doc: u8) -> Option<(Frontier, BTreeSet<PartKey>)> {
         let state = self
             .parts
+            .heads()
             .obj_states(&[frontier_obj(doc)])
             .await
             .unwrap()
@@ -438,7 +433,6 @@ impl Doc {
                     epoch: self.frontier_epoch,
                 }),
             keyhive_doc: doc_key(self.id),
-            individual: fixture_individual(),
             if_epoch: self.if_epoch,
         }
     }

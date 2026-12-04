@@ -1,16 +1,16 @@
 use super::*;
 use automerge::transaction::Transactable;
+use big_automata::driver::ObjJob;
+use big_automata::driver::SyncBackend as _;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
-use big_automata::driver::ObjJob;
-use big_automata::driver::SyncBackend as _;
 use futures::future::BoxFuture;
-use service_client_native_rs::Client;
-use service_client_native_rs::InlineRoute;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::InlineRoute;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 use sqlite_rs::SqliteRuntime;
@@ -64,7 +64,11 @@ impl Harness {
         };
         let parts = match path {
             Some(path) => {
-                let db = runtime.database(path.join("blob-parts.sqlite"), &[], "fixture_part_migrations");
+                let db = runtime.database(
+                    path.join("blob-parts.sqlite"),
+                    &[],
+                    "fixture_part_migrations",
+                );
                 hive.parts_in(db, sql.clone()).await
             }
             None => hive.parts(&runtime, sql.clone()).await,
@@ -72,7 +76,7 @@ impl Harness {
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: match path {
-                Some(path) => crate::Storage::filesystem(path.join("blobs")).await?,
+                Some(path) => crate::service::tests::filesystem_storage(path.join("blobs")).await?,
                 None => crate::Storage::memory()?,
             },
             sql: sql.clone(),

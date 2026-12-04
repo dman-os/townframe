@@ -15,14 +15,14 @@ path = "lib.rs"
 utils_rs.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
-big_dispatch.workspace = true
+big_dispatch_router.workspace = true
+big_nodule_exec.workspace = true
 big_dispatch_core.workspace = true
 big_nodule_core = { workspace = true, features = ["schemars"] }
 big_blobs_core.workspace = true
 method_lexicon.workspace = true
 big_cartridges_core.workspace = true
 service_client_core_rs.workspace = true
-service_client_native_rs.workspace = true
 service_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
@@ -46,11 +46,25 @@ futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[features]
+# Constructors of what only the state actor can make (a `Reensure`, a `MissingAuthorityLookup`),
+# for tests of an executor in another crate.
+test-support = ["big_nodule_exec/test-support"]
 
 [dev-dependencies]
 #
 # internal
+big_dispatch.workspace = true
+big_hive.workspace = true
+big_automata.workspace = true
+keyhive_sqlite.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
+ed25519-dalek.workspace = true
 big_cartridges = { workspace = true }
 big_cartridges_core = { workspace = true, features = ["test-support"] }
 big_blobs.workspace = true

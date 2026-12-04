@@ -9,7 +9,7 @@
 
 mod collections;
 mod documents;
-mod wasi;
+
 
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
@@ -56,6 +56,7 @@ use wcmp::ResourceAny;
 use wcmp::ResourceTable;
 use wcmp::Stalled;
 use wcmp::Store;
+use wcmp_wasi as wasi;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivationError {
@@ -197,11 +198,7 @@ impl WcmpStoreState {
 /// incarnation's driver ticks it. Nothing else would wake the driver for that, so the new task
 /// would sit unpolled until an unrelated wake: a collection feed's long poll expiring (30 s) is
 /// the only one a layout has.
-pub fn first_poll<F: Future>(
-    call: F,
-    waker: &Waker,
-    export: impl std::fmt::Display,
-) -> F::Output {
+pub fn first_poll<F: Future>(call: F, waker: &Waker, export: impl std::fmt::Display) -> F::Output {
     let entered = match std::pin::pin!(call).poll(&mut Context::from_waker(waker)) {
         Poll::Ready(output) => output,
         Poll::Pending => panic!(
@@ -847,7 +844,10 @@ impl WcmpRuntime {
             Err(trap) => {
                 guard.take();
                 drop(guard);
-                self.trapped(writer, format!("guest trapped in presentation.dispatch: {trap}"));
+                self.trapped(
+                    writer,
+                    format!("guest trapped in presentation.dispatch: {trap}"),
+                );
                 EventResponse::default()
             }
         }
@@ -903,7 +903,7 @@ pub mod test_utils {
     pub use crate::convert_mutation;
     pub use crate::documents::receipt_to_wire;
     pub use crate::documents::wit;
-    pub use crate::wasi::define as define_wasi;
+    pub use wcmp_wasi::define as define_wasi;
     pub use crate::wit_presentation;
 
     /// [`crate::WcmpRuntime::close`], inspecting the store once the guest released its root

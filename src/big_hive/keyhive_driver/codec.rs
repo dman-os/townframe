@@ -24,6 +24,7 @@ use keyhive_core::cgka::EphemeralEpoch;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -542,6 +543,11 @@ pub(crate) fn encode_request(request: Request) -> Vec<u8> {
     }
 }
 
+/// Whether `payload` is a [`Request::Cover`].
+pub(crate) fn is_cover(payload: &[u8]) -> bool {
+    payload[0] == COVER
+}
+
 pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     let rest = payload.split_off(1);
     match payload[0] {
@@ -562,12 +568,14 @@ pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     }
 }
 
-/// A checkpoint's answer: nothing, or the id and the covered heads (the plaintext is fixed).
-pub(crate) fn encode_cover_answer(due: Option<Plain>) -> Vec<u8> {
-    let Some(plain) = due else {
+/// A checkpoint's answer: nothing, or the individual that is to write it, the id and the covered
+/// heads (the plaintext is fixed).
+pub(crate) fn encode_cover_answer(due: Option<(IndividualId, Plain)>) -> Vec<u8> {
+    let Some((who, plain)) = due else {
         return vec![0];
     };
     let mut out = vec![1];
+    out.extend_from_slice(who.as_bytes());
     out.extend_from_slice(plain.head.as_bytes());
     for parent in &plain.parents {
         out.extend_from_slice(parent.as_bytes());
@@ -575,23 +583,31 @@ pub(crate) fn encode_cover_answer(due: Option<Plain>) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decode_cover_answer(payload: &[u8]) -> Option<Plain> {
+pub(crate) fn decode_cover_answer(payload: &[u8]) -> Option<(IndividualId, Plain)> {
     let (tag, rest) = payload.split_first().expect("a cover answer is tagged");
     if *tag == 0 {
         return None;
     }
+    let (who, rest) = rest.split_at(32);
+    let who = IndividualId::from(
+        Identifier::from_bytes(who.try_into().expect("32 bytes"))
+            .expect("a cover answer names a valid individual"),
+    );
     let (head, parents) = rest.split_at(32);
-    Some(Plain {
-        head: CommitId::new(head.try_into().expect("32 bytes")),
-        parents: parents
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|parent| CommitId::new(*parent))
-            .collect(),
-        bytes: crate::cipher::CHECKPOINT.to_vec(),
-        fragment: None,
-    })
+    Some((
+        who,
+        Plain {
+            head: CommitId::new(head.try_into().expect("32 bytes")),
+            parents: parents
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .map(|parent| CommitId::new(*parent))
+                .collect(),
+            bytes: crate::cipher::CHECKPOINT.to_vec(),
+            fragment: None,
+        },
+    ))
 }
 
 /// A decryption's answer as the machine carries it, in the plaintext's place: the plaintext and

@@ -33,31 +33,32 @@ mod stdio;
 
 use async_trait::async_trait;
 use big_blobs::BlobService;
-use big_blobs::service::mount::WorkingMount;
+use big_blobs_native::WorkingMount;
+use big_blobs_native::WorkingMounts;
 use big_blobs_core::BlobId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch::Caller;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Readiness;
-use big_nodule::XrpcBody;
-use big_nodule::egress;
-use big_nodule::egress::WorkloadCaller;
-use big_nodule::executor::HandlerSpec;
-use big_nodule::executor::Hosted;
-use big_nodule::executor::NoduleExecutor;
-use big_nodule::executor::Reensure;
-use big_nodule::executor::RoutineCapabilities;
-use big_nodule::wire::delivery_headers;
-use big_nodule::wire::gateway_error;
-use big_nodule::wire::provider_result;
+use service_client_core_rs::xrpc::XrpcBody;
+use big_nodule_exec::egress;
+use big_nodule_exec::egress::WorkloadCaller;
+use big_nodule_exec::executor::HandlerSpec;
+use big_nodule_exec::executor::Hosted;
+use big_nodule_exec::executor::NoduleExecutor;
+use big_nodule_exec::executor::Reensure;
+use big_nodule_exec::executor::RoutineCapabilities;
+use big_nodule_exec::wire::delivery_headers;
+use big_nodule_exec::wire::gateway_error;
+use big_nodule_exec::wire::provider_result;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
@@ -74,7 +75,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
 use std::collections::BTreeMap;
@@ -236,6 +237,8 @@ pub struct WasmExecutor {
     host: Arc<Host>,
     ingress: Arc<Ingress<Sealed, Egress>>,
     blobs: Arc<BlobService>,
+    /// Where each workload's working mount is created, beside the blob store.
+    working_mounts: Arc<WorkingMounts>,
     /// What `ensure` started, by cartridge. Never locked across an await: `ensure` and `retire` are
     /// only called from the nodule service's state actor, one at a time, so the check, start
     /// and insert in `ensure` cannot interleave with another call for the same cartridge.
@@ -272,6 +275,7 @@ struct Running {
 /// reach `127.0.0.1`. A guest's own `127.0.0.1` and `localhost` never do.
 pub async fn boot(
     blobs: Arc<BlobService>,
+    working_mounts: Arc<WorkingMounts>,
     dispatch: Client<DispatchProtocol>,
     allow_host_loopback: bool,
 ) -> Res<(Arc<WasmExecutor>, StopToken)> {
@@ -296,7 +300,7 @@ pub async fn boot(
             Engine::builder()
                 .with_guest_stdio(Arc::new(stdio::Stdio(Arc::clone(&pipes))))
                 // The one place a workload's host directory may come from: its working mount.
-                .with_allowed_host_paths([blobs.working_mounts().root().to_owned()])
+                .with_allowed_host_paths([working_mounts.root().to_owned()])
                 .build()
                 .to_eyre()?,
         )
@@ -315,6 +319,9 @@ pub async fn boot(
     let stopper = spawner.clone();
     let stopping = Arc::clone(&host);
     let stopped_mounts = Arc::clone(&mounts);
+    // The working mounts (a memory store's live in a scratch directory the mounts own) must outlive
+    // the removal below, even when the executor itself has been dropped by then.
+    let mounts_root = Arc::clone(&working_mounts);
     spawner
         .spawn(async move {
             stopper.cancelled().await;
@@ -325,6 +332,7 @@ pub async fn boot(
             for mount in remaining.into_values() {
                 mount.remove().await.expect("removing a working mount");
             }
+            drop(mounts_root);
         })
         .expect("a fresh stop token accepts tasks");
 
@@ -368,6 +376,7 @@ pub async fn boot(
             host,
             ingress,
             blobs,
+            working_mounts,
             hosted: Mutex::default(),
             signers,
             mounts,
@@ -451,8 +460,7 @@ impl WasmExecutor {
         );
         // And it opens the workload's volumes then, so the mount exists first too.
         let mount = self
-            .blobs
-            .working_mounts()
+            .working_mounts
             .create()
             .await
             .expect("creating a working mount");
@@ -788,7 +796,7 @@ impl Provider for WasmProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
         };
 
         // The guest sees the contract every XRPC hop speaks, built by the shared `wire`.
@@ -939,7 +947,7 @@ type Signers = Arc<Mutex<BTreeMap<String, WorkloadCaller>>>;
 type Mounts = Arc<Mutex<BTreeMap<String, Arc<WorkingMount>>>>;
 
 /// The `dispatch.local` egress of the wash host: adapts a workload's outgoing `wasi:http`
-/// request to [`big_nodule::egress::call`], which authorizes it for every executor alike. What
+/// request to [`big_nodule_exec::egress::call`], which authorizes it for every executor alike. What
 /// is specific to this executor is the signer: the workload's own actor, found by the host's
 /// workload id (not guest-controllable) in [`Signers`].
 #[derive(Clone)]

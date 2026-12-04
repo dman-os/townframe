@@ -7,7 +7,6 @@ use std::sync::Arc;
 use automerge::ROOT;
 use automerge::transaction::Transactable;
 use keyhive_core::principal::document::id::DocumentId;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 
 use super::super::hub_keyhive::Db;
@@ -23,8 +22,8 @@ use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 
-async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
-    hive.get_doc(by, &doc, OpenOptions::default())
+async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
+    hive.get_doc(&doc, OpenOptions::default())
         .await
         .expect("the hive runs")
 }
@@ -41,12 +40,13 @@ async fn a_plan_of_two_documents_commits_both() {
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
     );
-    let (h1, h2) = (open(&hive, a, d1).await, open(&hive, a, d2).await);
+    let (h1, h2) = (open(&hive, d1).await, open(&hive, d2).await);
 
     let mut plan = Plan::new(&hive);
-    let one = plan.edit(&h1, DocEdit::plain(|tx| tx.put(ROOT, "k", "one")));
+    let one = plan.edit(&h1, a, DocEdit::plain(|tx| tx.put(ROOT, "k", "one")));
     let two = plan.edit(
         &h2,
+        a,
         DocEdit::plain(|tx| {
             tx.put(ROOT, "k", "two")?;
             Ok(7_u8)
@@ -56,8 +56,8 @@ async fn a_plan_of_two_documents_commits_both() {
     out.take(one);
     assert_eq!(out.take(two), 7);
 
-    assert_eq!(read(&hive, a, d1, "k").await.as_deref(), Some("one"));
-    assert_eq!(read(&hive, a, d2, "k").await.as_deref(), Some("two"));
+    assert_eq!(read(&hive, d1, "k").await.as_deref(), Some("one"));
+    assert_eq!(read(&hive, d2, "k").await.as_deref(), Some("two"));
     drop((h1, h2));
     hive.shutdown().await;
 }
@@ -70,11 +70,12 @@ async fn a_plan_with_an_entry_that_fails_commits_none_of_them() {
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
     );
-    let (h1, h2) = (open(&hive, a, d1).await, open(&hive, a, d2).await);
+    let (h1, h2) = (open(&hive, d1).await, open(&hive, d2).await);
 
     let mut plan = Plan::<_, &'static str>::new(&hive);
     plan.edit(
         &h1,
+        a,
         DocEdit::new(|tx| {
             tx.put(ROOT, "k", "one").map_err(OpError::Automerge)?;
             Ok(())
@@ -82,6 +83,7 @@ async fn a_plan_with_an_entry_that_fails_commits_none_of_them() {
     );
     plan.edit(
         &h2,
+        a,
         DocEdit::<(), &'static str>::new(|_| Err(OpError::Typed("no"))),
     );
     let refused = hive.write_docs(plan).await.err().expect("the plan fails");
@@ -96,17 +98,17 @@ async fn a_plan_with_an_entry_that_fails_commits_none_of_them() {
         "{refused:?}"
     );
     assert_eq!(
-        read(&hive, a, d1, "k").await,
+        read(&hive, d1, "k").await,
         None,
         "the entry that could have committed did not"
     );
 
     // and both documents are released: a later plan commits
     let mut plan = Plan::new(&hive);
-    plan.edit(&h1, put("k", "one"));
-    plan.edit(&h2, put("k", "two"));
+    plan.edit(&h1, a, put("k", "one"));
+    plan.edit(&h2, a, put("k", "two"));
     hive.write_docs(plan).await.expect("the plan commits");
-    assert_eq!(read(&hive, a, d1, "k").await.as_deref(), Some("one"));
+    assert_eq!(read(&hive, d1, "k").await.as_deref(), Some("one"));
     drop((h1, h2));
     hive.shutdown().await;
 }
@@ -119,17 +121,17 @@ async fn an_entry_of_an_individual_that_may_not_write_refuses_the_whole_plan() {
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
     );
-    let ha = open(&hive, a, d1).await;
-    // c has a view of d2 and no standing in it
-    let hc = open(&hive, c, d2).await;
+    let ha = open(&hive, d1).await;
+    // c has no standing in d2: its entry is refused, with no fall-through to a's standing
+    let hc = open(&hive, d2).await;
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "a"));
-    plan.edit(&hc, put("k", "c"));
+    plan.edit(&ha, a, put("k", "a"));
+    plan.edit(&hc, c, put("k", "c"));
     let refused = hive.write_docs(plan).await.err().expect("the plan fails");
     assert!(matches!(refused, PlanError::Denied { .. }), "{refused:?}");
-    assert_eq!(read(&hive, a, d1, "k").await, None, "nothing was stored");
-    assert_eq!(read(&hive, a, d2, "k").await, None, "nothing was stored");
+    assert_eq!(read(&hive, d1, "k").await, None, "nothing was stored");
+    assert_eq!(read(&hive, d2, "k").await, None, "nothing was stored");
     drop((ha, hc));
     hive.shutdown().await;
 }
@@ -142,17 +144,16 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     introduce(&hive, b, a).await;
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
     let d2 = hive.create_doc(b, NewDoc::default()).await.unwrap();
-    let (ha, hb) = (open(&hive, a, d1).await, open(&hive, b, d2).await);
-    assert_ne!(ha.individual(), hb.individual());
+    let (ha, hb) = (open(&hive, d1).await, open(&hive, d2).await);
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("by", "a"));
-    plan.edit(&hb, put("by", "b"));
+    plan.edit(&ha, a, put("by", "a"));
+    plan.edit(&hb, b, put("by", "b"));
     hive.write_docs(plan).await.expect("the plan commits");
-    assert_eq!(read(&hive, a, d1, "by").await.as_deref(), Some("a"));
-    assert_eq!(read(&hive, b, d2, "by").await.as_deref(), Some("b"));
+    assert_eq!(read(&hive, d1, "by").await.as_deref(), Some("a"));
+    assert_eq!(read(&hive, d2, "by").await.as_deref(), Some("b"));
 
-    // each change is signed as its own view's individual: the actor is the view's
+    // each change is signed and acted as the individual that wrote it: the actor is its writer's
     async fn actors(handle: &BigDocHandle<Db>) -> Vec<automerge::ActorId> {
         handle
             .read(|doc| {
@@ -170,10 +171,10 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     assert_ne!(of_a, of_b);
 
     // and the individuals' later single writes still work (their sealed rows went to their own stores)
-    ha.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "a")))
+    ha.edit(a, crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "a")))
         .await
         .unwrap();
-    hb.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "b")))
+    hb.edit(b, crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "b")))
         .await
         .unwrap();
     drop((ha, hb));
@@ -188,7 +189,7 @@ async fn two_plans_over_the_same_documents_in_reversed_order_do_not_deadlock() {
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
         hive.create_doc(a, NewDoc::default()).await.unwrap(),
     );
-    let (h1, h2) = (open(&hive, a, d1).await, open(&hive, a, d2).await);
+    let (h1, h2) = (open(&hive, d1).await, open(&hive, d2).await);
     let (h1, h2) = (Arc::new(h1), Arc::new(h2));
 
     // each side names the documents in the opposite order, and they run against each other: a
@@ -200,8 +201,8 @@ async fn two_plans_over_the_same_documents_in_reversed_order_do_not_deadlock() {
         tokio::spawn(async move {
             for _ in 0..ROUNDS {
                 let mut plan = Plan::new(&hive);
-                plan.edit(&first, put(key, "x"));
-                plan.edit(&second, put(key, "x"));
+                plan.edit(&first, a, put(key, "x"));
+                plan.edit(&second, a, put(key, "x"));
                 hive.write_docs(plan).await.expect("the plan commits");
             }
         })
@@ -214,8 +215,8 @@ async fn two_plans_over_the_same_documents_in_reversed_order_do_not_deadlock() {
     right.await.unwrap();
 
     for doc in [d1, d2] {
-        assert_eq!(read(&hive, a, doc, "left").await.as_deref(), Some("x"));
-        assert_eq!(read(&hive, a, doc, "right").await.as_deref(), Some("x"));
+        assert_eq!(read(&hive, doc, "left").await.as_deref(), Some("x"));
+        assert_eq!(read(&hive, doc, "right").await.as_deref(), Some("x"));
     }
     drop((h1, h2));
     hive.shutdown().await;
@@ -230,15 +231,15 @@ async fn a_document_named_twice_in_a_plan_is_a_programming_error() {
     hive.grant_doc_access(a, doc, b.into(), Power::Edit)
         .await
         .unwrap();
-    let (ha, hb) = (open(&hive, a, doc).await, open(&hive, b, doc).await);
+    let (ha, hb) = (open(&hive, doc).await, open(&hive, doc).await);
     let named_twice = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut plan = Plan::new(&hive);
-        plan.edit(&ha, put("k", "a"));
-        plan.edit(&hb, put("k", "b"));
+        plan.edit(&ha, a, put("k", "a"));
+        plan.edit(&hb, b, put("k", "b"));
     }));
     assert!(
         named_twice.is_err(),
-        "two views of one document are one document"
+        "two entries for one document, though by two writers, name the document twice"
     );
     drop((ha, hb));
     hive.shutdown().await;
@@ -252,7 +253,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
     let [a, b] = [who[0], who[1]];
     introduce(&hive, a, b).await;
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let h1 = open(&hive, a, d1).await;
+    let h1 = open(&hive, d1).await;
 
     let mut history = automerge::Automerge::new();
     let mut tx = history.transaction();
@@ -260,7 +261,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
     tx.commit();
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&h1, put("k", "edited"));
+    plan.edit(&h1, a, put("k", "edited"));
     let born = plan
         .found(
             a,
@@ -276,20 +277,17 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
     hive.write_docs(plan).await.expect("the plan commits");
 
     assert!(hive.doc_ids().contains(&born));
-    assert_eq!(read(&hive, a, d1, "k").await.as_deref(), Some("edited"));
+    assert_eq!(read(&hive, d1, "k").await.as_deref(), Some("edited"));
     assert_eq!(
-        read(&hive, a, born, "born").await.as_deref(),
+        read(&hive, born, "born").await.as_deref(),
         Some("with this")
     );
-    // b holds the document from its birth, through its own view
-    let hb = open(&hive, b, born).await;
-    hb.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "1")))
+    // b holds the document from its birth: it writes as itself, and the hive reads it at once
+    let hb = open(&hive, born).await;
+    hb.edit(b, crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "1")))
         .await
         .unwrap();
-    super::super::nodes::until("a reads what b wrote in the founded document", async || {
-        read(&hive, a, born, "from_b").await.as_deref() == Some("1")
-    })
-    .await;
+    assert_eq!(read(&hive, born, "from_b").await.as_deref(), Some("1"));
     drop((h1, hb));
     hive.shutdown().await;
 }
@@ -300,13 +298,14 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     let (hive, who) = hive_of(&[1]).await;
     let a = who[0];
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let h1 = open(&hive, a, d1).await;
+    let h1 = open(&hive, d1).await;
     let reservation = hive.reserve_doc();
     let born = reservation.id();
 
     let mut plan = Plan::<_, &'static str>::new(&hive);
     plan.edit(
         &h1,
+        a,
         DocEdit::<(), &'static str>::new(|_| Err(OpError::Typed("no"))),
     );
     plan.found(
@@ -326,7 +325,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
 
     // the same reservation founds it with a plan that commits
     let mut plan = Plan::new(&hive);
-    plan.edit(&h1, put("k", "edited"));
+    plan.edit(&h1, a, put("k", "edited"));
     plan.found(
         a,
         NewDoc {
@@ -341,7 +340,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
 
     // and once founded, the reservation is spent
     let mut plan = Plan::new(&hive);
-    plan.edit(&h1, put("k", "again"));
+    plan.edit(&h1, a, put("k", "again"));
     plan.found(
         a,
         NewDoc {
@@ -354,7 +353,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
         hive.write_docs(plan).await.err(),
         Some(PlanError::AlreadyFounded)
     ));
-    assert_eq!(read(&hive, a, d1, "k").await.as_deref(), Some("edited"));
+    assert_eq!(read(&hive, d1, "k").await.as_deref(), Some("edited"));
     drop(h1);
     hive.shutdown().await;
 }
@@ -372,7 +371,7 @@ async fn a_founding_plan_whose_edited_document_moves_epoch_is_encrypted_again() 
     let (hive, who) = hive_of(&seeds).await;
     let a = who[0];
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let h1 = Arc::new(open(&hive, a, d1).await);
+    let h1 = Arc::new(open(&hive, d1).await);
     for other in &who[1..] {
         introduce(&hive, a, *other).await;
     }
@@ -389,6 +388,7 @@ async fn a_founding_plan_whose_edited_document_moves_epoch_is_encrypted_again() 
         let mut plan = Plan::new(&hive);
         plan.edit(
             &h1,
+            a,
             DocEdit::plain(move |tx| tx.put(ROOT, "round", round as i64)),
         );
         let born = plan.found(a, NewDoc::default()).unwrap();
@@ -408,13 +408,13 @@ async fn a_plan_whose_founding_is_refused_answers_refused_and_stores_nothing() {
     let (hive, who) = hive_of(&[1]).await;
     let a = who[0];
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let h1 = open(&hive, a, d1).await;
+    let h1 = open(&hive, d1).await;
     let stranger = keyhive_crypto::identifier::Identifier::from(
         &ed25519_dalek::SigningKey::from_bytes(&[93; 32]),
     );
 
     let mut plan = Plan::new(&hive);
-    plan.edit(&h1, put("k", "edited"));
+    plan.edit(&h1, a, put("k", "edited"));
     let born = plan
         .found(
             a,
@@ -429,11 +429,7 @@ async fn a_plan_whose_founding_is_refused_answers_refused_and_stores_nothing() {
         Some(PlanError::Founding { at: 0 })
     ));
     assert!(!hive.doc_ids().contains(&born), "nothing was founded");
-    assert_eq!(
-        read(&hive, a, d1, "k").await,
-        None,
-        "the edit did not commit"
-    );
+    assert_eq!(read(&hive, d1, "k").await, None, "the edit did not commit");
     drop(h1);
     hive.shutdown().await;
 }
@@ -445,12 +441,13 @@ async fn a_plans_rows_that_fail_give_their_error_back_and_found_nothing() {
     let (hive, who) = hive_of(&[1]).await;
     let a = who[0];
     let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let h1 = open(&hive, a, d1).await;
+    let h1 = open(&hive, d1).await;
 
     for founding in [false, true] {
         let mut plan = Plan::<_, &'static str>::new(&hive);
         plan.edit(
             &h1,
+            a,
             DocEdit::<(), &'static str>::new(|tx| {
                 tx.put(ROOT, "k", "edited").map_err(OpError::Automerge)
             }),
@@ -462,7 +459,7 @@ async fn a_plans_rows_that_fail_give_their_error_back_and_found_nothing() {
             Some(PlanError::Rows("the caller's own")),
             "founding: {founding}"
         );
-        assert_eq!(read(&hive, a, d1, "k").await, None, "founding: {founding}");
+        assert_eq!(read(&hive, d1, "k").await, None, "founding: {founding}");
         if let Some(born) = born {
             assert!(!hive.doc_ids().contains(&born), "nothing was founded");
         }

@@ -1,4 +1,6 @@
 use super::*;
+use crate::parts::Parts;
+use crate::test_hive::TestHive;
 use automerge::ChangeHash;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
@@ -9,11 +11,9 @@ use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::WriteReceipt;
-use crate::parts::Parts;
-use crate::test_hive::TestHive;
 use futures::future::BoxFuture;
-use service_client_native_rs::InlineRoute;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::InlineRoute;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 use sqlite_rs::SqliteRuntime;
@@ -511,7 +511,10 @@ async fn inventory_removal_and_replacement_leave_other_inventory_claims_intact()
         .await?;
     retention.flush().await?;
     h.sql
-        .execute("DELETE FROM big_blobs_drawer_inventories WHERE name = 'a'", ())
+        .execute(
+            "DELETE FROM big_blobs_drawer_inventories WHERE name = 'a'",
+            (),
+        )
         .await?;
     retention.refresh_targets(&document).await?;
     retention.flush().await?;

@@ -2,6 +2,7 @@
 
 use big_automata::driver::PeerCursors;
 use big_automata::driver::table_laws::peer_cursor_table_laws;
+use big_automata::part_store::laws::NAMESPACE;
 use big_automata::sync::PeerCursor;
 use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
@@ -13,7 +14,7 @@ use crate::*;
 #[test]
 fn the_table_obeys_the_peer_cursor_table_laws() -> Res<()> {
     block_on(async {
-        let cursors = SqlitePeerCursors::new(RUNTIME.ephemeral(MIGRATIONS)?);
+        let cursors = super::fresh().await?.peer_cursors();
         peer_cursor_table_laws(&cursors).await
     })
 }
@@ -34,13 +35,23 @@ fn cursors_survive_reopening() -> Res<()> {
             )
         };
         let at = |generation, rev| PeerCursor { generation, rev };
-        let cursors = SqlitePeerCursors::new(RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE));
+        let cursors = super::open_on(
+            RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE),
+            &NAMESPACE,
+        )
+        .await?
+        .peer_cursors();
         cursors
             .write(&peer, "main", &[(part.clone(), at(old, 7))])
             .await?;
         drop(cursors);
 
-        let cursors = SqlitePeerCursors::new(RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE));
+        let cursors = super::open_on(
+            RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE),
+            &NAMESPACE,
+        )
+        .await?
+        .peer_cursors();
         let read = async || {
             cursors
                 .read(&peer, "main", std::slice::from_ref(&part))
@@ -65,14 +76,8 @@ fn cursors_survive_reopening() -> Res<()> {
 fn cursors_share_a_database_with_the_part_store() -> Res<()> {
     block_on(async {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
-        let store = SqlitePartStore::open(
-            db.clone(),
-            super::clock(),
-            big_automata::kit::Rng::os(),
-            SqliteAccessRows,
-        )
-        .await?;
-        let cursors = SqlitePeerCursors::new(db);
+        let store = super::open_on(db, &NAMESPACE).await?;
+        let cursors = store.peer_cursors();
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {
             generation: Generation::from_random_bytes(big_automata::kit::Rng::os().bytes()),

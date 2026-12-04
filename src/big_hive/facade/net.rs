@@ -825,9 +825,9 @@ impl<D: SqliteDb> Slot<D> {
 
     /// Tell the running nodes. The channel is unbounded and a node's pump holds its receiver until
     /// the node has emptied its entry, which is done under this lock, so the send cannot find it
-    /// closed. What a standing event says replaces the whole of a view's eligible sessions, so only
-    /// the node of the view's individual may say it; which views are a node's is the node's to
-    /// tell (it knows its individual), and which node a session belongs to likewise (it knows its
+    /// closed. What a standing event says replaces the whole of a subject's eligible sessions, so
+    /// only the node of the subject's individual may say it; which documents stand to a node is the
+    /// node's to tell (it knows its individual), and which node a session belongs to likewise (it knows its
     /// sessions), so every node hears the notification.
     pub(super) fn tell(&self, event: Event) {
         for active in self.nodes.lock().expect("never held across a panic").iter() {
@@ -904,7 +904,7 @@ impl<D: SqliteDb> Connections<D> {
                 part: PartKey::new(&part),
                 wanted,
             },
-            Subject::Doc(doc) => {
+            Subject::Doc { doc, .. } => {
                 let Some(content) = self.0.content(principal) else {
                     return;
                 };
@@ -957,7 +957,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
         let part = match subject {
             Subject::Part { part, .. } => PartKey::new(part),
             Subject::Group { .. } => content.ours().clone(),
-            Subject::Doc(_) | Subject::Absent { .. } => {
+            Subject::Doc { .. } | Subject::Absent { .. } => {
                 unreachable!("the Hub asks of a document, whose readiness is its own")
             }
         };
@@ -971,7 +971,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
         let part = match subject {
             Subject::Part { part, .. } => PartKey::new(part),
             Subject::Group { .. } => content.ours().clone(),
-            Subject::Doc(_) | Subject::Absent { .. } => {
+            Subject::Doc { .. } | Subject::Absent { .. } => {
                 unreachable!("the Hub verifies a part, not a document")
             }
         };
@@ -1230,13 +1230,11 @@ impl<D: SqliteDb> Peers<D> {
         tasks.spawn(listener, manager);
         tasks.route(router);
         let content = Content::start(
-            db.clone(),
             parts.clone(),
             clock,
             rng.clone(),
             NodeDocs {
                 directory: directory.clone(),
-                individual: me,
             },
             Arc::clone(&node),
             trees,
@@ -1348,9 +1346,10 @@ impl<D: SqliteDb> Peers<D> {
             .expect("the node's loop answers every question it is asked")
     }
 
-    /// Tell the Hub which connected peers may serve each of `docs` (the views among them that are
-    /// of this node's individual; another's are its own node's to tell): those whose current
-    /// standing in our Keyline is [`serves`](crate::sync::serves)-level, the floor the serving
+    /// Tell the Hub which connected peers may serve each of `docs` as this node's individual (the
+    /// ones among them it stands over at [`serves`](crate::sync::serves) level, a Keyline question
+    /// asked here and not recorded per individual; another's are its own node's to tell): those
+    /// peers whose current standing in our Keyline is of the same level, the floor the serving
     /// policy uses. It is the full replacement the Hub asks for, so a peer that lost its standing
     /// is absent.
     pub(super) async fn standing(
@@ -1358,14 +1357,22 @@ impl<D: SqliteDb> Peers<D> {
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         docs: &[DocId],
     ) {
+        let me = Identifier::from(self.me);
+        let asks: Vec<(Identifier, Identifier)> = docs
+            .iter()
+            .map(|doc| (me, self.directory.names(*doc).keyhive.into()))
+            .collect();
+        let ours = self
+            .keyline
+            .effective_powers(&asks)
+            .await
+            .expect("Keyline answers an effective power");
         let docs: Vec<DocId> = docs
             .iter()
             .copied()
-            .filter(|doc| {
-                self.directory
-                    .view_of(*doc)
-                    .is_some_and(|(_, individual)| individual == self.me)
-            })
+            .zip(ours)
+            .filter(|(_, power)| crate::sync::serves(*power))
+            .map(|(doc, _)| doc)
             .collect();
         if docs.is_empty() {
             return;
@@ -1374,7 +1381,10 @@ impl<D: SqliteDb> Peers<D> {
             .iter()
             .map(|doc| {
                 (
-                    Subject::Doc(*doc),
+                    Subject::Doc {
+                        by: Identifier::from(self.me).to_bytes(),
+                        doc: *doc,
+                    },
                     self.directory.names(*doc).keyhive.into(),
                 )
             })
@@ -1394,7 +1404,7 @@ impl<D: SqliteDb> Peers<D> {
             .into_iter()
             .filter_map(|subject| {
                 let named = match subject {
-                    Subject::Doc(_) => return None,
+                    Subject::Doc { .. } => return None,
                     Subject::Absent { doc, .. } => doc,
                     Subject::Group { group, .. } => group,
                     Subject::Part { part, .. } => part,
@@ -1574,9 +1584,7 @@ impl<D: SqliteDb> Lifecycle<D> {
             default_principal: ours,
             connection: id,
         });
-        peers
-            .standing(&self.hub, &peers.directory.views_of_individual(peers.me))
-            .await;
+        peers.standing(&self.hub, &peers.directory.lookups()).await;
         peers.standing_subjects(&self.hub).await;
         self.hub.keyhive_changed(peer, peers.us);
         Ok(Connection {
@@ -1711,11 +1719,11 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         doc: keyhive_core::principal::document::id::DocumentId,
     ) -> SedimentreeId {
-        let view = self
+        let doc = self
             .directory
-            .any_view(doc)
+            .lookup(doc)
             .expect("the hive holds the document");
-        self.directory.names(view).tree
+        self.directory.names(doc).tree
     }
 
     /// The tree objects `by`'s node asks `peer` for now, as routes of document interest. Empty
@@ -1770,22 +1778,37 @@ impl<D: SqliteDb> BigHive<D> {
         events.into_values().collect()
     }
 
-    /// Take in keyhive events the node's own user handed over to be known, as `by`: a proof from
-    /// [`Self::keyhive_events_of`]. Keyhive verifies each event; the closure filter that judges what a
-    /// peer offers does not (these came with an invitation, not from a peer).
+    /// Take in the proof of `group` an invitation carried, as `by`: events from [`Self::keyhive_events_of`]
+    /// that establish the group. Keyhive verifies each event; the closure filter that judges what a
+    /// peer offers does not (these came with an invitation, not from a peer), but the proof is a
+    /// remote node's, so only the establishment of `group` is taken (its own delegations and the
+    /// prekeys of the individuals they name) and a proof of anything else, one that does not decode,
+    /// or one past the bounds of a group's establishment is refused whole
+    /// ([`MembershipError::NotAProof`]) and changes nothing.
     pub async fn welcome_keyhive_events(
         &self,
         by: IndividualId,
+        group: Identifier,
+        device: Identifier,
         events: &[Vec<u8>],
     ) -> Result<(), MembershipError> {
-        let decoded: Vec<_> = events
+        /// An event is a signed delegation or a prekey operation, well under this.
+        const MAX_EVENT_BYTES: usize = 16 * 1024;
+        if events.len() > crate::keyhive_driver::WELCOME_MAX_EVENTS
+            || events.iter().any(|bytes| bytes.len() > MAX_EVENT_BYTES)
+        {
+            return Err(MembershipError::NotAProof);
+        }
+        let decoded = events
             .iter()
             .map(|bytes| {
                 <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(bytes)
-                    .expect("a proof is events the hive exported")
+                    .map_err(|_| MembershipError::NotAProof)
             })
-            .collect();
-        self.keyhive.welcome(self.acting(by), &decoded).await
+            .collect::<Result<Vec<_>, _>>()?;
+        self.keyhive
+            .welcome(self.acting(by), group, device, &decoded)
+            .await
     }
 
     /// Take a peer's contact card as `by`, durably, whether or not the peer is connected. Keyhive
@@ -2012,7 +2035,7 @@ struct NodePumped<D: SqliteDb> {
 pub struct NodeEphemeral<D: SqliteDb> {
     ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
     directory: DocDirectory<D>,
-    /// The individual the node serves as: its view of a document is the one it seals under.
+    /// The individual the node serves as: the one its ephemeral messages are signed and keyed as.
     me: IndividualId,
     keyhive: WeakHandle,
     /// The salt of each sealed payload.
@@ -2035,7 +2058,7 @@ impl<D: SqliteDb> NodeEphemeral<D> {
     /// The topic of the document `doc`: its sedimentree id, which the hive's ephemeral policy
     /// reads as "the document's members only". `None` if the hive holds no such document.
     pub fn document_topic(&self, doc: DocumentId) -> Option<Topic> {
-        let doc = self.directory.lookup(doc, self.me)?;
+        let doc = self.directory.lookup(doc)?;
         Some(Topic::from(self.directory.names(doc).tree))
     }
 
@@ -2051,15 +2074,15 @@ impl<D: SqliteDb> NodeEphemeral<D> {
             self.ephemeral.publish(topic, payload).await;
             return Ok(());
         };
-        // a document's topic is never sent in the clear: an individual with no view of the
-        // document holds no key of it
+        // a document's topic is never sent in the clear: an individual with no standing over the
+        // document holds no key of it, whichever sibling does
         let doc = self
             .directory
-            .lookup(keyhive, self.me)
+            .lookup(keyhive)
             .ok_or(PublishError::NoKey { topic })?;
         let keyed = self
             .keyhive
-            .epoch_key(doc)
+            .epoch_key(doc, self.me)
             .await
             .ok_or(PublishError::NoKey { topic })?;
         self.ephemeral
@@ -2111,15 +2134,15 @@ impl<D: SqliteDb> NodeSubscription<D> {
             let Some(keyhive) = self.directory.document_of(event.topic.into()) else {
                 return Some(event);
             };
-            let Some(doc) = self.directory.lookup(keyhive, self.me) else {
-                tracing::debug!("dropped a payload of a document this individual holds no view of");
+            let Some(doc) = self.directory.lookup(keyhive) else {
+                tracing::debug!("dropped a payload of a document this hive does not hold");
                 continue;
             };
             let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
                 tracing::debug!("dropped an unsealed payload on a document topic");
                 continue;
             };
-            let Some(key) = self.keyhive.epoch_key_for(doc, epoch).await else {
+            let Some(key) = self.keyhive.epoch_key_for(doc, self.me, epoch).await else {
                 tracing::debug!("dropped a payload of an epoch with no key here");
                 continue;
             };
@@ -2185,9 +2208,10 @@ impl<D: SqliteDb> ServingNode<D> {
     /// parts from. It is the hive's one store read as this individual: what it lists a peer is what
     /// the individual could also serve that peer ([`GroupPartPolicy`] is two-sided), so a peer of
     /// one individual learns nothing of the documents only a sibling holds.
-    pub fn part_store(&self) -> HivePartStore<D> {
+    pub fn part_store(&self) -> big_automata_sqlite::SqlitePartStore<D, GroupPartPolicy> {
         self.peers
             .parts
+            .store()
             .with_policy(GroupPartPolicy::serving(self.peers.me.into()))
     }
 

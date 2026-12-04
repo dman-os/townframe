@@ -9,17 +9,18 @@ use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::GetDocAvailability;
 use big_cartridges_core::Digest;
-use big_dispatch::Operation;
-use big_dispatch::Provider;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
 use method_core::Method;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::DescriptorClient;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
@@ -143,7 +144,6 @@ pub(super) fn tcp_client(node: &BigNode) -> XrpcClient {
     XrpcClient::new(format!("http://{address}/").parse().unwrap(), MAX_RESPONSE).unwrap()
 }
 
-#[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) async fn create_note(
     node: &BigNode,
     docs: &Client<DocsProtocol>,
@@ -227,7 +227,7 @@ async fn import_file_batches_descriptors_over_the_native_socket() {
             serde_json::from_value(result["info"].clone()).unwrap();
         assert_eq!(info.blob_id, BlobId::new(Digest::of(bytes).0));
         let body = node
-            .blobs
+            .core.blobs
             .read(
                 RequestContext::root(),
                 super::blob_caps::read_cap(&node, &info.blob_id).await,
@@ -326,7 +326,7 @@ async fn descriptor_import_is_refused_from_a_remote_origin() {
     let capability = super::blob_caps::put_cap(&node).await;
     let descriptor: OwnedFd = std::fs::File::open("/etc/hosts").unwrap().into();
     let result = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -359,7 +359,7 @@ async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
     let secrets = secrets().await;
     let (node, stop) = boot_listening(&secrets, tcp()).await;
     let client = tcp_client(&node);
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let note = create(&node, "get-query", json!({"$type": NOTE, "value": "x"})).await;
     let capability = operator_capability(
         &node,
@@ -381,7 +381,7 @@ async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
 
     let (status, body) = get(&client, availability, Some(operator), &query).await;
     assert_eq!(status, 200, "{body}");
-    let (status, node_info) = get(&client, crate::GET_NODE_INFO, Some(operator), "").await;
+    let (status, node_info) = get(&client, big_node_core::GET_NODE_INFO, Some(operator), "").await;
     assert_eq!(status, 200, "{node_info}");
     assert!(node_info["nodeId"].is_string(), "{node_info}");
 
@@ -549,13 +549,13 @@ struct AlwaysOk;
 impl Provider for AlwaysOk {
     async fn call(
         &self,
-        _: &big_dispatch::Caller,
+        _: &big_dispatch_router::Caller,
         _: &str,
         _: &RequestContext,
         _: &InvocationContext,
         _: Value,
         _: Option<Body>,
-    ) -> Result<Body, big_dispatch::ProviderError> {
+    ) -> Result<Body, big_dispatch_router::ProviderError> {
         Result::Ok(Body::Json(json!({ "ok": true })))
     }
 }
@@ -565,7 +565,7 @@ pub(super) const LOCAL_ONLY: &str = "org.example.local.only";
 
 /// Registers [`LOCAL_ONLY`], a local-only method (ADR 042 §3) that answers `{"ok": true}`.
 pub(super) fn register_local_only(node: &BigNode) {
-    node.dispatch
+    node.core.dispatch
         .router
         .register(
             "local",
@@ -602,7 +602,7 @@ async fn a_local_only_method_is_served_over_the_socket_and_refused_over_tcp() {
     let (status, body) = post(&unix_client, LOCAL_ONLY, None, json!({})).await;
     assert_eq!((status, &body), (200, &json!({ "ok": true })));
 
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let (status, body) = post(&tcp_client(&node), LOCAL_ONLY, Some(operator), json!({})).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("LocalOnly")));
     shutdown(node, stop).await;

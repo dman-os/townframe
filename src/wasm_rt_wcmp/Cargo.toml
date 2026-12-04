@@ -1,0 +1,27 @@
+[package]
+name = "wasm_rt_wcmp"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+wasm_rt.workspace = true
+wcmp_wasi.workspace = true
+
+wcmp.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+wcmp-wasm-core-wasmi.workspace = true

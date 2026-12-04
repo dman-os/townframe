@@ -31,7 +31,7 @@ mod library {
     use crate::interlude::*;
     use big_blobs_core::protocol::BlobsScope;
     use big_blobs_core::protocol::MintBlobsCapability;
-    use big_node::peers::Peers;
+    use big_node_core::peers::Peers;
     use big_nodule_core::protocol::ListNodules;
     use method_core::Method;
     use tokio::sync::oneshot;
@@ -102,7 +102,7 @@ mod library {
                     &dir,
                     |booted| {
                         ready_tx
-                            .send((booted.node.peers.clone(), booted.node.listeners.tcp))
+                            .send((booted.node.core.peers.clone(), booted.node.listeners.tcp))
                             .map_err(|_| eyre::eyre!("test is gone"))
                     },
                     async {
@@ -188,7 +188,7 @@ mod library {
         let (_tmp, dir) = new_node().await;
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         let booted = Booted::boot(&dir, lock, LockRole::Command).await.unwrap();
-        let peer = booted.node.contact_card().await.id().to_bytes();
+        let peer = booted.node.core.contact_card().await.id().to_bytes();
         assert_eq!(
             dir.settings().unwrap().node_id(),
             data_encoding::HEXLOWER.encode(&peer)
@@ -244,7 +244,7 @@ mod library {
             let mint = async |scope: BlobsScope| {
                 let minted = client
                     .call(MintBlobsCapability {
- capability: None,
+                        capability: None,
                         scope,
                         rights: big_cabinet_core::authority::Rights::USE,
                         subject: None,
@@ -576,8 +576,9 @@ mod library {
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&first, &second] {
             let seed = dir.settings().unwrap().seed(&secrets).await.unwrap();
-            assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 2);
-            assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
+            let removed = dir.delete_secrets(&secrets).await.unwrap();
+            assert!(removed >= 2, "the identity seed and the authority's wrapping key go at least: {removed}");
+            assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
         }
         secrets.stop().await.unwrap();
     }
@@ -599,19 +600,13 @@ mod library {
             .tcp
             .expect("the server binds its configured TCP address");
         assert_ne!(address.port(), 0, "the bound address names the picked port");
-        let response = reqwest::get(format!("http://{address}/xrpc/{}", big_node::GET_NODE_INFO))
+        let response = reqwest::get(format!("http://{address}/xrpc/{}", big_node_core::GET_NODE_INFO))
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         server.stop().await;
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
-        big_node::delete_secrets(
-            &secrets,
-            &dir.settings().unwrap().seed(&secrets).await.unwrap(),
- None,
-        )
-        .await
-        .unwrap();
+        dir.delete_secrets(&secrets).await.unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -695,13 +690,7 @@ mod library {
         dialed.stop().await;
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&dialer_dir, &dialed_dir] {
-            big_node::delete_secrets(
-                &secrets,
-                &dir.settings().unwrap().seed(&secrets).await.unwrap(),
- None,
-            )
-            .await
-            .unwrap();
+            dir.delete_secrets(&secrets).await.unwrap();
         }
         secrets.stop().await.unwrap();
     }
@@ -857,7 +846,7 @@ mod blackbox {
                 .unwrap()
                 .block_on(async {
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    big_node::delete_secrets(&secrets, &settings.seed(&secrets).await?, None).await?;
+                    crate::context::NodeDir::new(self.node()).delete_secrets(&secrets).await?;
                     secrets.stop().await
                 });
             match cleaned {

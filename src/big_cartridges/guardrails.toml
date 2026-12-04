@@ -8,7 +8,7 @@ allowed_dependencies = [
     "big_cabinet_core",
     "big_cartridges_core",
     "method_core",
-    "service_client_native_rs",
+    "service_client_core_rs",
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",
@@ -21,6 +21,11 @@ default_features = true
 features = []
 
 [builds.native]
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
 
 [migrations]
 "src/big_cartridges/sqlite/migrations/001_registry.sql" = "8a2480f77b299f20724e539daf8e4f202692952ce57b83b0f1ab601f7bbf0058"

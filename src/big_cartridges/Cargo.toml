@@ -19,7 +19,7 @@ big_cabinet.workspace = true
 tracing.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
 big_cartridges_core = { workspace = true, features = ["schemars"] }
-service_client_native_rs.workspace = true
+service_client_core_rs.workspace = true
 method_core.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
@@ -34,6 +34,7 @@ serde_json.workspace = true
 #
 # errors and state
 thiserror.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

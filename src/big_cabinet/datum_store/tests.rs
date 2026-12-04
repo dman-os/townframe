@@ -6,6 +6,7 @@ use crate::doc::DocsConfig;
 use crate::doc::DocsRepo;
 use crate::doc::LedgerAccess;
 use crate::doc::boot as boot_docs;
+use crate::hive::test_support::TestHive;
 use crate::index::DatumSetStore;
 use crate::schema::SchemaRegistration;
 use crate::schema::SchemaRegistrationGroup;
@@ -24,7 +25,6 @@ use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumPatch;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
-use crate::hive::test_support::TestHive;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -151,7 +151,8 @@ impl TestHarness {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node", [7; 32],
+            "test-node",
+            [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await
@@ -191,14 +192,13 @@ impl TestHarness {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
+            let hive = Arc::clone(&hive.hive);
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
                     store
                         .run_until(
                             hive,
-                            acting,
                             NonZeroUsize::new(4).unwrap(),
                             owner.cancelled(),
                             &mut None,
@@ -289,7 +289,7 @@ impl TestHarness {
                 RequestContext::root(),
                 Authorization::identity(actor.capability).metadata(),
                 MintDocCapability {
- capability: None,
+                    capability: None,
                     scope,
                     rights: Rights::USE,
                     subject: None,
@@ -522,7 +522,9 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),
@@ -569,7 +571,9 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),

@@ -1,0 +1,19 @@
+version = 1
+role = "runtime"
+dependency_reason = "The adapter between the nodule executor's working-mount seam and the blob service: a workload's directory is a blob-service working mount, and `materialize` is the native blob composition's (`big_blobs_native`), so neither the executor nor the blob service depends on the other."
+allowed_dependencies = [
+    "big_blobs",
+    "big_blobs_core",
+    "big_blobs_native",
+    "big_cabinet_core",
+    "big_nodule_rt",
+    "service_utils_rs",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]

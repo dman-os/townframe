@@ -1,0 +1,49 @@
+version = 1
+role = "runtime"
+dependency_reason = "The portable core of a node: it boots Cabinet, the blob service, dispatch, the cartridge registry and the nodule service over what a composition supplies (storage, executor), and holds the node's hive and peers. The native node and the browser node are its compositions."
+allowed_dependencies = [
+    "big_blobs",
+    "big_blobs_core",
+    "big_cabinet",
+    "big_cabinet_core",
+    "big_automata",
+    "big_automata_rpc_core",
+    "big_automata_sqlite",
+    "big_hive",
+    "big_hive_iroh",
+    "big_dispatch",
+    "big_dispatch_router",
+    "big_dispatch_core",
+    "big_nodule",
+    "big_nodule_exec",
+    "big_nodule_core",
+    "big_sync_core",
+    "big_cartridges",
+    "big_cartridges_core",
+    "method_core",
+    "micros_nodule",
+    "keyhive_sqlite",
+    "method_lexicon",
+    "secret_utils_rs",
+    "service_client_core_rs",
+    "service_utils_rs",
+    "sqlite_rs",
+    "utils_rs",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+features = ["test-support"]
+required_features = []
+default_features = true
+
+# The browser node: portable boot without sockets, over sqlite_rs's web types.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true

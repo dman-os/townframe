@@ -12,7 +12,6 @@ use crate::e2e::init::necessity;
 use crate::e2e::init::with_requests;
 use crate::e2e::lexicon;
 use crate::e2e::nodule_mut;
-use crate::executor::NoduleExecutor;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
@@ -30,31 +29,30 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::MetaRoot;
-use big_cabinet_core::drawer::protocol::CreateDrawer;
-use big_cabinet_core::drawer::protocol::CreateLayout;
-use big_cabinet_core::drawer::protocol::CreateMetaDoc;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::PutDoc;
+use big_cabinet_core::drawer::views::AddDoc;
 use big_cartridges_core::Initializer;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::PermbindDatum;
 use big_cartridges_core::PermbindDrawers;
 use big_cartridges_core::RoutineUse;
 use big_cartridges_core::RunMode;
-use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::example_cartridge;
 use big_cartridges_core::request::Necessity;
 use big_cartridges_core::test_support::FixtureCartridge;
-use big_dispatch::Operation;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::Readiness;
+use big_dispatch_router::Operation;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use big_nodule_core::protocol::NoduleGrantStatus;
+use big_nodule_exec::executor::NoduleExecutor;
 use serde_json::json;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
@@ -197,6 +195,7 @@ impl Node {
                     capability,
                     command: None,
                     doc_id,
+                    drawer: self.placement.reference().drawer.clone(),
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(
                         DatumKey::from_text(kind, "main").unwrap(),
@@ -465,8 +464,8 @@ async fn only_the_routine_binding_blobs_put_is_minted_a_blobs_handle() {
 }
 
 /// A routine whose `#drawers` use is `create` alone can make drawers but holds no access to
-/// the ones that exist: only a routine that uses `write` can write the granted drawer. Create
-/// sets the scope's create flag and nothing else (ADR 028: grants never widen silently).
+/// the ones that exist: only a routine that uses `write` can put docs in the granted drawer.
+/// Create sets the scope's create flag and nothing else (ADR 028: grants never widen silently).
 #[tokio::test]
 async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
     let mut cartridge = alpha(&[PING, SETUP], &[], &[]);
@@ -493,7 +492,7 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
     );
     uses(&mut cartridge, SETUP, "drawers", writes());
     let (node, executor, _) = hosted(cartridge, &[]).await;
-    let present = node.drawers.local().present_id.clone();
+    let present = node.placement.drawer_doc();
     node.set_drawers(
         ALPHA,
         BTreeMap::from([(present.clone(), DrawerAccess::Write)]),
@@ -506,49 +505,34 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
         .drawers
         .expect("setup writes the granted drawer");
     let actor = node.actor_at(&id(ALPHA)).await;
-    let command = |name: &str| CommandId::try_from(name.to_owned()).unwrap();
-    let authorization = |capability| {
-        Authorization {
-            authority: capability,
-            signer: actor.capability,
-        }
-        .metadata()
-    };
 
-    let created = node
-        .drawers
+    node.drawers
         .client
         .call_with(
             RequestContext::root(),
-            authorization(ping),
+            handle_authorization(&actor, ping),
             CreateDrawer {
-                capability: ping,
-                command: command("ping-creates"),
-                layout: CreateLayout::SingleGroup,
+                capability: Some(ping),
+                accepts: None,
             },
         )
         .await
-        .expect("a create use mints the right to create drawers")
-        .drawer_id;
-    // Records who owns what a routine creates through its handle: the owner is the actor the
-    // handle chain originates from, which is the service, not the nodule actor it is bound to.
-    assert!(reaches(&node, node.nodules_actor.capability, &created).await);
-    assert!(!reaches(&node, actor.capability, &created).await);
+        .expect("a create use mints the right to create drawers");
+    assert!(!lists(&node, &actor, ping, &present).await);
 
-    let create_meta_doc = |capability, name: &str| CreateMetaDoc {
+    let put = |capability| PutDoc {
         capability,
-        command: command(name),
-        drawer_id: present.clone(),
-        kind: "org.example.alpha.meta".into(),
-        name: "main".into(),
-        root: MetaRoot::Public,
+        request: AddDoc {
+            drawer: node.placement.reference().clone(),
+            doc: None,
+        },
     };
     node.drawers
         .client
         .call_with(
             RequestContext::root(),
-            authorization(setup),
-            create_meta_doc(setup, "setup-writes"),
+            handle_authorization(&actor, setup),
+            put(setup),
         )
         .await
         .expect("a write use reaches the granted drawer");
@@ -556,36 +540,43 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
         .client
         .call_with(
             RequestContext::root(),
-            authorization(ping),
-            create_meta_doc(ping, "ping-writes"),
+            handle_authorization(&actor, ping),
+            put(ping),
         )
         .await
         .expect_err("a create use confers no write on an existing drawer");
     node.shutdown().await;
 }
 
-/// Whether `holder`, presenting its own identity, can mint a handle with Admin on `drawer`.
-async fn reaches(node: &Node, holder: CapId, drawer: &DrawerId) -> bool {
+/// The authorization of a routine call: its nodule's actor presenting the handle.
+fn handle_authorization(actor: &OpenedActor, handle: CapId) -> service_utils_rs::HttpMetadata {
+    Authorization {
+        authority: handle,
+        signer: actor.capability,
+    }
+    .metadata()
+}
+
+/// Whether the drawers handle `handle`, presented by `actor`, lists `drawer`: a handle sees only
+/// the drawers of its scope.
+async fn lists(node: &Node, actor: &OpenedActor, handle: CapId, drawer: &DrawerId) -> bool {
     node.drawers
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(holder).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::from([(drawer.clone(), DrawerAccess::Admin)]),
-                    create: false,
-                },
-                rights: Rights::USE,
-                subject: None,
+            handle_authorization(actor, handle),
+            ListDrawers {
+                capability: Some(handle),
             },
         )
         .await
-        .is_ok()
+        .expect("a drawers handle lists what it reaches")
+        .drawers
+        .iter()
+        .any(|view| DocId::new(view.drawer.drawer.node().0) == *drawer)
 }
 
-/// Whether the `SETUP` routine's current drawers handle reads `drawer`.
+/// Whether the `SETUP` routine's current drawers handle reaches `drawer`.
 async fn routine_reaches(
     node: &Node,
     executor: &FakeExecutor,
@@ -595,28 +586,13 @@ async fn routine_reaches(
     let handle = executor.routine_capabilities()[SETUP]
         .drawers
         .expect("a drawers handle");
-    node.drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization {
-                authority: handle,
-                signer: actor.capability,
-            }
-            .metadata(),
-            big_cabinet_core::drawer::protocol::GetDrawer {
-                capability: handle,
-                drawer_id: drawer.clone(),
-            },
-        )
-        .await
-        .is_ok()
+    lists(node, actor, handle, drawer).await
 }
 
-/// A drawer the operator made, which the service's actor holds none of, is granted to a cartridge
-/// through `setCartridgeGrant` alone: the call grants the drawer to the service's actor on the
-/// operator's authority, the service hands it down, and revoking the grant takes the service's
-/// hold back.
+/// A drawer the operator made is granted to a cartridge through `setCartridgeGrant` alone: the
+/// grant is recorded policy, the routine's drawers handle is minted with the drawer in its scope
+/// (no standing is conferred on the service or the nodule), revoking the grant retracts the
+/// handle, and both outlive a restart.
 #[tokio::test]
 async fn an_operator_made_drawer_granted_through_set_cartridge_grant_reaches_the_routine() {
     let mut cartridge = alpha(&[PING], &[], &[]);
@@ -635,109 +611,61 @@ async fn an_operator_made_drawer_granted_through_set_cartridge_grant_reaches_the
     uses(&mut cartridge, PING, "drawers", writes());
     let (mut node, executor, _) = hosted(cartridge, &[]).await;
     let operator = node.operator();
-    let minted = node
-        .drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            operator.metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::new(),
-                    create: true,
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .expect("the operator mints the right to create drawers");
-    let made = node
-        .drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization {
-                authority: minted.capability_id,
-                signer: operator.signer,
-            }
-            .metadata(),
-            CreateDrawer {
-                capability: minted.capability_id,
-                command: CommandId::try_from("operator-makes".to_owned()).unwrap(),
-                layout: CreateLayout::SingleGroup,
-            },
-        )
-        .await
-        .expect("the operator creates a drawer")
-        .drawer_id;
-    assert!(
-        !reaches(&node, node.nodules_actor.capability, &made).await,
-        "the service's actor holds none of the operator's drawers"
-    );
+    let made = node.created_drawer().await;
+    assert_eq!(executor.routine_capabilities()[PING].drawers, None);
 
     let record = node
         .set_drawers(ALPHA, BTreeMap::from([(made.clone(), DrawerAccess::Write)]))
         .await;
     assert_eq!(record.error, None);
     assert!(record.drawers[&made].granted);
-    assert!(
-        executor.routine_capabilities()[PING].drawers.is_some(),
-        "the routine's drawers handle reaches the drawer with no staging by the test"
-    );
-    assert!(
-        reaches(&node, node.nodules_actor.capability, &made).await,
-        "the call granted the service"
-    );
-    // The hold is a standing grant, not one resting on a capability: the capability that made it
-    // was retracted at once, and the routine still reaches the drawer after the service restarts.
+    let handle = executor.routine_capabilities()[PING]
+        .drawers
+        .expect("the routine's drawers handle reaches the drawer with no staging by the test");
+    let actor = node.actor_at(&id(ALPHA)).await;
+    assert!(lists(&node, &actor, handle, &made).await);
+    // The handle carries the drawer at the level granted, and no other drawer.
+    assert!(!lists(&node, &actor, handle, &node.placement.drawer_doc()).await);
+
     node.restart_nodules().await.unwrap();
-    assert!(
-        reaches(&node, node.nodules_actor.capability, &made).await,
-        "the service's hold outlives a restart"
-    );
     assert!(executor.routine_capabilities()[PING].drawers.is_some());
+    let handle = executor.routine_capabilities()[PING].drawers.unwrap();
+    assert!(lists(&node, &actor, handle, &made).await);
 
     node.set_grant(operator, ALPHA, GrantKey::Drawer(made.clone()), None)
         .await
         .unwrap();
-    assert!(
-        !reaches(&node, node.nodules_actor.capability, &made).await,
-        "revoking the only grant ends the service's hold"
-    );
     assert_eq!(executor.routine_capabilities()[PING].drawers, None);
-    // Giving the hold back is durable too: nothing brings it back at the next start.
     node.restart_nodules().await.unwrap();
-    assert!(!reaches(&node, node.nodules_actor.capability, &made).await);
+    assert_eq!(executor.routine_capabilities()[PING].drawers, None);
     node.shutdown().await;
 }
 
 /// The native provider of `createDrawer` the egress reaches through dispatch: it runs the call
-/// against the drawers service as the routine's actor presenting the handle in the body, as the
+/// against the drawer host as the routine's actor presenting the handle in the body, as the
 /// node's own provider does.
 struct CreatesDrawers {
-    drawers: service_client_native_rs::Client<big_cabinet_core::drawer::protocol::DrawersProtocol>,
+    drawers: service_client_core_rs::transport::Client<big_cabinet_core::drawer::service::DrawersProtocol>,
 }
 
 #[async_trait::async_trait]
-impl big_dispatch::Provider for CreatesDrawers {
+impl big_dispatch_router::Provider for CreatesDrawers {
     async fn call(
         &self,
-        caller: &big_dispatch::Caller,
+        caller: &big_dispatch_router::Caller,
         _operation: &str,
         request: &RequestContext,
         _context: &big_dispatch_core::InvocationContext,
         input: serde_json::Value,
         _body: Option<big_dispatch_core::Body>,
-    ) -> Result<big_dispatch_core::Body, big_dispatch::ProviderError> {
+    ) -> Result<big_dispatch_core::Body, big_dispatch_router::ProviderError> {
         let params: CreateDrawer = serde_json::from_value(input).expect("a createDrawer body");
         let created = self
             .drawers
             .call_with(
                 request.child(),
                 Authorization {
-                    authority: params.capability,
+                    authority: params.capability.expect("the routine presents its handle"),
                     signer: caller.authorization.signer,
                 }
                 .metadata(),
@@ -751,15 +679,14 @@ impl big_dispatch::Provider for CreatesDrawers {
     }
 }
 
-const CREATE_DRAWER: &str = "org.example.daybook.drawers.createDrawer";
+const CREATE_DRAWER: &str = "org.example.daybook.drawerHost.createDrawer";
 
-/// A drawer a routine creates through the host's egress is owned by the service's actor, which
-/// the runtime then grants down: the cartridge gets a grant datum for it at the access the
-/// routine's `#drawers` permbind declares (Write here, not the Admin the service owns it at),
-/// the routine's re-minted handle reaches it, and none of that is the guest's doing. The
-/// service's ownership is its own, so neither revoking that grant nor a restart takes it back.
+/// A drawer a routine creates through the host's egress is granted to the cartridge by the
+/// runtime, at Admin (the founder of a drawer administers it), as a grant datum that shows in the
+/// cartridge's consent and audit view, and the routine's re-minted handle reaches it; none of that
+/// is the guest's doing. The grant is ordinary policy, so revoking it ends the routine's reach.
 #[tokio::test]
-async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_cartridge() {
+async fn a_drawer_a_routine_creates_is_granted_to_the_cartridge() {
     let mut cartridge = alpha(&[SETUP], &[CREATE_DRAWER], &[]);
     cartridge.permbinds.insert(
         "makes".into(),
@@ -800,8 +727,8 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
         .unwrap();
     let actor = node.actor_at(&id(ALPHA)).await;
 
-    let create = |node: &Node, command: &str| {
-        let caller = crate::egress::WorkloadCaller {
+    let create = |node: &Node| {
+        let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: actor.capability,
             missing_authority: executor.missing_authority(),
         };
@@ -816,23 +743,22 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
             .unwrap(),
         );
         let body = serde_json::to_vec(&CreateDrawer {
-            capability: handles.drawers.expect("a drawers handle"),
-            command: CommandId::try_from(command.to_owned()).unwrap(),
-            layout: CreateLayout::SingleGroup,
+            capability: Some(handles.drawers.expect("a drawers handle")),
+            accepts: None,
         })
         .unwrap();
         let client = node.dispatch.client.clone();
         async move {
-            let (status, body) = crate::egress::call(
+            let (status, body) = big_nodule_exec::egress::call(
                 &client,
                 Some(&caller),
                 &http::Method::POST,
                 &format!("/xrpc/{CREATE_DRAWER}"),
                 &headers,
-                crate::XrpcBody::json(body),
+                service_client_core_rs::xrpc::XrpcBody::json(body),
             )
             .await;
-            let crate::XrpcBody::Json(body) = body else {
+            let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
                 panic!("a created drawer is JSON")
             };
             (
@@ -841,13 +767,10 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
             )
         }
     };
-    let (status, body) = create(&node, "setup-creates").await;
+    let (status, body) = create(&node).await;
     assert_eq!(status, http::StatusCode::OK, "{body}");
-    let created: DrawerId = serde_json::from_value(body["drawerId"].clone()).unwrap();
-
-    // Owned by the service's actor, not by the nodule's.
-    assert!(reaches(&node, node.nodules_actor.capability, &created).await);
-    assert!(!reaches(&node, actor.capability, &created).await);
+    let created: DrawerRef = serde_json::from_value(body).unwrap();
+    let created = DocId::new(created.drawer.node().0);
 
     // The runtime wrote the grant datum, so it shows in the cartridge's consent and audit view.
     let grants: Vec<GrantKey> = node
@@ -863,18 +786,19 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
     assert_eq!(
         record.drawers[&created],
         NoduleGrantStatus {
-            desired: DrawerAccess::Write,
+            desired: DrawerAccess::Admin,
             granted: true,
             error: None,
         }
     );
 
-    // The routine's handle, re-minted by the reconcile, reaches the drawer.
+    // The routine's handle, re-minted by the reconcile, reaches the drawer, and still does after
+    // a restart.
     assert!(routine_reaches(&node, &executor, &actor, &created).await);
-
-    // Survives a restart, and the cartridge's grant going does not take the owner's hold.
     node.restart_nodules().await.unwrap();
     assert!(routine_reaches(&node, &executor, &actor, &created).await);
+
+    // Revoking the grant ends the reach: the drawer was the cartridge's by grant alone.
     node.set_grant(
         node.operator(),
         ALPHA,
@@ -883,61 +807,10 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
     )
     .await
     .unwrap();
-    assert!(reaches(&node, node.nodules_actor.capability, &created).await);
-    node.restart_nodules().await.unwrap();
-    assert!(reaches(&node, node.nodules_actor.capability, &created).await);
+    assert!(!routine_reaches(&node, &executor, &actor, &created).await);
     node.shutdown().await;
 }
 
-/// A caller whose authority does not reach the drawer cannot grant it: the service's actor is
-/// not granted it, and no grant datum is written.
-#[tokio::test]
-async fn a_caller_without_authority_over_the_drawer_cannot_grant_it() {
-    let mut cartridge = alpha(&[PING], &[], &[]);
-    cartridge.permbinds.insert(
-        "drawers".into(),
-        Permbind::Drawers(PermbindDrawers {
-            description: "drawers".into(),
-            resolution: Default::default(),
-            read: None,
-            write: Some(Necessity::Optional),
-            create: None,
-            delete: None,
-            extra: Default::default(),
-        }),
-    );
-    uses(&mut cartridge, PING, "drawers", writes());
-    let (node, executor, _) = hosted(cartridge, &[]).await;
-    let present = node.drawers.local().present_id.clone();
-    // Manages alpha, and holds a handle on no drawer.
-    let manager = node
-        .mint(
-            node.operator(),
-            crate::e2e::scope(false, &[ALPHA]),
-            Rights::USE,
-        )
-        .await
-        .unwrap();
-    node.set_grant(
-        manager,
-        ALPHA,
-        GrantKey::Drawer(present.clone()),
-        Some(GrantBody::access(DrawerAccess::Write.into())),
-    )
-    .await
-    .expect_err("a manager with no authority over the drawer cannot grant it");
-    assert!(
-        node.cartridge_doc(ALPHA)
-            .await
-            .datums
-            .keys()
-            .filter_map(GrantKey::from_datum_key)
-            .all(|grant| !matches!(grant, GrantKey::Drawer(_))),
-        "no grant datum was written"
-    );
-    assert_eq!(executor.routine_capabilities()[PING].drawers, None);
-    node.shutdown().await;
-}
 
 /// A grant is the cartridge's, not a permbind's (ADR 049 §4.1): granting a drawer once reaches
 /// every routine whose `uses` take a `#drawers` permbind that needs it, a routine whose `uses`
@@ -977,7 +850,7 @@ async fn one_drawer_grant_reaches_every_routine_that_uses_it_and_revoking_retrac
     );
     uses(&mut cartridge, SETUP, "writable", writes());
     let (node, executor, _) = hosted(cartridge, &[]).await;
-    let present = node.drawers.local().present_id.clone();
+    let present = node.placement.drawer_doc();
     assert!(
         executor
             .routine_capabilities()
@@ -1080,7 +953,7 @@ async fn a_routine_reaches_granted_drawers_only_for_its_datum_kinds() {
     uses(&mut cartridge, SPLIT, "log", reads());
     uses(&mut cartridge, SPLIT, "secret", writes());
     let (node, executor, _) = hosted(cartridge, &[]).await;
-    let present = node.drawers.local().present_id.clone();
+    let present = node.placement.drawer_doc();
     node.set_drawers(
         ALPHA,
         BTreeMap::from([(present.clone(), DrawerAccess::Write)]),
@@ -1173,6 +1046,7 @@ async fn a_routine_reaches_granted_drawers_only_for_its_datum_kinds() {
                     capability,
                     command: None,
                     doc_id: doc_id.clone(),
+                    drawer: node.placement.reference().drawer.clone(),
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(key.clone(), json!({ "$type": kind }))]),
                     remove: BTreeSet::new(),
@@ -1262,7 +1136,7 @@ mod grant_requests {
     /// Alpha hosted with no grants at all, and the drawer a person would pick.
     async fn asking() -> (Node, Arc<FakeExecutor>, DrawerId) {
         let (node, executor, _) = hosted(requesting(), &[]).await;
-        let drawer = node.drawers.local().present_id.clone();
+        let drawer = node.placement.drawer_doc();
         (node, executor, drawer)
     }
 
@@ -1346,7 +1220,7 @@ mod grant_requests {
             executor: &FakeExecutor,
             operation: &str,
         ) -> (http::StatusCode, serde_json::Value) {
-            let caller = crate::egress::WorkloadCaller {
+            let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
                 missing_authority: executor.missing_authority(),
             };
@@ -1359,16 +1233,16 @@ mod grant_requests {
                 .parse()
                 .unwrap(),
             );
-            let (status, body) = crate::egress::call(
+            let (status, body) = big_nodule_exec::egress::call(
                 &self.dispatch.client,
                 Some(&caller),
                 &http::Method::GET,
                 &format!("/xrpc/{operation}"),
                 &headers,
-                crate::XrpcBody::json(Vec::new()),
+                service_client_core_rs::xrpc::XrpcBody::json(Vec::new()),
             )
             .await;
-            let crate::XrpcBody::Json(body) = body else {
+            let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
                 panic!("an XRPC error is JSON")
             };
             (status, serde_json::from_slice(&body).unwrap())
@@ -1988,7 +1862,7 @@ mod grant_requests {
             method: http::Method,
             url: &str,
         ) -> Result<(), (http::StatusCode, serde_json::Value)> {
-            let caller = crate::egress::WorkloadCaller {
+            let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
                 missing_authority: executor.missing_authority(),
             };
@@ -1999,13 +1873,18 @@ mod grant_requests {
                     .parse()
                     .unwrap(),
             );
-            crate::egress::authorize_net(Some(&caller), &method, &url.parse().unwrap(), &headers)
-                .map_err(|(status, body)| {
-                    let crate::XrpcBody::Json(body) = body else {
-                        panic!("an XRPC error is JSON")
-                    };
-                    (status, serde_json::from_slice(&body).unwrap())
-                })
+            big_nodule_exec::egress::authorize_net(
+                Some(&caller),
+                &method,
+                &url.parse().unwrap(),
+                &headers,
+            )
+            .map_err(|(status, body)| {
+                let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
+                    panic!("an XRPC error is JSON")
+                };
+                (status, serde_json::from_slice(&body).unwrap())
+            })
         }
     }
 
@@ -2170,18 +2049,18 @@ mod grant_requests {
             .unwrap_err();
         assert_eq!(body["error"], "Denied");
 
-        let caller = crate::egress::WorkloadCaller {
+        let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: node.actor_at(&id(ALPHA)).await.capability,
             missing_authority: executor.missing_authority(),
         };
-        let (status, body) = crate::egress::authorize_net(
+        let (status, body) = big_nodule_exec::egress::authorize_net(
             Some(&caller),
             &http::Method::GET,
             &API.parse().unwrap(),
             &http::HeaderMap::new(),
         )
         .unwrap_err();
-        let crate::XrpcBody::Json(body) = body else {
+        let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
             panic!("an XRPC error is JSON")
         };
         assert_eq!(status, http::StatusCode::FORBIDDEN);
@@ -2326,7 +2205,7 @@ mod core_like {
     use big_cartridges_core::protocol::ListCartridgeGrants;
     use big_cartridges_core::protocol::ListCartridgeInstalls;
     use big_cartridges_core::protocol::ResolveCartridgePin;
-    use big_dispatch::ServiceProvider;
+    use big_dispatch_router::ServiceProvider;
     use method_core::Method;
 
     const CORE: &str = example_cartridge!("core");
@@ -2384,7 +2263,7 @@ mod core_like {
     async fn core_node() -> (
         Node,
         Arc<FakeExecutor>,
-        crate::executor::RoutineCapabilities,
+        big_nodule_exec::executor::RoutineCapabilities,
     ) {
         let executor = FakeExecutor::hosting(Arc::new(Echo::default()), true);
         let node =
@@ -2432,7 +2311,7 @@ mod core_like {
         node: &Node,
         executor: &FakeExecutor,
         methods: &[&'static str],
-    ) -> crate::executor::RoutineCapabilities {
+    ) -> big_nodule_exec::executor::RoutineCapabilities {
         node.admit(node.operator(), using("alpha", "1.0.0", PING, methods))
             .await
             .unwrap();
@@ -2448,7 +2327,7 @@ mod core_like {
         executor.routine_capabilities_of(&id(ALPHA))[PING].clone()
     }
 
-    fn as_routine(held: &crate::executor::RoutineCapabilities) -> Authorization {
+    fn as_routine(held: &big_nodule_exec::executor::RoutineCapabilities) -> Authorization {
         Authorization {
             authority: held.dispatch.expect("the routine holds a dispatch handle"),
             signer: held

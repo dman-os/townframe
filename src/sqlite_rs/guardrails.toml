@@ -382,3 +382,30 @@ ceiling = 3
 class = "DRIVER_TEST"
 reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/sqlite_rs/handle.rs"
+symbol = "module::tests::the_migration_contract"
+ceiling = 3
+class = "DRIVER_TEST"
+reason = "a database driver's test: the migration texts are its input (apply, fail, change), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/sqlite_rs/native/web_rules.rs"
+symbol = "module::tests::under_the_mode_a_statement_on_the_handle_under_the_tasks_own_writer_is_a_named_deadlock"
+ceiling = 1
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statement on the handle is its input (whether the browser rules lock it), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/sqlite_rs/native/web_rules.rs"
+symbol = "module::tests::without_the_mode_a_statement_on_the_handle_runs_beside_the_writer"
+ceiling = 1
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statement on the handle is its input (whether the browser rules lock it), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"

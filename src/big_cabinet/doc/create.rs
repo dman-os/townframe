@@ -95,7 +95,7 @@ impl DocsService {
         };
         let instr_staged = instr_start.elapsed(); // INSTR
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, &doc_id, individual).await?;
+        self.found(initial, reservation, individual).await?;
         let instr_committed = instr_start.elapsed(); // INSTR
         self.settle_create(
             context,
@@ -157,19 +157,12 @@ impl DocsService {
         &self,
         content: Automerge,
         reservation: big_hive::DocReservation,
-        doc_id: &DocId,
         individual: IndividualId,
     ) -> Result<(), DocsError> {
-        self.hive
-            .create_doc(
-                individual,
-                big_hive::NewDoc {
-                    parents: Vec::new(),
-                    content: Some(content),
-                    roots: None,
-                    reservation: Some(&reservation),
-                },
-            )
+        crate::hive::Founding::new()
+            .with_history(content)
+            .reserved(&reservation)
+            .found(&self.hive, individual)
             .await
             .map(drop)
             .map_err(|error| match error {

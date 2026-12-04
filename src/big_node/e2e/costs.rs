@@ -267,8 +267,9 @@ fn disk(path: &std::path::Path) -> u64 {
 async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
+        .core
         .hive
-        .get_doc(node.acting.for_doc(&node.hive, doc).await.unwrap(), &document, big_hive::OpenOptions::default())
+        .get_doc(&document, big_hive::OpenOptions::default())
         .await
         .unwrap();
     assert!(handle.is_held().await, "{doc} is not held");
@@ -378,7 +379,7 @@ async fn a_note_costs_no_more_to_create_in_a_fuller_drawer() {
             .collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     }; // INSTR
-    *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = None; // INSTR
+    *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = Some(std::collections::HashMap::new()); // INSTR
     for ordinal in 0..NOTES {
         let instr_cpu_before = instr_cpu(); // INSTR
         INSTR_PHASE.store(
@@ -640,10 +641,7 @@ async fn dispatch_costs(table: &mut Table) {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut config = config(
-        secrets().await,
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut config = config(secrets().await, runtime.ephemeral(&[]).unwrap());
     config.listeners = Listeners {
         unix_socket: Some(socket.clone()),
         ..super::listeners::tcp()
@@ -673,7 +671,7 @@ async fn dispatch_costs(table: &mut Table) {
         optimistic: false,
     })
     .unwrap();
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let write_capability = operator_capability(
         &node,
         DocScope {
@@ -694,7 +692,7 @@ async fn dispatch_costs(table: &mut Table) {
     .unwrap();
     for ordinal in 0..20 {
         let write = serde_json::to_value(WriteDatums {
-            drawer: node.default_drawer.drawer,
+            drawer: node.core.default_drawer.drawer,
             capability: write_capability,
             command: None,
             doc_id: note.doc_id.clone(),
@@ -708,7 +706,7 @@ async fn dispatch_costs(table: &mut Table) {
         .unwrap();
         table
             .run("dispatch writeDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),
@@ -725,7 +723,7 @@ async fn dispatch_costs(table: &mut Table) {
             .await;
         let read = table
             .run("dispatch readDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),

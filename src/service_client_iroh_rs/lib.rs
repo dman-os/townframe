@@ -19,6 +19,7 @@
 //! here to build for the browser.
 
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use http::HeaderValue;
 use http::header;
 use http_body_util::BodyExt;
@@ -27,6 +28,7 @@ use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Unary;
 use service_client_core_rs::UnaryTransport;
+use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::Xrpc;
@@ -415,6 +417,18 @@ impl HttpTransport for IrohHttp {
         self.exchange(request)
             .await
             .map_err(|message| HttpTransportError { message })
+    }
+}
+
+/// Unary calls over iroh as a [`Transport::Remote`](service_client_core_rs::transport::Transport::Remote);
+/// subscriptions are not carried.
+impl RemoteXrpc for IrohHttp {
+    fn send(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
+        let this = self.clone();
+        Box::pin(async move { HttpTransport::send(&this, request).await })
     }
 }
 

@@ -25,7 +25,7 @@ keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e92
 keyed_frontier_sqlite.workspace = true
 big_sync_core.workspace = true
 method_core.workspace = true
-service_client_native_rs.workspace = true
+service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs = { workspace = true, features = ["hash"] }
@@ -41,28 +41,37 @@ blake3.workspace = true
 rand.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
-rustix = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
-iroh.workspace = true
+iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
 iroh-blobs.workspace = true
 bao-tree.workspace = true
+iroh-io = "0.6.2"
+web-time.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true
 sha2.workspace = true
 data-encoding.workspace = true
 irpc.workspace = true
 surelock.workspace = true
-fs4.workspace = true
 url.workspace = true
-tempfile.workspace = true
 ed25519-dalek.workspace = true
 
+# A browser has the one thread, which makes a reader's `!Send` stream safe to hand to a `Send` body.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+send_wrapper = { workspace = true, features = ["futures"] }
+
 [dev-dependencies]
+#
+# internal
 keyhive_sqlite.workspace = true
+
+#
+# misc
+iroh-blobs = { workspace = true, features = ["fs-store"] }
+tempfile.workspace = true
 rand08 = { package = "rand", version = "0.8" }
-web-time.workspace = true
 subduction_iroh.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread"] }

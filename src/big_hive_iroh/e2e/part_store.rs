@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use big_automata::driver::memory::LwwPayload;
+use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::add;
 use big_automata::part_store::laws::grant;
 use big_automata::part_store::laws::obj;
@@ -12,6 +13,7 @@ use big_automata::part_store::laws::principal;
 use big_automata::part_store::laws::revoke;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::memory::MemoryPartStore;
+use big_automata::part_store::memory::NamespacedMemoryStore;
 use big_automata::part_store::oracle::PartWrite;
 use big_automata::replay::client::ReplayClient;
 use big_automata::replay::client::RoundOutcome;
@@ -43,8 +45,8 @@ use service_client_core_rs::Client as CoreClient;
 use service_client_core_rs::UnaryTransport;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
 use service_client_iroh_rs::IrohHttp;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::EndpointId;
@@ -100,10 +102,10 @@ fn principal_of(
     }
 }
 
-fn booted(allowed: EndpointId) -> (MemoryPartStore, Replay<MemoryPartStore>, StopToken) {
-    let store = MemoryPartStore::default();
-    let (replay, stop) = boot(store.clone(), principal_of(allowed));
-    (store, replay, stop)
+fn booted(allowed: EndpointId) -> (NamespacedMemoryStore, Replay<MemoryPartStore>, StopToken) {
+    let host = MemoryPartStore::served([NAMESPACE.clone()]);
+    let (replay, stop) = boot(host.clone(), principal_of(allowed));
+    (host.ns(&NAMESPACE), replay, stop)
 }
 
 /// A stand-in endpoint no test client claims to be.
@@ -113,7 +115,7 @@ fn stranger() -> EndpointId {
 
 /// Commits `writes` and answers the rev that stamped their rows. `None` is a commit that changed no
 /// row: a policy change (a grant or a revoke) stamps nothing, so it moves no rev.
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
+async fn commit(store: &NamespacedMemoryStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write).await.unwrap();
@@ -146,7 +148,7 @@ struct Puller {
 
 impl Puller {
     fn new(session: u128, wanted: &[Route]) -> Self {
-        let mut machine = ReplayClient::new(Uuid::from_u128(session));
+        let mut machine = ReplayClient::new(NAMESPACE.clone(), Uuid::from_u128(session));
         for route in wanted {
             machine.want(route.clone());
         }
@@ -249,7 +251,7 @@ fn changed(rev: u64, index: u8, value: u8) -> PageEvent {
 
 /// The store's two commits every pull test reads back: object 1 at one rev, object 2 at the next,
 /// both members of part 1, which the client's principal may read.
-async fn seed(store: &MemoryPartStore) -> (u64, u64) {
+async fn seed(store: &NamespacedMemoryStore) -> (u64, u64) {
     let first = commit(
         store,
         vec![
@@ -298,6 +300,7 @@ async fn a_client_machine_pulls_a_part_from_the_hosted_service() {
             .call(
                 RequestContext::root(),
                 CloseSession {
+                    namespace: NAMESPACE.clone(),
                     session_id: puller.machine.session_id(),
                 },
             )
@@ -362,6 +365,7 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
         .call(
             RequestContext::root(),
             PageSession {
+                namespace: NAMESPACE.clone(),
                 session_id,
                 targets: vec![TargetCursor {
                     target: 0,
@@ -381,6 +385,7 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
         .call(
             RequestContext::root(),
             UpdateSession {
+                namespace: NAMESPACE.clone(),
                 session_id,
                 seq: 1,
                 additions: vec![TargetAddition {
@@ -398,7 +403,13 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
     answer(
         replay
             .client
-            .call(RequestContext::root(), CloseSession { session_id })
+            .call(
+                RequestContext::root(),
+                CloseSession {
+                    namespace: NAMESPACE.clone(),
+                    session_id,
+                },
+            )
             .await,
     )
     .expect("close");
@@ -417,6 +428,7 @@ async fn the_principal_seam_decides_before_the_store_is_read() {
         .call(
             RequestContext::root(),
             UpdateSession {
+                namespace: NAMESPACE.clone(),
                 session_id: Uuid::from_u128(4),
                 seq: 0,
                 additions: Vec::new(),
@@ -488,6 +500,7 @@ async fn a_client_machine_pulls_a_part_over_iroh() {
         .call(
             RequestContext::root(),
             UpdateSession {
+                namespace: NAMESPACE.clone(),
                 session_id: Uuid::from_u128(6),
                 seq: 0,
                 additions: Vec::new(),
@@ -515,6 +528,7 @@ async fn a_client_machine_pulls_a_part_over_iroh() {
 /// echoed `after`, and the replay methods delegating to the replay protocol.
 async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second): (u64, u64)) {
     let asked = |parts: &[(u8, u64)]| PartSummariesRequest {
+        namespace: NAMESPACE.clone(),
         parts: parts
             .iter()
             .map(|&(index, since)| (part(index), since))
@@ -540,6 +554,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     assert_eq!(from_first.summaries[&part(1)].dirty.member_changes, 1);
 
     let over = PartSummariesRequest {
+        namespace: NAMESPACE.clone(),
         parts: (0..=MAX_SUMMARY_PARTS)
             .map(|index| (PartKey::new(&index.to_be_bytes()), 0))
             .collect(),
@@ -553,6 +568,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
 
     // The listing: one root bucket holding both members; a refused part is unknown.
     let list = |part_key| GetChangedBucketsRequest {
+        namespace: NAMESPACE.clone(),
         part_key,
         offset: BuckId::ROOT,
         to_level: 0,
@@ -584,6 +600,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     // Leaves, one entry a page: the second page echoes the position the first named.
     let seed = FingerprintSeed::new(3, 4);
     let leaves = |part_key, after| LeafBucketsRequest {
+        namespace: NAMESPACE.clone(),
         part_key,
         since: 0,
         buckets: vec![LeafBucketRequest {
@@ -641,6 +658,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     let session_id = Uuid::from_u128(11);
     let updated = client
         .update_replay_session(UpdateSession {
+            namespace: NAMESPACE.clone(),
             session_id,
             seq: 0,
             additions: vec![TargetAddition {
@@ -655,6 +673,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .expect("method");
     assert_eq!(updated.refused, Vec::<u32>::new());
     let round = || PageSession {
+        namespace: NAMESPACE.clone(),
         session_id,
         targets: vec![TargetCursor {
             target: 0,
@@ -671,7 +690,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .expect("method");
     assert_eq!(page.events, [changed(first, 1, 10), changed(second, 2, 20)]);
     client
-        .close_replay_session(CloseSession { session_id })
+        .close_replay_session(CloseSession {
+            namespace: NAMESPACE.clone(),
+            session_id,
+        })
         .await
         .expect("transport")
         .expect("method");
@@ -769,7 +791,7 @@ async fn a_driver_syncs_a_part_between_two_nodes_over_iroh() {
     let wire = IrohHttp::new(client_endpoint.clone(), server.addr(), 1 << 20);
     let rpc = PeerRpcClient::over_wire(wire);
 
-    let local = MemoryPartStore::default();
+    let local = MemoryPartStore::served([NAMESPACE.clone()]).ns(&NAMESPACE);
     let peer = principal(5);
     let facts = Facts::new();
     // the local node's own membership source: objects 1 and 2 are members of part 1, whatever
@@ -779,7 +801,12 @@ async fn a_driver_syncs_a_part_between_two_nodes_over_iroh() {
         backend.member_added(&obj(at), &part(1)).await.unwrap();
     }
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(peer.clone(), "memory", big_automata::kit::Rng::os()),
+        DriverConfig::new(
+            peer.clone(),
+            NAMESPACE.clone(),
+            "memory",
+            big_automata::kit::Rng::os(),
+        ),
         Arc::new(std::time::Instant::now),
         facts.clone(),
         backend,

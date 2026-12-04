@@ -4,13 +4,13 @@
 //! mounts other micros' presentations through capabilities it redeems itself, so what that
 //! scenario proved (interactive children, one child's withdrawal not touching the others) is
 //! proven here on the capability path.
-use super::HeadlessDom;
-use super::Launch;
 use super::composed;
 use super::press_platform_back;
-use crate::composition::CompositionRuntime;
+use super::HeadlessDom;
+use super::Launch;
 use crate::composition::assemble;
 use crate::composition::desktop_runtime;
+use crate::composition::CompositionRuntime;
 use clay_docs::FacetRoute;
 use clay_host::MicroState;
 use clay_mdk::MicroId;
@@ -105,16 +105,15 @@ impl Layout {
 /// The desktop composition with its packages on `wcmp` over Wasmi, the engine the browser
 /// build runs (over the page's own `WebAssembly` instead of Wasmi).
 async fn wasmi_runtime() -> CompositionRuntime {
+    // One engine for every package, as the node shares one between micros and nodules.
+    let engine = wcmp::Engine::with_backend(wcmp_wasm_core_wasmi::Wasmi::new()).unwrap();
     assemble(
         std::sync::Arc::new(clay_store::MemoryStore::new()),
-        |resources, id, manifest, bindings, bytes| {
+        move |resources, id, manifest, bindings, bytes| {
+            let engine = engine.clone();
             clay_mdk::host::wcmp_factory(resources, id, manifest, bindings, move || {
-                let bytes = bytes.clone();
-                async move {
-                    let engine = wcmp::Engine::with_backend(wcmp_wasm_core_wasmi::Wasmi::new())
-                        .map_err(|error| error.to_string())?;
-                    clay_rt_wcmp::WcmpPackage::load(engine, &bytes).await
-                }
+                let (bytes, engine) = (bytes.clone(), engine.clone());
+                async move { clay_rt_wcmp::WcmpPackage::load(engine, &bytes).await }
             })
         },
     )
@@ -247,10 +246,9 @@ async fn an_unregistered_or_unavailable_panel_is_a_placeholder_and_the_arrangeme
         ui.text("section[aria-label=\"ghost panel\"] p[role=\"status\"]"),
         "Panel ghost is not installed."
     );
-    assert!(
-        ui.text("section[aria-label=\"Counter (Wasm) panel\"] p[role=\"alert\"]")
-            .contains("unavailable")
-    );
+    assert!(ui
+        .text("section[aria-label=\"Counter (Wasm) panel\"] p[role=\"alert\"]")
+        .contains("unavailable"));
     assert_eq!(stored_arrangement(&runtime), Some(stored.clone()));
 
     // Enabling the provider mounts its panel where the placeholder was; the unregistered id
@@ -260,10 +258,9 @@ async fn an_unregistered_or_unavailable_panel_is_a_placeholder_and_the_arrangeme
         ui.find(COUNTER_INCREMENT).is_some()
     })
     .await;
-    assert!(
-        ui.find("section[aria-label=\"ghost panel\"] p[role=\"status\"]")
-            .is_some()
-    );
+    assert!(ui
+        .find("section[aria-label=\"ghost panel\"] p[role=\"status\"]")
+        .is_some());
     assert_eq!(stored_arrangement(&runtime), Some(stored));
 }
 

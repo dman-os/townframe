@@ -8,7 +8,7 @@ allowed_dependencies = [
     "big_sync_core",
     "keyed_frontier_sqlite",
     "method_core",
-    "service_client_native_rs",
+    "service_client_core_rs",
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",
@@ -28,7 +28,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_FN_LENGTH"
 path = "src/big_blobs/encrypt/download.rs"
 symbol = "module::download_encrypted"
-ceiling = 186
+ceiling = 178
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: extract focused helpers so independent changes do not collide inside one large function"
 reference = "docs/scratch/agent-guardrails-open-items.md"
@@ -39,6 +39,12 @@ default_features = true
 features = []
 
 [builds.native]
+
+# big_blobs_web and big_node_core build it for the browser.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
 
 [migrations]
 "src/big_blobs/admission/discovery/sqlite/migrations/001_drawer_inventory_discovery.sql" = "87e14dd14cd402d624601aa65e3ee0b22ccde7c297aa40082c97b7ac2e101a22"

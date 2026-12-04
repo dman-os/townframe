@@ -10,12 +10,15 @@ workspace = true
 path = "lib.rs"
 
 [features]
-# Publishing cartridge fixtures through a booted node (`BigNode::publish_fixture`).
-test-support = ["big_cartridges_core/test-support"]
+# Publishing cartridge fixtures through a booted node (`CoreNode::publish_fixture`).
+test-support = ["big_node_core/test-support", "big_cartridges_core/test-support"]
 
 [dependencies]
 #
 # internal
+big_node_core.workspace = true
+big_blobs_native.workspace = true
+keyhive_sqlite.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
 big_automata.workspace = true
@@ -25,17 +28,20 @@ big_blobs.workspace = true
 big_blobs_core.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_dispatch_router.workspace = true
 big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 method_lexicon.workspace = true
 micros_nodule.workspace = true
 big_nodule.workspace = true
+big_nodule_exec.workspace = true
 big_nodule_wasm.workspace = true
 big_cartridges.workspace = true
 big_cartridges_core.workspace = true
 big_nodule_core.workspace = true
 method_core.workspace = true
 secret_utils_rs.workspace = true
+service_client_core_rs.workspace = true
 service_client_native_rs = { workspace = true, features = ["xrpc"] }
 service_utils_rs = { workspace = true, features = ["net"] }
 sqlite_rs.workspace = true
@@ -46,16 +52,16 @@ utils_rs.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "rt", "time", "macros"] }
 async-trait.workspace = true
+bytes.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 data-encoding.workspace = true
-iroh-blobs.workspace = true
+iroh-blobs = { workspace = true, features = ["rpc"] }
 tracing.workspace = true
 ed25519-dalek.workspace = true
-keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
@@ -71,7 +77,6 @@ tracing-subscriber.workspace = true
 
 #
 # misc
-bytes.workspace = true
 keyring-core = { version = "1.0", default-features = false }
 tempfile.workspace = true
 rand.workspace = true

@@ -66,6 +66,12 @@ pub async fn has_staged_document(db: &impl crate::sqlite_rs_alias::QueryExecutor
     set.all()
 }
 
+pub const HELD_OUTSIDE_INVENTORIES_SQL: &str = include_str!("queries/held_outside_inventories.sql");
+pub async fn held_outside_inventories(db: &impl crate::sqlite_rs_alias::QueryExecutor, digest: String) -> SqlResult<Vec<i64>> {
+    let set = db.query(HELD_OUTSIDE_INVENTORIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await?;
+    set.all()
+}
+
 pub const INSERT_DEPENDENCY_SQL: &str = include_str!("queries/insert_dependency.sql");
 pub async fn insert_dependency(db: &impl crate::sqlite_rs_alias::Executor, digest: String, plaintext: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_DEPENDENCY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(plaintext)]).await
@@ -94,6 +100,12 @@ pub async fn insert_pin_root(db: &impl crate::sqlite_rs_alias::Executor, digest:
 pub const INSERT_UPLOAD_RECEIPT_SQL: &str = include_str!("queries/insert_upload_receipt.sql");
 pub async fn insert_upload_receipt(db: &impl crate::sqlite_rs_alias::Executor, owner: String, digest: String, held_at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_UPLOAD_RECEIPT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(owner), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(held_at)]).await
+}
+
+pub const LOST_DIGESTS_SQL: &str = include_str!("queries/lost_digests.sql");
+pub async fn lost_digests(db: &impl crate::sqlite_rs_alias::QueryExecutor, digest: String) -> SqlResult<Vec<String>> {
+    let set = db.query(LOST_DIGESTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await?;
+    set.all()
 }
 
 pub const MANAGED_PIN_SQL: &str = include_str!("queries/managed_pin.sql");

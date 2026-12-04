@@ -22,8 +22,8 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
@@ -137,8 +137,15 @@ struct Admission {
 /// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
 /// node holds a realm in.
 async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
-    for drawer in node.drawers.drawers.listing().drawers_listing(doc).await.unwrap() {
-        if node.drawers.drawers.realm(drawer).await.is_ok() {
+    for drawer in node
+        .core.drawers
+        .drawers
+        .listing()
+        .drawers_listing(doc)
+        .await
+        .unwrap()
+    {
+        if node.core.drawers.drawers.realm(drawer).await.is_ok() {
             return drawer;
         }
     }
@@ -258,13 +265,13 @@ impl Cluster {
         cfg.peers = network::peers();
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
-            &Identifier::from(node.contact_card().await.id()),
+            &Identifier::from(node.core.contact_card().await.id()),
             member.nickname,
         );
         // Two signals that a condition may have become true: a peers event (a connection), and the
         // node's datum index advancing, which happens after a synced document is materialized and
         // so readable.
-        let mut events = node.peers.as_ref().unwrap().subscribe();
+        let mut events = node.core.peers.as_ref().unwrap().subscribe();
         let wake = Arc::clone(&self.wake);
         let events = tokio::spawn(async move {
             loop {
@@ -274,7 +281,7 @@ impl Cluster {
                 }
             }
         });
-        let index = Arc::clone(&node.indexes.datum_set);
+        let index = Arc::clone(&node.core.indexes.datum_set);
         let from = index.latest_revision().await.unwrap();
         let wake = Arc::clone(&self.wake);
         let index = tokio::spawn(async move {
@@ -286,7 +293,7 @@ impl Cluster {
         });
         // The hive moves for a keyhive event, a certificate, a lease: what no peers event or index revision
         // says, such as a membership that has arrived and lets a node follow a drawer.
-        let mut moves = node.hive.moves();
+        let mut moves = node.core.hive.moves();
         let wake = Arc::clone(&self.wake);
         let hive = tokio::spawn(async move {
             while moves.changed().await.is_ok() {
@@ -315,7 +322,7 @@ impl Cluster {
 
     /// Node `index`'s keyhive identity, which is the peer a connection to it reports.
     pub(super) async fn peer(&self, index: usize) -> Identifier {
-        Identifier::from(self.node(index).contact_card().await.id())
+        Identifier::from(self.node(index).core.contact_card().await.id())
     }
 
     /// Links the topology's edges through the peers attachments.
@@ -396,9 +403,14 @@ impl Cluster {
 
     /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
     /// presented as the operator.
-    async fn drawer_capability(&self, index: usize, drawer: DrawerId, access: DrawerAccess) -> CapId {
+    async fn drawer_capability(
+        &self,
+        index: usize,
+        drawer: DrawerId,
+        access: DrawerAccess,
+    ) -> CapId {
         let node = self.node(index);
-        node.drawers
+        node.core.drawers
             .mint_capability(
                 &RequestContext::root(),
                 operator(node),
@@ -419,7 +431,7 @@ impl Cluster {
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
         let reference = node
-            .drawers
+            .core.drawers
             .client
             .call_with(
                 RequestContext::root(),
@@ -438,6 +450,15 @@ impl Cluster {
         drawer
     }
 
+    /// `owner`'s default drawer, which holds the registry's documents and the node's own, as a drawer
+    /// to admit members to.
+    pub(super) async fn default_drawer(&self, owner: usize) -> SharedDrawer {
+        SharedDrawer {
+            reference: self.node(owner).core.drawers.node_default_drawer().await.unwrap(),
+            owner,
+        }
+    }
+
     /// `owner` admits `member` to `drawer` at `level`: the member's node prepares its realm in the
     /// drawer and the owner admits the realm's group, as soon as the group's founding has reached the
     /// owner (it is retried by [`Cluster::until`]). The owner takes the member's contact card first.
@@ -449,7 +470,8 @@ impl Cluster {
         level: MemberLevel,
     ) {
         self.invited.lock().unwrap().push((member, drawer.clone()));
-        self.admit_as(owner, member, drawer, AdmittedAs::Member(level)).await;
+        self.admit_as(owner, member, drawer, AdmittedAs::Member(level))
+            .await;
     }
 
     /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
@@ -458,7 +480,13 @@ impl Cluster {
         self.admit_as(owner, relay, drawer, AdmittedAs::Relay).await;
     }
 
-    async fn admit_as(&self, owner: usize, member: usize, drawer: &SharedDrawer, admitted_as: AdmittedAs) {
+    async fn admit_as(
+        &self,
+        owner: usize,
+        member: usize,
+        drawer: &SharedDrawer,
+        admitted_as: AdmittedAs,
+    ) {
         self.admissions.lock().unwrap().push(Admission {
             owner,
             member,
@@ -485,7 +513,7 @@ impl Cluster {
                 Some(group) => group,
                 None => {
                     let prepared = member
-                        .drawers
+                        .core.drawers
                         .client
                         .call_with(
                             RequestContext::root(),
@@ -501,13 +529,21 @@ impl Cluster {
                     let proof: Vec<Vec<u8>> = prepared
                         .proof
                         .iter()
-                        .map(|event| data_encoding::BASE32_NOPAD.decode(event.to_uppercase().as_bytes()).unwrap())
+                        .map(|event| {
+                            data_encoding::BASE32_NOPAD
+                                .decode(event.to_uppercase().as_bytes())
+                                .unwrap()
+                        })
                         .collect();
-                    owner.welcome_group(&proof).await.unwrap();
                     let card = data_encoding::BASE32_NOPAD
                         .decode(prepared.card.to_uppercase().as_bytes())
                         .unwrap();
-                    admission.card = Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    admission.card =
+                        Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    owner
+                        .core.welcome_group(&prepared.group, admission.card.as_ref().unwrap(), &proof)
+                        .await
+                        .unwrap();
                     self.realm_meets.lock().unwrap().push(RealmMeet {
                         owner: admission.owner,
                         member: admission.member,
@@ -528,7 +564,7 @@ impl Cluster {
                 AdmittedAs::Relay => MemberChange::AddRelay { who: group },
             };
             match owner
-                .drawers
+                .core.drawers
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -543,7 +579,10 @@ impl Cluster {
             {
                 Ok(()) => {}
                 Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
-                Err(error) => panic!("admitting {}: {error:?}", self.members[admission.member].nickname),
+                Err(error) => panic!(
+                    "admitting {}: {error:?}",
+                    self.members[admission.member].nickname
+                ),
             }
         }
         self.admissions.lock().unwrap().extend(waiting);
@@ -558,18 +597,40 @@ impl Cluster {
                 continue;
             }
             let (owner, member) = (self.node(meet.owner), self.node(meet.member));
-            let owner_card = owner.realm_card(meet.drawer).await.unwrap();
-            owner.peers.as_ref().unwrap().introduce_realm(meet.member_card.clone()).await.unwrap();
-            member.peers.as_ref().unwrap().introduce_realm(owner_card).await.unwrap();
+            let owner_card = owner.core.realm_card(meet.drawer).await.unwrap();
+            owner
+                .core.peers
+                .as_ref()
+                .unwrap()
+                .introduce_realm(meet.member_card.clone())
+                .await
+                .unwrap();
+            member
+                .core.peers
+                .as_ref()
+                .unwrap()
+                .introduce_realm(owner_card)
+                .await
+                .unwrap();
             let linked = self.links.contains(&(meet.owner, meet.member))
                 || self.links.contains(&(meet.member, meet.owner));
             if linked {
-                let device = owner.drawers.drawers.realm(meet.drawer).await.unwrap().device;
+                let device = owner
+                    .core.drawers
+                    .drawers
+                    .realm(meet.drawer)
+                    .await
+                    .unwrap()
+                    .device;
                 owner
-                    .peers
+                    .core.peers
                     .as_ref()
                     .unwrap()
-                    .connect_realm(member.peers.as_ref().unwrap().addr(), device, meet.member_card.clone())
+                    .connect_realm(
+                        member.core.peers.as_ref().unwrap().addr(),
+                        device,
+                        meet.member_card.clone(),
+                    )
                     .await
                     .unwrap();
             }
@@ -608,7 +669,7 @@ impl Cluster {
         }
         let held = self
             .node(index)
-            .drawers
+            .core.drawers
             .drawers
             .held_drawers()
             .await
@@ -661,7 +722,7 @@ impl Cluster {
         )
         .await;
         match node
-            .docs
+            .core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -692,7 +753,7 @@ impl Cluster {
         let node = self.node(index);
         let minted = try_mint_capability(
             node,
-            Authorization::identity(node.drawers_actor.capability),
+            Authorization::identity(node.core.drawers_actor.capability),
             DocScope {
                 read: DocScope::read_all([doc.clone()]),
                 ..DocScope::default()
@@ -702,10 +763,13 @@ impl Cluster {
         let capability = match minted {
             Ok(capability) => capability,
             Err(ClientError::Method(big_cabinet_core::doc::DocsError::Denied)) => return None,
-            Err(error) => panic!("minting a read of {doc} on {}: {error:?}", self.members[index].nickname),
+            Err(error) => panic!(
+                "minting a read of {doc} on {}: {error:?}",
+                self.members[index].nickname
+            ),
         };
         match node
-            .docs
+            .core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -730,7 +794,6 @@ impl Cluster {
             ),
         }
     }
-
 
     /// Writes `field` on top of what node `index` currently has.
     pub(super) async fn update_note(&self, index: usize, doc: &DocId, field: &str, text: &str) {
@@ -767,7 +830,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -812,7 +875,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -846,7 +909,7 @@ impl Cluster {
             },
         )
         .await;
-        node.docs
+        node.core.docs
             .client
             .call(
                 RequestContext::root(),
@@ -918,5 +981,4 @@ impl Cluster {
         })
         .await;
     }
-
 }

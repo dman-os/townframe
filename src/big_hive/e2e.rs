@@ -62,6 +62,7 @@ use big_automata::kit::Clock;
 use big_automata_rpc_core::Rev;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
@@ -93,6 +94,7 @@ use crate::coordinator;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
+use crate::document::ActorOf;
 use crate::document::Draft;
 use crate::document::Edit;
 use crate::document::Outcome;
@@ -206,7 +208,6 @@ impl Directory for TestDirectory {
     fn names(&self, doc: DocId) -> DocNames {
         let doc = u8::try_from(doc).expect("a test document is a byte");
         DocNames {
-            individual: fixture_individual(),
             tree: tree(doc),
             keyhive: self
                 .keyhive
@@ -219,18 +220,14 @@ impl Directory for TestDirectory {
     }
 
     fn document_of(&self, tree_id: SedimentreeId) -> Option<DocumentId> {
-        self.views_of(tree_id)
-            .first()
-            .map(|doc| self.names(*doc).keyhive)
+        self.doc_of(tree_id).map(|doc| self.names(doc).keyhive)
     }
 
-    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
+    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
         // `tree(doc)` is `doc + 1` repeated, so 255 is not a test document
         (0..u8::MAX)
             .find(|doc| tree(*doc) == tree_id)
             .map(DocId::from)
-            .into_iter()
-            .collect()
     }
 }
 
@@ -711,8 +708,18 @@ impl FakeCipher {
 }
 
 impl Cipher for FakeCipher {
-    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        by: IndividualId,
+        plains: Vec<Plain>,
+    ) -> Result<Prepared, Refused> {
         self.audit().await;
+        assert_eq!(
+            by,
+            fixture_individual(),
+            "the test documents are views of the fixture individual, which is who writes them"
+        );
         assert!(!plains.is_empty(), "a batch has a change");
         if self.revoked.lock().unwrap().contains(&doc)
             || self.unknown.lock().unwrap().contains(&doc)
@@ -877,13 +884,16 @@ impl Cipher for FakeCipher {
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, Refused> {
         if !self.due.lock().unwrap().contains(&doc) {
             return Ok(None);
         }
         let covered: BTreeSet<CommitId> = heads.into_iter().map(|(head, _)| head).collect();
         let epoch = BTreeSet::from([[doc as u8; 32]]);
-        Ok(Some(crate::cipher::checkpoint_of(&epoch, covered)))
+        Ok(Some((
+            fixture_individual(),
+            crate::cipher::checkpoint_of(&epoch, covered),
+        )))
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
@@ -1093,7 +1103,7 @@ impl<C: Cipher + 'static> World<C> {
                                 all.insert(doc, status);
                             });
                         }
-                        Report::NeedsActor { call } => {
+                        Report::NeedsActor { call, .. } => {
                             registry.get(doc).send(Input::ActorAssigned {
                                 call,
                                 actor: ActorId::random(),
@@ -1164,7 +1174,18 @@ impl<C: Cipher + 'static> World<C> {
             DocId::from(doc),
             Start {
                 generation: self.generation,
-                actor: ActorId::random(),
+                // each writer's own actor, the same every time it is asked for
+                actors: {
+                    let actors = Mutex::new(BTreeMap::new());
+                    ActorOf::new(move |by| {
+                        actors
+                            .lock()
+                            .unwrap()
+                            .entry(by)
+                            .or_insert_with(ActorId::random)
+                            .clone()
+                    })
+                },
                 readable: true,
                 heads: true,
                 known_rev,

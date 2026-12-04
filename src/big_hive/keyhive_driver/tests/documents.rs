@@ -42,6 +42,7 @@ use crate::e2e::put;
 use crate::executor::KeyhiveRows;
 use crate::executor::suite::Rig;
 use crate::executor::suite::committed;
+use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Membership;
@@ -74,7 +75,7 @@ fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let written = doc
-                .write(open, put("k", "v"))
+                .write(open, handle.us, put("k", "v"))
                 .await
                 .expect("the write commits");
             assert_eq!(written.out.as_deref(), Some("v"));
@@ -122,9 +123,9 @@ fn two_writes_queued_together_each_find_the_previous_ones_key_stored() {
             // change) and encrypted the moment the first's commit settles: its predecessor's key
             // must be stored by then.
             let (first, second, third) = futures::join!(
-                doc.write(open, put("a", "1")),
-                doc.write(open, put("b", "2")),
-                doc.write(open, put("c", "3")),
+                doc.write(open, handle.us, put("a", "1")),
+                doc.write(open, handle.us, put("b", "2")),
+                doc.write(open, handle.us, put("c", "3")),
             );
             first.expect("the first commits");
             second.expect("the second commits");
@@ -161,7 +162,7 @@ fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_
             // each change names the one before as a predecessor, so each is encrypted only
             // once the one before is committed and its key applied
             let chain = author_chain(&["a", "b", "c"]);
-            doc.ingest(chain.clone())
+            doc.ingest(handle.us, chain.clone())
                 .await
                 .expect("the author's changes commit");
             // the tree is the change DAG, one commit per change named by its hash, less what fragments cover
@@ -208,13 +209,14 @@ async fn burst_beside_a_membership_change(together: bool) {
             // the membership change runs between the burst's changes: a change prepared before it
             // goes stale at its commit and is encrypted again under the new epoch, and the ones
             // after it are prepared under it
-            let (burst, added) = futures::join!(doc.ingest(chain.clone()), handle.membership(add));
+            let (burst, added) =
+                futures::join!(doc.ingest(handle.us, chain.clone()), handle.membership(add));
             burst.expect("the author's changes commit");
             added.expect("the member is added");
         } else {
             // the first encryption after the change is the one that rotates the group key
             handle.membership(add).await.expect("the member is added");
-            doc.ingest(chain.clone())
+            doc.ingest(handle.us, chain.clone())
                 .await
                 .expect("the author's changes commit");
         }
@@ -257,6 +259,9 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
         .expect("the founder encrypts");
     let content = encrypted.encrypted_content();
     let extras = Extras {
+        // a remote change is signed by no individual of ours: the fixture's stands in, and its
+        // rows are empty
+        by: fixture_individual(),
         items: vec![ItemExtras {
             head: CommitId::new(change.hash().0),
             parents: change
@@ -405,6 +410,7 @@ fn a_compressible_change_is_stored_compressed_and_reads_back_on_a_fresh_machine(
             let value = text.clone();
             doc.write(
                 open,
+                handle.us,
                 Edit::new(move |tx| {
                     tx.put(automerge::ROOT, KEY, value.as_str())?;
                     Ok(None)

@@ -13,12 +13,13 @@
 //!
 //! # Acting individuals
 //!
-//! A document of a plan is named by the handle it was opened through, and a handle is a view of
-//! one individual ([`BigDocHandle::individual`]). Each entry is written as its own view's
-//! individual, under that individual's signature, keys and actor, so one plan may carry entries
-//! of several individuals of the hive. The write gate judges each entry on its own
-//! ([`Catalog::writable`](crate::hub::catalog)), and one the acting individual may not write
-//! refuses the whole plan ([`PlanError::Denied`]) before anything is prepared or stored.
+//! A document of a plan is named by the handle it was opened through, which is of no individual:
+//! each entry names its writer ([`Plan::edit`], [`Plan::ingest`]). Each entry is written as its
+//! own writer, under that individual's signature and actor, so one plan may carry entries of
+//! several individuals of the hive (several realms written atomically). The write gate judges each
+//! entry on its own ([`Catalog::writable`](crate::hub::catalog)): a writer below `Edit` refuses
+//! the whole plan ([`PlanError::Denied`]) before anything is prepared or stored, with no
+//! fall-through to a sibling that may edit.
 //!
 //! # Locking
 //!
@@ -43,8 +44,9 @@
 //! A plan may found several documents ([`Plan::found`] more than once): they are founded in the
 //! order of the calls, in one locked run beside the groups of the plan's membership batch (see
 //! below; with no batch the run is an empty one), each with its first history encrypted in the
-//! run. That run encrypts the plan's entries too, so a plan of several foundings is, like a batch
-//! plan, one individual's: its entries are views of the founding individual. A document whose
+//! run. That run encrypts the plan's entries too, in the founding individual's keyhive instance
+//! (the only one that holds what the run has done), so such a plan's entries are all by that
+//! individual (a programming error otherwise). A document whose
 //! content names another's identity is founded under reservations ([`crate::DocReservation`]) taken
 //! up front: the caller reserves each identity, builds the content with them, and founds all in
 //! one plan, so that no crash leaves a document that names one that does not exist. A founding
@@ -89,9 +91,9 @@
 //!
 //! # What a plan may not name
 //!
-//! A document once: two entries for one document, or for two views of one document (they share
-//! a tree, and their encryptions are prepared before either commits, so the second could not find
-//! the first's keys), are a programming error and panic when the second is added.
+//! A document once: two entries for one document, even by two writers (they share a tree, and
+//! their encryptions are prepared before either commits, so the second could not find the first's
+//! keys), are a programming error and panic when the second is added.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -114,6 +116,7 @@ use crate::cipher::Foundation;
 use crate::cipher::PlanOp;
 use crate::cipher::ReservedKey;
 use crate::coordinator::DocId;
+use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::document::Work;
 use crate::document::Written;
@@ -155,7 +158,7 @@ pub struct Plan<D: SqliteDb, E = Infallible> {
     foundings: Vec<Founding>,
     /// The membership batch the plan commits before its writes, if any.
     memberships: Option<Memberships>,
-    /// The individual each entry is written as (see [`Plan::memberships`]).
+    /// The individual that writes each entry.
     writers: Vec<IndividualId>,
     /// The caller's own rows, written in the plan's transaction ([`Plan::with_rows`]).
     rows: Option<PlanRows<D, E>>,
@@ -228,23 +231,28 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         });
     }
 
-    /// An entry that makes `edit` on the live document of `handle` as its individual, and answers
-    /// with the closure's output in the returned slot. A handle whose document the hive does not
-    /// hold makes [`BigHive::write_docs`] answer [`PlanError::Absent`] (see the
-    /// [module docs](self)).
+    /// An entry that makes `edit` on the live document of `handle` as `by`, and answers with the
+    /// closure's output in the returned slot. A handle whose document the hive does not hold makes
+    /// [`BigHive::write_docs`] answer [`PlanError::Absent`] (see the [module docs](self)).
     pub fn edit<R: Send + 'static>(
         &mut self,
         handle: &BigDocHandle<D>,
+        by: IndividualId,
         edit: DocEdit<R, E>,
     ) -> Slot<R> {
-        self.push(handle, Work::Op(edit.erase()))
+        self.push(handle, by, Work::Op(edit.erase()))
     }
 
-    /// An entry that commits changes an external author built on a document of their own, as
-    /// [`BigDocHandle::ingest`] does for one document. A handle whose document the hive does not
-    /// hold makes [`BigHive::write_docs`] answer [`PlanError::Absent`].
-    pub fn ingest(&mut self, handle: &BigDocHandle<D>, changes: Vec<automerge::Change>) {
-        self.push::<()>(handle, Work::Changes(changes));
+    /// An entry that commits, as `by`, changes an external author built on a document of their
+    /// own, as [`BigDocHandle::ingest`] does for one document. A handle whose document the hive
+    /// does not hold makes [`BigHive::write_docs`] answer [`PlanError::Absent`].
+    pub fn ingest(
+        &mut self,
+        handle: &BigDocHandle<D>,
+        by: IndividualId,
+        changes: Vec<automerge::Change>,
+    ) {
+        self.push::<()>(handle, by, Work::Changes(changes));
     }
 
     /// Also found a document in the plan's transaction: as `by`, with `new`'s roots (or its parents
@@ -310,16 +318,21 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     /// everything commits together or nothing does (see the [module docs](self)). At most one
     /// batch per plan; a second call replaces the first.
     ///
-    /// **The plan's entries are `by`'s views.** The batch runs in `by`'s keyhive instance and
-    /// encrypts the plan's documents in it, and the hive's other individuals only learn the
-    /// batch after it commits, by local sibling sync, so an entry of another individual would be
-    /// encrypted without knowing it. An entry of another individual is a programming error and
-    /// panics when the plan is written, as does a founding by another individual.
+    /// **The plan's entries are `by`'s.** The batch runs in `by`'s keyhive instance and encrypts
+    /// the plan's documents in it, and the hive's other individuals only learn the batch after it
+    /// commits, by local sibling sync, so an entry by another individual would be sealed as `by`.
+    /// An entry or a founding by another individual is a programming error and panics when the
+    /// plan is written.
     ///
     /// The exclusive keyhive lock is held for the batch and for the encryption of every entry
     /// of the plan, so a plan with many documents holds it longer than the same plan without a
     /// batch would.
     pub fn memberships(&mut self, by: IndividualId, batch: MembershipBatch) {
+        // the run encrypts the entries in `by`'s instance (see above): they are all by it
+        assert!(
+            self.writers.iter().all(|writer| *writer == by),
+            "the entries of a plan whose run encrypts them are by the individual that runs it"
+        );
         let MembershipBatch { steps, reserved } = batch;
         self.memberships = Some(Memberships {
             by,
@@ -329,23 +342,35 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         });
     }
 
-    fn push<R>(&mut self, handle: &BigDocHandle<D>, work: Work<Output>) -> Slot<R> {
+    fn push<R>(
+        &mut self,
+        handle: &BigDocHandle<D>,
+        by: IndividualId,
+        work: Work<Output>,
+    ) -> Slot<R> {
         assert!(
             Arc::ptr_eq(&self.hive, &handle.hive),
             "a plan holds documents of one hive"
         );
+        let by = self.hive.acting(by);
         // a handle that has not been used since its document arrived is unbound, and is resolved
         // when the plan is written
         let target = match handle.bound_doc() {
             Some(doc) => Target::Bound(doc),
-            None => Target::Unbound(handle.document_id, handle.individual),
+            None => Target::Unbound(handle.document_id),
         };
         assert!(
             !self.documents.contains(&handle.document_id),
-            "a plan names a document once, whichever individual's view it is"
+            "a plan names a document once"
         );
+        if let Some(batch) = &self.memberships {
+            assert_eq!(
+                by, batch.by,
+                "the entries of a plan whose run encrypts them are by the individual that runs it"
+            );
+        }
         self.documents.push(handle.document_id);
-        self.writers.push(handle.individual);
+        self.writers.push(by);
         self.writes.push((target, work));
         Slot {
             at: self.writes.len() - 1,
@@ -354,13 +379,13 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     }
 }
 
-/// Which of the hive's views an entry of a plan writes.
+/// Which of the hive's documents an entry of a plan writes.
 enum Target {
-    /// The view the handle already holds.
+    /// The document the handle already holds.
     Bound(DocId),
-    /// The view of `individual` in `document`, which the handle had not bound when the entry was
-    /// added: found when the plan is written, or the document is absent.
-    Unbound(DocumentId, IndividualId),
+    /// The document, which the handle had not bound when the entry was added: found when the plan
+    /// is written, or the document is absent.
+    Unbound(DocumentId),
 }
 
 /// What a committed plan's entries answered with.
@@ -603,7 +628,8 @@ impl<D: SqliteDb> BigHive<D> {
             genesis,
         } in foundings
         {
-            let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+            self.acting(by);
+            let Some(doc) = self.directory.reserve(id) else {
                 // a document of the plan stands already: the plan that founded it committed, and
                 // no reservation of this one has anything left to sign
                 for doc in names {
@@ -684,33 +710,20 @@ impl<D: SqliteDb> BigHive<D> {
             !writes.is_empty() || !foundings.is_empty() || memberships.is_some(),
             "a plan writes or founds something"
         );
-        // a plan whose keyhive run encrypts its entries (a batch, or several foundings) runs as
-        // one individual, whose views its entries are
-        let runner = match &memberships {
-            Some(batch) => Some(batch.by),
-            None if foundings.len() > 1 => Some(foundings[0].by),
-            None => None,
-        };
-        if let Some(by) = runner {
-            assert!(
-                writers.iter().all(|writer| *writer == by),
-                "the entries of a plan whose run encrypts them are views of the individual that runs it (see Plan::memberships)"
-            );
-        }
         // before anything is locked or prepared: a document not held is refused, not waited for
         let mut resolved = Vec::with_capacity(writes.len());
-        for (target, work) in writes {
+        for ((target, work), by) in writes.into_iter().zip(writers) {
             let doc = match target {
                 Target::Bound(doc) => doc,
-                Target::Unbound(document, individual) => self
-                    .view_of(document, individual)
-                    .await
+                Target::Unbound(document) => self
+                    .directory
+                    .lookup(document)
                     .ok_or(PlanError::Absent(document))?,
             };
-            resolved.push((doc, work));
+            resolved.push(Entry { doc, by, work });
         }
         let writes = resolved;
-        let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
+        let docs: Vec<DocId> = writes.iter().map(|entry| entry.doc).collect();
         // The keyhive operation the plan carries, if any: a founding, a membership batch, or
         // several foundings (with or without a batch).
         let groups = memberships.as_ref().map(|batch| Arc::clone(&batch.groups));

@@ -20,7 +20,6 @@ use sqlite_rs::Statement;
 use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
-use super::super::nodes::until;
 use super::founding::Shaky;
 use super::founding::settled;
 use crate::BigHive;
@@ -138,12 +137,11 @@ fn new_drawer<D: SqliteDb>(
 
 async fn id_at<D: SqliteDb>(
     hive: &Arc<BigHive<D>>,
-    by: IndividualId,
     doc: DocumentId,
     key: &'static str,
 ) -> Option<DocumentId> {
     let handle = hive
-        .get_doc(by, &doc, OpenOptions::default())
+        .get_doc(&doc, OpenOptions::default())
         .await
         .expect("the hive runs");
     let bytes = handle
@@ -183,23 +181,29 @@ async fn a_new_drawer_founds_its_groups_and_three_documents_in_one_plan() {
         assert!(held.contains(&doc), "{doc:?} exists after the commit");
     }
     assert_eq!(
-        id_at(&hive, creator, drawer.descriptor, "ciphertexts").await,
+        id_at(&hive, drawer.descriptor, "ciphertexts").await,
         Some(drawer.ciphertexts),
         "the descriptor reads back the ciphertext inventory's id"
     );
     assert_eq!(
-        id_at(&hive, creator, drawer.descriptor, "plaintexts").await,
+        id_at(&hive, drawer.descriptor, "plaintexts").await,
         Some(drawer.plaintexts),
         "the descriptor reads back the plaintext inventory's id"
     );
 
-    // the relay reads what Meta holds, once its membership has reached its own view
-    until("the relay reads the descriptor", async || {
-        id_at(&hive, relay, drawer.descriptor, "ciphertexts").await == Some(drawer.ciphertexts)
-    })
-    .await;
+    // the hive reads what Meta holds at once, and the relay is in Meta
+    assert_eq!(
+        id_at(&hive, drawer.descriptor, "ciphertexts").await,
+        Some(drawer.ciphertexts)
+    );
+    assert!(
+        hive.agent_access_on(relay.into(), drawer.descriptor.into())
+            .await
+            .is_some(),
+        "the relay holds the descriptor through Meta"
+    );
     let ciphertexts = hive
-        .get_doc(relay, &drawer.ciphertexts, OpenOptions::default())
+        .get_doc(&drawer.ciphertexts, OpenOptions::default())
         .await
         .expect("the hive runs");
     ciphertexts
@@ -207,26 +211,22 @@ async fn a_new_drawer_founds_its_groups_and_three_documents_in_one_plan() {
         .await
         .expect("the relay reads the ciphertext inventory");
     let plaintexts = hive
-        .get_doc(relay, &drawer.plaintexts, OpenOptions::default())
+        .get_doc(&drawer.plaintexts, OpenOptions::default())
         .await
         .expect("the hive runs");
-    assert!(
-        matches!(
-            plaintexts.read(|doc| doc.get_heads()).await,
-            Err(crate::document::Rejected::Unreadable)
-        ),
+    // a read names no individual: the creator stands over the plaintext inventory, so the hive
+    // reads it, while the relay (a Keyline fact, whoever reads) holds nothing over it
+    plaintexts
+        .read(|doc| doc.get_heads())
+        .await
+        .expect("the creator stands over the plaintext inventory");
+    assert_eq!(
+        hive.agent_access_on(relay.into(), drawer.plaintexts.into())
+            .await,
+        None,
         "the relay holds nothing over the plaintext inventory"
     );
     drop((ciphertexts, plaintexts));
-    // a member of Members reads it, through Sensitive
-    until("the member reads the plaintext inventory", async || {
-        let handle = hive
-            .get_doc(member, &drawer.plaintexts, OpenOptions::default())
-            .await
-            .expect("the hive runs");
-        handle.read(|doc| doc.get_heads()).await.is_ok()
-    })
-    .await;
     hive.shutdown().await;
 }
 
@@ -507,7 +507,7 @@ async fn a_group_founded_under_a_reservation_is_named_by_a_document_of_the_same_
     );
     let role_id = Identifier::from(role.id());
     assert_eq!(
-        id_at(&hive, creator, descriptor.id(), "members")
+        id_at(&hive, descriptor.id(), "members")
             .await
             .map(Identifier::from),
         Some(role_id),

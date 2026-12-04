@@ -5,12 +5,23 @@
 //!
 //! # Readable
 //!
-//! "We can read the view V of document D" means the **effective power** of V's individual over D's
-//! keyhive document is at least `Read` ([`Power::is_reader`]), asked of the committed Keyline. A
-//! batch of views of several individuals is asked as one grid of `(individual, document)` pairs in
-//! one snapshot ([`SqliteKeyline::effective_powers`]).
+//! "We can read the document D" means some **registered individual** of the hive has an effective
+//! power over D's keyhive document of at least `Read` ([`Power::is_reader`]), asked of the
+//! committed Keyline: the hive's individuals are perfectly connected, so one that stands reads for
+//! all of them, and the document's one machine is readable while any does. The answer is one
+//! [`SqliteKeyline::members_of`] snapshot of the documents asked, filtered to the registered
+//! individuals (the set the facade shares with this catalog), so its cost follows the members of
+//! the documents and not the individuals the hive holds. It is recomputed whenever the Hub reads
+//! it: on every access move (the keyhive driver's epoch move) and when an individual is
+//! registered (the facade asks the Hub to read every document again), because registering an
+//! individual that Keyline already lists as a member makes documents readable with no epoch
+//! move.
 //!
-//! - `effective_power`, not `positive_power`. Readability gates hydration, and a revocation must
+//! - Effective power, not `positive_power`: `members_of` answers each member's effective power,
+//!   revocations counted. Readability gates hydration, and a revocation must stop it: a revoked
+//!   reader still holds its `positive_power` forever (that query ignores every
+//!   revocation, which is what makes it safe for decisions that must never be undone, such as
+//!   which events a session may be told). Hydrating a document we were revoked from would only
 //!   stop it: a revoked reader still holds its `positive_power` forever (that query ignores every
 //!   revocation, which is what makes it safe for decisions that must never be undone, such as
 //!   which events a session may be told). Hydrating a document we were revoked from would only
@@ -23,16 +34,19 @@
 //!   keyhive driver commits a locked operation and only then reports the documents it moved, so
 //!   what is read in answer is at least as new as that commit.
 //!
-//! The batch is one [`SqliteKeyline::effective_powers`] call: one read snapshot however many
-//! documents, and every answer of the same version of the set.
+//! The batch is one read snapshot however many documents, and every answer of the same version
+//! of the set.
 //!
 //! # Writable
 //!
-//! The same effective power at `Edit` or more ([`Power::is_editor`]) is what lets the node write
-//! the view's document: [`HubHandle::submit`](super::driver::HubHandle::submit) asks before any
-//! write. It is the standing **now** of our own write (a downgrade refuses the next one), where
+//! The effective power of the **writer** a write names, at `Edit` or more ([`Power::is_editor`]),
+//! is what lets the node write the document: [`HubHandle::submit`](super::driver::HubHandle::submit)
+//! asks before any write, for each `(document, writer)` pair, as the pairs only (no members
+//! scan). It is the standing **now** of our own write (a downgrade refuses the next one), where
 //! the Document's author filter over what others wrote asks whether the author *ever* held
-//! `Edit`. keyhive lets a reader encrypt, so this is the only refusal of a reader's local write.
+//! `Edit`. A writer below `Edit` is refused: there is no fall-through to a sibling who may edit,
+//! because the writer is explicit. keyhive lets a reader encrypt, so this is the only refusal of
+//! a reader's local write.
 //!
 //! # Naming
 //!
@@ -57,6 +71,7 @@ use std::sync::Mutex;
 use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead as _;
 use keyhive_core::content::heads::ContentHeads;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
@@ -90,7 +105,10 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     /// `Naming` for the content path (`facade/content.rs`); the old runtime had no such memo,
     /// its keyhive actor named nothing.
     named: Mutex<BTreeSet<DocId>>,
-    /// Test only: while set, every view is writable, which is how a test makes a node author
+    /// The hive's registered individuals, shared with the facade that registers them: readable
+    /// means some of them reads.
+    registered: std::sync::Arc<Mutex<BTreeSet<IndividualId>>>,
+    /// Test only: while set, every document is writable, which is how a test makes a node author
     /// what its standing would refuse (a reader's change, to arrive at another node as a remote
     /// one).
     #[cfg(test)]
@@ -104,6 +122,7 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
         keyhive: Handle,
         parts: HivePartStore<D>,
         heads: ScopeWatch,
+        registered: std::sync::Arc<Mutex<BTreeSet<IndividualId>>>,
     ) -> Self {
         Self {
             docs,
@@ -111,6 +130,7 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
             keyhive,
             parts,
             heads,
+            registered,
             named: Mutex::default(),
             #[cfg(test)]
             ungated: std::sync::Arc::default(),
@@ -125,15 +145,12 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
 }
 
 impl<N: Directory, D: SqliteDb> KeylineCatalog<N, D> {
-    /// The effective power of each view's individual over its keyhive document, in one snapshot.
-    async fn powers(&self, docs: &[DocId]) -> Vec<Option<Power>> {
-        // each view is asked as its own individual
-        let asks: Vec<(Identifier, Identifier)> = docs
+    /// The effective power of each asked individual over the keyhive document of each asked
+    /// document, in one snapshot.
+    async fn powers(&self, asks: &[(DocId, IndividualId)]) -> Vec<Option<Power>> {
+        let asks: Vec<(Identifier, Identifier)> = asks
             .iter()
-            .map(|doc| {
-                let names = self.docs.names(*doc);
-                (names.individual.into(), names.keyhive.into())
-            })
+            .map(|(doc, by)| ((*by).into(), self.docs.names(*doc).keyhive.into()))
             .collect();
         // a store failure is a trap, as everywhere else in the hive
         self.keyline
@@ -155,8 +172,8 @@ impl<N: Directory, D: SqliteDb> Directory for KeylineCatalog<N, D> {
         self.docs.document_of(tree)
     }
 
-    fn views_of(&self, tree: sedimentree_core::id::SedimentreeId) -> Vec<DocId> {
-        self.docs.views_of(tree)
+    fn doc_of(&self, tree: sedimentree_core::id::SedimentreeId) -> Option<DocId> {
+        self.docs.doc_of(tree)
     }
 }
 
@@ -171,18 +188,32 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
         };
         for doc in &unnamed {
             let names = self.docs.names(*doc);
-            self.keyhive
-                .name_doc(*doc, names.keyhive, names.individual)
-                .await;
+            self.keyhive.name_doc(*doc, names.keyhive).await;
         }
         self.named
             .lock()
             .expect("never held across a panic")
             .extend(unnamed);
-        self.powers(docs)
+        let subjects: Vec<Identifier> = docs
+            .iter()
+            .map(|doc| self.docs.names(*doc).keyhive.into())
+            .collect();
+        // a store failure is a trap, as everywhere else in the hive
+        let members = self
+            .keyline
+            .members_of(&subjects)
             .await
+            .expect("Keyline answers its members");
+        // read after the snapshot: an individual registered since is at worst counted by the next
+        // read, which its registration asks the Hub for
+        let registered = self.registered.lock().expect("never held across a panic");
+        members
             .into_iter()
-            .map(|power| power.is_some_and(Power::is_reader))
+            .map(|members| {
+                members.into_iter().any(|(member, power)| {
+                    power.is_reader() && registered.contains(&IndividualId::from(member))
+                })
+            })
             .collect()
     }
 
@@ -206,13 +237,13 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
     }
 
     /// `Edit` or more, by the same effective power as readability: our own write is judged by
-    /// what the individual holds now.
-    async fn writable(&self, docs: &[DocId]) -> Vec<bool> {
+    /// what the writer holds now.
+    async fn writable(&self, asks: &[(DocId, IndividualId)]) -> Vec<bool> {
         #[cfg(test)]
         if self.ungated.load(std::sync::atomic::Ordering::SeqCst) {
-            return vec![true; docs.len()];
+            return vec![true; asks.len()];
         }
-        self.powers(docs)
+        self.powers(asks)
             .await
             .into_iter()
             .map(|power| power.is_some_and(Power::is_editor))

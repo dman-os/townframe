@@ -108,7 +108,7 @@ No change to `Active`, `Document`, the CGKA, or the archive.
 
 ```sql
 -- Who this database holds secrets for: the id only. The signing seed and the key-encryption
--- keys are the embedder's (secrets_rs, the host's store) and never enter the database.
+-- keys are the embedder's (secret_utils_rs, the host's store) and never enter the database.
 CREATE TABLE kh_identity (
       identity_id BLOB PRIMARY KEY CHECK (length(identity_id) = 32)
 ) STRICT, WITHOUT ROWID;
@@ -223,7 +223,7 @@ What is *not* in the signature, deliberately: any "which of my individuals can s
 
 ### Key material comes from the embedder; the hive opens what it is handed
 
-big_hive runs in the browser and does not have all the crypto it would need to mint keys, and the embedder already owns secrets (`secrets_rs` natively, the host's table in the browser, `Embedder::keks()` today). So the hive **never generates a key pair of an individual, a seed, or a KEK**; it asks for them:
+big_hive runs in the browser and does not have all the crypto it would need to mint keys, and the embedder already owns secrets (`secret_utils_rs` natively, the host's table in the browser, `Embedder::keks()` today). So the hive **never generates a key pair of an individual, a seed, or a KEK**; it asks for them:
 
 ```rust
 pub trait Embedder: Send + Sync + 'static {
@@ -237,7 +237,7 @@ pub trait Embedder: Send + Sync + 'static {
     /// `make_rng`, so the host decides where entropy comes from.
     fn rng(&self) -> Self::Rng;
 
-    /// The seed of `who`, held by the embedder (in secrets_rs, a keyring, the host's store).
+    /// The seed of `who`, held by the embedder (in secret_utils_rs, a keyring, the host's store).
     /// The hive derives from it both signers the individual uses: keyhive's (certificates, CGKA
     /// operations, the prekey operations) and subduction's (sedimentree commits and fragments,
     /// handshakes), as it derives them from `identity_seed` today. It holds the seed only while
@@ -252,13 +252,13 @@ pub trait Embedder: Send + Sync + 'static {
 pub struct Seed(Zeroizing<[u8; 32]>);
 ```
 
-- **`register_individual(who)`** is the only way an individual comes to exist in the hive. It asks the embedder for `seed(who)` and checks that the seed's verifying key is `who`, asks for its KEKs, and in one transaction writes the keyhive individual's prekey operations and secrets and the `kh_identity` row (id only; renamed with the type). It is idempotent: registering a registered individual changes nothing and does not ask for entropy. Prekeys are made with `Embedder::rng()` through keyhive's `Keyhive::generate`, which is how `ensure_identity` (facade.rs:872) does it now. The embedder decides how a new seed comes to be (a CLI generating and storing one in secrets_rs, a joiner minting a fresh per-drawer key); the hive is handed `IndividualId`s whose seeds it can ask for.
+- **`register_individual(who)`** is the only way an individual comes to exist in the hive. It asks the embedder for `seed(who)` and checks that the seed's verifying key is `who`, asks for its KEKs, and in one transaction writes the keyhive individual's prekey operations and secrets and the `kh_identity` row (id only; renamed with the type). It is idempotent: registering a registered individual changes nothing and does not ask for entropy. Prekeys are made with `Embedder::rng()` through keyhive's `Keyhive::generate`, which is how `ensure_identity` (facade.rs:872) does it now. The embedder decides how a new seed comes to be (a CLI generating and storing one in secret_utils_rs, a joiner minting a fresh per-drawer key); the hive is handed `IndividualId`s whose seeds it can ask for.
 - **Open is lazy and asks again.** An individual's keyhive instance opens on first use (section 2) by asking `seed` and `keks` once more; it closes when idle and the seed is dropped with it. So a restart needs nothing handed to it: the embedder can answer for every individual in `individuals()`.
 - **`KeyUnavailable`** (the keyring is locked, the seed is not there): the individual is not usable. Its views are unreadable, its writes fail with the typed error, its node does not serve; none of that is a crash, because it is an external condition. A `seed` that does not match `who` is a bug and panics.
 - **A signer handle instead of a seed.** Keyhive is generic over its signer, so an embedder with a non-exportable key (a hardware token) is possible there, but subduction's node and the `Translator` sign with `MemorySigner` built from the seed today. A `Seed` is therefore the contract now; a signer-trait `Embedder::Key` is a later widening if a host needs it, and the `Seed` type is the only thing that would change. (Open question.)
 - **`Embedder` is owned by the hive** (`open(embedder: E, ..)`, not `&E`), because opens happen long after `open` returns.
 
-What this means for where a seed lives: **in the embedder's secret store, never in the hive's database.** With `secrets_rs` that is one keyring entry per individual under a service the embedder picks (for example `("big_hive", "seed/<individual hex>")`, and `("big_hive", "kek/<individual hex>")`, created with `get_or_create_secret`); in the browser it is the host's own `secret` table, as `big_hive_web/embedder.rs` keeps `identity_seed` and `kek` today, now keyed by individual. The database holds ids and sealed per-individual secrets, so a database file alone, even with its rows, opens nothing.
+What this means for where a seed lives: **in the embedder's secret store, never in the hive's database.** With `secret_utils_rs` that is one keyring entry per individual under a service the embedder picks (for example `("big_hive", "seed/<individual hex>")`, and `("big_hive", "kek/<individual hex>")`, created with `get_or_create_secret`); in the browser it is the host's own `secret` table, as `big_hive_web/embedder.rs` keeps `identity_seed` and `kek` today, now keyed by individual. The database holds ids and sealed per-individual secrets, so a database file alone, even with its rows, opens nothing.
 
 The hierarchy of individuals (which belongs to which user or device, the DID layer) is above the hive: the hive needs *register, list, open-as*, which is exactly `register_individual`, `individuals`, and the `by` argument.
 
@@ -300,12 +300,17 @@ Drawers are not fully independent: one document is often visible to several of o
 - **Cross-view propagation is the remote path.** A write through A is committed to the shared tree and reaches B's running view as a change-feed notice, like a change from a peer; B's machine already applies remote changes while its own writes are in flight (module docs, "What a write is now"). So B reads A's write after a local round (the feed), not in the same call. A caller that needs it can wait on `doc_head_state` (`frontier_rev == tree_rev`) as callers already do for peers. Read-your-writes holds per handle.
 - **Two actors writing one document from one hive** is two machines with two actors, each safe by law 12 as written (the base actor includes the individual, section 3), and their changes merge like any two writers'. No cross-machine rule is needed.
 
-**Recommendation: per view.** The per-document machine saves memory and decrypt work when k is large, but it cannot give the isolation law (1), cannot write as an individual that has not read the heads (2), and changes the actor law (3). The per-view machine pays k-fold materialization only for views that are open, leaves every machine law and its Quint model unchanged, and makes isolation structural (the individual is in the machine's name, not passed on each call). The service-shaped facade works with either: `get_doc(by, id)` returns a handle bound to the view of `by`, and the same signatures would drive a per-document machine if the operator prefers it.
+**Superseded 2026-12-03 (operator): per document.** Under the operator's principle that local individuals are perfectly connected (content and
+CGKA), the four objections below no longer hold: isolation between local individuals is a fail-closed standing check, not a requirement;
+predecessor keys are usable by any authorized sibling; the actor is per write; decryption falls through to a sibling. The lag between
+views is what forced it. See `big-hive-one-machine-per-document.md`. The original text follows.
+
+**Recommendation (original, 2026-11): per view.** The per-document machine saves memory and decrypt work when k is large, but it cannot give the isolation law (1), cannot write as an individual that has not read the heads (2), and changes the actor law (3). The per-view machine pays k-fold materialization only for views that are open, leaves every machine law and its Quint model unchanged, and makes isolation structural (the individual is in the machine's name, not passed on each call). The service-shaped facade works with either: `get_doc(by, id)` returns a handle bound to the view of `by`, and the same signatures would drive a per-document machine if the operator prefers it.
 
 If the k-fold cost proves real, the lever is not a shared machine but sharing the *decrypt* across views whose individuals hold the same keys for a content (one decrypt, k applies), which is an optimization behind `Cipher::decrypt` and does not change any machine or the facade. It is deferred until the census (`costs.rs`, phase 5) shows the decrypt dominating.
 
 
-**How big_cabinet uses it.** A drawer is an individual. Its embedder part (secrets_rs entries) mints the seed and KEKs, and tells the hive `register_individual(who)`; it records the drawer-to-individual mapping itself (the hive stores no tag). It opens datums through `hive.get_doc(drawer.individual, &doc)`, hosts the drawer's remotes through `hive.serve(drawer.individual)`, lists known individuals at startup with `hive.individuals()` to find orphans, and answers "who of mine can see this document" with `hive.individuals_with_access(..)`. Its attribution gate reads the individual back out of the actor bytes (`ActorBase`) as it reads the node today.
+**How big_cabinet uses it.** A drawer is an individual. Its embedder part (secret_utils_rs entries) mints the seed and KEKs, and tells the hive `register_individual(who)`; it records the drawer-to-individual mapping itself (the hive stores no tag). It opens datums through `hive.get_doc(drawer.individual, &doc)`, hosts the drawer's remotes through `hive.serve(drawer.individual)`, lists known individuals at startup with `hive.individuals()` to find orphans, and answers "who of mine can see this document" with `hive.individuals_with_access(..)`. Its attribution gate reads the individual back out of the actor bytes (`ActorBase`) as it reads the node today.
 
 ---
 
@@ -450,7 +455,7 @@ Each phase is one or more commits, each green on `cargo clippy --all-targets --a
 
 ## 8. Settled, and open
 
-**Settled by the operator (2026-11-28):** the name is `Individual`; no backward compatibility, no legacy adoption (migration 002 rebuilds empty); seeds and KEKs are the embedder's through `secrets_rs` and never enter the database; the hierarchy of individuals (DID layer) is above the hive, which needs only register, list and open-as; catch-up is not the hive's policy (it runs per individual's connections); plan for hundreds of individuals and batch `effective_powers`; one endpoint per individual; every individual is a full node (no secretless relay path); shared Keyline `Certificates` between instances, strict gating of what a connection sends, and pending events per individual.
+**Settled by the operator (2026-11-28):** the name is `Individual`; no backward compatibility, no legacy adoption (migration 002 rebuilds empty); seeds and KEKs are the embedder's through `secret_utils_rs` and never enter the database; the hierarchy of individuals (DID layer) is above the hive, which needs only register, list and open-as; catch-up is not the hive's policy (it runs per individual's connections); plan for hundreds of individuals and batch `effective_powers`; one endpoint per individual; every individual is a full node (no secretless relay path); shared Keyline `Certificates` between instances, strict gating of what a connection sends, and pending events per individual.
 
 **Still open (reported, not decided):**
 

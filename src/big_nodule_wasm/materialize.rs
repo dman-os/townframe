@@ -20,7 +20,7 @@ use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_nodule::XrpcBody;
+use service_client_core_rs::xrpc::XrpcBody;
 use hyper::HeaderMap;
 use hyper::StatusCode;
 use method_core::ContextError;
@@ -110,7 +110,7 @@ impl Egress {
             .expect("mounts lock")
             .get(workload_id)
             .cloned();
-        // Stopped while the request was still running, as in `big_nodule::egress::call`.
+        // Stopped while the request was still running, as in `big_nodule_exec::egress::call`.
         let (Some(signer), Some(mount)) = (signer, mount) else {
             return answer(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -122,9 +122,8 @@ impl Egress {
             authority: request.capability,
             signer,
         };
-        match self
-            .blobs
-            .materialize(&context.next_hop(), authorization, blob_id, &mount)
+        match mount
+            .materialize(&self.blobs, &context.next_hop(), authorization, blob_id)
             .await
         {
             Ok(materialized) => (
