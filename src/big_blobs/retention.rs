@@ -1,6 +1,7 @@
 use crate::documents::RetainedRepresentation;
 mod sqlite;
 use crate::ownership::OwnershipTransaction;
+use crate::ownership::Writer;
 use crate::parts::Parts;
 use crate::service::BlobService;
 use crate::workers::MetadataCapabilities;
@@ -110,7 +111,7 @@ impl Retention {
 
     async fn reconcile(
         service: &BlobService,
-        ownership: &mut OwnershipTransaction,
+        ownership: &mut OwnershipTransaction<impl Writer>,
         digests: BTreeSet<String>,
     ) -> Res<()> {
         for digest in digests {
@@ -537,28 +538,55 @@ impl Retention {
                 continue;
             }
             let part = crate::workers::inventory_part(&inventory_id);
-            match length {
-                Some(length) => {
-                    self.parts
-                        .publish(
-                            ObjKey::from(id),
-                            serde_json::json!({"lengthOctets": length}),
-                            part,
-                        )
-                        .await?;
-                }
-                None => self.parts.withdraw(ObjKey::from(id), part).await?,
-            }
             let service = Arc::clone(&self.service);
+            let parts = self.parts.clone();
+            let published = parts.clone();
+            // The part row and the end of the effect that asked for it are one transaction: a
+            // crash leaves either the effect to run again (the pin write and the part write are
+            // both idempotent) or the part as the pin says, never a consumed effect whose part
+            // was not written.
             self.service
                 .ownership
-                .transaction(move |ownership| {
+                .publish(move |publication| {
                     Box::pin(async move {
-                        let tx = ownership.sql();
-                        sqlite::queries::mark_retention_effect(tx, digest.clone()).await?;
-                        sqlite::queries::delete_writer_effect(tx, inventory, digest.clone())
-                            .await?;
-                        Self::reconcile(&service, ownership, BTreeSet::from([digest])).await
+                        publication
+                            .transaction(&published, move |ownership| {
+                                Box::pin(async move {
+                                    match length {
+                                        Some(length) => {
+                                            parts
+                                                .publish(
+                                                    ownership.parts(),
+                                                    ObjKey::from(id),
+                                                    serde_json::json!({"lengthOctets": length}),
+                                                    part,
+                                                )
+                                                .await?;
+                                        }
+                                        None => {
+                                            parts
+                                                .withdraw(
+                                                    ownership.parts(),
+                                                    ObjKey::from(id),
+                                                    part,
+                                                )
+                                                .await?;
+                                        }
+                                    }
+                                    let tx = ownership.sql();
+                                    sqlite::queries::mark_retention_effect(tx, digest.clone())
+                                        .await?;
+                                    sqlite::queries::delete_writer_effect(
+                                        tx,
+                                        inventory,
+                                        digest.clone(),
+                                    )
+                                    .await?;
+                                    Self::reconcile(&service, ownership, BTreeSet::from([digest]))
+                                        .await
+                                })
+                            })
+                            .await
                     })
                 })
                 .await?;

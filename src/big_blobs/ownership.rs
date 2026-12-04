@@ -1,7 +1,9 @@
 use crate::encrypt::CipherBlobProvider;
 use crate::pair_roots::PairRoots;
+use crate::parts::Parts;
 pub(crate) mod sqlite;
 use crate::service::ImportedBlob;
+use big_automata_sqlite::SqlitePartTx;
 use big_blobs_core::BlobId;
 use futures::future::BoxFuture;
 use iroh_blobs::BlobFormat;
@@ -43,13 +45,44 @@ struct State {
     tags: Vec<TempTag>,
 }
 
-pub(crate) struct OwnershipTransaction {
-    tx: Tx,
+/// What an ownership transaction writes through: the node database's writer, or a transaction
+/// of the hive's part store ([`Parts::begin`]), which is that writer with the part rows it
+/// stamps, so the rows of both commit at one rev.
+pub(crate) trait Writer: Send {
+    fn sql(&self) -> &Tx;
+    fn commit(self) -> impl Future<Output = Res<()>> + Send;
+}
+
+impl Writer for Tx {
+    fn sql(&self) -> &Tx {
+        self
+    }
+
+    async fn commit(self) -> Res<()> {
+        Ok(Tx::commit(self).await?)
+    }
+}
+
+impl Writer for SqlitePartTx<Database> {
+    fn sql(&self) -> &Tx {
+        self.executor()
+    }
+
+    async fn commit(self) -> Res<()> {
+        SqlitePartTx::commit(self).await?;
+        Ok(())
+    }
+}
+
+pub(crate) struct OwnershipTransaction<W = Tx> {
+    tx: W,
     store: Store,
 
     tags: Vec<TempTag>,
 }
 
+/// The owner's turn, held for as long as a publication runs: nothing else of the owner (a release
+/// that would tear down the bytes the publication inspected, say) runs until it returns.
 pub(crate) struct OwnershipPublication<'a> {
     state: &'a mut State,
 }
@@ -65,19 +98,23 @@ impl OwnershipPublication<'_> {
         &self.state.provider
     }
 
-    pub(crate) async fn claim(&mut self, owner: &str, ids: &[BlobId]) -> Res<()> {
-        let owner = owner.to_owned();
-        let ids = ids.to_vec();
-        self.state
-            .transaction(move |tx| Box::pin(async move { tx.claim(&owner, &ids).await }))
-            .await
-    }
-
-    pub(crate) async fn release(&mut self, owner: &str) -> Res<()> {
-        let owner = owner.to_owned();
-        self.state
-            .transaction(move |tx| Box::pin(async move { tx.release(&owner).await }))
-            .await
+    /// An ownership transaction that is one of the hive's part store too: the part rows written
+    /// through [`OwnershipTransaction::parts`] and the ownership rows commit together or not at
+    /// all, so a part never lists bytes whose claim did not commit, and a claim is never released
+    /// while the part still lists its bytes.
+    pub(crate) async fn transaction<T>(
+        &mut self,
+        parts: &Parts,
+        operation: impl for<'a> FnOnce(
+            &'a mut OwnershipTransaction<SqlitePartTx<Database>>,
+        ) -> BoxFuture<'a, Res<T>>,
+    ) -> Res<T> {
+        let transaction = OwnershipTransaction {
+            tx: parts.begin().await?,
+            store: self.state.store.clone(),
+            tags: Vec::new(),
+        };
+        self.state.within(transaction, operation).await
     }
 }
 
@@ -235,7 +272,7 @@ impl ByteOwnership {
         self.transaction(move |tx| {
             Box::pin(async move {
                 tx.tags.extend(tags);
-                OwnershipTransaction::validate(&owner)?;
+                validate(&owner)?;
                 if active {
                     tx.claim(&owner, &[id]).await?;
                 } else {
@@ -296,7 +333,7 @@ impl ByteOwnership {
         let document_owner = document_owner.to_owned();
         self.transaction(move |tx| {
             Box::pin(async move {
-                OwnershipTransaction::validate(&document_owner)?;
+                validate(&document_owner)?;
                 eyre::ensure!(
                     document_owner.starts_with("document:"),
                     "staging adoption requires a document owner"
@@ -385,7 +422,16 @@ impl State {
         &mut self,
         operation: impl for<'a> FnOnce(&'a mut OwnershipTransaction) -> BoxFuture<'a, Res<T>>,
     ) -> Res<T> {
-        let mut transaction = self.begin().await?;
+        let transaction = self.begin().await?;
+        self.within(transaction, operation).await
+    }
+
+    /// Runs `operation` in `transaction`, commits it and applies the effects it marked.
+    async fn within<W: Writer, T>(
+        &mut self,
+        mut transaction: OwnershipTransaction<W>,
+        operation: impl for<'a> FnOnce(&'a mut OwnershipTransaction<W>) -> BoxFuture<'a, Res<T>>,
+    ) -> Res<T> {
         let result = operation(&mut transaction).await?;
         let OwnershipTransaction { tx, tags, .. } = transaction;
         self.tags.extend(tags);
@@ -483,33 +529,34 @@ impl State {
     }
 }
 
-impl OwnershipTransaction {
-    pub(crate) fn sql(&self) -> &Tx {
-        &self.tx
-    }
+fn validate(owner: &str) -> Res<()> {
+    let (namespace, key) = owner
+        .split_once(':')
+        .ok_or_else(|| eyre::eyre!("byte owner requires a namespace"))?;
+    eyre::ensure!(
+        matches!(
+            namespace,
+            "upload" | "document" | "writer" | "mirror" | "quarantine" | "in-flight" | "inventory"
+        ) && !key.is_empty(),
+        "invalid byte owner namespace or empty owner key"
+    );
+    Ok(())
+}
 
-    fn validate(owner: &str) -> Res<()> {
-        let (namespace, key) = owner
-            .split_once(':')
-            .ok_or_else(|| eyre::eyre!("byte owner requires a namespace"))?;
-        eyre::ensure!(
-            matches!(
-                namespace,
-                "upload"
-                    | "document"
-                    | "writer"
-                    | "mirror"
-                    | "quarantine"
-                    | "in-flight"
-                    | "inventory"
-            ) && !key.is_empty(),
-            "invalid byte owner namespace or empty owner key"
-        );
-        Ok(())
+impl OwnershipTransaction<SqlitePartTx<Database>> {
+    /// The part store's transaction this one is: what [`Parts`] writes a part in.
+    pub(crate) fn parts(&mut self) -> &mut SqlitePartTx<Database> {
+        &mut self.tx
+    }
+}
+
+impl<W: Writer> OwnershipTransaction<W> {
+    pub(crate) fn sql(&self) -> &Tx {
+        self.tx.sql()
     }
 
     pub(crate) async fn contains(&self, id: &BlobId) -> Res<bool> {
-        Ok(!sqlite::queries::contains(&self.tx, id.to_string())
+        Ok(!sqlite::queries::contains(self.sql(), id.to_string())
             .await?
             .is_empty())
     }
@@ -522,31 +569,31 @@ impl OwnershipTransaction {
                 "non-raw plaintext dependency"
             );
             let plaintext = BlobId::new(*plain.hash.as_bytes()).to_string();
-            let previous = sqlite::queries::dependencies(&self.tx, id.to_string()).await?;
+            let previous = sqlite::queries::dependencies(self.sql(), id.to_string()).await?;
             eyre::ensure!(
                 previous.first().is_none_or(|value| value == &plaintext),
                 "virtual plaintext dependency changed"
             );
-            sqlite::queries::insert_dependency(&self.tx, id.to_string(), plaintext).await?;
+            sqlite::queries::insert_dependency(self.sql(), id.to_string(), plaintext).await?;
         }
         Ok(())
     }
 
     async fn dirty(&self, id: &BlobId) -> Res<()> {
-        sqlite::queries::insert_effect(&self.tx, id.to_string()).await?;
-        sqlite::queries::insert_effect_plaintext(&self.tx, id.to_string()).await?;
+        sqlite::queries::insert_effect(self.sql(), id.to_string()).await?;
+        sqlite::queries::insert_effect_plaintext(self.sql(), id.to_string()).await?;
 
         Ok(())
     }
 
     pub(crate) async fn claim(&mut self, owner: &str, ids: &[BlobId]) -> Res<()> {
-        Self::validate(owner)?;
+        validate(owner)?;
         for id in ids {
             let hash = Hash::from(id.to_bytes32());
             self.tags
                 .push(self.store.tags().temp_tag(HashAndFormat::raw(hash)).await?);
             self.dependency(id).await?;
-            let dependencies = sqlite::queries::dependencies(&self.tx, id.to_string()).await?;
+            let dependencies = sqlite::queries::dependencies(self.sql(), id.to_string()).await?;
 
             if let Some(plaintext) = dependencies.first() {
                 let plain: BlobId = plaintext.parse()?;
@@ -572,10 +619,10 @@ impl OwnershipTransaction {
                     "byte claim requires complete stored bytes"
                 );
             }
-            sqlite::queries::insert_owner(&self.tx, owner.to_owned(), id.to_string()).await?;
+            sqlite::queries::insert_owner(self.sql(), owner.to_owned(), id.to_string()).await?;
 
             if owner.starts_with("document:retention:") || owner.starts_with("writer:retention:") {
-                sqlite::queries::insert_pin_root(&self.tx, id.to_string()).await?;
+                sqlite::queries::insert_pin_root(self.sql(), id.to_string()).await?;
             }
             // A standalone upload hold exists only to keep the bytes until something references
             // them. Once a document retains the digest, the document claim carries the bytes, so
@@ -584,9 +631,9 @@ impl OwnershipTransaction {
             // expires (`expire_uploads`).
             if owner.starts_with("document:retention:") {
                 let released =
-                    sqlite::queries::release_uploads_by_digest(&self.tx, id.to_string()).await?;
+                    sqlite::queries::release_uploads_by_digest(self.sql(), id.to_string()).await?;
                 if released.rows_affected != 0 {
-                    sqlite::queries::delete_upload_owners_by_digest(&self.tx, id.to_string())
+                    sqlite::queries::delete_upload_owners_by_digest(self.sql(), id.to_string())
                         .await?;
                 }
             }
@@ -596,7 +643,7 @@ impl OwnershipTransaction {
     }
 
     async fn release_staging(&self, owner: &str) -> Res<()> {
-        let released = sqlite::queries::release_staging(&self.tx, owner.to_owned()).await?;
+        let released = sqlite::queries::release_staging(self.sql(), owner.to_owned()).await?;
         if released.rows_affected != 0 {
             self.release(owner).await?;
         }
@@ -604,12 +651,12 @@ impl OwnershipTransaction {
     }
 
     pub(crate) async fn release(&self, owner: &str) -> Res<()> {
-        Self::validate(owner)?;
-        let previous = sqlite::queries::owner_digests(&self.tx, owner.to_owned()).await?;
+        validate(owner)?;
+        let previous = sqlite::queries::owner_digests(self.sql(), owner.to_owned()).await?;
         for id in previous {
             self.dirty(&id.parse()?).await?;
         }
-        sqlite::queries::delete_owner(&self.tx, owner.to_owned()).await?;
+        sqlite::queries::delete_owner(self.sql(), owner.to_owned()).await?;
 
         Ok(())
     }
@@ -618,11 +665,11 @@ impl OwnershipTransaction {
     pub(crate) async fn replace(&mut self, owner: &str, ids: &[BlobId]) -> Res<()> {
         self.claim(owner, ids).await?;
         let retained: std::collections::BTreeSet<_> = ids.iter().copied().collect();
-        let previous = sqlite::queries::owner_digests(&self.tx, owner.to_owned()).await?;
+        let previous = sqlite::queries::owner_digests(self.sql(), owner.to_owned()).await?;
         for digest in previous {
             let id: BlobId = digest.parse()?;
             if !retained.contains(&id) {
-                sqlite::queries::delete_owner_digest(&self.tx, owner.to_owned(), digest.clone())
+                sqlite::queries::delete_owner_digest(self.sql(), owner.to_owned(), digest.clone())
                     .await?;
                 self.dirty(&id).await?;
             }
@@ -636,14 +683,14 @@ impl OwnershipTransaction {
         id: &BlobId,
         owners: &[String],
     ) -> Res<()> {
-        Self::validate(prefix)?;
+        validate(prefix)?;
         eyre::ensure!(
             prefix.ends_with(':'),
             "reconciliation prefix must end at an owner boundary"
         );
 
         let existing =
-            sqlite::queries::reconcile_owners(&self.tx, id.to_string(), prefix.to_owned()).await?;
+            sqlite::queries::reconcile_owners(self.sql(), id.to_string(), prefix.to_owned()).await?;
         for owner in owners {
             eyre::ensure!(
                 owner.starts_with(prefix),
@@ -653,7 +700,7 @@ impl OwnershipTransaction {
         }
         for owner in existing {
             if !owners.contains(&owner) {
-                sqlite::queries::delete_owner_digest(&self.tx, owner.clone(), id.to_string())
+                sqlite::queries::delete_owner_digest(self.sql(), owner.clone(), id.to_string())
                     .await?;
 
                 self.dirty(id).await?;

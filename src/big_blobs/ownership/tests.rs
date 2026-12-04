@@ -47,6 +47,14 @@ impl Harness {
         })
     }
 
+    /// A hive on this harness's database with the blobs namespace of its part store, as on a
+    /// node: a publication's transaction is one of the hive's part store.
+    async fn parts(&self) -> (crate::test_hive::TestHive, Parts) {
+        let hive = crate::test_hive::TestHive::open_in(self.sql.clone(), &[107]).await;
+        let parts = hive.parts().await;
+        (hive, parts)
+    }
+
     async fn blob(&self, bytes: &'static [u8]) -> Res<(TempTag, BlobId)> {
         let tag = self.store.blobs().add_bytes(bytes).temp_tag().await?;
         let id = BlobId::new(*tag.hash().as_bytes());
@@ -72,11 +80,16 @@ async fn cancelled_publication_commits_claims_and_drains_external_io_before_rele
         .execute_batch("CREATE TABLE publication (digest TEXT PRIMARY KEY NOT NULL) STRICT;")
         .await?;
     let sql = h.sql.clone();
+    let (hive, parts) = h.parts().await;
     let (started, entered) = oneshot::channel();
     let (resume, waiting) = oneshot::channel();
     let mut publishing = Box::pin(h.ownership.publish(move |publication| {
         Box::pin(async move {
-            publication.claim("inventory:publication", &[id]).await?;
+            publication
+                .transaction(&parts, move |tx| {
+                    Box::pin(async move { tx.claim("inventory:publication", &[id]).await })
+                })
+                .await?;
             sql.execute(
                 "INSERT INTO publication (digest) VALUES (?)",
                 (id.to_string(),),
@@ -89,7 +102,11 @@ async fn cancelled_publication_commits_claims_and_drains_external_io_before_rele
                 (id.to_string(),),
             )
             .await?;
-            publication.release("inventory:publication").await?;
+            publication
+                .transaction(&parts, |tx| {
+                    Box::pin(async move { tx.release("inventory:publication").await })
+                })
+                .await?;
             drop(tag);
             Ok(())
         })
@@ -143,6 +160,7 @@ async fn cancelled_publication_commits_claims_and_drains_external_io_before_rele
     let hash = Hash::from(id.to_bytes32());
     assert!(h.store.tags().get(format!("owned:{hash}")).await?.is_none());
     h.store.shutdown().await?;
+    hive.shutdown().await;
     Ok(())
 }
 
@@ -168,9 +186,7 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     let tag = h.store.tags().temp_tag(HashAndFormat::raw(cipher)).await?;
     h.ownership.stage(upload.clone(), tag).await?;
     h.ownership.resolve_pair(&id).await?;
-    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
-    let hive = crate::test_hive::TestHive::open(&runtime, 107).await;
-    let parts = hive.parts(&runtime, h.sql.clone()).await;
+    let (hive, parts) = h.parts().await;
     let part = big_automata_rpc_core::PartKey::new(&[107; 32]);
     let target = part.clone();
     let membership = parts.clone();
@@ -213,11 +229,27 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
                 context.provider().reader_for(&cipher).is_some(),
                 "queued last-owner release must not tear down the inspected provider"
             );
-            context.claim("inventory:publication", &[id]).await?;
+            context
+                .transaction(&membership, move |tx| {
+                    Box::pin(async move { tx.claim("inventory:publication", &[id]).await })
+                })
+                .await?;
             committed.send(()).unwrap();
             publishing.await?;
-            membership
-                .publish(id.into(), serde_json::json!({"lengthOctets": size}), target)
+            let listing = membership.clone();
+            context
+                .transaction(&membership, move |tx| {
+                    Box::pin(async move {
+                        listing
+                            .publish(
+                                tx.parts(),
+                                id.into(),
+                                serde_json::json!({"lengthOctets": size}),
+                                target,
+                            )
+                            .await
+                    })
+                })
                 .await?;
             drop(guards);
             Ok(())
@@ -257,12 +289,24 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     let mut unpublishing = Box::pin(h.ownership.publish(move |context| {
         Box::pin(async move {
             assert!(context.provider().reader_for(&cipher).is_some());
-            membership.withdraw(id.into(), target.clone()).await?;
+            let listing = membership.clone();
+            let withdrawn = target.clone();
+            context
+                .transaction(&membership, move |tx| {
+                    Box::pin(
+                        async move { listing.withdraw(tx.parts(), id.into(), withdrawn).await },
+                    )
+                })
+                .await?;
             assert_eq!(membership.member_count(&target).await?, 0);
             assert!(context.provider().reader_for(&cipher).is_some());
             removed.send(()).unwrap();
             releasing.await?;
-            context.release("inventory:publication").await?;
+            context
+                .transaction(&membership, |tx| {
+                    Box::pin(async move { tx.release("inventory:publication").await })
+                })
+                .await?;
             assert!(context.provider().reader_for(&cipher).is_none());
             Ok(())
         })
@@ -294,18 +338,25 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     assert!(!has_pair_tags(&h.store, cipher).await?);
     h.stop.stop().await;
     h.store.shutdown().await?;
+    hive.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn failed_publication_keeps_committed_ownership_until_explicit_release() -> Res<()> {
     let h = Harness::new().await?;
+    let (hive, parts) = h.parts().await;
     let (tag, id) = h.blob(b"failed publication").await?;
+    let claiming = parts.clone();
     let error = h
         .ownership
         .publish::<()>(move |publication| {
             Box::pin(async move {
-                publication.claim("inventory:publication", &[id]).await?;
+                publication
+                    .transaction(&claiming, move |tx| {
+                        Box::pin(async move { tx.claim("inventory:publication", &[id]).await })
+                    })
+                    .await?;
                 drop(tag);
                 eyre::bail!("injected publication failure")
             })
@@ -317,13 +368,95 @@ async fn failed_publication_keeps_committed_ownership_until_explicit_release() -
     assert!(h.rooted("owned", &id).await?);
     h.ownership
         .publish(move |publication| {
-            Box::pin(async move { publication.release("inventory:publication").await })
+            Box::pin(async move {
+                publication
+                    .transaction(&parts, |tx| {
+                        Box::pin(async move { tx.release("inventory:publication").await })
+                    })
+                    .await
+            })
         })
         .await?;
     assert!(!h.ownership.contains(&id).await?);
     assert!(!h.rooted("owned", &id).await?);
     h.stop.stop().await;
     h.store.shutdown().await?;
+    hive.shutdown().await;
+    Ok(())
+}
+
+/// The claim on the bytes and the part row that lists them are one transaction of the hive's
+/// part store: when it fails after writing both, neither is there, so no peer reads a part row
+/// whose bytes this node does not own.
+#[tokio::test]
+async fn a_failed_publication_transaction_leaves_neither_the_claim_nor_the_part() -> Res<()> {
+    let h = Harness::new().await?;
+    let (hive, parts) = h.parts().await;
+    let (tag, id) = h.blob(b"one transaction").await?;
+    let part = big_automata_rpc_core::PartKey::new(&[108; 32]);
+    let (listing, target) = (parts.clone(), part.clone());
+    let error = h
+        .ownership
+        .publish::<()>(move |publication| {
+            Box::pin(async move {
+                let membership = listing.clone();
+                publication
+                    .transaction(&listing, move |tx| {
+                        Box::pin(async move {
+                            tx.claim("inventory:publication", &[id]).await?;
+                            membership
+                                .publish(
+                                    tx.parts(),
+                                    id.into(),
+                                    serde_json::json!({"lengthOctets": 15}),
+                                    target,
+                                )
+                                .await?;
+                            eyre::bail!("injected transaction failure")
+                        })
+                    })
+                    .await
+            })
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("injected transaction failure"));
+    assert!(!h.ownership.contains(&id).await?);
+    assert!(!h.rooted("owned", &id).await?);
+    assert_eq!(parts.member_count(&part).await?, 0);
+    assert!(parts.obj_parts(id.into()).await?.is_empty());
+
+    // The same writes in a transaction that commits are both there.
+    let (listing, target) = (parts.clone(), part.clone());
+    h.ownership
+        .publish(move |publication| {
+            Box::pin(async move {
+                let membership = listing.clone();
+                publication
+                    .transaction(&listing, move |tx| {
+                        Box::pin(async move {
+                            tx.claim("inventory:publication", &[id]).await?;
+                            membership
+                                .publish(
+                                    tx.parts(),
+                                    id.into(),
+                                    serde_json::json!({"lengthOctets": 15}),
+                                    target,
+                                )
+                                .await
+                        })
+                    })
+                    .await
+            })
+        })
+        .await?;
+    drop(tag);
+    assert!(h.ownership.contains(&id).await?);
+    assert!(h.rooted("owned", &id).await?);
+    assert_eq!(parts.member_count(&part).await?, 1);
+    h.stop.stop().await;
+    h.store.shutdown().await?;
+    hive.shutdown().await;
     Ok(())
 }
 
@@ -1463,14 +1596,20 @@ async fn failed_effect_ack_retains_guards_and_replays_idempotently() -> Res<()> 
             BEGIN SELECT RAISE(FAIL, 'injected effect ack failure'); END;",
         )
         .await?;
+    let (hive, parts) = h.parts().await;
     let owner = format!("inventory:recovery:{id}");
     let claiming = owner.clone();
+    let listing = parts.clone();
     let (published, publication) = oneshot::channel();
     let error = h
         .ownership
         .publish(move |context| {
             Box::pin(async move {
-                context.claim(&claiming, &[id]).await?;
+                context
+                    .transaction(&listing, move |tx| {
+                        Box::pin(async move { tx.claim(&claiming, &[id]).await })
+                    })
+                    .await?;
                 published.send(()).unwrap();
                 drop(tag);
                 Ok(true)
@@ -1497,11 +1636,16 @@ async fn failed_effect_ack_retains_guards_and_replays_idempotently() -> Res<()> 
         .execute("DROP TRIGGER fail_byte_effect_ack", ())
         .await?;
     let claiming = owner.clone();
+    let listing = parts.clone();
     assert!(
         h.ownership
             .publish(move |context| {
                 Box::pin(async move {
-                    context.claim(&claiming, &[id]).await?;
+                    context
+                        .transaction(&listing, move |tx| {
+                            Box::pin(async move { tx.claim(&claiming, &[id]).await })
+                        })
+                        .await?;
                     Ok(true)
                 })
             })
@@ -1515,11 +1659,20 @@ async fn failed_effect_ack_retains_guards_and_replays_idempotently() -> Res<()> 
             .await?
     );
     h.ownership
-        .publish(move |context| Box::pin(async move { context.release(&owner).await }))
+        .publish(move |context| {
+            Box::pin(async move {
+                context
+                    .transaction(&parts, move |tx| {
+                        Box::pin(async move { tx.release(&owner).await })
+                    })
+                    .await
+            })
+        })
         .await?;
     assert!(!h.rooted("owned", &id).await?);
     h.stop.stop().await;
     h.store.shutdown().await?;
+    hive.shutdown().await;
     Ok(())
 }
 

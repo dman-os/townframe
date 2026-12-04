@@ -49,30 +49,17 @@ impl Harness {
         // waiting on a notification the dead task would have sent.
         utils_rs::testing::setup_tracing_once();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+        // One database, as on a node: the hive's tables, its part store (the blobs namespace
+        // among its namespaces) and the blob service's own tables.
         let hive = match path {
             Some(path) => {
-                let db = runtime.database(path.join("hive.sqlite"), &[], "fixture_hive_migrations");
+                let db = runtime.database(path.join("node.sqlite"), &[], "fixture_migrations");
                 crate::test_hive::TestHive::open_in(db, &[seed]).await
             }
             None => crate::test_hive::TestHive::open(&runtime, seed).await,
         };
-        let sql = match path {
-            Some(path) => {
-                runtime.database(path.join("blob-state.sqlite"), &[], "fixture_migrations")
-            }
-            None => runtime.ephemeral(&[])?,
-        };
-        let parts = match path {
-            Some(path) => {
-                let db = runtime.database(
-                    path.join("blob-parts.sqlite"),
-                    &[],
-                    "fixture_part_migrations",
-                );
-                hive.parts_in(db, sql.clone()).await
-            }
-            None => hive.parts(&runtime, sql.clone()).await,
-        };
+        let sql = hive.sql.clone();
+        let parts = hive.parts().await;
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: match path {

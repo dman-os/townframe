@@ -54,10 +54,11 @@ impl Projection {
                                 let authorized = projection.readable(&inventory).await?;
                                 let part = crate::workers::inventory_part(&inventory);
                                 let owner = format!("inventory:{inventory}:{digest}");
-                                if state.retains_bytes() {
-                                    publication.claim(&owner, &[digest]).await?;
-                                }
-                                if state.advertisable() && authorized {
+                                // What the part says of the pair is settled before the writer is
+                                // taken: the reads above are snapshots of the database the
+                                // transaction below writes, and on one connection a snapshot
+                                // opened under the writer never begins.
+                                let advertised = if state.advertisable() && authorized {
                                     let length =
                                         length.expect("an advertisable pair has a pin length");
                                     let info = projection
@@ -69,23 +70,50 @@ impl Projection {
                                         info.length_octets == length,
                                         "inventory pin length disagrees with verified blob size"
                                     );
-                                    projection
-                                        .parts
-                                        .publish(
-                                            ObjKey::from(digest),
-                                            serde_json::json!({"lengthOctets": length}),
-                                            part,
-                                        )
-                                        .await?;
-                                    projection.service.announce(digest).await?;
+                                    Some(serde_json::json!({"lengthOctets": length}))
                                 } else {
-                                    projection
-                                        .parts
-                                        .withdraw(ObjKey::from(digest), part)
-                                        .await?;
-                                }
-                                if !state.retains_bytes() {
-                                    publication.release(&owner).await?;
+                                    None
+                                };
+                                let announced = advertised.is_some();
+                                let retained = state.retains_bytes();
+                                let parts = projection.parts.clone();
+                                // The claim on the bytes and the part that lists them are one
+                                // transaction: a peer never reads a part row whose bytes this
+                                // node does not own, and the bytes are never released while a
+                                // part row still lists them.
+                                publication
+                                    .transaction(&projection.parts, move |ownership| {
+                                        Box::pin(async move {
+                                            if retained {
+                                                ownership.claim(&owner, &[digest]).await?;
+                                            }
+                                            let object = ObjKey::from(digest);
+                                            match advertised {
+                                                Some(payload) => {
+                                                    parts
+                                                        .publish(
+                                                            ownership.parts(),
+                                                            object,
+                                                            payload,
+                                                            part,
+                                                        )
+                                                        .await?;
+                                                }
+                                                None => {
+                                                    parts
+                                                        .withdraw(ownership.parts(), object, part)
+                                                        .await?;
+                                                }
+                                            }
+                                            if !retained {
+                                                ownership.release(&owner).await?;
+                                            }
+                                            Ok(())
+                                        })
+                                    })
+                                    .await?;
+                                if announced {
+                                    projection.service.announce(digest).await?;
                                 }
                                 drop(guards);
                                 Ok(available)
