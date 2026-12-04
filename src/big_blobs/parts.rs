@@ -58,12 +58,12 @@ impl<X: QueryExecutor> AccessPolicy<X> for BlobPolicy {
         let inventory: big_cabinet_core::DocId = inventory.parse()?;
         let agent = Identifier::from_bytes(principal.as_bytes().try_into()?)?;
         let resource = Identifier::from_bytes(inventory.to_bytes32()?)?;
-        Ok(
-            match keyline_sqlite::effective_power(tx, resource, agent).await? {
-                Some(power) if power >= Power::Read => Verdict::Granted(AccessLevel::Read),
-                _ => Verdict::Denied,
-            },
-        )
+        let power = keyline_sqlite::effective_power(tx, resource, agent).await?;
+        tracing::info!(target: "instr", %inventory, ?agent, ?power, "INSTR blob part verdict for a peer"); // INSTR
+        Ok(match power {
+            Some(power) if power >= Power::Read => Verdict::Granted(AccessLevel::Read),
+            _ => Verdict::Denied,
+        })
     }
 
     /// Blobs are only ever read through a part.
