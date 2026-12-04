@@ -40,7 +40,6 @@ struct State {
     sql: Database,
     store: Store,
     provider: Arc<CipherBlobProvider>,
-    roots: PairRoots,
     tags: Vec<TempTag>,
 }
 
@@ -356,7 +355,9 @@ impl ByteOwnership {
 
 impl State {
     async fn new(sql: Database, store: Store, provider: Arc<CipherBlobProvider>) -> Res<Self> {
-        let roots = PairRoots::boot(sql.clone()).await?;
+        // The pair-root tables, which the effect loop and `resolve_pair` read and write through
+        // their own transactions.
+        PairRoots::boot(sql.clone()).await?;
         sql.apply_migrations(
             "big_blobs_byte_ownership_migrations",
             sqlite::queries::MIGRATIONS,
@@ -367,7 +368,6 @@ impl State {
             store,
             provider,
             tags: Vec::new(),
-            roots,
         };
         ownership.recover().await?;
         Ok(ownership)
@@ -452,7 +452,14 @@ impl State {
         for (digest, hash, retained, pinned, _) in effects {
             let tx = self.sql.begin_write().await?;
             let dependencies = sqlite::queries::dependencies(&tx, digest.clone()).await?;
-            let preclaim = self.roots.is_claimed(hash).await?;
+            // Through the transaction, not the database handle: on a database with one connection
+            // (the browser's) a statement on the handle waits for the transaction this task holds.
+            let preclaim = !crate::pair_roots::sqlite::queries::preclaim(
+                &tx,
+                hash.to_hex().to_string(),
+            )
+            .await?
+            .is_empty();
             let pin = self
                 .store
                 .tags()

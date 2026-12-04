@@ -21,7 +21,13 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Res<Self> {
-        let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+        Self::on(Default::default()).await
+    }
+
+    /// A harness whose database runs as `config` says: under the browser's one-connection rules,
+    /// say, whatever the environment asks for.
+    async fn on(config: sqlite_rs::RuntimeConfig) -> Res<Self> {
+        let runtime = sqlite_rs::SqliteRuntime::new(config);
         let sql = runtime.ephemeral(&[])?;
         let (memory, virtuals) =
             iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
@@ -860,6 +866,29 @@ async fn staging_holds_and_release_tombstones_survive_filesystem_restart() -> Re
         drop((ownership, provider, roots, sql));
         store.shutdown().await?;
     }
+    Ok(())
+}
+
+/// The effect loop decides what a digest's last release frees inside a write transaction, and the
+/// pair's preclaim is one of the things it reads there. On a database with one connection (the
+/// browser's) a statement on the database handle waits for that transaction, which is the loop's
+/// own: the read goes through the transaction.
+#[tokio::test]
+async fn effects_are_applied_on_a_database_with_one_connection() -> Res<()> {
+    let h = Harness::on(sqlite_rs::RuntimeConfig {
+        web_rules: true,
+        ..Default::default()
+    })
+    .await?;
+    let (tag, id) = h.blob(b"owned on one connection").await?;
+    h.ownership.claim("upload:only", &[id]).await?;
+    drop(tag);
+    assert!(h.rooted("owned", &id).await?);
+    h.ownership.release("upload:only").await?;
+    assert!(!h.ownership.contains(&id).await?);
+    assert!(!h.rooted("owned", &id).await?);
+    h.stop.stop().await;
+    h.store.shutdown().await?;
     Ok(())
 }
 
