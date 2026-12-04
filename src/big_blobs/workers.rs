@@ -267,10 +267,16 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         follower_passes,
     )
     .await?;
+    // INSTR: every task of this node's blob workers runs in this span so a two-node log separates
+    let node = tracing::info_span!("blob_node", reader = ?config.acting.identity()); // INSTR
+    let follower_span = node.clone(); // INSTR
     let cancel = tasks.clone();
     tasks
         .spawn(async move {
-            follower.run(cancel.cancelled()).await.unwrap();
+            let run = follower.run(cancel.cancelled());
+            tracing::Instrument::instrument(run, follower_span)
+                .await
+                .unwrap(); // INSTR
         })
         .expect("the drawer follower starts before shutdown");
     let content_polled = capability.clone();
@@ -278,17 +284,19 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     let content_queue = queue.clone();
     let content_policy = policy.clone();
     let cancel = tasks.clone();
+    let poll_span = node.clone(); // INSTR
     tasks
         .spawn(async move {
-            poll_content(
+            let poll = poll_content(
                 content_docs,
                 content_polled,
                 content_queue,
                 content_policy,
                 cancel.cancelled(),
-            )
-            .await
-            .unwrap();
+            );
+            tracing::Instrument::instrument(poll, poll_span)
+                .await
+                .unwrap(); // INSTR
         })
         .expect("the content poll starts before shutdown");
     let adapter = DocumentBlobs::new(
@@ -346,7 +354,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         mirrors,
         policy,
     };
-    spawn_worker(&tasks, worker, queue, retention, adapter, projection);
+    spawn_worker(&tasks, worker, queue, retention, adapter, projection, node);
     Ok((workers, stop.then(mirror_stop)))
 }
 
@@ -364,6 +372,7 @@ fn spawn_worker(
     mut retention: Retention,
     adapter: DocumentBlobs,
     projection: Arc<BlobProjection>,
+    node: tracing::Span, // INSTR
 ) {
     let cancel = tasks.clone();
     let inventory_tasks = tasks.clone();
@@ -504,7 +513,7 @@ fn spawn_worker(
                 }
             }
             };
-            run.await.unwrap();
+            tracing::Instrument::instrument(run, node).await.unwrap(); // INSTR
         })
         .expect("blob worker starts before shutdown");
 }

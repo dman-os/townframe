@@ -142,6 +142,7 @@ impl BlobSyncBackend {
                 .ok_or_else(|| {
                     eyre::eyre!("blob observation names an unregistered inventory part")
                 })?;
+            tracing::info!(target: "instr", %inventory, %digest, ?peer, present, "INSTR inventory object observed at a peer"); // INSTR
             self.mirrors
                 .admission
                 .observe(&inventory, digest, &peer, 0, present, payload)

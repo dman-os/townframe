@@ -40,6 +40,7 @@ impl InventoryMirrors {
                 runtime.discovery_interests(&mut interests).await?;
                 if let Some((drawer, generation)) = runtime.admission.discovery_work().await? {
                     let snapshot = crate::drawers::inventories_of(&sql, &drawer).await?.map(snapshot);
+                    tracing::info!(target: "instr", %drawer, generation, ?snapshot, "INSTR discovery observes a drawer"); // INSTR
                     runtime.admission.observe_drawer(&drawer, generation, snapshot).await?;
                     continue;
                 }
@@ -84,6 +85,7 @@ impl InventoryMirrors {
                         // if its tree or its published heads moved since it was enqueued here.
                         let heads = runtime.projection.hive.doc_head_state(&big_cabinet::hive::document_id(&document)?).await;
                         let moved = std::mem::replace(enqueued_at, heads) != heads;
+                        tracing::info!(target: "instr", %document, moved, ?heads, "INSTR discovery saw an inventory become ready"); // INSTR
                         if moved && runtime.admission.selected_inventories().await?.contains(&document) {
                             runtime.refresh_authorization(&document).await?;
                             runtime.queue.enqueue(&document).await?;
@@ -141,6 +143,7 @@ impl InventoryMirrors {
                     .hive
                     .doc_head_state(&big_cabinet::hive::document_id(&document)?)
                     .await;
+                tracing::info!(target: "instr", %document, ready, "INSTR discovery takes an inventory's interest"); // INSTR
                 interests.insert(document.clone(), (interest, ready, heads));
                 if inventories.contains(&document) {
                     self.refresh_authorization(&document).await?;
