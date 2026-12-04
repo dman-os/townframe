@@ -43,8 +43,6 @@
 //! when that connection ends.
 
 use crate::blob_boot::BlobTransfer;
-use big_automata_rpc_core::PeerKey;
-use big_blobs::sync::BlobSyncBackend;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
@@ -486,7 +484,6 @@ pub(crate) async fn boot(
     let blob = BlobTransfer::start(
         node.blob_workers,
         &iroh,
-        Identifier::from(node.serving.individual()),
         endpoint.clone(),
         lookup,
         &tasks,
@@ -509,7 +506,7 @@ pub(crate) async fn boot(
         iroh: Arc::clone(&iroh),
         local: Identifier::from(node.serving.individual()),
         endpoint: endpoint.clone(),
-        blob: blob.backend,
+        blob,
         individual: node.serving.individual(),
         events: events.clone(),
         internal_tx,
@@ -582,8 +579,8 @@ struct Actor {
     hive: Arc<Hive>,
     iroh: Arc<IrohHive<Database>>,
     endpoint: iroh::Endpoint,
-    /// Where the blob downloader and the blob drivers reach each connected peer.
-    blob: BlobSyncBackend,
+    /// The blob transfer, told of each peer that connects and leaves.
+    blob: BlobTransfer,
     local: Identifier,
     individual: IndividualId,
     events: broadcast::Sender<PeersEvent>,
@@ -837,8 +834,7 @@ impl Actor {
                 }
                 tracing::info!(%reason, "connection ended");
                 self.slots.remove(&peer);
-                self.blob
-                    .unregister_peer_addr(PeerKey::new(&peer.to_bytes()));
+                self.blob.disconnected(peer);
                 if self.targets.iter().any(|target| peer_of(target) == peer) {
                     self.redial.insert(
                         peer,
@@ -868,8 +864,7 @@ impl Actor {
             ),
             None => iroh::EndpointAddr::new(remote),
         };
-        self.blob
-            .register_peer_addr(PeerKey::new(&peer.to_bytes()), addr);
+        self.blob.connected(peer, conn.ours(), addr);
         // A node pulls the part of its own principal from a peer, which serves it only if it declared
         // it: the embedder declares the part of every peer it is connected to, as the hive's own
         // iroh suite does on introducing one. The group-part worker derives it in the background and

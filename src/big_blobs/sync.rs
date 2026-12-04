@@ -101,17 +101,6 @@ impl BlobSyncBackend {
         });
     }
 
-    /// The address `peer` is registered under, if it is.
-    pub fn peer_addr(&self, peer: &PeerKey) -> Option<iroh::EndpointAddr> {
-        self.peers
-            .borrow()
-            .as_ref()
-            .expect("blob transport is configured")
-            .addresses
-            .get(peer)
-            .cloned()
-    }
-
     pub fn active_peer_ids(&self) -> Vec<PeerKey> {
         self.peers
             .borrow()
