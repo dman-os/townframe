@@ -493,7 +493,9 @@ impl KeylineDrawers {
         if self.hive.agent_access_on(group, node).await.is_none() {
             return Ok(Judged::Pending);
         }
-        match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
+        let opened = OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await;
+        tracing::info!(target: "instr", ?drawer, device = ?entry.realm.device, opened = ?opened.as_ref().map(|_| ()), "INSTR drawer admission judged"); // INSTR
+        match opened {
             Ok(open) => {
                 self.listing.track(&open).await?;
                 // followed from here on: the node's follower holds the descriptor's interest

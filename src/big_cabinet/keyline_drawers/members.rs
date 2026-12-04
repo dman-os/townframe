@@ -158,6 +158,9 @@ impl OpenDrawer {
                 other => DrawerError::Descriptor(format!("{other:?}")),
             })?
             .map_err(DrawerError::Descriptor)?;
+        if descriptor.is_none() {
+            tracing::info!(target: "instr", ?document, "INSTR drawer descriptor doc is held with no descriptor in it"); // INSTR
+        }
         // A held doc that carries no descriptor datum is one whose content has not been delivered
         // yet (a fresh hydration), the same as not holding it: the open is retried when it moves.
         let descriptor = descriptor.ok_or(DrawerError::Absent)?;
