@@ -184,7 +184,8 @@ fn drawer_doc(view: &DrawerView) -> DocId {
 }
 
 struct Followed {
-    /// Wakes the follower when the drawer's descriptor doc moves (an inventory was added).
+    /// Keeps the drawer's descriptor doc wanted, and wakes the follower for its arrival while the
+    /// hive does not hold it (`heads` is the wake once it does).
     interest: Interest<Database>,
     /// The descriptor doc, held for the drawer's time in the follower: opening it for each read would
     /// churn the hive's leases, and every lease change wakes every interest, so each pass would wake the
@@ -192,6 +193,14 @@ struct Followed {
     descriptor: DocHandle,
     /// The descriptor has not been read since it last moved.
     stale: bool,
+    /// The descriptor doc's heads, subscribed before each read of it. Once the hive holds the
+    /// descriptor this is what wakes the follower for it (an inventory was added): the interest wakes
+    /// on every move of the hive's Hub, whatever document it is about (a write to any doc, a lease,
+    /// the descriptor read itself), so a follower that woke on the interest would pass for each of
+    /// them, and each pass would wake the next. A descriptor the hive holds with no content yet is
+    /// waited for here too, as its delivery moves its heads. `None` until the hive holds the doc: its
+    /// arrival moves no heads, so the interest is the wake until then.
+    heads: Option<tokio::sync::broadcast::Receiver<big_hive::facade::Notified>>,
 }
 
 pub(crate) struct Follower {
@@ -204,6 +213,7 @@ pub(crate) struct Follower {
     pub content: watch::Sender<CapId>,
     reaches: BTreeMap<DocId, DrawerAccess>,
     followed: HashMap<DocId, Followed>,
+    passes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Follower {
@@ -216,6 +226,7 @@ impl Follower {
         queue: WorkQueue,
         mirrors: InventoryMirrors,
         mint: MintCapability,
+        passes: Arc<std::sync::atomic::AtomicU64>,
     ) -> Res<(Self, watch::Receiver<CapId>)> {
         migrate(&sql).await?;
         let initial = mint(DocScope::default()).await?;
@@ -230,6 +241,7 @@ impl Follower {
             content,
             reaches: BTreeMap::new(),
             followed: HashMap::new(),
+            passes,
         };
         follower.pass().await?;
         Ok((follower, receiver))
@@ -248,11 +260,20 @@ impl Follower {
                     .map(|(drawer, followed)| {
                         let drawer = drawer.clone();
                         Box::pin(async move {
-                            followed
-                                .interest
-                                .changed()
-                                .await
-                                .expect("the hive outlives the drawer follower");
+                            match followed.heads.as_mut() {
+                                Some(heads) => match heads.recv().await {
+                                    Ok(_)
+                                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                        panic!("the hive outlives the drawer follower")
+                                    }
+                                },
+                                None => followed
+                                    .interest
+                                    .changed()
+                                    .await
+                                    .expect("the hive outlives the drawer follower"),
+                            }
                             drawer
                         })
                     })
@@ -278,6 +299,8 @@ impl Follower {
     }
 
     async fn pass(&mut self) -> Res<()> {
+        self.passes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut held = BTreeMap::new();
         for view in self.drawers.list_drawers().await? {
             if let Some(access) = reach_of(view.standing) {
@@ -327,6 +350,7 @@ impl Follower {
                         interest,
                         descriptor,
                         stale: true,
+                        heads: None,
                     },
                 );
             }
@@ -335,6 +359,8 @@ impl Follower {
                 // A descriptor that has not reached this node yet is read again when its interest wakes
                 // the follower.
                 let read = if followed.descriptor.is_held().await {
+                    // subscribed before the read, so a move between the two is not lost
+                    followed.heads = Some(followed.descriptor.subscribe().await);
                     followed
                         .descriptor
                         .read(descriptor_doc::read)

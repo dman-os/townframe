@@ -153,6 +153,9 @@ pub struct BlobWorkers {
     pub projection: Arc<BlobProjection>,
     pub parts: Parts,
     pub mirrors: crate::admission::InventoryMirrors,
+    /// How many passes the drawer follower has made: it passes when the listing moves or a followed
+    /// drawer's descriptor does, so a count that climbs without either is a spin.
+    pub follower_passes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The work queue progress key of the node-wide frontier reader that wakes parked documents.
@@ -244,10 +247,12 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
                 .collect::<Vec<_>>(),
         )
         .await?;
+    let follower_passes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let workers = BlobWorkers {
         projection: Arc::clone(&projection),
         parts: config.parts.clone(),
         mirrors: mirrors.clone(),
+        follower_passes: Arc::clone(&follower_passes),
     };
     let (stop, tasks) = StopToken::new();
     // The drawers the individual stands in are mirrored before any worker runs: the content
@@ -259,6 +264,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),
+        follower_passes,
     )
     .await?;
     let cancel = tasks.clone();
