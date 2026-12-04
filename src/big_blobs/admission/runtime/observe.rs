@@ -88,7 +88,12 @@ impl InventoryMirrors {
         for document in desired {
             if !interests.contains_key(&document) {
                 // an inventory no local individual reads yet is not held; the next pass holds it once admitted
-                let Some(reader) = self.projection.acting.for_doc(&self.projection.hive, &document).await else {
+                let Some(reader) = self
+                    .projection
+                    .acting
+                    .for_doc(&self.projection.hive, &document)
+                    .await
+                else {
                     continue;
                 };
                 let interest = self

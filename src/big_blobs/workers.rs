@@ -346,7 +346,9 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
 
 /// The document a row of the heads part is of ([`big_hive::heads::doc`]: the key is the bare document id).
 fn heads_document(obj: &ObjKey) -> DocId {
-    big_cabinet::hive::doc_id(big_hive::heads::doc(obj).expect("the heads part lists only heads objects"))
+    big_cabinet::hive::doc_id(
+        big_hive::heads::doc(obj).expect("the heads part lists only heads objects"),
+    )
 }
 
 fn spawn_worker(
@@ -591,7 +593,14 @@ pub(crate) async fn poll_content(
             }
             big_cabinet_core::doc::DatumEvent::Leave { .. } => false,
         });
-        tracing::info!(events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
+        tracing::info!(
+            events = page.events.len(),
+            documents = documents.len(),
+            rearm,
+            after,
+            through = page.through,
+            "INSTR blob poll_content page"
+        ); // INSTR
         queue
             .ingest(CONTENT_SOURCE, page.through, documents, rearm)
             .await?;

@@ -139,7 +139,10 @@ impl OpenDrawer {
         // opens it must itself stand over the descriptor, or it is not a reader of the drawer
         // (a removed manager can no longer open it).
         if hive
-            .standing(Identifier::from(document), &[Identifier::from(acting.steward)])
+            .standing(
+                Identifier::from(document),
+                &[Identifier::from(acting.steward)],
+            )
             .await[0]
             .is_none()
         {

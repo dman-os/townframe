@@ -62,14 +62,17 @@ impl Following {
             }
             descriptors.insert(view.drawer.drawer);
             if !self.descriptors.contains_key(&view.drawer.drawer) {
-                let interest = self.want(view.drawer.drawer, &view.drawer.descriptor).await?;
+                let interest = self
+                    .want(view.drawer.drawer, &view.drawer.descriptor)
+                    .await?;
                 self.descriptors.insert(view.drawer.drawer, interest);
             }
             for listed in view.docs {
                 wanted.entry(listed.doc).or_insert(view.drawer.drawer);
             }
         }
-        self.descriptors.retain(|drawer, _| descriptors.contains(drawer));
+        self.descriptors
+            .retain(|drawer, _| descriptors.contains(drawer));
         self.docs.retain(|doc, _| wanted.contains_key(doc));
         for (doc, drawer) in wanted {
             if !self.docs.contains_key(&doc) {

@@ -2,9 +2,9 @@
 //! the document's owner puts the bytes and files the document in a shared drawer, the member's
 //! blob workers follow the drawer, read the owner's inventory and fetch the bytes from the owner.
 
-use super::*;
 use super::super::harness::Cluster;
 use super::super::harness::Topology;
+use super::*;
 use big_cabinet_core::drawer::views::MemberLevel;
 
 async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(level: MemberLevel) {
@@ -18,7 +18,8 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
     let info = put_bytes(owner, b"bytes a member has to fetch from the owner").await;
     let placement = format!("drawer {}", drawer.id());
     owner
-        .core.docs
+        .core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -48,10 +49,21 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
 
     let member = cluster.node(bob);
     let mut waited = 0u32;
-    while member.core.blobs.service.stat(&info.blob_id).await.unwrap().is_none() {
+    while member
+        .core
+        .blobs
+        .service
+        .stat(&info.blob_id)
+        .await
+        .unwrap()
+        .is_none()
+    {
         waited += 1;
         if waited % 250 == 0 {
-            tracing::info!("INSTR the member still lacks the blob waited_ms={}", waited * 20);
+            tracing::info!(
+                "INSTR the member still lacks the blob waited_ms={}",
+                waited * 20
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
