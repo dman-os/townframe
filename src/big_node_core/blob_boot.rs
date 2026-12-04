@@ -14,6 +14,15 @@
 //! peer's hive endpoint, naming the namespace in each request. A driver only *observes* what the
 //! peer holds ([`BlobSyncBackend`]); the bytes move over iroh-blobs, which the admission state
 //! machine schedules from those observations.
+//!
+//! **A driver calls its peer as the individual of ours whose session with the peer it is.** A node
+//! serves several individuals (its identity, and the device of each realm it holds), a peer is one
+//! individual of another node, and a session is a pair of them. The peer answers a part-store
+//! request only for a pair with a standing session, and judges the read by the caller's own
+//! Keyline standing over the inventory: a drawer's inventory is read by the realm's device, which
+//! is the individual that has a session with the peer's device, and the node's identity holds
+//! nothing over it. So the caller is not one individual per node: it is the local end of the
+//! session ([`BlobTransfer::connected`]).
 
 use super::*;
 use big_automata::driver::DriverConfig;
@@ -99,30 +108,49 @@ pub(super) async fn boot(
     Ok(workers)
 }
 
+/// The session with each connected peer, as the blob sync needs it: the individual of ours that
+/// holds it, which is who the peer is called as, and where the peer's node is.
+type Sessions = Arc<std::sync::Mutex<HashMap<PeerKey, (Identifier, iroh::EndpointAddr)>>>;
+
 /// The sync drivers of the blobs namespace, one per connected peer: the sink of
 /// [`InventoryMirrors::drive_routes`].
 pub(crate) struct BlobRoutes {
     iroh: Arc<IrohHive<Database>>,
     backend: BlobSyncBackend,
     parts: Parts,
-    ours: Identifier,
+    sessions: Sessions,
     facts: Facts,
     tasks: service_utils_rs::Spawner,
-    drivers: tokio::sync::Mutex<HashMap<PeerKey, PeerDriver<PartStoreClient>>>,
+    /// Each peer's driver, with the individual of ours it calls the peer as.
+    drivers: tokio::sync::Mutex<HashMap<PeerKey, (Identifier, PeerDriver<PartStoreClient>)>>,
 }
 
 impl BlobRoutes {
-    /// The driver of `peer`, started on first use at the address the backend knows the peer by.
-    async fn driver(&self, peer: &PeerKey) -> Res<PeerDriver<PartStoreClient>> {
-        let mut drivers = self.drivers.lock().await;
-        if let Some(driver) = drivers.get(peer) {
-            return Ok(driver.clone());
-        }
-        let addr = self
-            .backend
-            .peer_addr(peer)
-            .expect("a peer is routed only while its address is registered");
+    /// The driver of `peer`, started on first use and calling the peer as the individual of ours
+    /// that holds the session with it. `None` if the peer left since its routes were computed:
+    /// the routes are computed from a snapshot of the connected peers, and the peer's removal
+    /// follows ([`big_blobs::RouteSink::remove_peer`]).
+    async fn driver(&self, peer: &PeerKey) -> Res<Option<PeerDriver<PartStoreClient>>> {
+        let Some((ours, addr)) = self
+            .sessions
+            .lock()
+            .expect("never held across a panic")
+            .get(peer)
+            .cloned()
+        else {
+            return Ok(None);
+        };
         let theirs = Identifier::from_bytes(peer.as_bytes().try_into()?)?;
+        let mut drivers = self.drivers.lock().await;
+        if let Some((called_as, driver)) = drivers.get_mut(peer) {
+            if *called_as != ours {
+                // A newer connection to the peer is held by another individual of ours: the
+                // driver pulls its routes again through that pair's session.
+                driver.connect(self.iroh.part_store_rpc(addr, ours, theirs));
+                *called_as = ours;
+            }
+            return Ok(Some(driver.clone()));
+        }
         // The namespace the driver is configured with goes in the body of each of its requests,
         // which is how the peer's hive endpoint knows the request is for its blob parts.
         let (driver, run) = PeerDriver::start(
@@ -141,15 +169,17 @@ impl BlobRoutes {
         self.tasks
             .spawn(run)
             .expect("a blob driver starts before the peers service stops");
-        driver.connect(self.iroh.part_store_rpc(addr, self.ours, theirs));
-        drivers.insert(peer.clone(), driver.clone());
-        Ok(driver)
+        driver.connect(self.iroh.part_store_rpc(addr, ours, theirs));
+        drivers.insert(peer.clone(), (ours, driver.clone()));
+        Ok(Some(driver))
     }
 }
 
 impl big_blobs::RouteSink for BlobRoutes {
     async fn update(&self, peer: PeerKey, update: RouteUpdate) -> Res<()> {
-        self.driver(&peer).await?.update_routes(update).await;
+        if let Some(driver) = self.driver(&peer).await? {
+            driver.update_routes(update).await;
+        }
         Ok(())
     }
 
@@ -160,30 +190,33 @@ impl big_blobs::RouteSink for BlobRoutes {
     }
 }
 
-/// What the peers service holds of the blob transfer.
+/// What the peers service holds of the blob transfer: it tells it of each peer that connects and
+/// leaves.
 pub(crate) struct BlobTransfer {
-    /// How the blob downloader and the sync drivers reach the peers the service has connected.
-    pub backend: BlobSyncBackend,
+    /// How the blob downloader reaches the connected peers, and what says which peers the routes
+    /// are driven for.
+    backend: BlobSyncBackend,
+    /// What the sync drivers call each connected peer through.
+    sessions: Sessions,
 }
 
 impl BlobTransfer {
-    /// Starts keeping the drivers' routes told which inventory parts to pull, each driver calling
-    /// its peer as `individual`. `lookup` is the endpoint's address book, which the downloader
-    /// dials peers through.
+    /// Starts keeping the drivers' routes told which inventory parts to pull. `lookup` is the
+    /// endpoint's address book, which the downloader dials peers through.
     pub(crate) fn start(
         workers: &big_blobs::workers::BlobWorkers,
         iroh: &Arc<IrohHive<Database>>,
-        individual: Identifier,
         endpoint: iroh::Endpoint,
         lookup: iroh::address_lookup::MemoryLookup,
         tasks: &service_utils_rs::Spawner,
     ) -> Self {
         let backend = BlobSyncBackend::new(workers.mirrors.clone(), endpoint, lookup);
+        let sessions = Sessions::default();
         let routes = BlobRoutes {
             iroh: Arc::clone(iroh),
             backend: backend.clone(),
             parts: workers.parts.clone(),
-            ours: individual,
+            sessions: Arc::clone(&sessions),
             facts: Facts::new(),
             tasks: tasks.clone(),
             drivers: tokio::sync::Mutex::default(),
@@ -199,6 +232,30 @@ impl BlobTransfer {
                 }
             })
             .expect("the blob routes start before the peers service stops");
-        Self { backend }
+        Self { backend, sessions }
+    }
+
+    /// A session with `peer` stands, held by `ours` (an individual served here), at the node
+    /// `addr` locates: the peer's inventory parts are pulled as `ours` from now on, and its bytes
+    /// are downloaded from `addr`. A newer connection to a peer already connected replaces what
+    /// was known of it.
+    pub(crate) fn connected(&self, peer: Identifier, ours: Identifier, addr: iroh::EndpointAddr) {
+        let peer = PeerKey::new(&peer.to_bytes());
+        // The session is known before the routes hear of the peer, which is what starts its driver.
+        self.sessions
+            .lock()
+            .expect("never held across a panic")
+            .insert(peer.clone(), (ours, addr.clone()));
+        self.backend.register_peer_addr(peer, addr);
+    }
+
+    /// The session with `peer` ended: nothing is pulled or downloaded from it.
+    pub(crate) fn disconnected(&self, peer: Identifier) {
+        let peer = PeerKey::new(&peer.to_bytes());
+        self.backend.unregister_peer_addr(peer.clone());
+        self.sessions
+            .lock()
+            .expect("never held across a panic")
+            .remove(&peer);
     }
 }

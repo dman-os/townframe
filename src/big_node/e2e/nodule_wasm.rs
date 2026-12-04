@@ -1674,6 +1674,7 @@ async fn install_a_cartridge_published_on_another_node(
         .doc_id;
     let registry = cluster.default_drawer(alice).await;
     cluster.admit(alice, bob, &registry, access).await;
+    cluster.mirror_blobs(bob, &registry).await;
     cluster
         .until(async |cluster| cluster.read_note(bob, &document).await.is_some())
         .await;

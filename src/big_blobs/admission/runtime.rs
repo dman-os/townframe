@@ -30,6 +30,9 @@ pub struct InventoryMirrors {
     pub(crate) progress: watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) completions: watch::Sender<u64>,
+    /// How many wakes of an inventory's interest discovery has handled.
+    #[cfg(test)]
+    pub(crate) discovery_wakes: watch::Sender<u64>,
     queue: WorkQueue,
 }
 
@@ -58,6 +61,8 @@ impl InventoryMirrors {
             progress: watch::channel(0).0,
             #[cfg(test)]
             completions: watch::channel(0).0,
+            #[cfg(test)]
+            discovery_wakes: watch::channel(0).0,
             queue,
         };
         for inventory in mirrors.admission.inventories().await? {
@@ -162,6 +167,7 @@ impl InventoryMirrors {
         self.admission
             .available(inventory, digest, available)
             .await?;
+        tracing::info!(target: "instr", %inventory, %digest, ?state, available, peers = ?transport.as_ref().map(|transport| transport.addresses.len()), transfers = transfers.len(), "INSTR inventory pair projected"); // INSTR
         if !available
             && transfers.len() < 8
             && let Some(transport) = transport
@@ -173,6 +179,7 @@ impl InventoryMirrors {
                     .length(inventory, digest)
                     .await?
                     .expect("a fetch attempt has a pin length");
+                tracing::info!(target: "instr", ?attempt, length, "INSTR inventory byte transfer begins"); // INSTR
                 transfers.push(transport.fetch(
                     self.projection.service.store().clone(),
                     attempt,
@@ -192,6 +199,7 @@ impl InventoryMirrors {
     }
 
     async fn finish_transfer(&self, attempt: Attempt, result: Res<Vec<TempTag>>) -> Res<()> {
+        tracing::info!(target: "instr", ?attempt, ok = result.is_ok(), "INSTR inventory byte transfer ended"); // INSTR
         match result {
             Ok(guards) => {
                 self.refresh_authorization(&attempt.inventory).await?;

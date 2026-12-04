@@ -40,47 +40,79 @@ impl InventoryMirrors {
                 runtime.discovery_interests(&mut interests).await?;
                 if let Some((drawer, generation)) = runtime.admission.discovery_work().await? {
                     let snapshot = crate::drawers::inventories_of(&sql, &drawer).await?.map(snapshot);
+                    tracing::info!(target: "instr", %drawer, generation, ?snapshot, "INSTR discovery observes a drawer"); // INSTR
                     runtime.admission.observe_drawer(&drawer, generation, snapshot).await?;
                     continue;
                 }
-                let woken = {
-                let mut readiness: FuturesUnordered<_> = interests.iter_mut().map(|(document, interest)| {
-                    let document = document.clone();
-                    Box::pin(async move {
-                        interest.changed().await.expect("the hive outlives discovery interest");
-                        document
-                    })
-                }).collect();
-                tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => return Ok::<_, utils_rs::prelude::eyre::Report>(()),
-                    changed = changes.changed() => { changed.expect("admission outlives discovery"); None }
-                    changed = policy.changed() => {
-                        changed.expect("drawer policy outlives discovery");
-                        runtime.admission.rearm_discovery().await?;
-                        None
-                    }
-                    Some(document) = readiness.next() => {
-                        Some(document)
-                    }
-                }
-                };
-                if let Some(document) = woken {
-                    // `changed` is a wake-up, not a fact: act only on a document that is ready now.
-                    if interests[&document].availability().await == Availability::Ready
-                        && runtime.admission.selected_inventories().await?.contains(&document)
-                    {
+                // An interest's wake is handled without reading the admission state again: that
+                // state moves through `changes`, which ends this wait.
+                loop {
+                    let woken = {
+                        let mut readiness: FuturesUnordered<_> = interests.iter_mut().map(|(document, (interest, _, _))| {
+                            let document = document.clone();
+                            Box::pin(async move {
+                                interest.changed().await.expect("the hive outlives discovery interest");
+                                document
+                            })
+                        }).collect();
+                        tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => return Ok::<_, utils_rs::prelude::eyre::Report>(()),
+                            changed = changes.changed() => { changed.expect("admission outlives discovery"); None }
+                            changed = policy.changed() => {
+                                changed.expect("drawer policy outlives discovery");
+                                runtime.admission.rearm_discovery().await?;
+                                None
+                            }
+                            Some(document) = readiness.next() => {
+                                Some(document)
+                            }
+                        }
+                    };
+                    let Some(document) = woken else { break };
+                    // `changed` is a wake-up, not a fact, and it comes for every move of the
+                    // hive's Hub, whatever document it is about (a write to any doc, a lease, the
+                    // worker's own read of this inventory). The inventory is read when it became
+                    // ready since its interest last woke discovery: one read for every wake that
+                    // finds it ready would make each read the next wake. What its pins become
+                    // after that reaches the worker through the datum set (`discovery_input`).
+                    let (interest, ready, enqueued_at) = interests.get_mut(&document).expect("a woken inventory's interest is held");
+                    let was_ready = std::mem::replace(ready, interest.availability().await == Availability::Ready);
+                    if *ready && !was_ready {
+                        // Becoming ready is not having something new: a document whose machine
+                        // starts again is not ready until the machine reports (an idle inventory
+                        // that a poll reopens does this every few seconds). It is read again only
+                        // if its tree or its published heads moved since it was enqueued here.
+                        let heads = runtime.projection.hive.doc_head_state(&big_cabinet::hive::document_id(&document)?).await;
+                        let moved = std::mem::replace(enqueued_at, heads) != heads;
+                        tracing::info!(target: "instr", %document, moved, ?heads, "INSTR discovery saw an inventory become ready"); // INSTR
+                        if moved && runtime.admission.selected_inventories().await?.contains(&document) {
                             runtime.refresh_authorization(&document).await?;
                             runtime.queue.enqueue(&document).await?;
+                        }
                     }
+                    #[cfg(test)]
+                    runtime.discovery_wakes.send_modify(|wakes| *wakes += 1);
                 }
             }
         }.map(|result| result.unwrap())).expect("discovery starts before shutdown");
     }
 
+    /// Takes an interest in each selected inventory and drops the ones no longer selected. Beside
+    /// each interest is whether the inventory was ready when it last woke discovery (or when it
+    /// was taken), and where its tree and published heads stood when discovery last enqueued it:
+    /// an inventory is enqueued here once, whatever its state, and again only when it becomes
+    /// ready with either of them moved.
     async fn discovery_interests(
         &self,
-        interests: &mut HashMap<DocId, big_hive::Interest<Database>>,
+        interests: &mut HashMap<
+            DocId,
+            (
+                big_hive::Interest<Database>,
+                bool,
+                Option<big_hive::DocHeadState>,
+            ),
+        >,
     ) -> Res<()> {
         let inventories = self.admission.selected_inventories().await?;
         let desired: BTreeSet<_> = inventories.iter().cloned().collect();
@@ -88,7 +120,12 @@ impl InventoryMirrors {
         for document in desired {
             if !interests.contains_key(&document) {
                 // an inventory no local individual reads yet is not held; the next pass holds it once admitted
-                let Some(reader) = self.projection.acting.for_doc(&self.projection.hive, &document).await else {
+                let Some(reader) = self
+                    .projection
+                    .acting
+                    .for_doc(&self.projection.hive, &document)
+                    .await
+                else {
                     continue;
                 };
                 let interest = self
@@ -99,7 +136,15 @@ impl InventoryMirrors {
                         Subject::Document(big_cabinet::hive::document_id(&document)?),
                     )
                     .await?;
-                interests.insert(document.clone(), interest);
+                let ready = interest.availability().await == Availability::Ready;
+                // read before the enqueue below, so the worker's read sees at least this
+                let heads = self
+                    .projection
+                    .hive
+                    .doc_head_state(&big_cabinet::hive::document_id(&document)?)
+                    .await;
+                tracing::info!(target: "instr", %document, ready, "INSTR discovery takes an inventory's interest"); // INSTR
+                interests.insert(document.clone(), (interest, ready, heads));
                 if inventories.contains(&document) {
                     self.refresh_authorization(&document).await?;
                     self.queue.enqueue(&document).await?;
