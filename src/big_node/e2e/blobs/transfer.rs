@@ -1,6 +1,7 @@
 //! A blob travels to a node that is admitted to the drawer holding a document that references it:
-//! the document's owner puts the bytes and files the document in a shared drawer, the member's
-//! blob workers follow the drawer, read the owner's inventory and fetch the bytes from the owner.
+//! the document's owner puts the bytes and files the document in a shared drawer, the member asks
+//! to mirror the drawer's blob inventory, and its blob workers follow the drawer, read the owner's
+//! inventory and fetch the bytes from the owner.
 
 use super::super::harness::Cluster;
 use super::super::harness::SharedDrawer;
@@ -57,6 +58,7 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
     let (alice, bob) = (0, 1);
     let drawer = cluster.share_drawer(alice, &[]).await;
     cluster.admit(alice, bob, &drawer, level).await;
+    cluster.mirror_blobs(bob, &drawer).await;
 
     let owner = cluster.node(alice);
     let info = put_bytes(owner, b"bytes a member has to fetch from the owner").await;
