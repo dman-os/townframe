@@ -16,6 +16,9 @@ pub const TIMEOUT_HEADER: &str = "x-timeout-ms";
 pub const NODULE_CAPABILITY_HEADER: &str = "x-nodule-capability";
 /// The nodule's cartridge config document id, delivered alongside its settings capability.
 pub const NODULE_CONFIG_DOC_HEADER: &str = "x-nodule-config-doc";
+/// The drawer id the nodule's cartridge config document is written through (ADR 073 §7), delivered
+/// alongside its settings capability.
+pub const NODULE_CONFIG_DRAWER_HEADER: &str = "x-nodule-config-drawer";
 /// The nodule's capability to read its config document and write declared settings datums.
 pub const NODULE_CONFIG_CAPABILITY_HEADER: &str = "x-nodule-config-capability";
 /// The drawer capability for the routine's granted drawer set, when one is present.

@@ -16,12 +16,12 @@ use big_cabinet_core::authority::CapId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch_router::Caller;
-use big_dispatch_router::Provider;
-use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::InvocationContext;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_ndk::HttpHandle;
 use big_ndk::Nodule;
 use big_nodule_exec::egress;
@@ -38,12 +38,12 @@ use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use serde_json::Value;
+use service_client_core_rs::transport::Client;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use service_client_core_rs::transport::Client;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -188,7 +188,10 @@ struct NativeProvider {
     jobs: mpsc::UnboundedSender<Job>,
     routine_keys: BTreeMap<String, String>,
     routine_capabilities: Mutex<BTreeMap<String, RoutineCapabilities>>,
-    config_doc: Mutex<big_cabinet_core::dmeta::DocId>,
+    config: Mutex<(
+        big_cabinet_core::dmeta::DocId,
+        big_cabinet_core::drawer::node::DrawerId,
+    )>,
 }
 
 #[async_trait]
@@ -209,7 +212,9 @@ impl Provider for NativeProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => {
+                return Err(big_nodule_exec::wire::descriptor_body_refused());
+            }
         };
         let (reply, answer) = oneshot::channel();
         let routine_key = self
@@ -223,13 +228,15 @@ impl Provider for NativeProvider {
             .get(routine_key)
             .expect("a ready routine has capabilities")
             .clone();
+        let (config_doc, config_drawer) = self.config.lock().expect("config lock").clone();
         let job = Job {
             path: format!("/xrpc/{operation}"),
             headers: delivery_headers(
                 caller,
                 request,
                 context,
-                &self.config_doc.lock().expect("config doc lock").clone(),
+                &config_doc,
+                &config_drawer,
                 &capabilities,
             ),
             body,
@@ -370,8 +377,8 @@ impl NoduleExecutor for NativeExecutor {
                         .routine_capabilities
                         .lock()
                         .expect("routine capabilities lock") = spec.routine_capabilities.clone();
-                    *running.provider.config_doc.lock().expect("config doc lock") =
-                        spec.config_doc.clone();
+                    *running.provider.config.lock().expect("config lock") =
+                        (spec.config_doc.clone(), spec.config_drawer);
                     return Hosted::Ready(Arc::clone(&running.provider) as Arc<dyn Provider>);
                 }
                 Some(_) => hosted.remove(&spec.cartridge_id),
@@ -407,7 +414,7 @@ impl NoduleExecutor for NativeExecutor {
                 .map(|(operation, routine)| (operation.clone(), routine.routine_key.clone()))
                 .collect(),
             routine_capabilities: Mutex::new(spec.routine_capabilities.clone()),
-            config_doc: Mutex::new(spec.config_doc.clone()),
+            config: Mutex::new((spec.config_doc.clone(), spec.config_drawer)),
         });
         self.hosted.lock().expect("hosted lock").insert(
             spec.cartridge_id.clone(),

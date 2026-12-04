@@ -62,6 +62,8 @@ pub struct HandlerSpec {
     pub routines: BTreeMap<String, RoutineSpec>,
     /// The cartridge config document; each routine capability carries its own config handle.
     pub config_doc: big_cabinet_core::dmeta::DocId,
+    /// The drawer the cartridge config document lives in (`WriteDatums.drawer`, ADR 073 §7).
+    pub config_drawer: big_cabinet_core::drawer::node::DrawerId,
 
     /// The nodule's durable actor, which component outgoing calls are made as: the executor signs
     /// them with `actor.capability`, never with anything the component says about itself.
@@ -142,6 +144,10 @@ pub struct Reensure {
 }
 
 impl Reensure {
+    pub fn cartridge_id(&self) -> &CartridgeId {
+        &self.cartridge_id
+    }
+
     pub fn request(&self) {
         self.queue
             .pending
