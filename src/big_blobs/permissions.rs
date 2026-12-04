@@ -1,7 +1,7 @@
 //! The permissions ingress: wakes blobs' derived state when keyhive standing moves.
 //!
 //! Who may read an inventory's part is not derived state any more: [`crate::parts::BlobPolicy`]
-//! asks the hive when a peer reads. What still needs waking is blobs' own: the inventory's
+//! reads the peer's Keyline standing when the peer reads. What still needs waking is blobs' own: the inventory's
 //! authorization (whether *this* node may read it), the documents whose reconcile depended on
 //! it, and the sync routes that follow from it.
 //!

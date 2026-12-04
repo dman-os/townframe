@@ -23,7 +23,7 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
 async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res<()> {
     let runtime = Arc::new(sqlite_rs::SqliteRuntime::new(Default::default()));
     let hive = crate::test_hive::TestHive::open(&runtime, 124).await;
-    let sql = runtime.ephemeral(&[])?;
+    let sql = hive.sql.clone();
     let (blobs, blobs_stop) = crate::boot(crate::Config {
         upload_hold_grace: None,
         storage: crate::Storage::memory().unwrap(),
@@ -40,18 +40,17 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
     .await?;
     let inventory = hive.create_doc().await;
     State::new(sql.clone()).await?.register(&inventory).await?;
-    let parts = hive.parts(&runtime, sql.clone()).await;
+    let parts = hive.parts().await;
     let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
-    let (mirrors, mirrors_stop) =
-        InventoryMirrors::boot(
-            sql.clone(),
-            blobs.service,
-            parts.clone(),
-            Arc::clone(&hive.hive),
-            hive.acting.clone(),
-            queue,
-        )
-        .await?;
+    let (mirrors, mirrors_stop) = InventoryMirrors::boot(
+        sql.clone(),
+        blobs.service,
+        parts.clone(),
+        Arc::clone(&hive.hive),
+        hive.acting.clone(),
+        queue,
+    )
+    .await?;
     let mut progress = mirrors.progress.subscribe();
     progress.wait_for(|revision| *revision >= 2).await?;
     assert_eq!(*progress.borrow(), 2);
@@ -66,15 +65,18 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
         })
         .collect();
     let part = crate::workers::inventory_part(&inventory);
+    let mut tx = parts.begin().await?;
     for digest in pins.keys() {
         parts
             .publish(
+                &mut tx,
                 (*digest).into(),
                 serde_json::json!({"lengthOctets": 42}),
                 part.clone(),
             )
             .await?;
     }
+    tx.commit().await?;
     assert_eq!(parts.member_count(&part).await?, 257);
     mirrors.admission.pins(&inventory, 1, &pins, true).await?;
     progress.wait_for(|revision| *revision >= 5).await?;

@@ -112,8 +112,8 @@ impl InventoryMirrors {
     pub(crate) async fn refresh_authorization(&self, inventory: &DocId) -> Res<()> {
         let readable = self.projection.readable(inventory).await?;
         self.admission.authorize(inventory, readable).await?;
-        // Who may read the inventory's part is a verdict the part store asks the hive for, so a
-        // change of it only needs the parked reads of that part to judge again.
+        // Who may read the inventory's part is a verdict its policy reads from the Keyline when
+        // a peer asks, so a change of it only needs the parked reads of that part to judge again.
         self.projection
             .parts
             .policy_changed(PolicyChange::Parts(vec![crate::workers::inventory_part(

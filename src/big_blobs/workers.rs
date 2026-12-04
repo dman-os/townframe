@@ -137,7 +137,7 @@ pub struct WorkerConfig {
     /// individual stands in, and follow drawers appearing and leaving through its listing.
     pub drawers: Arc<KeylineDrawers>,
     pub datum_set: Arc<DatumSetStore>,
-    /// The blob part store (`Parts::open`), which the embedder serves to peers.
+    /// The blobs namespace of the hive's part store (`Parts::open`), which the hive serves to peers.
     pub parts: Parts,
     /// The node's hive, which says who stands over an inventory and holds the heads and access
     /// feeds the workers wake on.
