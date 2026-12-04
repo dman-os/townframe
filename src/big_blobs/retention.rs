@@ -534,7 +534,9 @@ impl Retention {
                 "writer claims disagree on object length"
             );
             let length = lengths.first().copied().map(u64::try_from).transpose()?;
-            if !self.write_pin(&inventory_id, &id, length).await? {
+            let written = self.write_pin(&inventory_id, &id, length).await?;
+            tracing::info!(inventory = %inventory_id, digest = %id, ?length, written, "INSTR writer effect pin"); // INSTR
+            if !written {
                 continue;
             }
             let part = crate::workers::inventory_part(&inventory_id);
@@ -590,6 +592,7 @@ impl Retention {
                     })
                 })
                 .await?;
+            tracing::info!(inventory = %inventory_id, digest = %id, listed = length.is_some(), "INSTR writer effect part written"); // INSTR
             changed.insert(inventory_id);
         }
         Ok(changed)
