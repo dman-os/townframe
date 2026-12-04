@@ -182,10 +182,10 @@ Items are open unless noted; verify against the stack before starting.
 - Done 2026-11-24: `getNodeInfo` drawer ids and `day dump node` (node-79, #326); `openActor` unprivileged and `attenuateCapability { subject }` (node-78, #325); `node.json` `listen.tcp` (node-80, intxt C15).
 - **Webnode and the executor (2026-12-04; the prize is the browser executor, in this order):**
   - Done 2026-12-04: browser executor (`big_nodule_rt` + `wasm_rt_wcmp::web()`, avoiding `clay_*`, with `micros_nodule_guest.wasm` and `test_nodule_guest.wasm` served as fetched web assets) plus `blobs.put`/`blobs.read` over `MessagePort`, proven end to end in `src/big_node_web/e2e/node.spec.ts`.
+  - Done 2026-12-04: relay-only peers in `big_node_web` (`PeersConfig::relays`, `wasm32` `endpoint.online()`) with the endpoint key in the WebCrypto-sealed `SecretStore`, proven across reload and two browser contexts syncing a shared drawer through their realm proxies over `big_hive_iroh`'s `web_fixture` relay in `src/big_node_web/e2e/node.spec.ts`.
   - **A resource and scheduling API is owed soon** (see the seam section above): a per-routine or per-cartridge statement of what a call may consume, enforced as fuel/deadline/memory where the backend can and as a watchdog where it cannot (wcmp enforces nothing today), plus the concurrency policy dispatch applies. Long-running work should end up as routines on wflow, not as another bespoke queue.
   - **A real-mount test for `big_nodule_rt`** (`BlobMounts` over a filesystem store) so the engine-neutral executor proves `materialize` end to end, then re-point `big_node`'s blob-in-mount e2e at it; the web node follows once OPFS `wasi:filesystem` exists.
-  - Next: relay-only peers in `big_node_web` with the endpoint key in the sealed store.
-  - Then the native tidy-up: one native executor (`big_nodule_rt` + `wasm_rt_wasmtime`) and `big_nodule_wasm`'s direct wash host deleted once working mounts carry over.
+  - Next: the native tidy-up — one native executor (`big_nodule_rt` + `wasm_rt_wasmtime`) and `big_nodule_wasm`'s direct wash host deleted once working mounts carry over.
 - intxt citizenship C16-C18 (2026-11-24, from the web viewer #310 reading a node over TCP XRPC):
   - C16: there is no operator path to mint a dispatch capability (`dispatch.mintCapability` is not on XRPC), so the viewer carries three shared-secret handles per node.
   - C17: anonymous XRPC reads (readDatums/pollDatums/blobs.read) of drawers granted Read to keyhive's Public agent, with no bearer. Folded into C11.

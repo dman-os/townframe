@@ -7,9 +7,10 @@
 //   ... --dev                                         the lighter wasm-dev profile, for debug cycles
 //
 // The page starts a dedicated worker that takes the origin's leader lock, boots `big_node_core` over
-// OPFS (`?ephemeral` asks for a node that forgets everything), asks it for its node info in process
-// and stops it, reporting each step; `src/big_node_web/e2e` drives it. Built like
-// `x/iroh-blobs-opfs-web.ts`: this host has no network.
+// OPFS (`?ephemeral` asks for a node that forgets everything; `?relay` attaches the relay-only peers
+// service against `/fixture.json` from `big_hive_iroh --example web_fixture`; `?audit` exposes
+// secret-store inspection; `?peer` opens a `PageClient` for multi-context peering e2e), and serves
+// XRPC over `MessagePort`; `src/big_node_web/e2e` drives it.
 
 import { $ } from "./utils.ts";
 
@@ -49,6 +50,9 @@ if (!serveOnly) {
   const guestTarget = $.path(guestMetadata.target_directory).join(
     "wasm32-wasip3/release",
   );
+
+  // Local plain-HTTP WebSocket relay for `?relay` peering tests.
+  await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
 
   const lockedBindgen = (await root.join("Cargo.lock").readText())
     .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
@@ -97,6 +101,15 @@ const coreComponentPromise = fetch("./micros_nodule_guest.wasm").then(
     return new Uint8Array(await response.arrayBuffer());
   },
 );
+const relayUrlPromise = params.has("relay")
+  ? fetch("./fixture.json").then(async (response) => {
+      if (!response.ok) {
+        throw new Error(\`fixture.json: \${response.status}\`);
+      }
+      const fixture = await response.json();
+      return fixture.relay_url;
+    })
+  : Promise.resolve(undefined);
 await init();
 trace_to_console(params.get("trace") ?? "info");
 await new Promise((granted) =>
@@ -109,10 +122,46 @@ await new Promise((granted) =>
 post({ step: "the worker holds the leader lock" });
 try {
   const ephemeral = params.has("ephemeral");
-  const coreComponent = await coreComponentPromise;
-  const node = await boot(ephemeral, coreComponent);
+  const [coreComponent, relayUrl] = await Promise.all([
+    coreComponentPromise,
+    relayUrlPromise,
+  ]);
+  const node = await boot(ephemeral, coreComponent, relayUrl);
   post({ step: ephemeral ? "the node booted (ephemeral)" : "the node booted" });
-  if (params.has("port")) {
+  if (params.has("peer")) {
+    const { port } = await next();
+    node.serve_port(port);
+    post({ step: "the node serves the page's port", ready: true });
+    while (true) {
+      const raw = await next();
+      const req = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (req.op === "stop") {
+        post({ id: req.id, value: null });
+        break;
+      }
+      try {
+        if (req.op === "introduce_ticket") {
+          await node.introduce_ticket(req.ticket);
+          post({ id: req.id, value: null });
+        } else if (req.op === "connect_ticket") {
+          await node.connect_ticket(req.ticket);
+          post({ id: req.id, value: null });
+        } else if (req.op === "realm_card") {
+          post({ id: req.id, value: await node.realm_card(req.drawer) });
+        } else if (req.op === "introduce_realm") {
+          await node.introduce_realm(req.card);
+          post({ id: req.id, value: null });
+        } else if (req.op === "welcome_realm") {
+          await node.welcome_realm(req.drawer, req.ticket, req.prepared);
+          post({ id: req.id, value: null });
+        } else {
+          post({ id: req.id, error: \`unknown worker op: \${req.op}\` });
+        }
+      } catch (error) {
+        post({ id: req.id, error: String(error?.message ?? error) });
+      }
+    }
+  } else if (params.has("port")) {
     // the page hands over one end of a MessageChannel, the node serves its XRPC on it, and the
     // page says when it is done
     const { port } = await next();
@@ -121,10 +170,14 @@ try {
     await next();
   } else {
     const info = JSON.parse(await node.node_info());
+    if (params.has("audit")) {
+      post({ audit: JSON.parse(await node.audit_secrets()) });
+    }
     post({
-      step: \`node info answered in process: node \${info.nodeId}, \${
-        info.peers === null ? "no peers" : "peers"
-      }\`,
+      step:
+        info.peers === null
+          ? \`node info answered in process: node \${info.nodeId}, no peers\`
+          : \`node info answered in process: node \${info.nodeId}, endpoint \${node.endpoint_id()}, ticket \${info.peers.address}\`,
     });
   }
   await node.stop();
@@ -147,9 +200,12 @@ try {
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init, { page_scenario } from "./big_node_web.js";
+      import init, { open_page_client, page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
+      const params = new URLSearchParams(location.search);
+      const hasPort = params.has("port");
+      const isPeer = params.has("peer");
       const step = (text) => {
         const item = document.createElement("li");
         item.textContent = text;
@@ -157,8 +213,8 @@ try {
       };
       const fail = (reason) => { status.textContent = "failed: " + reason; };
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
-      const port = location.search.includes("port") ? new MessageChannel() : null;
-      const testGuestPromise = port
+      const channel = hasPort || isPeer ? new MessageChannel() : null;
+      const testGuestPromise = hasPort
         ? fetch("./test_nodule_guest.wasm").then(async (response) => {
             if (!response.ok) {
               throw new Error("test_nodule_guest.wasm: " + response.status);
@@ -166,15 +222,67 @@ try {
             return new Uint8Array(await response.arrayBuffer());
           })
         : null;
-      if (port) worker.postMessage({ port: port.port2 }, [port.port2]);
+      if (channel) worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      let nextId = 1;
+      const pending = new Map();
+      const askWorker = (request) =>
+        new Promise((resolve, reject) => {
+          const id = nextId++;
+          pending.set(id, { resolve, reject });
+          worker.postMessage(JSON.stringify({ id, ...request }));
+        });
       worker.onmessage = async (event) => {
         const message = JSON.parse(event.data);
+        if (message.audit !== undefined) {
+          window.lastAudit = message.audit;
+        }
+        if (message.id !== undefined) {
+          const waiter = pending.get(message.id);
+          pending.delete(message.id);
+          if (waiter) {
+            if (message.error) waiter.reject(new Error(message.error));
+            else waiter.resolve(message.value);
+          }
+          return;
+        }
         if (message.step) {
           step(message.step);
-          if (port && message.step === "the node serves the page's port") {
+          if (isPeer && message.ready) {
+            try {
+              await init();
+              const client = open_page_client(channel.port1);
+              window.peerNode = {
+                nodeInfo: async () => JSON.parse(await client.node_info()),
+                introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
+                connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
+                createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
+                realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
+                prepareAdmission: async (drawerRef) =>
+                  JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),
+                introduceRealm: (card) => askWorker({ op: "introduce_realm", card }),
+                welcomeRealm: (drawer, ticket, prepared) =>
+                  askWorker({
+                    op: "welcome_realm",
+                    drawer,
+                    ticket,
+                    prepared: JSON.stringify(prepared),
+                  }),
+                admitMember: (drawerRef, group) =>
+                  client.admit_drawer_member(JSON.stringify(drawerRef), JSON.stringify(group)),
+                holdsDrawer: (drawer) => client.holds_drawer(drawer),
+                createNote: (drawer, command, text) =>
+                  client.create_note_in_drawer(drawer, command, text),
+                readNote: (docId) => client.read_note(docId),
+                stop: () => askWorker({ op: "stop" }),
+              };
+              status.textContent = "ready";
+            } catch (error) {
+              fail(String(error?.message ?? error));
+            }
+          } else if (hasPort && message.step === "the node serves the page's port") {
             try {
               const [, testGuest] = await Promise.all([init(), testGuestPromise]);
-              for (const text of JSON.parse(await page_scenario(port.port1, testGuest))) step(text);
+              for (const text of JSON.parse(await page_scenario(channel.port1, testGuest))) step(text);
               worker.postMessage({ stop: true });
             } catch (error) {
               fail(String(error?.message ?? error));
@@ -187,7 +295,9 @@ try {
         }
       };
       worker.onerror = (event) => {
-        if (status.textContent === "running") fail(event.message);
+        if (status.textContent === "running" || status.textContent === "ready") {
+          fail(event.message);
+        }
       };
     </script>
   </body>
@@ -195,8 +305,27 @@ try {
 `);
 }
 if (!buildOnly) {
+  const relay = new Deno.Command(
+    target.join("debug/examples/web_fixture").toString(),
+    { stdin: "piped", stdout: "piped", stderr: "inherit" },
+  ).spawn();
+  // Held for the process's life: closing it is the fixture's cue to stop.
+  const relayStdin = relay.stdin.getWriter();
+  const lines = relay.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  let first = "";
+  while (!first.includes("\n")) {
+    const chunk = await lines.read();
+    if (chunk.done) throw new Error("the fixture exited before printing");
+    first += chunk.value;
+  }
+  const fixture = first.slice(0, first.indexOf("\n"));
+  JSON.parse(fixture); // a malformed line fails here, not in a page
+  console.log(`fixture ${fixture}`);
+  globalThis.addEventListener("unload", () => relayStdin.close());
+
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
+    ".json": "application/json",
     ".js": "text/javascript; charset=utf-8",
     ".wasm": "application/wasm",
   };
@@ -208,6 +337,11 @@ if (!buildOnly) {
     // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
     if (name === "favicon.ico") {
       return new Response(null, { status: 204 });
+    }
+    if (name === "fixture.json") {
+      return new Response(fixture, {
+        headers: { "content-type": types[".json"] },
+      });
     }
     const file = site.resolve(name);
     if (
@@ -222,4 +356,8 @@ if (!buildOnly) {
       },
     });
   });
+  // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
+  // nothing.
+  const status = await relay.status;
+  throw new Error(`the fixture exited (${status.code})`);
 }

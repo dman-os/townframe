@@ -1,8 +1,10 @@
-//! The page's side of the port: a client of the node it shares a browser with, over the
-//! message-port transport (`service_port_rs`), and one scenario that shows it works end to end.
+//! The page's side of the port: typed clients of the node it shares a browser with, over the
+//! message-port transport (`service_port_rs`), including [`PageClient`] ([`open_page_client`]) for
+//! multi-context drawer/document sync and [`page_scenario`] for end-to-end docs, blobs, and nodule
+//! verification.
 //!
-//! The page holds typed clients (`Client<DocsProtocol>`, `Client<BlobsProtocol>`,
-//! `Client<CartridgesProtocol>`, `Client<NodulesProtocol>`) over
+//! The page holds typed clients (`Client<DrawersProtocol>`, `Client<DocsProtocol>`,
+//! `Client<BlobsProtocol>`, `Client<CartridgesProtocol>`, `Client<NodulesProtocol>`) over
 //! [`MessagePortTransport`](service_port_rs::MessagePortTransport): the service protocol a native
 //! client speaks over a socket, with no browser-specific API.
 
@@ -24,10 +26,26 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::CreateDoc;
+use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::PrepareAdmission;
+use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::reference::Location;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
@@ -127,6 +145,7 @@ fn setting_lexicon(nsid: &str) -> Value {
 struct PortClients {
     transport: service_port_rs::MessagePortTransport,
     docs: Client<DocsProtocol>,
+    drawers: Client<DrawersProtocol>,
     blobs: Client<BlobsProtocol>,
     cartridges: Client<CartridgesProtocol>,
     nodules: Client<NodulesProtocol>,
@@ -139,6 +158,7 @@ impl PortClients {
         wasm_bindgen_futures::spawn_local(driver);
         Self {
             docs: Client::new(Transport::remote(transport.clone())),
+            drawers: Client::new(Transport::remote(transport.clone())),
             blobs: Client::new(Transport::remote(transport.clone())),
             cartridges: Client::new(Transport::remote(transport.clone())),
             nodules: Client::new(Transport::remote(transport.clone())),
@@ -764,4 +784,220 @@ pub async fn page_scenario(
     clients.exercise_nodules(&cartridge_id, &mut steps).await?;
 
     Ok(serde_json::to_string(&steps).expect("strings serialize"))
+}
+
+/// Interactive XRPC client over a page `MessagePort`, used by multi-context browser specs to drive
+/// node info, shared drawers, realm admissions, and document sync through the same port protocol.
+#[wasm_bindgen]
+pub struct PageClient(PortClients);
+
+#[wasm_bindgen]
+pub fn open_page_client(port: web_sys::MessagePort) -> PageClient {
+    PageClient(PortClients::open(port))
+}
+
+#[wasm_bindgen]
+impl PageClient {
+    pub async fn node_info(&self) -> Result<String, JsError> {
+        let info = self.0.node_info().await?;
+        serde_json::to_string(&info).map_err(failure)
+    }
+
+    pub async fn create_shared_drawer(&self) -> Result<String, JsError> {
+        let reference = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                CreateDrawer {
+                    capability: None,
+                    accepts: None,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&reference).map_err(failure)
+    }
+
+    pub async fn prepare_drawer_admission(&self, drawer_ref_json: &str) -> Result<String, JsError> {
+        let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
+        let prepared = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                PrepareAdmission {
+                    capability: None,
+                    drawer,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&prepared).map_err(failure)
+    }
+
+    pub async fn admit_drawer_member(
+        &self,
+        drawer_ref_json: &str,
+        group_json: &str,
+    ) -> Result<bool, JsError> {
+        let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
+        let who: GroupKey = serde_json::from_str(group_json).map_err(failure)?;
+        let capability = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                MintHostCapability {
+                    capability: None,
+                    scope: HostScope {
+                        drawers: BTreeMap::from([(drawer.drawer, DrawerAccess::Admin)]),
+                        create: false,
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(failure)?
+            .capability_id;
+        match self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                ChangeMembers {
+                    capability,
+                    drawer,
+                    change: MemberChange::AddMember {
+                        who,
+                        level: MemberLevel::Edit,
+                    },
+                },
+            )
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(service_utils_rs::ClientError::Method(DrawersError::Failed(_))) => Ok(false),
+            Err(error) => Err(failure(error)),
+        }
+    }
+
+    pub async fn holds_drawer(&self, drawer_id: &str) -> Result<bool, JsError> {
+        let target: DrawerId = drawer_id.parse().map_err(failure)?;
+        let views = self
+            .0
+            .drawers
+            .call(RequestContext::root(), ListDrawers { capability: None })
+            .await
+            .map_err(failure)?;
+        Ok(views
+            .drawers
+            .iter()
+            .any(|view| view.drawer.drawer == target))
+    }
+
+    pub async fn create_note_in_drawer(
+        &self,
+        drawer_id: &str,
+        command_id: &str,
+        text: &str,
+    ) -> Result<Option<String>, JsError> {
+        let placement = format!("drawer {drawer_id}");
+        let capability = match self
+            .0
+            .docs
+            .call(
+                RequestContext::root(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        create: BTreeSet::from([placement.clone()]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+        {
+            Ok(minted) => minted.capability_id,
+            Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        match self
+            .0
+            .docs
+            .call(
+                RequestContext::root(),
+                CreateDoc {
+                    capability,
+                    command: CommandId::try_from(command_id.to_owned()).map_err(failure)?,
+                    placement,
+                    datums: BTreeMap::from([(key, json!({"$type": NOTE, "value": text}))]),
+                },
+            )
+            .await
+        {
+            Ok(receipt) => Ok(Some(receipt.doc_id.to_string())),
+            Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => Ok(None),
+            Err(error) => Err(failure(error)),
+        }
+    }
+
+    pub async fn read_note(&self, doc_id: &str) -> Result<Option<String>, JsError> {
+        let doc_id: DocId =
+            serde_json::from_value(Value::String(doc_id.to_owned())).map_err(failure)?;
+        let capability = match self
+            .0
+            .docs
+            .call(
+                RequestContext::root(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        read: DocScope::read_all([doc_id.clone()]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+        {
+            Ok(minted) => minted.capability_id,
+            Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let read = match self
+            .0
+            .docs
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability,
+                    doc_id,
+                    at: At::Current,
+                    datums: Some(BTreeSet::from([key.clone()])),
+                    optimistic: false,
+                },
+            )
+            .await
+        {
+            Ok(read) => read,
+            Err(service_utils_rs::ClientError::Method(
+                DocsError::DocNotFound { .. } | DocsError::Pending { .. },
+            )) => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        match read.datums.get(&key) {
+            Some(DatumRead::Accepted { value, .. }) => {
+                Ok(value["value"].as_str().map(str::to_owned))
+            }
+            Some(DatumRead::Pending { .. } | DatumRead::Absent { .. }) | None => Ok(None),
+            Some(other) => Err(failure(format!("unexpected datum state: {other:?}"))),
+        }
+    }
 }
