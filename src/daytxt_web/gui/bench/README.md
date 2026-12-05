@@ -13,13 +13,30 @@ On 2026-12-05 the four real `wasm32-wasip3` components were built locally on an 
 
 For each component: `wasm-tools strip --delete '^[.]debug_' "$component" -o "$copy"` (wasm-tools 1.261.0), `wasm-tools validate --features all "$copy"`, `stat -c%s` and `gzip -n -6 -c | wc -c` on both files. Lab's `wasm-tools component wit` output was identical before and after. **Debug sections account for about 89% of Lab's uncompressed bytes.** No installed bytes or digests were changed. These are artifact sizes, not measured HTTP transfers, memory, or latency. Test release packaging *before* signing/indexing a component, preserve the matching debug artifact for diagnosis, and compare the same browser journey before drawing a runtime conclusion.
 
-## Packaged pre-Drawers run: no runtime baseline yet
+## Packaged pre-Drawers run: original pin fails strict mode
 
 On `6ac07a092` the standard site served a 30,583,287-byte Lab component (BLAKE3 `4b4aa0144544b50835a9b359e2f0413b526c5784ad75b8b17da98a88d76d17c6`, verified against the index). This is a later build than the stripping experiment above. The host was 13,596,948 bytes; the four indexed guests totaled 89,723,655 bytes. These counts are decoded bodies, not compressed transfers.
 
 **0 of 3 fresh Chromium profiles passed strict mode** (Chromium 156.0.8078.4, Playwright 1.64.1). All three reached the reply in Mock review, but each reported four host panics and four corresponding `pageerror: unreachable` events. Do not use their timing, CPU or memory samples. In this host's Wasm disassembly the only direct caller of `SystemTime::elapsed` is Dioxus `SerializedVisibleData::from`. The pinned `49e05de` serializer reads the *age* of the observation while its decoder expects its *timestamp* (`packages/html/src/events/visible.rs`). That clock read also panics on `wasm32-unknown-unknown`. Tests replaying already-serialized events bypass the failing conversion; keep a real visibility event in the strict browser journey when verifying a fork fix.
 
 [The one-commit Dioxus repair and its round-trip test](dioxus-visible-time.patch) apply to `49e05de24022388ee0e36802edf59897dbe41db3` in the **Dioxus fork**, not in this repository. The encoder now writes the same millisecond offset that `get_time` decodes, without calling the host clock. The patch is a reproducibility input for this benchmark; Townframe does not apply it at build time. Publishing the fork commit and changing the dependency pins is a separate step.
+
+## Passing baseline with the private timestamp repair
+
+The same pre-Drawers source (`6ac07a092`) with Dioxus `231fb9b128aaf31e320971ca826dfbe5985060ef` passed **3/3 fresh strict Chromium runs**. Every run completed all four Large diff cycles and the Mock review reply with empty stderr. This is a baseline for the repaired build, **not a measured speedup** over the failed runs. Standard packaging rebuilt the host and all four guests. All five served hashes changed; the four guest hashes matched both the served index and every browser inventory. Repaired Lab was 30,587,092 bytes, BLAKE3 `58f38e5c815ba41717afaea1acb0f890feae80d04729342832f6815d68cdcdfb`.
+
+Driver-observed milliseconds: median (min–max), not paint time. First show is one sample per profile; re-shows are three more on the same page, **not nine independent starts**. Before the size inventory, Resource Timing recorded five Lab fetches per profile: 30,587,092 encoded and decoded body bytes each, **152,936,960 transfer bytes per profile** including reported overhead. On this local server a re-show fetched the component again.
+
+| Transition | First (n=3) | Re-show (n=9) |
+|---|---:|---:|
+| Show Lab → experiment list | 888 (744–958) | 813 (587–1,726) |
+| Open Large diff → visible line number | 720 (442–833) | 389 (227–648) |
+| Back → list | 120 (100–152) | 119 (85–155) |
+| Hide → detached | 155 (84–169) | 80 (55–107) |
+
+Layout ready took 2,375 ms median; submitting the Mock review reply to seeing it took 160 ms. Over ~5 s with no input, median renderer main-thread task time was 4.13 ms with Large diff visible, 7.24 ms after hiding Lab and 2.01 ms at the Mock review file. The median Layout-only / first-diff / fourth-hide checkpoints had 4.03 / 5.59 / 5.23 MiB JS heap used, 18.14 / 58.52 / 58.56 MiB backing storage and 186 / 1,349 / 2,528 target DOM nodes. No Lab presentation or rendered line remained at the hide checkpoints. No forced GC: these are whole-target/isolate counters, not guest memory or a leak test.
+
+Ryzen 9 7940HS, 16 logical CPUs, mains, balanced profile; one-minute load 21.59–25.53 at trial boundaries. Chromium 156.0.8078.4, Playwright 1.64.1, headless 1280×800. Use this as a busy-laptop observation of the packaged pre-Drawers UI, not a drawer, network or peer-sync measurement.
 
 ## First Lab build with the scoped Drawers query
 
