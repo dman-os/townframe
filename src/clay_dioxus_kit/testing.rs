@@ -761,7 +761,9 @@ impl Page {
     /// token appears without its attribute: `::part()` takes no attribute selectors, so an
     /// outside stylesheet reaches an axis only through the token (ADR 059).
     pub(crate) fn assert_axes_mirrored(&self, node: Node) {
-        const AXES: [&str; 7] = [
+        const AXES: [&str; 9] = [
+            "kind",
+            "rack",
             "state",
             "variant",
             "size",

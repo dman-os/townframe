@@ -1,7 +1,10 @@
 /*
- * ct-nav-button (headless/nav_button.rs). Parts: icon, and in it the glyph (back) or three bars
- * (sidebar). State: data-state (back|sidebar), the mode that decides the glyph. The glyph is drawn
- * from boxes in currentColor, which are plain elements in every renderer.
+ * ct-nav-button (headless/nav_button.rs). Parts: icon, and in it the glyph
+ * (back, forward) or the bars (sidebar), which a mark may precede. State: data-kind
+ * (sidebar|back|forward), which decides the glyph, data-mark and data-disabled. A marked toggle
+ * shows its mark at rest and its bars on hover and focus-visible (a touch screen has no hover, so
+ * it keeps the mark and a tap still toggles); the two share one cell and crossfade. The glyph is drawn from boxes in currentColor, which are plain
+ * elements in every renderer.
  */
 .ct-nav-button {
   box-sizing: border-box;
@@ -19,7 +22,7 @@
   cursor: pointer;
 }
 
-.ct-nav-button:hover {
+.ct-nav-button:hover:not(:disabled) {
   background: var(--ct-color-surface-sunken);
 }
 
@@ -35,20 +38,64 @@
   height: 1.5rem;
 }
 
-.ct-nav-button[data-state="back"] [part~="nav-button-glyph"] {
+.ct-nav-button[data-disabled] {
+  color: var(--ct-color-text-muted);
+  cursor: default;
+}
+
+.ct-nav-button[data-kind="back"] [part~="nav-button-glyph"],
+.ct-nav-button[data-kind="forward"] [part~="nav-button-glyph"] {
   width: 0.75rem;
   height: 0.75rem;
   border-bottom: var(--ct-dimension-border-width-thick) solid currentColor;
   border-left: var(--ct-dimension-border-width-thick) solid currentColor;
+}
+
+.ct-nav-button[data-kind="back"] [part~="nav-button-glyph"] {
   rotate: 45deg;
 }
 
-.ct-nav-button[data-state="sidebar"] [part~="nav-button-icon"] {
+.ct-nav-button[data-kind="forward"] [part~="nav-button-glyph"] {
+  rotate: -135deg;
+}
+
+.ct-nav-button[data-kind="sidebar"] [part~="nav-button-icon"] {
+  display: grid;
+  place-items: center;
+}
+
+.ct-nav-button[data-kind="sidebar"] [part~="nav-button-icon"] > * {
+  grid-area: 1 / 1;
+}
+
+.ct-nav-button[data-kind="sidebar"] [part~="nav-button-bars"] {
+  display: flex;
   flex-direction: column;
   gap: var(--ct-dimension-spacing-1);
 }
 
-.ct-nav-button[data-state="sidebar"] [part~="nav-button-bar"] {
+.ct-nav-button[data-mark] [part~="nav-button-mark"],
+.ct-nav-button[data-mark] [part~="nav-button-bars"] {
+  transition: opacity var(--ct-motion-duration-fade);
+}
+
+.ct-nav-button[data-mark] [part~="nav-button-bars"],
+.ct-nav-button[data-mark]:is(:hover, :focus-visible) [part~="nav-button-mark"] {
+  opacity: 0;
+}
+
+.ct-nav-button[data-mark]:is(:hover, :focus-visible) [part~="nav-button-bars"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-nav-button[data-mark] [part~="nav-button-mark"],
+  .ct-nav-button[data-mark] [part~="nav-button-bars"] {
+    transition: none;
+  }
+}
+
+.ct-nav-button[data-kind="sidebar"] [part~="nav-button-bar"] {
   width: 1.25rem;
   height: 0.125rem;
   background: currentColor;
