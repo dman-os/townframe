@@ -117,7 +117,13 @@ pub(super) async fn node(people: u8) -> TestNode {
         hive,
         db,
         secrets,
-        people: who.chunks(2).map(|pair| Person { steward: pair[0], device: pair[1] }).collect(),
+        people: who
+            .chunks(2)
+            .map(|pair| Person {
+                steward: pair[0],
+                device: pair[1],
+            })
+            .collect(),
     }
 }
 
@@ -157,14 +163,14 @@ impl Person {
             steward: self.steward,
             device: self.device,
         };
-        found_proxy(hive, reservation, &realm).await.expect("the proxy group is founded");
+        found_proxy(hive, reservation, &realm)
+            .await
+            .expect("the proxy group is founded");
         realm
     }
 }
 
-async fn open(
-    seeds: &[u8],
-) -> (Arc<Hive>, Database, Arc<SecretStore>, Vec<IndividualId>) {
+async fn open(seeds: &[u8]) -> (Arc<Hive>, Database, Arc<SecretStore>, Vec<IndividualId>) {
     let secrets = Arc::new(
         SecretStore::boot_with_store(keyring_core::mock::Store::new().expect("mock keyring"))
             .await
@@ -188,7 +194,11 @@ async fn open(
         realms: Realms::open(db.clone(), Arc::clone(&secrets), NODE)
             .await
             .expect("the realms open on the node's database"),
-        seeds: who.iter().copied().zip(seeds.iter().map(|seed| [*seed; 32])).collect(),
+        seeds: who
+            .iter()
+            .copied()
+            .zip(seeds.iter().map(|seed| [*seed; 32]))
+            .collect(),
     };
     let hive = BigHive::open(Arc::new(storage), Config::default()).await;
     for individual in &who {

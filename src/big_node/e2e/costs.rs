@@ -706,7 +706,8 @@ async fn dispatch_costs(table: &mut Table) {
         .unwrap();
         table
             .run("dispatch writeDatums in-process", async {
-                node.core.dispatch
+                node.core
+                    .dispatch
                     .client
                     .call_with(
                         RequestContext::root(),
@@ -723,7 +724,8 @@ async fn dispatch_costs(table: &mut Table) {
             .await;
         let read = table
             .run("dispatch readDatums in-process", async {
-                node.core.dispatch
+                node.core
+                    .dispatch
                     .client
                     .call_with(
                         RequestContext::root(),

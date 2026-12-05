@@ -29,8 +29,8 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::PutDoc;
@@ -645,7 +645,9 @@ async fn an_operator_made_drawer_granted_through_set_cartridge_grant_reaches_the
 /// against the drawer host as the routine's actor presenting the handle in the body, as the
 /// node's own provider does.
 struct CreatesDrawers {
-    drawers: service_client_core_rs::transport::Client<big_cabinet_core::drawer::service::DrawersProtocol>,
+    drawers: service_client_core_rs::transport::Client<
+        big_cabinet_core::drawer::service::DrawersProtocol,
+    >,
 }
 
 #[async_trait::async_trait]
@@ -810,7 +812,6 @@ async fn a_drawer_a_routine_creates_is_granted_to_the_cartridge() {
     assert!(!routine_reaches(&node, &executor, &actor, &created).await);
     node.shutdown().await;
 }
-
 
 /// A grant is the cartridge's, not a permbind's (ADR 049 §4.1): granting a drawer once reaches
 /// every routine whose `uses` take a `#drawers` permbind that needs it, a routine whose `uses`

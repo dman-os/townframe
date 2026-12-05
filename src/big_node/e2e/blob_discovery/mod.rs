@@ -431,10 +431,7 @@ async fn selection_fixture() -> SelectionFixture {
     let owner_secrets = secrets().await;
     let reader_secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut owner_cfg = config(
-        Arc::clone(&owner_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut owner_cfg = config(Arc::clone(&owner_secrets), runtime.ephemeral(&[]).unwrap());
     owner_cfg.repo.node_identity_seed = [141; 32];
     owner_cfg.peers = network::peers();
     let (owner, owner_stop) = BigNode::boot(owner_cfg).await.unwrap();
@@ -444,10 +441,7 @@ async fn selection_fixture() -> SelectionFixture {
         &[],
         "_sqlite_rs_migrations",
     );
-    let mut reader_cfg = config(
-        Arc::clone(&reader_secrets),
-        reader_sql,
-    );
+    let mut reader_cfg = config(Arc::clone(&reader_secrets), reader_sql);
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
     reader_cfg.blob_storage = big_blobs_native::filesystem(dir.path().join("blobs"))
@@ -534,10 +528,7 @@ async fn selecting_only_a_discovers_deep_inventories_and_reopens_without_reselec
         &[],
         "_sqlite_rs_migrations",
     );
-    let mut reader_cfg = config(
-        Arc::clone(&reader_secrets),
-        reader_sql,
-    );
+    let mut reader_cfg = config(Arc::clone(&reader_secrets), reader_sql);
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
     reader_cfg.blob_storage = big_blobs_native::filesystem(dir.path().join("blobs"))
@@ -635,17 +626,11 @@ async fn transitive_matrix(access: Access, root: MetaRoot, name: &str) {
     let owner_secrets = secrets().await;
     let reader_secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut cfg = config(
-        Arc::clone(&owner_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&owner_secrets), runtime.ephemeral(&[]).unwrap());
     cfg.repo.node_identity_seed = [146; 32];
     cfg.peers = network::peers();
     let (owner, owner_stop) = BigNode::boot(cfg).await.unwrap();
-    let mut cfg = config(
-        Arc::clone(&reader_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&reader_secrets), runtime.ephemeral(&[]).unwrap());
     cfg.repo.node_identity_seed = [147; 32];
     cfg.peers = network::peers();
     let (reader, reader_stop) = BigNode::boot(cfg).await.unwrap();
@@ -698,17 +683,11 @@ async fn relay_discovers_only_public_inventory_and_revocation_preserves_retained
     let owner_secrets = secrets().await;
     let relay_secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut cfg = config(
-        Arc::clone(&owner_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&owner_secrets), runtime.ephemeral(&[]).unwrap());
     cfg.repo.node_identity_seed = [143; 32];
     cfg.peers = network::peers();
     let (owner, owner_stop) = BigNode::boot(cfg).await.unwrap();
-    let mut cfg = config(
-        Arc::clone(&relay_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&relay_secrets), runtime.ephemeral(&[]).unwrap());
     cfg.repo.node_identity_seed = [144; 32];
     cfg.peers = network::peers();
     let (relay, relay_stop) = BigNode::boot(cfg).await.unwrap();
@@ -767,10 +746,7 @@ async fn relay_discovers_only_public_inventory_and_revocation_preserves_retained
         0
     );
     let read_secrets = secrets().await;
-    let mut cfg = config(
-        Arc::clone(&read_secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&read_secrets), runtime.ephemeral(&[]).unwrap());
     cfg.repo.node_identity_seed = [145; 32];
     cfg.peers = network::peers();
     let (read, read_stop) = BigNode::boot(cfg).await.unwrap();

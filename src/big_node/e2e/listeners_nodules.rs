@@ -2,9 +2,9 @@
 //! guest's egress to a local-only method. The guest
 //! cartridge is built as in `nodule_wasm`.
 
-use super::listeners::*;
 use super::dispatch::narrowed;
 use super::dispatch::operations;
+use super::listeners::*;
 use super::nodule_wasm::Spec;
 use super::nodule_wasm::admit;
 use super::nodule_wasm::caller;
@@ -15,10 +15,10 @@ use super::nodule_wasm::relay;
 use super::nodule_wasm::set_enabled;
 use super::nodule_wasm::set_operations;
 use super::*;
+use big_cabinet_core::doc::DocsProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Origin;
-use big_cabinet_core::doc::DocsProtocol;
 use method_core::Method;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
@@ -44,10 +44,7 @@ async fn boot_listening_requesting(
     let bytes = guest_bytes();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let mut config = config(
-        Arc::clone(secrets),
-        sql,
-    );
+    let mut config = config(Arc::clone(secrets), sql);
     config.listeners = listeners;
     let (node, stop) = BigNode::boot(config).await.unwrap();
     let spec = caller();
@@ -210,7 +207,6 @@ async fn draining_closes_the_listener_first_and_keeps_the_clients_it_had_accepte
 
     shutdown(node, stop).await;
 }
-
 
 /// A local-only method (ADR 042 §3) is refused to a nodule's egress, even when the nodule is
 /// serving a call that was itself local. (The socket and TCP half is `listeners.rs`.)

@@ -25,10 +25,7 @@ pub struct Placement {
 
 impl Placement {
     pub fn new(drawers: Arc<KeylineDrawers>, reference: DrawerRef) -> Self {
-        Self {
-            drawers,
-            reference,
-        }
+        Self { drawers, reference }
     }
 
     pub fn reference(&self) -> &DrawerRef {
@@ -49,12 +46,10 @@ impl Placement {
     pub async fn create_doc(&self) -> Result<DocId, HostError> {
         Ok(self
             .drawers
-            .add_doc(
-                AddDoc {
-                    drawer: self.reference.clone(),
-                    doc: None,
-                },
-            )
+            .add_doc(AddDoc {
+                drawer: self.reference.clone(),
+                doc: None,
+            })
             .await?
             .doc)
     }
@@ -62,12 +57,10 @@ impl Placement {
     /// Bring an existing document into the drawer (shared).
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError> {
         self.drawers
-            .add_doc(
-                AddDoc {
-                    drawer: self.reference.clone(),
-                    doc: Some(doc.clone()),
-                },
-            )
+            .add_doc(AddDoc {
+                drawer: self.reference.clone(),
+                doc: Some(doc.clone()),
+            })
             .await?;
         Ok(())
     }

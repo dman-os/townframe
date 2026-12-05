@@ -38,10 +38,7 @@ pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostErr
 pub(super) enum DiscoveredBid {
     /// The invitee's bid: the one document rooted in the realm. Boxed because `InviteBid` is the
     /// large variant and the realm list is a cold review path, not a per-message cost.
-    Bid {
-        doc: DocId,
-        bid: Box<InviteBid>,
-    },
+    Bid { doc: DocId, bid: Box<InviteBid> },
     /// The realm roots more than one document, so which one is the bid cannot be known. No
     /// admission can be reviewed from it; [`discover_usher_bids`](KeylineDrawers::discover_usher_bids)
     /// records it so `admitBid` and `rejectBid` fail instead of picking one.

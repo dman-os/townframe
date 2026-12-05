@@ -87,7 +87,8 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
 
     async fn info(node: &BigNode) -> big_node_core::NodeInfo {
         let output = node
-            .core.dispatch
+            .core
+            .dispatch
             .client
             .call_with(
                 RequestContext::root(),
@@ -115,7 +116,14 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     let ticket = dialed_info.peers.as_ref().unwrap().address.clone();
     let parsed = big_node_core::peers::parse_ticket(&ticket).unwrap();
     assert_eq!(parsed.addr, dialed.core.peers.as_ref().unwrap().addr());
-    let connected = dialer.core.peers.as_ref().unwrap().connect(parsed).await.unwrap();
+    let connected = dialer
+        .core
+        .peers
+        .as_ref()
+        .unwrap()
+        .connect(parsed)
+        .await
+        .unwrap();
     assert_eq!(
         connected.to_bytes(),
         dialed.core.contact_card().await.id().to_bytes()
@@ -218,7 +226,8 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
         ..Default::default()
     };
     let ports = |node: &BigNode| -> Vec<u16> {
-        node.core.peers
+        node.core
+            .peers
             .as_ref()
             .unwrap()
             .addr()
@@ -245,4 +254,3 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
     assert!(!ports(&unpinned).contains(&0));
     shutdown(unpinned, stop).await;
 }
-

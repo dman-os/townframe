@@ -29,6 +29,7 @@ use big_cabinet_core::DatumTag;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::datum::DatumMember;
 
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
@@ -42,7 +43,6 @@ use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use big_cabinet_core::reference::DatumPin;
@@ -553,13 +553,10 @@ impl State {
 
 /// Fails when the registry's own write of a datum reads back rejected.
 fn refuse_rejected(read: &DatumsRead) -> Result<(), CartridgesError> {
-    match read
-        .datums
-        .iter()
-        .find_map(|(key, datum)| match datum {
-            DatumRead::Rejected { reason } => Some((key, reason)),
-            _ => None,
-        }) {
+    match read.datums.iter().find_map(|(key, datum)| match datum {
+        DatumRead::Rejected { reason } => Some((key, reason)),
+        _ => None,
+    }) {
         Some((key, reason)) => Err(CartridgesError::Storage(format!(
             "the registry's own write of `{key}` was rejected: {reason}"
         ))),
@@ -1615,7 +1612,12 @@ impl Registry {
                     }
                 }
             }
-            tracing::info!(touched = touched.len(), left = left.len(), caught_up = page.caught_up, "INSTR registry follower page");
+            tracing::info!(
+                touched = touched.len(),
+                left = left.len(),
+                caught_up = page.caught_up,
+                "INSTR registry follower page"
+            );
             if !touched.is_empty() || !left.is_empty() {
                 let (reply, folded) = oneshot::channel();
                 let sent = self

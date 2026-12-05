@@ -127,7 +127,9 @@ impl DocsService {
         }
         let attribution = Attribution {
             issuer: MultibaseKey::try_from(
-                keyhive_crypto::identifier::Identifier::from(individual).to_bytes().as_slice(),
+                keyhive_crypto::identifier::Identifier::from(individual)
+                    .to_bytes()
+                    .as_slice(),
             )
             .map_err(repository)?,
             actor_uuid: actor.actor_id,
@@ -136,13 +138,14 @@ impl DocsService {
         };
         let signature = self
             .acting
-            .sign_as(individual, &attribution.signing_bytes().map_err(repository)?)
+            .sign_as(
+                individual,
+                &attribution.signing_bytes().map_err(repository)?,
+            )
             .await
             .map_err(repository)?;
         let certificate = attribution
-            .certificate(
-                SignatureBytes::try_from(signature.as_slice()).map_err(repository)?,
-            )
+            .certificate(SignatureBytes::try_from(signature.as_slice()).map_err(repository)?)
             .map_err(repository)?;
         Ok(Actor {
             certificate,

@@ -1,8 +1,8 @@
 use super::*;
+use crate::hive::Hive;
 use big_cabinet_core::authority::CapabilityChange;
 use big_cabinet_core::authority::CapabilityStatus;
 use big_cabinet_core::authority::ObserveCapability;
-use crate::hive::Hive;
 use big_hive::Availability;
 use big_hive::Subject;
 use futures::StreamExt;
@@ -39,7 +39,11 @@ async fn authorize_availability(
 impl DocsService {
     /// Where `document` stands for `by`, asking the hive without starting anything: a document it
     /// does not hold has no local content.
-    async fn local_usability(hive: &Hive, by: IndividualId, document: DocumentId) -> LocalDocUsability {
+    async fn local_usability(
+        hive: &Hive,
+        by: IndividualId,
+        document: DocumentId,
+    ) -> LocalDocUsability {
         if hive.doc_head_state(&document).await.is_none() {
             // nothing is held: the hive has been asked for it only if someone holds interest
             return if hive
@@ -302,7 +306,6 @@ impl AvailabilityObserver {
             }
         }
     }
-
 
     /// The next snapshot the pump queued, re-authorized before it is handed out. `None` once the
     /// subscription is cancelled or the pump finished cleanly; the pump's error otherwise.

@@ -4,10 +4,10 @@
 //! file lives and where package bytes come from (a scanned directory on desktop, the APK's
 //! assets on Android).
 use clay_host::Factory;
-use clay_mdk::host::factory;
 use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::Resources;
+use clay_mdk::host::factory;
 use clay_store::OrderedStore;
 #[cfg(feature = "blitz")]
 use dayframe_composition::Application;

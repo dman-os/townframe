@@ -89,16 +89,19 @@ fn parse_doc(doc: &str) -> Res<DocId> {
 /// with their roles) and then the known ones, each listed once under its id with the `roles` it
 /// plays on this node and, for a known drawer, its `mirror` setting.
 async fn node(_client: &NodeClient) -> Res<serde_json::Value> {
-    todo!("dump the acting individual's drawers through the drawer host (no node-local drawers, no known-drawers list)")
+    todo!(
+        "dump the acting individual's drawers through the drawer host (no node-local drawers, no known-drawers list)"
+    )
 }
 
 /// The drawer's view (its standing here and what it lists) and the datums of its documents and of
 /// the drawer's own document, read with one handle. A document that cannot be read is reported in its
 /// place.
 async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Value> {
-    let drawer_id = big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
-        drawer.to_bytes32().wrap_err("a drawer id is 32 bytes")?,
-    ));
+    let drawer_id =
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
+            drawer.to_bytes32().wrap_err("a drawer id is 32 bytes")?,
+        ));
     let capability = client
         .call(MintHostCapability {
             capability: None,
@@ -146,10 +149,13 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
 }
 
 /// A handle that reads every datum kind of `docs`, which is as much as a dump asks for.
-pub(super) async fn mint_read(client: &NodeClient, docs: impl IntoIterator<Item = DocId>) -> Res<CapId> {
+pub(super) async fn mint_read(
+    client: &NodeClient,
+    docs: impl IntoIterator<Item = DocId>,
+) -> Res<CapId> {
     Ok(client
         .call(MintDocCapability {
- capability: None,
+            capability: None,
             scope: DocScope {
                 read: DocScope::read_all(docs),
                 ..default()
