@@ -3,9 +3,8 @@ import { readFrame } from "../bombadil/frame.ts";
 import { openLifecycle, watchFailures } from "./shell";
 
 // The reading Bombadil's properties are made of (`bombadil/frame.ts`) must see what a user sees.
-// A wide window with the sidebar hidden and the layout shown has exactly one way to move
-// between positions: the shell's navigation rack, which the layout mounts in its app bar.
-// That button lives in the layout presentation's shadow root, which `document.querySelectorAll`
+// With the sidebar hidden the layout mounts the shell's navigation rack in its app bar.
+// Its buttons live in the layout presentation's shadow root, which `document.querySelectorAll`
 // does not cross; a reading that stopped there reported "no navigation" and failed
 // `navigationAlwaysReachable` on a screen that had the button (CI run of #90, bombadil at 1024px,
 // "Show Counter (Wasm) panel", back, "Hide sidebar").
@@ -30,20 +29,25 @@ test("the frame reading finds the navigation rack inside the layout's shadow roo
     page.getByRole("button", { name: "Open sidebar" }),
   ).toBeVisible();
 
-  const frame = await page.evaluate(`(${readFrame})(document, window)`);
+  const frame = await page.evaluate<ReturnType<typeof readFrame>>(
+    `(${readFrame})(document, window)`,
+  );
   expect(frame).toMatchObject({
     booted: true,
     mains: 1,
     lists: ["Layout"],
     details: [],
   });
-  // The wide rack holds the toggle, back and forward; the two that have nowhere to go are
-  // present and disabled, so the reading must list them as such.
-  expect(frame.navigation).toEqual(
-    expect.arrayContaining([{ name: "Open sidebar", enabled: true }]),
-  );
-  expect(frame.navigation.filter((button) => button.enabled)).toEqual([
+  // Layout was pushed from Micro lifecycle. Folding the wide sidebar changes the
+  // chrome, not history: Back returns to that section, and Forward has no entry yet.
+  expect(frame.navigation).toEqual([
     { name: "Open sidebar", enabled: true },
+    { name: "Back", enabled: true },
+    { name: "Forward", enabled: false },
   ]);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Micro lifecycle", exact: true }),
+  ).toBeVisible();
   expect(failures).toEqual([]);
 });
