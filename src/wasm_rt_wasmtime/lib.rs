@@ -34,15 +34,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use wasm_rt::Egress as RtEgress;
-use wasm_rt::Fault;
-use wasm_rt::FaultFrame;
-use wasm_rt::FaultKind;
-use wasm_rt::HttpSpec;
-use wasm_rt::HttpWorkload;
-use wasm_rt::Limits;
-use wasm_rt::LoadError;
-use wasm_rt::Runtime;
 use wash_runtime::engine::Engine;
 use wash_runtime::engine::workload::ResolvedWorkload;
 use wash_runtime::host::Host;
@@ -68,6 +59,15 @@ use wash_runtime::types::WorkloadStartRequest;
 use wash_runtime::types::WorkloadStopRequest;
 use wash_runtime::wasmtime::WasmBacktrace;
 use wash_runtime::wit::WitInterface;
+use wasm_rt::Egress as RtEgress;
+use wasm_rt::Fault;
+use wasm_rt::FaultFrame;
+use wasm_rt::FaultKind;
+use wasm_rt::HttpSpec;
+use wasm_rt::HttpWorkload;
+use wasm_rt::Limits;
+use wasm_rt::LoadError;
+use wasm_rt::Runtime;
 use wasmtime_wasi_http::RequestOptions;
 use wasmtime_wasi_http::WasiBody;
 
@@ -122,7 +122,9 @@ pub fn engine_config() -> wash_runtime::wasmtime::Config {
     let mut config = wash_runtime::wasmtime::Config::new();
     config.consume_fuel(true);
     config.wasm_component_model_async(true);
-    config.allocation_strategy(wash_runtime::wasmtime::InstanceAllocationStrategy::Pooling(pool));
+    config.allocation_strategy(wash_runtime::wasmtime::InstanceAllocationStrategy::Pooling(
+        pool,
+    ));
     config
 }
 
@@ -190,7 +192,11 @@ impl Runtime for WasmtimeRuntime {
     }
 
     async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, LoadError> {
-        let id = format!("{}#{}", spec.label, self.next.fetch_add(1, Ordering::Relaxed));
+        let id = format!(
+            "{}#{}",
+            spec.label,
+            self.next.fetch_add(1, Ordering::Relaxed)
+        );
         // wash asks for the workload's stdio while starting it, so the pipes exist first.
         let pipes = Arc::new(stdio::WorkloadPipes::new(&spec.label));
         self.pipes
@@ -209,7 +215,9 @@ impl Runtime for WasmtimeRuntime {
                     volume_type: VolumeType::HostPath(HostPathVolume {
                         local_path: dir
                             .to_str()
-                            .expect("a working mount's path is UTF-8 because wash volumes are strings")
+                            .expect(
+                                "a working mount's path is UTF-8 because wash volumes are strings",
+                            )
                             .to_owned(),
                     }),
                 }],
@@ -389,7 +397,10 @@ impl Router for Sealed {
         Ok(())
     }
 
-    async fn on_workload_unbind(&self, _workload_id: &str) -> wash_runtime::wasmtime::anyhow::Result<()> {
+    async fn on_workload_unbind(
+        &self,
+        _workload_id: &str,
+    ) -> wash_runtime::wasmtime::anyhow::Result<()> {
         Ok(())
     }
 
@@ -471,7 +482,11 @@ impl OutgoingHandler for EgressAdapter {
                 Ok(body) => body.to_bytes(),
                 Err(error) => {
                     let message = format!("the request body failed or is too large: {error}");
-                    return answer(hyper::StatusCode::PAYLOAD_TOO_LARGE, Bytes::from(message), None);
+                    return answer(
+                        hyper::StatusCode::PAYLOAD_TOO_LARGE,
+                        Bytes::from(message),
+                        None,
+                    );
                 }
             };
             match egress.send(http::Request::from_parts(parts, body)).await {
@@ -489,4 +504,3 @@ impl OutgoingHandler for EgressAdapter {
         })
     }
 }
-

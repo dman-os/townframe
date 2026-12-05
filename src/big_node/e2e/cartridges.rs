@@ -56,7 +56,8 @@ pub(super) fn operator(node: &BigNode) -> Authorization {
 /// minted by the operator is bound to.
 pub(super) async fn bystander(node: &BigNode) -> Authorization {
     let actor = node
-        .core.authority
+        .core
+        .authority
         .client
         .call(
             RequestContext::root(),
@@ -79,7 +80,8 @@ fn operation<E>(error: ClientError<E>) -> E {
 }
 
 async fn put(node: &BigNode, bytes: &[u8]) -> BlobInfo {
-    node.core.blobs
+    node.core
+        .blobs
         .put(
             RequestContext::root(),
             put_cap(node).await,
@@ -121,7 +123,8 @@ async fn stage(
     authorization: Authorization,
     fixture: &FixtureCartridge,
 ) -> Result<Cartridge, CartridgesError> {
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -140,7 +143,8 @@ async fn photos(node: &BigNode, version: &str, info: &BlobInfo) -> Cartridge {
 /// A write to one version slot of a registry document, as a synced change from another node
 /// would land: straight on the document, past the registry service.
 async fn write_version_datum(node: &BigNode, doc_id: &DocId, envelope: &Cartridge) {
-    node.core.docs
+    node.core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -176,7 +180,8 @@ async fn get_version(
     id: &str,
     version: &str,
 ) -> Result<big_cartridges_core::protocol::CartridgeVersionRecord, CartridgesError> {
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -195,7 +200,8 @@ pub(super) async fn publish(
     authorization: Authorization,
     envelope: Cartridge,
 ) -> Result<PublishedCartridgeVersion, CartridgesError> {
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -208,7 +214,8 @@ pub(super) async fn publish(
 
 async fn mint(node: &BigNode, scope: CartridgesScope) -> Authorization {
     let capability = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -232,7 +239,8 @@ async fn watch(
     after: Option<CartridgesCursor>,
     hold_ms: u32,
 ) -> Result<CartridgeChanges, CartridgesError> {
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -250,7 +258,8 @@ async fn watch(
 async fn list(node: &BigNode) -> Vec<big_cartridges_core::protocol::CartridgeRecord> {
     without_core(
         node,
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -293,12 +302,9 @@ async fn retained(sql: &Database, document: &DocId) -> BTreeSet<String> {
 async fn boot_memory(secrets: &Arc<SecretStore>) -> (BigNode, StopToken, Database) {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(secrets), sql.clone()))
+        .await
+        .unwrap();
     (node, stop, sql)
 }
 
@@ -322,7 +328,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
 
     let list = without_core(
         &node,
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -344,7 +351,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         ["1.0.0", "1.1.0"]
     );
     let record = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -357,7 +365,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         .unwrap();
     assert_eq!(record, list[0]);
     let version = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -394,7 +403,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         },
     )
     .await;
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(RequestContext::root(), reader.metadata(), ListCartridges {})
         .await
@@ -404,7 +414,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         Err(CartridgesError::Denied)
     );
     assert_eq!(
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -421,7 +432,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         .await
         .unwrap();
     assert_eq!(
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -433,7 +445,8 @@ async fn publish_list_and_get_serve_what_was_published_to_the_right_callers() {
         Err(CartridgesError::Denied)
     );
     assert_eq!(
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -483,7 +496,8 @@ async fn a_published_version_never_changes_content() {
     );
     // The refusal left the stored version as it was.
     let kept = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -499,7 +513,8 @@ async fn a_published_version_never_changes_content() {
 
     // Removal leaves a tombstone: the label is never reused for other content, though the
     // identical envelope may be published again.
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -572,7 +587,8 @@ async fn an_install_pin_resolves_as_the_revision_it_selects() {
         )
     };
     let by_label = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -651,7 +667,8 @@ async fn artifacts_are_retained_while_published_and_released_after_removal() {
         .await
         .unwrap();
     let doc = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -667,7 +684,8 @@ async fn artifacts_are_retained_while_published_and_released_after_removal() {
     while retained(&sql, &doc).await.is_empty() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -684,7 +702,8 @@ async fn artifacts_are_retained_while_published_and_released_after_removal() {
     }
     // The cartridge itself stays, with no versions, until it is removed.
     let record = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -696,7 +715,8 @@ async fn artifacts_are_retained_while_published_and_released_after_removal() {
         .await
         .unwrap();
     assert!(record.versions.is_empty());
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -708,7 +728,8 @@ async fn artifacts_are_retained_while_published_and_released_after_removal() {
         .await
         .unwrap();
     assert_eq!(
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -790,7 +811,8 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
         BigNode::boot(config).await.unwrap()
     };
     let core_install = async |node: &BigNode| {
-        node.core.nodules
+        node.core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -802,7 +824,8 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             .installs
             .into_iter()
             .find(|record| {
-                record.cartridge_id == big_node_core::core_cartridge::id(&node.core.cartridges.publisher)
+                record.cartridge_id
+                    == big_node_core::core_cartridge::id(&node.core.cartridges.publisher)
             })
             .expect("the core cartridge is installed")
             .install
@@ -823,7 +846,8 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             .is_some_and(|nodule| nodule.enabled)
     );
     let nodule = node
-        .core.nodules
+        .core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -836,7 +860,8 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
         .unwrap();
     // Opening a path that exists opens the same actor.
     let micros = node
-        .core.authority
+        .core
+        .authority
         .client
         .call(
             RequestContext::root(),
@@ -852,16 +877,21 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
         nodule.actor.map(|actor| actor.actor_id),
         Some(micros.actor.actor_id)
     );
-    get_version(&node, &core.to_string(), big_node_core::core_cartridge::VERSION)
-        .await
-        .unwrap();
+    get_version(
+        &node,
+        &core.to_string(),
+        big_node_core::core_cartridge::VERSION,
+    )
+    .await
+    .unwrap();
     // Its manifest declares the methods the micros nodule calls, and the node made the grants
     // for them at boot: held for the boot (in no document), privileged for exactly the reads.
     // The nodule is ready, which the nodules methods being optional requests keeps true even
     // though their provider registers after the node is assembled.
     assert_eq!(nodule.readiness, big_dispatch_core::Readiness::Ready);
     let grants = node
-        .core.nodules
+        .core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -904,7 +934,7 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             "org.example.daybook.blobs.mintCapability",
             "org.example.daybook.dispatch.mintCapability",
             "org.example.daybook.docs.mintDocCapability",
-            "org.example.daybook.drawerHost.mintHostCapability",
+            "org.example.daybook.drawers.mintHostCapability",
         ])
     );
     shutdown(node, stop).await;
@@ -959,7 +989,8 @@ async fn the_watch_observes_publish_and_remove_from_a_cursor() {
     assert!(quiet.changes.is_empty() && quiet.caught_up);
     assert_eq!(quiet.through, published.through);
 
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -999,7 +1030,8 @@ async fn a_version_rewritten_by_a_synced_write_is_surfaced_and_the_first_seen_co
     let original = photos(&node, "1.0.0", &info).await;
     publish(&node, operator, original.clone()).await.unwrap();
     let record = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1019,7 +1051,8 @@ async fn a_version_rewritten_by_a_synced_write_is_surfaced_and_the_first_seen_co
 
     let version = loop {
         let version = node
-            .core.cartridges
+            .core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -1117,7 +1150,8 @@ async fn the_node_signs_unsigned_envelopes_under_its_own_publisher_did() {
     let operator = operator(&node);
     let info = put(&node, b"node published handler").await;
     let publisher = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(RequestContext::root(), operator.metadata(), GetPublisher {})
         .await
@@ -1187,7 +1221,8 @@ async fn a_new_label_must_order_after_every_label_the_cartridge_has_or_had() {
         .await
         .unwrap();
     for version in ["1.2.0", "1.0.0"] {
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -1221,7 +1256,8 @@ async fn a_synced_version_with_a_bad_signature_is_surfaced_and_never_served() {
         .await
         .unwrap();
     let record = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1240,7 +1276,8 @@ async fn a_synced_version_with_a_bad_signature_is_surfaced_and_never_served() {
     write_version_datum(&node, &record.doc_id, &forged).await;
     let listed = loop {
         let record = node
-            .core.cartridges
+            .core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -1314,7 +1351,8 @@ async fn a_handle_presented_by_an_actor_it_is_not_bound_to_is_refused() {
         Err(CartridgesError::Denied)
     );
     let list_as = async |authorization: Authorization| {
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -1348,7 +1386,8 @@ async fn a_handle_scoped_to_namespaces_publishes_and_removes_only_under_them() {
     let mint_as = |authorization: Authorization, scope: CartridgesScope, rights: Rights| {
         let node = &node;
         async move {
-            node.core.cartridges
+            node.core
+                .cartridges
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -1393,7 +1432,8 @@ async fn a_handle_scoped_to_namespaces_publishes_and_removes_only_under_them() {
     .await
     .unwrap();
     assert_eq!(
-        node.core.cartridges
+        node.core
+            .cartridges
             .client
             .call_with(
                 RequestContext::root(),
@@ -1408,7 +1448,8 @@ async fn a_handle_scoped_to_namespaces_publishes_and_removes_only_under_them() {
             namespace: node.core.cartridges.publisher.clone()
         })
     );
-    node.core.cartridges
+    node.core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1495,7 +1536,8 @@ async fn clays_package_pair_is_published_under_the_nodes_did_and_signed_by_it() 
     assert_eq!(envelope.version.to_string(), "2.0.0");
     envelope.verify_signature().unwrap();
     let resolved = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1530,7 +1572,8 @@ async fn clays_package_pair_is_published_under_the_nodes_did_and_signed_by_it() 
     );
     // The bytes are in the blob store, as the registry requires of every artifact.
     assert!(
-        node.core.blobs
+        node.core
+            .blobs
             .service
             .stat(&big_blobs_core::BlobId::new(component.digest.0))
             .await
@@ -1682,7 +1725,8 @@ pub(super) async fn write_registry_doc(
     )
     .await;
     let created = node
-        .core.docs
+        .core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -1705,7 +1749,8 @@ pub(super) async fn write_registry_doc(
     )
     .await;
     let write = async |set: BTreeMap<DatumKey, serde_json::Value>| {
-        node.core.docs
+        node.core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -1809,7 +1854,8 @@ pub(super) async fn import_document(
 ) -> Result<big_cartridges_core::protocol::CartridgeRecord, CartridgesError> {
     use big_cabinet_core::authority::RetractCapability;
     let read = node
-        .core.docs
+        .core
+        .docs
         .client
         .call_with(
             RequestContext::root(),
@@ -1828,7 +1874,8 @@ pub(super) async fn import_document(
         .unwrap()
         .capability_id;
     let imported = node
-        .core.cartridges
+        .core
+        .cartridges
         .client
         .call_with(
             RequestContext::root(),
@@ -1841,7 +1888,8 @@ pub(super) async fn import_document(
         .await
         .map_err(operation);
     for capability in [read] {
-        node.core.authority
+        node.core
+            .authority
             .client
             .call(
                 RequestContext::root(),
@@ -1873,9 +1921,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     )
     .await;
     let genuine = authored.remove(0);
-    let record = import_document(&node, operator, &doc)
-        .await
-        .unwrap();
+    let record = import_document(&node, operator, &doc).await.unwrap();
     assert_eq!(record.id, cartridge_id("photos"));
     assert_eq!(record.doc_id, doc);
     assert_eq!(record.versions.len(), 1);
@@ -1887,9 +1933,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     );
     // Importing it again is a no-op.
     assert_eq!(
-        import_document(&node, operator, &doc)
-            .await
-            .unwrap(),
+        import_document(&node, operator, &doc).await.unwrap(),
         record
     );
     // Whether the registry may write an imported document is Keyline's standing, not a handle's
@@ -1916,9 +1960,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
         },
     )
     .await;
-    let record = import_document(&node, operator, &tampered)
-        .await
-        .unwrap();
+    let record = import_document(&node, operator, &tampered).await.unwrap();
     assert_eq!(record.versions.len(), 2);
     for summary in &record.versions {
         assert!(summary.unverified.is_some(), "{summary:?}");
@@ -1936,7 +1978,8 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
         })
         .await;
         // Drop the identity: a plain document in the same drawer.
-        node.core.docs
+        node.core
+            .docs
             .client
             .call(
                 RequestContext::root(),
@@ -2018,7 +2061,8 @@ async fn the_core_nodules_requests_for_nodules_methods_resolve_after_boot() {
     let (node, stop, _) = boot_memory(&secrets).await;
     let core = big_node_core::core_cartridge::id(&node.core.cartridges.publisher);
     let record = node
-        .core.nodules
+        .core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -2102,7 +2146,8 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
     };
     let operator = |node: &BigNode| Authorization::identity(node.core.authority.root);
     let record = async |node: &BigNode| {
-        node.core.nodules
+        node.core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -2115,7 +2160,8 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
             .unwrap()
     };
     let config_doc = async |node: &BigNode| {
-        node.core.nodules
+        node.core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -2134,7 +2180,8 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
 
     let (node, stop) = boot().await;
     super::nodule_wasm::admit(&node, cartridge).await;
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -2150,7 +2197,8 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
     assert_eq!(record(&node).await.readiness, Readiness::Ready);
     let doc = config_doc(&node).await;
     let settings_key = DatumKey::from_text(SETTINGS, "main").unwrap();
-    node.core.docs
+    node.core
+        .docs
         .client
         .call(
             RequestContext::root(),

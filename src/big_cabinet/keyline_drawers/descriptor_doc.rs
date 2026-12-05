@@ -10,8 +10,8 @@
 use automerge::Automerge;
 use automerge::ObjId;
 use automerge::ObjType;
-use automerge::ReadDoc;
 use automerge::ROOT;
+use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::datum::DatumMember;

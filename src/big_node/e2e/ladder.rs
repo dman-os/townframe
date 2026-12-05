@@ -21,7 +21,8 @@ async fn two_nodes_connect() {
     let (alice, bob) = (cluster.peer(0).await, cluster.peer(1).await);
     let connected = cluster
         .node(0)
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .unwrap()
         .connected()
@@ -30,7 +31,8 @@ async fn two_nodes_connect() {
     assert_eq!(connected, vec![bob]);
     let connected = cluster
         .node(1)
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .unwrap()
         .connected()
@@ -260,9 +262,7 @@ async fn a_member_admitted_by_an_owner_who_has_not_seen_a_note_reads_it() {
     let note = cluster.create_note(bob, &drawer, "written by bob").await;
     cluster.restart(alice).await;
     cluster.reconnect(dave).await;
-    cluster
-        .admit(alice, dave, &drawer, MemberLevel::Edit)
-        .await;
+    cluster.admit(alice, dave, &drawer, MemberLevel::Edit).await;
 
     cluster.reconnect(alice).await;
     cluster

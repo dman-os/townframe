@@ -56,12 +56,9 @@ async fn put_blob_keeps_independent_durable_standalone_holds() {
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql.clone()))
+        .await
+        .unwrap();
     let first: BlobInfo = put_bytes(&node, b"independent protocol uploads").await;
     let second: BlobInfo = put_bytes(&node, b"independent protocol uploads").await;
     assert_eq!(first, second);
@@ -79,18 +76,16 @@ async fn a_document_retaining_a_put_blobs_bytes_releases_its_upload_holds() {
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql.clone()))
+        .await
+        .unwrap();
     let first: BlobInfo = put_bytes(&node, b"independent protocol uploads").await;
     put_bytes(&node, b"independent protocol uploads").await;
     assert_eq!(holds(&sql, &first.blob_id).await, (2, 2, 0));
     let placement = format!("drawer {}", default_drawer(&node).await);
     let document = node
-        .core.docs
+        .core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -147,15 +142,13 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql,
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql))
+        .await
+        .unwrap();
     let put = put_cap(&node).await;
     let info = node
-        .core.blobs
+        .core
+        .blobs
         .put(
             RequestContext::root(),
             put,
@@ -165,7 +158,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
         .unwrap();
     let read = read_cap(&node, &info.blob_id).await;
     let denied = node
-        .core.blobs
+        .core
+        .blobs
         .client
         .call(
             RequestContext::root(),
@@ -180,7 +174,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
     // A range is part of the request, not of the call's parameters: it selects the octets the
     // stream yields and says where they sit in the whole.
     let part = node
-        .core.blobs
+        .core
+        .blobs
         .read(
             RequestContext::root(),
             read,
@@ -198,7 +193,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
     );
     assert_eq!(part.collect(4).await.unwrap().as_ref(), b"blob");
     let whole = node
-        .core.blobs
+        .core
+        .blobs
         .read(RequestContext::root(), read, info.blob_id, None)
         .await
         .unwrap();
@@ -208,7 +204,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
         b"bounded blob bytes"
     );
     let unsatisfiable = node
-        .core.blobs
+        .core
+        .blobs
         .read(
             RequestContext::root(),
             read,
@@ -221,7 +218,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
         unsatisfiable,
         ClientError::Method(BlobsError::RangeNotSatisfiable { total_octets: 18 })
     ));
-    node.core.authority
+    node.core
+        .authority
         .client
         .call(
             RequestContext::root(),
@@ -233,7 +231,8 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
         .await
         .unwrap();
     let denied = node
-        .core.blobs
+        .core
+        .blobs
         .client
         .call(
             RequestContext::root(),
@@ -258,17 +257,15 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
         &[],
         "_sqlite_rs_migrations",
     );
-    let mut cfg = config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    );
+    let mut cfg = config(Arc::clone(&secrets), sql.clone());
     cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
     let put = put_cap(&node).await;
     let info = node
-        .core.blobs
+        .core
+        .blobs
         .put(
             RequestContext::root(),
             put,
@@ -287,10 +284,7 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
             .contains("already has an owner")
     );
     shutdown(node, stop).await;
-    let mut cfg = config(
-        Arc::clone(&secrets),
-        sql,
-    );
+    let mut cfg = config(Arc::clone(&secrets), sql);
     cfg.blob_storage = big_blobs_native::filesystem(directory.path().join("blobs"))
         .await
         .unwrap();
@@ -314,10 +308,7 @@ async fn the_operator_stores_and_reads_a_file_over_the_socket_as_raw_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut cfg = config(
-        Arc::clone(&secrets),
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut cfg = config(Arc::clone(&secrets), runtime.ephemeral(&[]).unwrap());
     cfg.listeners = super::listeners::unix(&socket);
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
     let client = XrpcClient::unix(&socket, 2 << 20).unwrap();
@@ -444,7 +435,8 @@ async fn a_blobs_handle_presented_by_an_actor_it_is_not_bound_to_cannot_mint() {
     .unwrap();
     // A handle that may mint, bound to the operator that minted it.
     let held = node
-        .core.blobs
+        .core
+        .blobs
         .client
         .call_with(
             RequestContext::root(),
@@ -463,7 +455,8 @@ async fn a_blobs_handle_presented_by_an_actor_it_is_not_bound_to_cannot_mint() {
         .unwrap()
         .capability_id;
     let mint_as = async |signer: CapId| {
-        node.core.blobs
+        node.core
+            .blobs
             .client
             .call_with(
                 RequestContext::root(),
@@ -507,7 +500,8 @@ async fn a_blobs_handle_named_in_the_body_narrows_and_never_widens() {
     .await
     .unwrap();
     let held = node
-        .core.blobs
+        .core
+        .blobs
         .client
         .call_with(
             RequestContext::root(),
@@ -526,7 +520,8 @@ async fn a_blobs_handle_named_in_the_body_narrows_and_never_widens() {
         .unwrap()
         .capability_id;
     let mint_from_body = async |signer: CapId, scope: BlobsScope| {
-        node.core.blobs
+        node.core
+            .blobs
             .client
             .call_with(
                 RequestContext::root(),
@@ -580,7 +575,8 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
     let mint = |authorization: Authorization, scope: BlobsScope, rights: Rights| {
         let node = &node;
         async move {
-            node.core.blobs
+            node.core
+                .blobs
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -618,7 +614,8 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
     // The operator puts through a handle it minted, and reads the result through another.
     let put = mint(operator, put_only.clone(), Rights::USE).await.unwrap();
     let put_bytes = async |bytes: &[u8]| {
-        node.core.blobs
+        node.core
+            .blobs
             .put(
                 RequestContext::root(),
                 put.authority,
@@ -631,7 +628,8 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
     let (a, b) = (put_bytes(b"a").await, put_bytes(b"b").await);
     let c = BlobId::new([9; 32]);
     let stat = async |handle: Authorization, blob: BlobId| {
-        node.core.blobs
+        node.core
+            .blobs
             .client
             .call(
                 RequestContext::root(),
@@ -700,7 +698,8 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
         .await,
     );
     let anonymous = node
-        .core.blobs
+        .core
+        .blobs
         .client
         .call(
             RequestContext::root(),
@@ -743,7 +742,8 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
     let loose = put_bytes(&node, b"a blob no drawer inventories").await;
     let placement = format!("drawer {drawer}");
     let created = node
-        .core.docs
+        .core
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -772,7 +772,8 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
         .unwrap();
 
     let mint = async |authorization: Authorization, drawers: &[(&DocId, DrawerAccess)], rights| {
-        node.core.blobs
+        node.core
+            .blobs
             .client
             .call_with(
                 RequestContext::root(),
@@ -809,7 +810,8 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
         .unwrap();
     let read = async |handle: Authorization, blob: BlobId| {
         let body = node
-            .core.blobs
+            .core
+            .blobs
             .read(RequestContext::root(), handle.authority, blob, None)
             .await?;
         Ok::<_, ClientError<BlobsError>>(body.collect(1 << 20).await.unwrap())
@@ -836,7 +838,8 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
     // read once it is complete), so a read that starts early is retried.
     let read_cipher = loop {
         let body = match node
-            .core.blobs
+            .core
+            .blobs
             .read(RequestContext::root(), reading.authority, cipher, None)
             .await
         {
@@ -852,7 +855,10 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
     };
-    assert!(read_cipher.len() > info.length_octets as usize, "a ciphertext carries its overhead");
+    assert!(
+        read_cipher.len() > info.length_octets as usize,
+        "a ciphertext carries its overhead"
+    );
     // The plaintext is no inventory's pin, so a drawer reach does not read it.
     for (handle, blob) in [
         (reading, info.blob_id),

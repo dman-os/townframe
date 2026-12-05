@@ -20,12 +20,12 @@ use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use service_client_core_rs::xrpc::XrpcBody;
 use hyper::HeaderMap;
 use hyper::StatusCode;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde_json::json;
+use service_client_core_rs::xrpc::XrpcBody;
 
 /// The method's name in a guest's request path.
 pub(crate) const NSID: &str = "org.example.daybook.blobs.materialize";

@@ -146,7 +146,10 @@ mod tests {
 
         let wire = serde_json::to_value(&parsed).unwrap();
         assert_eq!(wire, json!(text));
-        assert_eq!(serde_json::from_value::<DnodeAddress>(wire).unwrap(), parsed);
+        assert_eq!(
+            serde_json::from_value::<DnodeAddress>(wire).unwrap(),
+            parsed
+        );
     }
 
     #[test]
@@ -176,7 +179,14 @@ mod tests {
             Err(InvalidDnodeAddress::UnknownTransport("wss".into()))
         );
 
-        for bad_iroh in ["", ":ticket", "//ticket", "ticket with space", "ticket\n", "tick\u{00e9}t"] {
+        for bad_iroh in [
+            "",
+            ":ticket",
+            "//ticket",
+            "ticket with space",
+            "ticket\n",
+            "tick\u{00e9}t",
+        ] {
             assert!(
                 DnodeAddress::iroh(bad_iroh).is_err(),
                 "{bad_iroh:?} should be rejected"

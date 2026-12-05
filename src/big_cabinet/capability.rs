@@ -562,7 +562,9 @@ mod tests {
         let store = keyring_core::mock::Store::new().unwrap() as Arc<keyring_core::CredentialStore>;
         let secrets = SecretStore::boot_with_store(store).await.unwrap();
         let (authority, stop): (Authority, _) =
-            authority::boot(&secrets, "test-node", [7; 32], sql).await.unwrap();
+            authority::boot(&secrets, "test-node", [7; 32], sql)
+                .await
+                .unwrap();
         let namespace = authority
             .service
             .open_namespace(Uuid7::new())

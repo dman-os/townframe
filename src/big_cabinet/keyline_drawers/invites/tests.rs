@@ -545,7 +545,12 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         "an ambiguous realm must not be granted standing in the target drawer"
     );
     assert_eq!(
-        alice.drawers.list_invites(target.clone()).await.unwrap().invites[0]
+        alice
+            .drawers
+            .list_invites(target.clone())
+            .await
+            .unwrap()
+            .invites[0]
             .pending_bids
             .len(),
         0

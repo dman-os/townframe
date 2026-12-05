@@ -222,7 +222,6 @@ jobs:
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_wflows --target wasm32-wasip3 --release
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release
 
-
       - name: rust tests
         run: |
           # `day_cli` is excluded
@@ -242,8 +241,9 @@ jobs:
           # No coverage: `cargo llvm-cov` instruments every crate, Cranelift included, which
           # roughly doubled the node-booting e2e suites (each boot compiles the micros component),
           # and a per-PR coverage delta tells nothing about a stack whose layers CI never runs.
+          # Listing the Callgrind benches spawns gungraun-runner; those run in the benchmark job.
           nix develop .#ci-desktop --command cargo nextest run \
-            --color=always --workspace --all-targets --profile "$NEXTEST_PROFILE" \
+            --color=always --workspace --lib --bins --tests --examples --profile "$NEXTEST_PROFILE" \
             --user-config-file .config/nextest-user-ci.toml \
             --exclude day_cli
           # nextest cannot run doctests, so they go through `cargo test --doc`.

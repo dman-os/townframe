@@ -2,14 +2,10 @@ use crate::interlude::*;
 use crate::out::out;
 
 use big_cabinet_core::DocId;
-use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::doc::DatumRead;
-use big_cabinet_core::drawer::node::DrawerDescriptor;
+use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
-use big_cabinet_core::reference::DatumKey;
-use std::collections::BTreeSet;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum DrawersCommands {
@@ -85,21 +81,15 @@ async fn members(drawer: &str) -> Res<ExitCode> {
         .into_iter()
         .find(|view| DocId::new(view.drawer.drawer.node().0) == id)
         .ok_or_else(|| eyre::eyre!("this node holds no realm in {drawer}"))?;
-    let descriptor_doc = view.drawer.descriptor.clone();
-    let capability = super::dump::mint_read(&client, [descriptor_doc.clone()]).await?;
-    let key = DatumKey::from_text(DrawerDescriptor::ID, "main")?;
-    let read = super::dump::read_datums(
-        &client,
-        capability,
-        descriptor_doc,
-        Some(BTreeSet::from([key.clone()])),
-    )
-    .await?;
-    let read: big_cabinet_core::doc::DatumsRead = serde_json::from_value(read)?;
-    let Some(DatumRead::Accepted { value, .. }) = read.datums.get(&key) else {
-        eyre::bail!("the drawer's descriptor is not readable here yet");
-    };
-    let descriptor: DrawerDescriptor = serde_json::from_value(value.clone())?;
+    // The descriptor is authority-adjacent metadata, not a signed datum: the drawer host opens the
+    // drawer and answers what it read, and only a realm that still reads the drawer gets an answer.
+    let descriptor = client
+        .call(DescribeDrawer {
+            capability: None,
+            drawer: view.drawer,
+        })
+        .await
+        .wrap_err("reading the drawer's descriptor failed")?;
     for entry in descriptor.roles {
         writeln!(out, "{:?}  {}", entry.role, DocId::new(entry.node.0))?;
     }

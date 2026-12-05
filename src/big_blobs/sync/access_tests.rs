@@ -109,7 +109,7 @@ struct Fixture {
     receiver_endpoint: iroh::Endpoint,
     /// Kept for the lifetime of the fixture: it is the address lookup the receiver endpoint was
     /// built with, so the fixture owns the registration the endpoint looks through.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "held for the fixture's lifetime, never read")]
     receiver_lookup: iroh::address_lookup::MemoryLookup,
     mirrors: InventoryMirrors,
     backend: BlobSyncBackend,
