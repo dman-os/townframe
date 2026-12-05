@@ -148,7 +148,7 @@ async fn a_mount_on_another_filesystem_gets_a_copy() {
         std::fs::metadata(elsewhere.path()).unwrap().dev(),
         "the test needs two filesystems"
     );
-    let (blobs, mounts, stop) = node(directory.path()).await;
+    let (blobs, _mounts, stop) = node(directory.path()).await;
     let mount = WorkingMount {
         dir: elsewhere.path().to_owned(),
         store_root: Some(directory.path().join("store")),
