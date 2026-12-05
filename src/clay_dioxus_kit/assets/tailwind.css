@@ -1555,6 +1555,9 @@
   .ct-scrub-strip[data-state="engaged"] {
     pointer-events: auto;
   }
+  .ct-scrub-strip:not([data-state="engaged"]) {
+    transition: pointer-events 0s var(--ct-motion-duration-enter) allow-discrete;
+  }
   .ct-scrub-strip [part~="scrub-strip-scrim"] {
     position: absolute;
     top: 0;
@@ -1648,6 +1651,12 @@
     font-weight: var(--ct-font-weight-semibold);
     white-space: nowrap;
     pointer-events: none;
+    opacity: 0;
+    transition: right var(--ct-motion-duration-enter) var(--ct-motion-easing-enter), top var(--ct-motion-duration-enter) var(--ct-motion-easing-enter), opacity var(--ct-motion-duration-enter) var(--ct-motion-easing-enter);
+  }
+  .ct-scrub-strip[data-state="engaged"] [part~="scrub-strip-bubble"] {
+    opacity: 1;
+    transition: none;
   }
   .ct-scrub-strip [part~="scrub-strip-grab-band"] {
     position: fixed;
@@ -1678,7 +1687,7 @@
     white-space: nowrap;
   }
   @media (prefers-reduced-motion: reduce) {
-    .ct-scrub-strip [part] {
+    .ct-scrub-strip, .ct-scrub-strip [part] {
       transition: none;
     }
   }

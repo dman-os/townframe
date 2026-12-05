@@ -118,6 +118,50 @@ fn the_strip_follows_the_thumb_until_the_window_runs_out() {
     assert!(room > 900.0, "room was only {room}");
 }
 
+/// The regression this strip once had: its geometry took a window width that did not match the
+/// pointer's coordinates, so in a window wider than the number it was given the thumb read as
+/// "on the resting column" and the picked label never travelled past the clearance. Measured
+/// from the box itself, a thumb at the far left of a wide box takes the label to the far edge,
+/// with the labels out of reach trailing it by exactly the cap.
+#[test]
+fn a_thumb_at_the_far_left_of_a_wide_box_pushes_to_the_far_edge() {
+    let (width, height) = (1920.0, HEIGHT);
+    let items = breakpoints();
+    let state = StripState {
+        thumb_x: Some(12.0),
+        arcs: true,
+        ..StripState::default()
+    };
+    let geometry = Geometry::new((width, height), &items, &state);
+    let room = width - REST_INSET - spacing(height, items.len()) * ACTIVE_SPACING_MULTIPLIER / 2.0;
+    assert!(
+        (geometry.limit - room).abs() < 1e-9,
+        "the label stopped short of the far edge: {} of {room}",
+        geometry.limit
+    );
+    assert!(
+        geometry.limit > 1700.0,
+        "pushed only {} of a {width} px box",
+        geometry.limit
+    );
+    let pushes: Vec<f64> = geometry.placed.iter().map(|placed| placed.push).collect();
+    let furthest = pushes.iter().copied().fold(f64::MIN, f64::max);
+    let least = pushes.iter().copied().fold(f64::MAX, f64::min);
+    assert_eq!(furthest, geometry.limit);
+    // Out of reach the labels trail by the cap, never more: the floor is `limit - MAX_DIFF`
+    // and nothing sits below it.
+    assert_eq!(push_floor(geometry.limit), geometry.limit - MAX_DIFF);
+    assert!(
+        least >= geometry.limit - MAX_DIFF - 1e-6,
+        "a label trails by {}, past the {MAX_DIFF} cap",
+        furthest - least
+    );
+
+    // The same thumb in a narrower box reaches a nearer edge: the size comes from the box.
+    let narrow = Geometry::new((720.0, height), &items, &state);
+    assert!(narrow.limit < geometry.limit);
+}
+
 /// The floor is where the breakpoints out of reach sit. It has to stay on
 /// the resting column for a short drag and then come along on a long one,
 /// with the gap to the thumb never widening past the cap.
@@ -404,6 +448,7 @@ mod transitions {
             &[StripEvent::Press {
                 x: 1050.0,
                 y: y_of(index),
+                pointer: Pointer::Touch,
             }],
         )
         .0
@@ -416,6 +461,7 @@ mod transitions {
             &[StripEvent::Press {
                 x: 1050.0,
                 y: y_of(5),
+                pointer: Pointer::Touch,
             }],
         );
         assert!(state.engaged());
@@ -476,6 +522,7 @@ mod transitions {
             &[StripEvent::Press {
                 x: 1050.0,
                 y: y_of(7),
+                pointer: Pointer::Touch,
             }],
         );
         assert_eq!(pressed.hovered, None);
@@ -573,6 +620,104 @@ mod transitions {
         let (state, _) = far.next(VIEW, 3, StripEvent::Nudge(1.0));
         assert_eq!(state.focus, 2.0);
     }
+
+    /// The geometry of a gesture that pressed on breakpoint 5 with `pointer` and dragged
+    /// far inboard and down to breakpoint 12, and the breakpoints it reported.
+    fn far_drag(pointer: Pointer) -> (Geometry, Vec<usize>) {
+        let items = breakpoints();
+        let (state, selected) = run(
+            &StripState::default(),
+            &[
+                StripEvent::Press {
+                    x: 1050.0,
+                    y: y_of(5),
+                    pointer,
+                },
+                StripEvent::Drag {
+                    x: 200.0,
+                    y: y_of(12),
+                },
+            ],
+        );
+        (Geometry::new(VIEW, &items, &state), selected)
+    }
+
+    #[test]
+    fn a_touch_gesture_pushes_the_label_inboard_following_the_thumb() {
+        let (geometry, selected) = far_drag(Pointer::Touch);
+        assert!(geometry.limit > 600.0, "pushed only {}", geometry.limit);
+        // The focus is fractional (the press was laid out at rest spacing, the drag at the wider
+        // engaged one), so the nearest label is within a hair of the limit rather than on it.
+        let furthest = geometry
+            .placed
+            .iter()
+            .map(|placed| placed.push)
+            .fold(f64::MIN, f64::max);
+        assert!(furthest > geometry.limit * 0.95, "{furthest}");
+        assert!(geometry.bubble_push > geometry.limit * 0.95);
+        assert_eq!(selected, [5, 12]);
+    }
+
+    /// A flat gesture still moves the selection with the vertical drag but leaves every label on
+    /// the resting column, whatever the horizontal travel.
+    fn assert_flat(pointer: Pointer) {
+        let (geometry, selected) = far_drag(pointer);
+        assert_eq!(geometry.limit, 0.0);
+        assert_eq!(geometry.bubble_push, 0.0);
+        assert!(geometry.placed.iter().all(|placed| placed.push == 0.0));
+        assert_eq!(geometry.active, 12);
+        assert_eq!(selected, [5, 12]);
+    }
+
+    #[test]
+    fn a_mouse_gesture_scrubs_flat() {
+        assert_flat(Pointer::Mouse);
+    }
+
+    #[test]
+    fn a_pen_gesture_scrubs_flat_like_a_mouse() {
+        assert_flat(Pointer::Pen);
+        assert_eq!(
+            far_drag(Pointer::Pen).0.active,
+            far_drag(Pointer::Mouse).0.active
+        );
+    }
+
+    #[test]
+    fn pointer_types_map_to_kinds_with_the_mouse_as_the_fallback() {
+        assert_eq!(Pointer::of("touch"), Pointer::Touch);
+        assert_eq!(Pointer::of("pen"), Pointer::Pen);
+        assert_eq!(Pointer::of("mouse"), Pointer::Mouse);
+        assert_eq!(Pointer::of(""), Pointer::Mouse);
+    }
+
+    #[test]
+    fn the_gesture_kind_is_decided_at_the_press_and_cleared_on_release() {
+        let flat = run(
+            &StripState::default(),
+            &[StripEvent::Press {
+                x: 1050.0,
+                y: y_of(5),
+                pointer: Pointer::Mouse,
+            }],
+        )
+        .0;
+        assert!(!flat.arcing());
+        let touched = run(
+            &flat,
+            &[
+                StripEvent::Release,
+                StripEvent::Press {
+                    x: 1050.0,
+                    y: y_of(5),
+                    pointer: Pointer::Touch,
+                },
+            ],
+        )
+        .0;
+        assert!(touched.arcing());
+        assert!(!run(&touched, &[StripEvent::Release]).0.arcing());
+    }
 }
 
 mod rendered {
@@ -581,6 +726,9 @@ mod rendered {
     //! stylesheet keys on.
     use super::*;
     use crate::testing::Page;
+    use dioxus::html::geometry::PixelsRect;
+    use dioxus::html::geometry::euclid::Point2D;
+    use dioxus::html::geometry::euclid::Size2D;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -604,7 +752,6 @@ mod rendered {
                 button { key: "{index}", onclick: move |_| tab.set(index), "tab {index}" }
             }
             ScrubStrip {
-                viewport: (1076.0, 860.0),
                 items: TABS[tab()].to_vec(),
                 renderer: probe.renderer,
                 on_select: move |index| selected.borrow_mut().push(index),
@@ -619,6 +766,18 @@ mod rendered {
             selected: Rc::clone(&selected),
         };
         (Page::with_props(app, probe), selected)
+    }
+
+    /// The overlay's mount, reporting `rect` as its box, as a browser would.
+    fn measure(page: &mut Page, origin: (f64, f64), size: (f64, f64)) {
+        let root = page.by_class("ct-scrub-strip");
+        page.mount_measured(
+            root,
+            PixelsRect::new(
+                Point2D::new(origin.0, origin.1),
+                Size2D::new(size.0, size.1),
+            ),
+        );
     }
 
     fn markers(page: &Page) -> Vec<String> {
@@ -636,7 +795,10 @@ mod rendered {
         let root = page.by_class("ct-scrub-strip");
         assert_eq!(page.attr(root, "data-state").as_deref(), Some("idle"));
         // Every child is a part (`parts` fails on one that is not), in paint order.
-        assert_eq!(page.parts(root), ["scrub-strip-scrim", "scrub-strip-marker", "scrub-strip-grab-band", "scrub-strip-status"]);
+        assert_eq!(
+            page.parts(root),
+            ["scrub-strip-scrim", "scrub-strip-marker", "scrub-strip-bubble", "scrub-strip-grab-band", "scrub-strip-status"]
+        );
         for property in [
             "--ct-strip-cell",
             "--ct-strip-inset",
@@ -754,11 +916,12 @@ mod rendered {
 
     #[test]
     fn pressing_engages_and_releasing_returns_to_rest_with_the_labels_at_the_edge() {
-        let (mut page, selected) = render(Renderer::Blitz);
+        let (mut page, selected) = render(Renderer::Browser);
+        measure(&mut page, (0.0, 0.0), (1076.0, 860.0));
         on_tab(&mut page, 1);
         let root = page.by_class("ct-scrub-strip");
         let band = page.by_role("slider", "Index");
-        page.pointer_at(band, "pointerdown", (1050.0, 430.0));
+        page.pointer_at_as(band, "pointerdown", (1050.0, 430.0), "touch");
         assert_eq!(page.attr(root, "data-state").as_deref(), Some("engaged"));
         assert!(!selected.borrow().is_empty());
         // The thumb is 26 px inboard of the resting column, so something is pushed, and the
@@ -767,6 +930,7 @@ mod rendered {
             page.custom_property(root, "--ct-strip-limit").as_deref(),
             Some("0px")
         );
+        // The bubble is always mounted; the stylesheet shows it while engaged.
         let parts = page.parts(root);
         assert!(parts.contains(&"scrub-strip-bubble".to_string()), "{parts:?}");
         page.pointer_at(root, "pointerup", (1050.0, 430.0));
@@ -775,7 +939,17 @@ mod rendered {
             page.custom_property(root, "--ct-strip-limit").as_deref(),
             Some("0px")
         );
-        assert!(!page.parts(root).contains(&"scrub-strip-bubble".to_string()));
+        // The bubble stays for the stylesheet to slide it back to the column; it is pushed no
+        // further.
+        let bubble = page
+            .children(root)
+            .into_iter()
+            .find(|part| page.part_name(*part).as_deref() == Some("scrub-strip-bubble"))
+            .expect("the bubble stays mounted at rest");
+        assert_eq!(
+            page.custom_property(bubble, "--ct-strip-push").as_deref(),
+            Some("0px")
+        );
         for marker in page
             .children(root)
             .into_iter()
@@ -786,6 +960,64 @@ mod rendered {
                 Some("0px")
             );
         }
+    }
+
+    /// The same press and a far-inboard drag under a mouse or a pen engages and selects but
+    /// pushes nothing: the rendered properties stay at the resting column.
+    #[test]
+    fn a_mouse_or_pen_press_engages_without_pushing_any_label() {
+        for pointer_type in ["mouse", "pen"] {
+            let (mut page, selected) = render(Renderer::Browser);
+            measure(&mut page, (0.0, 0.0), (1076.0, 860.0));
+            on_tab(&mut page, 1);
+            let root = page.by_class("ct-scrub-strip");
+            let band = page.by_role("slider", "Index");
+            page.pointer_at_as(band, "pointerdown", (1050.0, 430.0), pointer_type);
+            page.pointer_at_as(root, "pointermove", (100.0, 600.0), pointer_type);
+            assert_eq!(page.attr(root, "data-state").as_deref(), Some("engaged"));
+            assert!(!selected.borrow().is_empty());
+            assert_eq!(
+                page.custom_property(root, "--ct-strip-limit").as_deref(),
+                Some("0px"),
+                "{pointer_type}"
+            );
+            for marker in page
+                .children(root)
+                .into_iter()
+                .filter(|part| page.part_name(*part).as_deref() == Some("scrub-strip-marker"))
+            {
+                assert_eq!(
+                    page.custom_property(marker, "--ct-strip-push").as_deref(),
+                    Some("0px")
+                );
+            }
+        }
+    }
+
+    /// The overlay need not start at the client origin (a micro's mount may be offset): the
+    /// pointer is read relative to the measured box, so a thumb 26 px inboard of the box's right
+    /// edge reads the same wherever the box sits.
+    #[test]
+    fn pointers_are_read_relative_to_the_measured_box() {
+        let limit_after_press = |origin_x: f64| {
+            let (mut page, _) = render(Renderer::Browser);
+            measure(&mut page, (origin_x, 0.0), (1076.0, 860.0));
+            let root = page.by_class("ct-scrub-strip");
+            let band = page.by_role("slider", "Index");
+            page.pointer_at_as(band, "pointerdown", (origin_x + 1050.0, 430.0), "touch");
+            page.custom_property(root, "--ct-strip-limit")
+        };
+        assert_eq!(limit_after_press(0.0), limit_after_press(300.0));
+    }
+
+    /// A strip that was never measured (Blitz, which has no layout to read) still engages and
+    /// picks; its labels just have no window to travel into.
+    #[test]
+    fn an_unmeasured_strip_still_picks() {
+        let (mut page, selected) = render(Renderer::Blitz);
+        let band = page.by_role("slider", "Index");
+        page.pointer_at(band, "pointerdown", (1050.0, 430.0));
+        assert!(!selected.borrow().is_empty());
     }
 
     /// A release with no press of the strip's own (a scrollbar drag let go over the grab band)
@@ -844,7 +1076,6 @@ mod rendered {
                 button { key: "{index}", onclick: move |_| tab.set(index), "tab {index}" }
             }
             ScrubStrip {
-                viewport: (1076.0, 860.0),
                 items: TABS[tab()].to_vec(),
                 renderer: Renderer::Browser,
                 on_select: move |_| {},

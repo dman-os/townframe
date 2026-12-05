@@ -7,6 +7,12 @@
 //! under the thumb move furthest; distant ones barely move. (The "arc" the strip
 //! draws while pressed is only that pressed look.)
 //!
+//! Only a touch gesture bends the strip. The press records the pointer's type and the whole
+//! gesture follows it, so a touchscreen laptop arcs under a finger and stays flat under the
+//! mouse: for mouse and pen the labels stay on the resting column and horizontal movement is
+//! ignored, while the vertical drag still moves the selection and the bubble still shows on it.
+//! Hover labels, the wheel and the keyboard are the same for every pointer.
+//!
 //! Niagara fires haptics each time a breakpoint is crossed. Desktop has no
 //! haptic channel, so the bubble under the thumb is the place to pulse instead.
 //!
@@ -82,8 +88,11 @@
 //!
 //! # Renderer limits
 //!
-//! * The viewport arrives as a prop and nothing here measures: a Blitz node has no layout to
-//!   measure at mount time, and its `get_client_rect` panics inside a handler.
+//! * The strip measures the box its overlay covers (`position: fixed; inset: 0`) with
+//!   `onmounted` and `onresize`, and reads pointer positions relative to that box, so a host
+//!   never tells it how big the window is. A Blitz node has no layout to measure at mount time
+//!   and its `get_client_rect` panics ([`Renderer::measures_layout`]), so there the box stays
+//!   zero-sized: the strip still picks, but its labels do not travel inboard.
 //! * Blitz does not implement pointer capture (a 1.0 item,
 //!   <https://github.com/DioxusLabs/blitz/issues/119>), so once a gesture starts the *whole
 //!   overlay* takes pointer input (`data-state="engaged"` turns its `pointer-events` on). Every
@@ -91,9 +100,14 @@
 //! * Blitz panics on `tabindex` (`KIT-052`), so the slider is a tab stop only where
 //!   [`Renderer::takes_focus`]; elsewhere it is pointer-only.
 
-use super::sections::Renderer;
 use super::part;
+use super::sections::Renderer;
+use dioxus::html::geometry::ClientPoint;
+use dioxus::html::geometry::Pixels;
+use dioxus::html::geometry::PixelsRect;
+use dioxus::html::geometry::euclid::Point2D;
 use dioxus::prelude::*;
+use std::rc::Rc;
 
 // -- geometry knobs (tuned visually) -----------------------------------------
 
@@ -124,7 +138,7 @@ const REACH_BASE: f64 = 90.0;
 const REACH_RATIO: f64 = 0.7;
 /// Extra spacing applied while the strip is actively engaged.
 const ACTIVE_SPACING_MULTIPLIER: f64 = 1.35;
-/// Used until the window has been measured.
+/// Used until the overlay has been measured.
 const FALLBACK_HEIGHT: f64 = 860.0;
 
 /// Breakpoints. Niagara uses a star for "favourites" then an A–Z index.
@@ -306,7 +320,9 @@ impl Geometry {
         // The list is the caller's and may shrink between renders; a focus left past its
         // end would place the strip off the list.
         let focus = state.focus.min((count - 1) as f64);
-        let engaged = state.engaged();
+        // Only a touch gesture arcs; any other pointer scrubs flat, so for it every push below
+        // stays at rest while the selection still follows the pointer.
+        let engaged = state.arcing();
         let active = focus.round().clamp(0.0, (count - 1) as f64) as usize;
         let Metrics { spacing, top, .. } = Metrics::of(viewport, count, engaged);
         let width = viewport.0;
@@ -398,21 +414,52 @@ struct StripState {
     /// Where the owner said the list currently is while a gesture held the strip (a scroll
     /// the gesture itself set off reports back mid-drag): the strip goes there once it rests.
     follow: Option<usize>,
+    /// Whether the gesture in progress is a touch one, decided once at the press from the
+    /// pointer's type: only touch gets the arc (the push displacement and the wider spacing),
+    /// whatever else the device can do, so a touchscreen laptop arcs under a finger and stays
+    /// flat under the mouse. Meaningless at rest.
+    arcs: bool,
 }
 
 impl StripState {
     fn engaged(&self) -> bool {
         self.thumb_x.is_some()
     }
+
+    /// Whether the strip is bent around the thumb: a gesture is on and it is a touch one.
+    fn arcing(&self) -> bool {
+        self.engaged() && self.arcs
+    }
 }
 
-/// What can happen to the strip. Positions are viewport coordinates in px.
+/// The kind of pointer a gesture started with, from the press's `pointer_type`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pointer {
+    Touch,
+    Mouse,
+    Pen,
+}
+
+impl Pointer {
+    /// Pointer Events name the type `"mouse"`, `"pen"` or `"touch"`; a type a browser leaves
+    /// empty or invents is treated as the mouse, the pointer every device can fall back to.
+    fn of(pointer_type: &str) -> Self {
+        match pointer_type {
+            "touch" => Self::Touch,
+            "pen" => Self::Pen,
+            _ => Self::Mouse,
+        }
+    }
+}
+
+/// What can happen to the strip. Positions are in px from the measured box's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StripEvent {
     /// A press on the grab band.
     Press {
         x: f64,
         y: f64,
+        pointer: Pointer,
     },
     /// A pointer move over the overlay; only continues a gesture this strip started.
     Drag {
@@ -443,8 +490,8 @@ enum StripEvent {
 
 impl StripState {
     /// The state after `event`, and the breakpoint to report through `on_select` if the event
-    /// moved the selection onto a new one. Pure: `viewport` and `count` are the props the strip
-    /// is laid out from.
+    /// moved the selection onto a new one. Pure: `viewport` (the measured box's size) and `count` are what the
+    /// strip is laid out from.
     fn next(
         &self,
         viewport: (f64, f64),
@@ -461,13 +508,14 @@ impl StripState {
             height,
             spacing,
             top,
-        } = Metrics::of(viewport, count, state.engaged());
+        } = Metrics::of(viewport, count, state.arcing());
         match event {
-            StripEvent::Press { x, y } => {
+            StripEvent::Press { x, y, pointer } => {
                 // Start from the breakpoint actually under the finger, and leave the list
                 // exactly where it is: only a drag past an end moves it.
                 selected = state.commit(focus_at(y, top, spacing, count), count);
                 state.thumb_x = Some(x);
+                state.arcs = pointer == Pointer::Touch;
                 state.pull = pull_for(y, top, spacing, count, height);
                 state.hovered = None;
             }
@@ -484,6 +532,7 @@ impl StripState {
             StripEvent::Release => {
                 if state.engaged() {
                     state.thumb_x = None;
+                    state.arcs = false;
                     state.pull = 0.0;
                     if let Some(index) = state.follow.take() {
                         state.focus = index.min(count - 1) as f64;
@@ -530,6 +579,17 @@ impl StripState {
     }
 }
 
+/// The width and height of the measured box.
+fn size_of(bounds: PixelsRect) -> (f64, f64) {
+    (bounds.size.width, bounds.size.height)
+}
+
+/// A pointer's client coordinates as a point in the measured box, which is where every position
+/// in the geometry is counted from.
+fn local(client: ClientPoint, bounds: PixelsRect) -> Point2D<f64, Pixels> {
+    Point2D::new(client.x - bounds.origin.x, client.y - bounds.origin.y)
+}
+
 /// The breakpoint step a key asks for, in breakpoints: the sign is the direction, `Home` and
 /// `End` ask for more than the list is long so the clamp lands them on the ends.
 fn key_step(key: &Key, count: usize) -> Option<f64> {
@@ -542,16 +602,11 @@ fn key_step(key: &Key, count: usize) -> Option<f64> {
     }
 }
 
-/// `viewport` is the window's inner size in logical px, supplied by the platform
-/// shell.
-///
-/// It is a prop rather than a measurement because a Blitz node has no layout to
-/// measure at mount time: the overlay's scroll size reads 0x0 then, and
-/// `get_client_rect` additionally panics (`doc_mut` while borrowed). Handing in
-/// plain numbers keeps this component free of any renderer dependency.
+/// The strip covers the window with a fixed overlay and measures that box itself: its size sets
+/// the spacing and how far the labels can travel, and its origin is subtracted from the
+/// pointer's client coordinates so both live in one space.
 #[component]
 pub fn ScrubStrip(
-    viewport: (f64, f64),
     items: Vec<&'static str>,
     on_select: EventHandler<usize>,
     /// The accessible name of the slider.
@@ -568,6 +623,27 @@ pub fn ScrubStrip(
     let count = items.len();
 
     let state = use_signal(StripState::default);
+    // The overlay's box in client coordinates, zero-sized until it is measured.
+    let mut bounds = use_signal(PixelsRect::default);
+    let mut mounted = use_signal(|| None::<Rc<MountedData>>);
+    let measure = use_callback(move |()| {
+        if !renderer.measures_layout() {
+            return;
+        }
+        // A resize can be reported before the mount event is handled; the mount measures.
+        let Some(element) = mounted.peek().clone() else {
+            return;
+        };
+        spawn(async move {
+            let measured = element
+                .get_client_rect()
+                .await
+                .expect("the strip's overlay is mounted and measurable");
+            if *bounds.peek() != measured {
+                bounds.set(measured);
+            }
+        });
+    });
     // The one place the state is written: copy it out, compute the successor, write it. The
     // `peek` guard ends with the statement that took the copy, so nothing is borrowed while
     // the transition runs or while the caller acts on the selection, which may do anything
@@ -575,7 +651,7 @@ pub fn ScrubStrip(
     let send = use_callback(move |event: StripEvent| {
         let mut state = state;
         let before = state.peek().clone();
-        let (after, selected) = before.next(viewport, count, event);
+        let (after, selected) = before.next(size_of(*bounds.peek()), count, event);
         if after != before {
             state.set(after);
         }
@@ -592,7 +668,7 @@ pub fn ScrubStrip(
 
     let view = state();
     let pressed = view.engaged();
-    let geometry = Geometry::new(viewport, &items, &view);
+    let geometry = Geometry::new(size_of(bounds()), &items, &view);
     let live = view
         .announced
         .and_then(|index| items.get(index).copied())
@@ -620,6 +696,11 @@ pub fn ScrubStrip(
             class: "ct-scrub-strip",
             "part": part("scrub-strip", &[("state", Some(ui_state))]),
             "data-state": ui_state,
+            onmounted: move |event| {
+                mounted.set(Some(event.data()));
+                measure.call(());
+            },
+            onresize: move |_| measure.call(()),
             style: "--ct-strip-cell: {cell}px; --ct-strip-inset: {REST_INSET}px; --ct-strip-anchor: {anchor}px; --ct-strip-limit: {limit}px",
             onpointermove: move |event| {
                 // Only a pressed strip owns the move; otherwise there is no gesture to
@@ -629,7 +710,7 @@ pub fn ScrubStrip(
                 }
                 // Fixed-position overlays use viewport coordinates. Page coordinates
                 // include document scroll and would move the strip offscreen after scrolling.
-                let point = event.data().client_coordinates();
+                let point = local(event.data().client_coordinates(), *bounds.peek());
                 send.call(StripEvent::Drag { x: point.x, y: point.y });
             },
             onpointerup: move |_| send.call(StripEvent::Release),
@@ -660,14 +741,14 @@ pub fn ScrubStrip(
                 }
             }
 
-            // Where the thumb is picking, left of the strip: the furthest from the thumb.
-            if pressed {
-                div {
-                    "part": "scrub-strip-bubble",
-                    "aria-hidden": "true",
-                    style: "--ct-strip-push: {bubble_push}px; --ct-strip-dy: {active_dy}px",
-                    "{active_label}"
-                }
+            // Where the thumb is picking, left of the strip. Always mounted: the stylesheet fades
+            // it and slides it back to the resting column when the finger lifts, which needs the
+            // element to still be there to transition.
+            div {
+                "part": "scrub-strip-bubble",
+                "aria-hidden": "true",
+                style: "--ct-strip-push: {bubble_push}px; --ct-strip-dy: {active_dy}px",
+                "{active_label}"
             }
 
             // Pointer input starts here rather than on the labels: without pointer capture we
@@ -684,13 +765,15 @@ pub fn ScrubStrip(
                 "aria-valuetext": "{active_label}",
                 tabindex: if renderer.takes_focus() { Some("0") } else { None },
                 onpointermove: move |event| {
-                    send.call(StripEvent::Hover { y: event.data().client_coordinates().y });
+                    let point = local(event.data().client_coordinates(), *bounds.peek());
+                    send.call(StripEvent::Hover { y: point.y });
                 },
                 onpointerleave: move |_| send.call(StripEvent::HoverEnd),
                 onpointerdown: move |event| {
                     event.prevent_default();
-                    let point = event.data().client_coordinates();
-                    send.call(StripEvent::Press { x: point.x, y: point.y });
+                    let point = local(event.data().client_coordinates(), *bounds.peek());
+                    let pointer = Pointer::of(&event.data().pointer_type());
+                    send.call(StripEvent::Press { x: point.x, y: point.y, pointer });
                 },
                 onkeydown: move |event| {
                     if let Some(step) = key_step(&event.key(), count) {
