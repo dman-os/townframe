@@ -94,6 +94,12 @@ pub async fn applied_settings(db: &impl crate::sqlite_rs_alias::QueryExecutor) -
     set.all()
 }
 
+pub const CONFIG_DOC_SQL: &str = include_str!("queries/config_doc.sql");
+pub async fn config_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<String>> {
+    let set = db.query(CONFIG_DOC_SQL, &[]).await?;
+    set.optional()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigDocsRow {
     pub cartridge_id: String,
@@ -178,6 +184,11 @@ pub async fn resolution_locks(db: &impl crate::sqlite_rs_alias::QueryExecutor) -
     set.all()
 }
 
+pub const SET_CONFIG_DOC_SQL: &str = include_str!("queries/set_config_doc.sql");
+pub async fn set_config_doc(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_CONFIG_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await
+}
+
 pub const UPSERT_ACTOR_SQL: &str = include_str!("queries/upsert_actor.sql");
 pub async fn upsert_actor(db: &impl crate::sqlite_rs_alias::Executor, cartridge_id: String, actor_uuid: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(UPSERT_ACTOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid)]).await
@@ -201,16 +212,4 @@ pub async fn upsert_init_done(db: &impl crate::sqlite_rs_alias::Executor, cartri
 pub const UPSERT_RESOLUTION_LOCK_SQL: &str = include_str!("queries/upsert_resolution_lock.sql");
 pub async fn upsert_resolution_lock(db: &impl crate::sqlite_rs_alias::Executor, cartridge_id: String, binding: String, contract: String, provider: String, provider_version: Option<String>, lexicon_revision: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(UPSERT_RESOLUTION_LOCK_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(binding), crate::sqlite_rs_alias::IntoValue::into_value(contract), crate::sqlite_rs_alias::IntoValue::into_value(provider), crate::sqlite_rs_alias::IntoValue::into_value(provider_version), crate::sqlite_rs_alias::IntoValue::into_value(lexicon_revision)]).await
-}
-
-
-pub const CONFIG_DOC_SQL: &str = include_str!("queries/config_doc.sql");
-pub async fn config_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<String>> {
-    let set = db.query(CONFIG_DOC_SQL, &[]).await?;
-    set.optional()
-}
-
-pub const SET_CONFIG_DOC_SQL: &str = include_str!("queries/set_config_doc.sql");
-pub async fn set_config_doc(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(SET_CONFIG_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await
 }
