@@ -14,6 +14,7 @@
 //! actor as the presenter, so a handle bound to another actor is refused.
 
 use crate::Egress;
+use crate::MAX_MESSAGE_OCTETS;
 use crate::WORKING_MOUNT;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
@@ -21,11 +22,13 @@ use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_nodule::XrpcBody;
-use hyper::HeaderMap;
+use http_body_util::BodyExt;
+use http_body_util::Limited;
 use hyper::StatusCode;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde_json::json;
+use wasmtime_wasi_http::WasiBody;
 
 /// The method's name in a guest's request path.
 pub(crate) const NSID: &str = "org.example.daybook.blobs.materialize";
@@ -52,16 +55,29 @@ impl Egress {
     pub(crate) async fn materialize(
         &self,
         workload_id: &str,
-        headers: &HeaderMap,
-        body: XrpcBody,
+        request: hyper::Request<WasiBody>,
     ) -> (StatusCode, XrpcBody) {
-        let XrpcBody::Json(body) = body else {
+        let (parts, body) = request.into_parts();
+        let headers = &parts.headers;
+        let is_json = headers
+            .get(hyper::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(method_core::is_json_content_type);
+        if !is_json {
             return answer(
                 StatusCode::BAD_REQUEST,
                 "InvalidRequest",
                 "materialize takes a JSON body",
             );
+        }
+        let Ok(body) = Limited::new(body, MAX_MESSAGE_OCTETS).collect().await else {
+            return answer(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "InvalidRequest",
+                "the request body failed or is too large",
+            );
         };
+        let body = body.to_bytes();
         let request: Request = match serde_json::from_slice(&body) {
             Ok(request) => request,
             Err(error) => {
