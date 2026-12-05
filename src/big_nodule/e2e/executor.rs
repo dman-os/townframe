@@ -522,7 +522,7 @@ async fn a_config_change_reconciles_once_and_a_change_from_elsewhere_reconciles_
                 capability: write.capability_id,
                 command: None,
                 doc_id: config_doc,
-                drawer: node.placement.reference().drawer.clone(),
+                drawer: node.placement.reference().drawer,
                 mode: WriteMode::AtCurrent,
                 set: BTreeMap::from([(
                     DatumKey::from_text(Blob::ID, "nodule.artifact/garbage").unwrap(),
@@ -646,7 +646,7 @@ async fn handler_artifacts_are_referenced_from_the_config_document_through_the_n
                 capability: write.capability_id,
                 command: None,
                 doc_id: config_doc,
-                drawer: node.placement.reference().drawer.clone(),
+                drawer: node.placement.reference().drawer,
                 mode: WriteMode::AtCurrent,
                 set: BTreeMap::from([
                     (foreign.clone(), neighbour.clone()),

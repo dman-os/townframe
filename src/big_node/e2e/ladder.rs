@@ -27,7 +27,7 @@ async fn two_nodes_connect() {
         .connected()
         .await
         .unwrap();
-    assert_eq!(connected, vec![bob.clone()]);
+    assert_eq!(connected, vec![bob]);
     let connected = cluster
         .node(1)
         .core.peers

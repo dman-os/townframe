@@ -1594,7 +1594,7 @@ async fn author_document(
     versions: &[FixtureCartridge],
     sign: impl Fn(usize, Cartridge) -> Cartridge,
 ) -> (DocId, Vec<Cartridge>) {
-    let placement = format!("drawer {}", default_drawer(&node).await);
+    let placement = format!("drawer {}", default_drawer(node).await);
     let (doc, envelopes) = write_registry_doc(node, placement, command, id, versions, sign).await;
     (doc, envelopes)
 }

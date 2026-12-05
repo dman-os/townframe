@@ -20,7 +20,6 @@ use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
 use method_core::Method;
 use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
 use service_client_native_rs::DescriptorClient;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;

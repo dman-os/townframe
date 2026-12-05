@@ -399,7 +399,7 @@ pub(super) async fn admit_before_its_bytes(
     fixture: FixtureCartridge,
 ) -> NoduleRecord {
     let operator = Authorization::identity(node.core.authority.root);
-    let present = default_drawer(&node).await;
+    let present = default_drawer(node).await;
     // Authored in the local drawer and imported, which is the registry's own way of taking a
     // document it did not stage: once the import returns, the registry serves the version.
     let (doc, _) = super::cartridges::write_registry_doc(
@@ -1721,7 +1721,7 @@ async fn install_a_cartridge_published_on_another_node(
         if record.readiness == Readiness::Ready {
             break;
         }
-        if waited % 250 == 0 {
+        if waited.is_multiple_of(250) {
             // INSTR: where the synced handler bytes stop on their way to Bob (every 5 s while waiting):
             // his record of the nodule and whether his blob store holds the handler blob yet.
             let read = blob_caps::read_cap_for(node, &handler.blob_id, None).await;

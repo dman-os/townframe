@@ -836,9 +836,12 @@ mod blackbox {
         fn drop(&mut self) {
             // A node whose settings do not parse (a case that corrupts them on purpose) never
             // booted, so it owns no keyring entries.
-            let Ok(settings) = crate::context::NodeDir::new(self.node()).settings() else {
+            if crate::context::NodeDir::new(self.node())
+                .settings()
+                .is_err()
+            {
                 return;
-            };
+            }
             // The test process's `SecretStore::boot` is the in-memory mock (the dev-dependency
             // turns `test-support` on); the binary used the platform keyring.
             let cleaned = tokio::runtime::Builder::new_current_thread()

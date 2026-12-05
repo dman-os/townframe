@@ -124,7 +124,7 @@ async fn grant_drawer(node: &BigNode, access: Option<DrawerAccess>) {
             operator(node).metadata(),
             SetCartridgeGrant {
                 cartridge_id: GALLERY.parse().unwrap(),
-                grant: GrantKey::Drawer(default_drawer(&node).await),
+                grant: GrantKey::Drawer(default_drawer(node).await),
                 value: access.map(|access| GrantBody::access(access.into())),
             },
         )

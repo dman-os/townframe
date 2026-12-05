@@ -32,12 +32,9 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
-use big_cabinet_core::doc::CommandId;
-use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumsRead;
 use big_cabinet_core::doc::DocScope;
-use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
@@ -947,7 +944,7 @@ impl Node {
                     capability: doc_cap.capability_id,
                     command: None,
                     doc_id: config_doc,
-                    drawer: self.placement.reference().drawer.clone(),
+                    drawer: self.placement.reference().drawer,
                     mode: WriteMode::AtCurrent,
                     set,
                     remove: BTreeSet::new(),
@@ -994,7 +991,7 @@ impl Node {
                     capability,
                     command: None,
                     doc_id,
-                    drawer: self.placement.reference().drawer.clone(),
+                    drawer: self.placement.reference().drawer,
                     mode: WriteMode::AtCurrent,
                     set,
                     remove: BTreeSet::new(),

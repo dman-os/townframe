@@ -195,7 +195,7 @@ impl Node {
                     capability,
                     command: None,
                     doc_id,
-                    drawer: self.placement.reference().drawer.clone(),
+                    drawer: self.placement.reference().drawer,
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(
                         DatumKey::from_text(kind, "main").unwrap(),
@@ -1046,7 +1046,7 @@ async fn a_routine_reaches_granted_drawers_only_for_its_datum_kinds() {
                     capability,
                     command: None,
                     doc_id: doc_id.clone(),
-                    drawer: node.placement.reference().drawer.clone(),
+                    drawer: node.placement.reference().drawer,
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(key.clone(), json!({ "$type": kind }))]),
                     remove: BTreeSet::new(),
