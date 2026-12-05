@@ -1,9 +1,9 @@
 //! Engine-neutral declarations of the Lab micro: the claytxt lane's experiments, one panel.
 //! The lab publishes one presentation and declares one row into the `layout.panels`
 //! collection, whose link is a lazy endpoint to that presentation, so the layout lists
-//! the panel without starting the lab. It holds no configuration and no calls: an experiment
-//! that needs either grows the manifest when it does. The wasm guest reads only the constants;
-//! the composition root reads `manifest()`.
+//! the panel without starting the lab. The standalone Clay sidecar describes that presentation
+//! and collection contribution. Drawer-listing access is declared on the staged cartridge, not
+//! in the sidecar: `examples/author_cartridge.rs` sets its `permbinds` and `micro.uses`.
 use clay_mdk::ComponentDecl;
 use clay_mdk::ManifestBuilder;
 use clay_mdk::MicroManifest;

@@ -7,6 +7,13 @@ rust-version.workspace = true
 [lib]
 path = "lib.rs"
 
+[[example]]
+name = "author_cartridge"
+required-features = ["authoring"]
+
+[features]
+authoring = ["dep:big_cabinet_core", "dep:big_cartridges_core", "dep:method_core"]
+
 [dependencies]
 #
 # internal
@@ -16,6 +23,12 @@ micro_layout_manifest = { workspace = true }
 #
 # misc
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Examples share dev-dependencies; keep registry authoring opt-in so emit_manifest stays small.
+big_cabinet_core = { workspace = true, optional = true }
+big_cartridges_core = { workspace = true, optional = true }
+method_core = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true

@@ -8525,8 +8525,11 @@ dependencies = [
 name = "micro_lab_manifest"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
  "clay_mdk",
  "insta",
+ "method_core",
  "micro_layout_manifest",
  "serde_json",
 ]
