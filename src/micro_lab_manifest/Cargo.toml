@@ -24,8 +24,10 @@ micro_layout_manifest = { workspace = true }
 # misc
 serde_json.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Examples share dev-dependencies; keep registry authoring opt-in so emit_manifest stays small.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+#
+# internal
 big_cabinet_core = { workspace = true, optional = true }
 big_cartridges_core = { workspace = true, optional = true }
 method_core = { workspace = true, optional = true }
