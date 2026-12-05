@@ -11,8 +11,9 @@ path = "lib.rs"
 
 [features]
 # `ServingNode::drop_session`, which tells a node what subduction tells it when it drops a session
-# with the transport up, for an embedder's tests of reacting to `Ended::SessionDropped`
-test-support = []
+# with the transport up, for an embedder's tests of reacting to `Ended::SessionDropped`. It also
+# compiles the in-memory link, which needs big_automata's own test-support exports.
+test-support = ["big_automata/test-support"]
 
 [dependencies]
 #
