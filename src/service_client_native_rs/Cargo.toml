@@ -26,8 +26,8 @@ service_client_core_rs.workspace = true
 #
 # misc
 futures.workspace = true
-# Channels, `select!` and the I/O traits only; the runtime is n0-future's.
-tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
+# Channels, `select!`, the I/O traits and the Unix descriptor socket; the runtime is n0-future's.
+tokio = { workspace = true, features = ["sync", "macros", "io-util", "net"] }
 serde.workspace = true
 serde_json.workspace = true
 http.workspace = true
