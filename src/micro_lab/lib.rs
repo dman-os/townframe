@@ -6,6 +6,8 @@
 //!
 //! [`clay_mdk::export_micro!`] exports the lab as the `micro-client` guest on wasm32-wasip3 and
 //! as the native `ACTIVATE` entry everywhere else.
+mod drawers;
+
 use clay_dioxus_kit::AppBar;
 use clay_mdk::Context;
 use clay_mdk::Error;
@@ -40,6 +42,12 @@ const EXPERIMENTS: &[Experiment] = &[
         summary: "About three thousand lines in a virtualized unified diff, the theme lab's large specimen run in the micro.",
         open: |close| rsx! { LargeDiff { close } },
     },
+    Experiment {
+        id: "drawers",
+        title: "Drawers",
+        summary: "See which drawers this Lab can access and at what level.",
+        open: |close| rsx! { drawers::Drawers { close } },
+    },
 ];
 
 /// The large diff with the micro's virtualization, paced by the micro's own timer.
@@ -58,7 +66,7 @@ fn LargeDiff(close: Callback<()>) -> Element {
     rsx! { review_mock::LargeDiff { close, virtualized } }
 }
 
-/// Publish the lab's one presentation. The lab needs no capability from the composition.
+/// Publish the lab's one presentation. Node queries use the mounted guest's authority.
 async fn activate(context: Context) -> Result<(), Error> {
     let provided = context.clone();
     context.publish::<LabView>(move || view(&provided))?;
@@ -73,7 +81,7 @@ const STYLES: &str = include_str!("styles.css");
 
 /// The lab's model and view in one root-scope render: the list of experiments, or the open one.
 fn view(context: &Context) -> Element {
-    // The experiments reach the micro's clock through the context, not through their props.
+    // Experiments use this micro's context for the clock and host-bound queries.
     use_context_provider(|| context.clone());
     let mut open = use_signal(|| None::<&'static str>);
     let experiment =

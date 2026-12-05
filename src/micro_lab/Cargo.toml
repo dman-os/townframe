@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 #
 # internal
+big_cabinet_core.workspace = true
 clay_dioxus_kit = { workspace = true }
 micro_lab_manifest = { workspace = true }
 pierre_diffs_dioxus = { workspace = true }
@@ -18,6 +19,7 @@ review_mock = { workspace = true }
 
 #
 # misc
+serde.workspace = true
 dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3", default-features = false, features = ["macro", "signals", "hooks", "html"] }
 
 # One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
@@ -34,3 +36,5 @@ clay_mdk = { workspace = true, features = ["in_process", "view"] }
 
 [dev-dependencies]
 dioxus-core = { workspace = true }
+dioxus-ssr.workspace = true
+serde_urlencoded = "0.7"

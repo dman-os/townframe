@@ -8508,13 +8508,17 @@ dependencies = [
 name = "micro_lab"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
  "clay_dioxus_kit",
  "clay_mdk",
  "dioxus",
  "dioxus-core",
+ "dioxus-ssr",
  "micro_lab_manifest",
  "pierre_diffs_dioxus",
  "review_mock",
+ "serde",
+ "serde_urlencoded",
 ]
 
 [[package]]
