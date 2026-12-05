@@ -19,6 +19,8 @@ On `6ac07a092` the standard site served a 30,583,287-byte Lab component (BLAKE3 
 
 **0 of 3 fresh Chromium profiles passed strict mode** (Chromium 156.0.8078.4, Playwright 1.64.1). All three reached the reply in Mock review, but each reported four host panics and four corresponding `pageerror: unreachable` events. Do not use their timing, CPU or memory samples. In this host's Wasm disassembly the only direct caller of `SystemTime::elapsed` is Dioxus `SerializedVisibleData::from`. The pinned `49e05de` serializer reads the *age* of the observation while its decoder expects its *timestamp* (`packages/html/src/events/visible.rs`). That clock read also panics on `wasm32-unknown-unknown`. Tests replaying already-serialized events bypass the failing conversion; keep a real visibility event in the strict browser journey when verifying a fork fix.
 
+[The one-commit Dioxus repair and its round-trip test](dioxus-visible-time.patch) apply to `49e05de24022388ee0e36802edf59897dbe41db3` in the **Dioxus fork**, not in this repository. The encoder now writes the same millisecond offset that `get_time` decodes, without calling the host clock. The patch is a reproducibility input for this benchmark; Townframe does not apply it at build time. Publishing the fork commit and changing the dependency pins is a separate step.
+
 ## First Lab build with the scoped Drawers query
 
 The locally built guest importing `wasi:http/client@0.3.0` came within 4,533,994 bytes of the native cartridge loader's 64 MiB limit. Compare the actual component files, not the pre-rack estimate:
