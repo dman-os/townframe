@@ -654,7 +654,7 @@ mod tests {
                 realm_default: false,
                 accepts: DocKind::everything(),
             },
-            |descriptor| descriptor_doc::stage(descriptor),
+            descriptor_doc::stage,
         )
         .await
         .unwrap();

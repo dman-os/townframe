@@ -594,7 +594,7 @@ async fn invalid_signature_with_available_context_is_proven_forgery() {
 
 #[tokio::test]
 async fn capability_checks_precede_any_repository_lookup() {
-    let mut fixture = Fixture::new().await;
+    let fixture = Fixture::new().await;
     let wrong_object = fixture
         .docs
         .mint_inspection_handle(DocId::new([82; 32]), fixture.issuer.actor.actor_id)

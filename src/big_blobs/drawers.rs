@@ -404,6 +404,35 @@ impl Follower {
     }
 }
 
+/// The drawer a write to the doc `doc` is made through: the first drawer of the mirror that lists it,
+/// which this node holds a realm in. A write names its drawer, and the workers get theirs from what
+/// they mirror. `None` when no mirrored drawer lists it: it is not this node's to write. (An
+/// inventory's drawer is the one whose descriptor names it: `KeylineDrawers::inventory_drawer`.)
+pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<DrawerId>> {
+    let Some(drawer) = sqlite::queries::doc_drawers(sql, doc.to_string())
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let drawer: DocId = drawer.parse()?;
+    Ok(Some(DrawerId::new(GroupKey(drawer.to_bytes32()?))))
+}
+
+/// Test fixtures: list `docs` in one mirrored drawer of `sql`, which is where a write finds the drawer
+/// it goes through ([`writing_drawer`]).
+#[cfg(test)]
+pub(crate) async fn mirror_docs(sql: &Database, docs: &[DocId]) -> Res<()> {
+    migrate(sql).await?;
+    let drawer = DocId::new([9; 32]).to_string();
+    sqlite::queries::insert_drawer(sql, drawer.clone()).await?;
+    for doc in docs {
+        sqlite::queries::insert_drawer_doc(sql, drawer.clone(), doc.to_string()).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,31 +515,3 @@ mod tests {
     }
 }
 
-/// The drawer a write to the doc `doc` is made through: the first drawer of the mirror that lists it,
-/// which this node holds a realm in. A write names its drawer, and the workers get theirs from what
-/// they mirror. `None` when no mirrored drawer lists it: it is not this node's to write. (An
-/// inventory's drawer is the one whose descriptor names it: `KeylineDrawers::inventory_drawer`.)
-pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<DrawerId>> {
-    let Some(drawer) = sqlite::queries::doc_drawers(sql, doc.to_string())
-        .await?
-        .into_iter()
-        .next()
-    else {
-        return Ok(None);
-    };
-    let drawer: DocId = drawer.parse()?;
-    Ok(Some(DrawerId::new(GroupKey(drawer.to_bytes32()?))))
-}
-
-/// Test fixtures: list `docs` in one mirrored drawer of `sql`, which is where a write finds the drawer
-/// it goes through ([`writing_drawer`]).
-#[cfg(test)]
-pub(crate) async fn mirror_docs(sql: &Database, docs: &[DocId]) -> Res<()> {
-    migrate(sql).await?;
-    let drawer = DocId::new([9; 32]).to_string();
-    sqlite::queries::insert_drawer(sql, drawer.clone()).await?;
-    for doc in docs {
-        sqlite::queries::insert_drawer_doc(sql, drawer.clone(), doc.to_string()).await?;
-    }
-    Ok(())
-}

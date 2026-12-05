@@ -128,7 +128,7 @@ impl Node {
         Self::boot_with_seed(41).await
     }
 
-    async fn boot_with_seed(seed: u8) -> Self {
+    async fn boot_with_seed(_seed: u8) -> Self {
         let keyring =
             keyring_core::mock::Store::new().unwrap() as Arc<keyring_core::CredentialStore>;
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();

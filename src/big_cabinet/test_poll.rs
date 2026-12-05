@@ -146,6 +146,7 @@ impl Poller {
 
 /// A current-state query: replay from zero to `caught_up` and fold the events into the docs that
 /// still match, each with the selected datums still present.
+#[allow(dead_code)] // poll-based helper kept for tests that fold a whole poll stream
 pub(crate) async fn query(
     client: &Client<DocsProtocol>,
     capability: CapId,

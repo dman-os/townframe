@@ -209,6 +209,7 @@ impl DatumSetStore {
     /// one revision land in the same settle, so one bump covers all of them.
     /// `settled_through` is the production wait.
     #[cfg(test)]
+    #[allow(dead_code)] // kept for tests that wait on a settled projection instead of polling
     pub(crate) fn subscribe_settled(&self) -> tokio::sync::watch::Receiver<u64> {
         self.settled.subscribe()
     }

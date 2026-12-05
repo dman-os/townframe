@@ -98,6 +98,7 @@ pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T { // INSTR
     out // INSTR
 } // INSTR
 #[cfg(test)] // INSTR: only the e2e cost harness reads the counters
+#[allow(dead_code)] // INSTR: retained for the cost harness even when no in-tree caller samples it
 pub(crate) fn instr_snapshot() -> Vec<u64> { // INSTR
     INSTR_NS.iter().map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed)).collect() // INSTR
 } // INSTR

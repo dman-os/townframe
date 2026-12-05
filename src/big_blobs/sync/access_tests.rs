@@ -1,9 +1,7 @@
 use super::*;
-use automerge::transaction::Transactable;
 use bao_tree::ChunkRanges;
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use big_automata::driver::ObjJob;
-use big_automata::driver::SyncBackend as _;
 use big_automata_rpc_core::PeerKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::AuthorityMessage;
@@ -32,7 +30,6 @@ use sqlite_rs::SqliteRuntime;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tokio::sync::Notify;
-use tokio::sync::mpsc;
 
 #[derive(Debug)]
 struct Response {
@@ -110,6 +107,9 @@ struct Fixture {
     hive: crate::test_hive::TestHive,
     receiver_serving: big_hive::ServingNode<sqlite_rs::Database>,
     receiver_endpoint: iroh::Endpoint,
+    /// Kept for the lifetime of the fixture: it is the address lookup the receiver endpoint was
+    /// built with, so the fixture owns the registration the endpoint looks through.
+    #[allow(dead_code)]
     receiver_lookup: iroh::address_lookup::MemoryLookup,
     mirrors: InventoryMirrors,
     backend: BlobSyncBackend,
