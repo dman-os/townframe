@@ -600,9 +600,6 @@
   .text-left {
     text-align: left;
   }
-  .font-mono {
-    font-family: var(--ct-font-family-mono);
-  }
   .font-sans {
     font-family: var(--ct-font-family-sans);
   }
