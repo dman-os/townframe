@@ -17,6 +17,7 @@ allowed_dependencies = [
     "micro_toolbar_manifest",
     "sqlite_rs",
     "ui",
+    "wasm_rt_wasmtime", # Use the same engine configuration and limits as the node.
 ]
 allow_external_api_types = false
 

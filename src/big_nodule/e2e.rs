@@ -8,33 +8,25 @@ use crate::boot;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet::Authority;
-use big_cabinet::hive::Acting;
-use big_cabinet::hive::Hive;
-use big_cabinet::keyline_drawers::access::KeylineAccess;
-use big_cabinet::keyline_drawers::host_service::Drawers;
-use big_cabinet::keyline_drawers::placement::Placement;
-use big_hive::BigHive;
-use big_hive::Embedder;
-use big_hive::KeyUnavailable;
-use big_hive::Seed;
-use futures::FutureExt;
-use futures::future::BoxFuture;
-use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_sqlite::Kek;
 use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
 use big_cabinet::index::Indexes;
+use big_cabinet::keyline_drawers::access::KeylineAccess;
+use big_cabinet::keyline_drawers::host_service::Drawers;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Namespace;
+use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
@@ -52,8 +44,8 @@ use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::EntryAccess;
 use big_cabinet_core::drawer::DrawerId;
+use big_cabinet_core::drawer::EntryAccess;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
@@ -63,7 +55,15 @@ use big_cartridges_core::Necessity;
 use big_cartridges_core::Nodule as ManifestNodule;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::PermbindMethod;
+use big_hive::BigHive;
+use big_hive::Embedder;
+use big_hive::KeyUnavailable;
+use big_hive::Seed;
 use big_nodule_exec::executor::NoduleExecutor;
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_sqlite::Kek;
 
 use big_cartridges_core::Routine;
 use big_cartridges_core::RoutineImpl;
@@ -443,9 +443,7 @@ async fn node_with_takeover(
     let dispatch_actor = open("dispatch").await.expect("dispatch actor");
     let cartridges_actor = open("cartridges").await.expect("cartridges actor");
     let blobs_actor = open("blobs").await.expect("blobs actor");
-    let namespace = |actor: &OpenedActor| {
-        authority.service.open_namespace(actor.actor.actor_id)
-    };
+    let namespace = |actor: &OpenedActor| authority.service.open_namespace(actor.actor.actor_id);
     let docs_namespace = namespace(&docs_actor).await.expect("docs namespace");
     let drawers_namespace = namespace(&drawers_actor).await.expect("drawers namespace");
     let cartridges_namespace = namespace(&cartridges_actor)
@@ -712,7 +710,11 @@ impl Node {
         secrets: &Arc<SecretStore>,
     ) -> (Arc<Hive>, Acting) {
         let realms = || {
-            big_cabinet::keyline_drawers::realm::Realms::open(sql.clone(), Arc::clone(secrets), "test-node")
+            big_cabinet::keyline_drawers::realm::Realms::open(
+                sql.clone(),
+                Arc::clone(secrets),
+                "test-node",
+            )
         };
         for (table, migrations) in BigHive::<Database>::migrations() {
             sql.apply_migrations(table, migrations)
@@ -770,6 +772,7 @@ impl Node {
                 authority: authority.client.clone(),
                 namespace,
                 index: Arc::clone(&indexes.datum_set),
+                invite_net: Arc::new(big_cabinet::keyline_drawers::invites::NoopInviteNetwork),
             },
         )
         .await
@@ -823,7 +826,10 @@ impl Node {
 
     /// Boots the registry service over the default drawer, as `big_node` does, and mints the
     /// read-only handle the nodule service presents to it.
-    #[expect(clippy::too_many_arguments, reason = "test wiring of already-built services")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test wiring of already-built services"
+    )]
     async fn boot_registry(
         authority: &Authority,
         docs: &DocsRepo,
@@ -1904,17 +1910,26 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     let actor = node.actor_at(&id(photos)).await;
 
     let applied = node
-        .set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Write)]))
+        .set_drawers(
+            photos,
+            BTreeMap::from([(present.clone(), DrawerAccess::Write)]),
+        )
         .await;
     assert_eq!(applied.error, None);
-    assert_eq!(applied.applied_heads.as_ref(), Some(&applied.observed_heads));
+    assert_eq!(
+        applied.applied_heads.as_ref(),
+        Some(&applied.observed_heads)
+    );
     assert_eq!(
         applied.drawers.get(&present),
         Some(&granted(DrawerAccess::Write))
     );
 
     let downgraded = node
-        .set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Read)]))
+        .set_drawers(
+            photos,
+            BTreeMap::from([(present.clone(), DrawerAccess::Read)]),
+        )
         .await;
     assert_eq!(
         downgraded.drawers.get(&present),
@@ -1928,8 +1943,11 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     // Revoking the only grant takes the status with it.
     let revoked = node.set_drawers(photos, BTreeMap::new()).await;
     assert!(revoked.drawers.is_empty());
-    node.set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Read)]))
-        .await;
+    node.set_drawers(
+        photos,
+        BTreeMap::from([(present.clone(), DrawerAccess::Read)]),
+    )
+    .await;
 
     // Uninstalling removes the install, while re-installing the same cartridge reopens the same
     // durable actor and finds the grant the cartridge's config document kept.
@@ -1964,7 +1982,6 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     );
     node.shutdown().await;
 }
-
 
 #[tokio::test]
 async fn invalid_imported_grants_are_refused_per_nodule_and_repairable() {

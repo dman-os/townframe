@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "InviteRecord": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.invite.record`: manager-only custody and policy record stored in `ManagerMeta` (ADR 077 section 3).",
+      "properties": {
+        "bidAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bidNodeCard": {
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grantRole": {
+          "knownValues": [
+            "memberRead",
+            "memberEdit",
+            "curator",
+            "memberManager"
+          ],
+          "type": "string"
+        },
+        "inviteCommitment": {
+          "type": "string"
+        },
+        "inviteDescriptor": {
+          "type": "string"
+        },
+        "inviteDoc": {
+          "type": "string"
+        },
+        "inviteDrawer": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "maxAdmissions": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "ownerDeviceBundle": {
+          "type": "string"
+        },
+        "ownerGroup": {
+          "type": "string"
+        },
+        "ownerStewardBundle": {
+          "type": "string"
+        },
+        "readerId": {
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "open",
+            "closed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        "usherBundle": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "inviteDrawer",
+        "inviteDescriptor",
+        "inviteDoc",
+        "kind",
+        "grantRole",
+        "status",
+        "createdBy",
+        "createdAt",
+        "nonce",
+        "inviteCommitment",
+        "usherBundle",
+        "ownerGroup",
+        "ownerStewardBundle",
+        "ownerDeviceBundle",
+        "readerId",
+        "bidAddresses",
+        "bidNodeCard"
+      ],
+      "title": "InviteRecord",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.invite.record"
+    }
+  },
+  "$ref": "#/$defs/InviteRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

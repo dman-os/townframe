@@ -15,6 +15,7 @@ pub impl big_hive_iroh::IrohConnection::fn hive (& self) -> & big_hive :: Connec
 pub impl big_hive_iroh::IrohConnection::fn is_closed (& self) -> bool
 pub impl big_hive_iroh::IrohConnection::fn ours (& self) -> Identifier
 pub impl big_hive_iroh::IrohConnection::fn peer (& self) -> Identifier
+pub impl big_hive_iroh::IrohConnection::fn remote (& self) -> iroh :: EndpointId
 pub impl big_hive_iroh::IrohHive < D >::async fn close (& self , connection : & IrohConnection)
 pub impl big_hive_iroh::IrohHive < D >::async fn dial (& self , by : Identifier , addr : EndpointAddr , to : Identifier ,) -> Result < IrohConnection , DialError >
 pub impl big_hive_iroh::IrohHive < D >::async fn remove (& self , individual : Identifier) -> Arc < ServingNode < D > >
@@ -22,11 +23,13 @@ pub impl big_hive_iroh::IrohHive < D >::async fn stop (self)
 pub impl big_hive_iroh::IrohHive < D >::fn add (& self , serving : Arc < ServingNode < D > >)
 pub impl big_hive_iroh::IrohHive < D >::fn new (endpoint : Endpoint , accepted : Option < Accepted > , limits : RouteLimits) -> Self
 pub impl big_hive_iroh::IrohHive < D >::fn part_store (& self) -> IrohXrpcProtocolHandler
+pub impl big_hive_iroh::IrohHive < D >::fn part_store_rpc (& self , addr : EndpointAddr , ours : Identifier , theirs : Identifier ,) -> PartStoreClient
 pub impl big_hive_iroh::IrohHive < D >::fn register (& self , router : RouterBuilder) -> RouterBuilder
 pub impl big_hive_iroh::IrohHive < D >::fn subduction (& self) -> SubductionHandler < D >
 pub struct big_hive_iroh::IrohConnection  {  }
 pub struct big_hive_iroh::IrohHive< D : SqliteDb >  {  }
 pub struct big_hive_iroh::SubductionHandler< D : SqliteDb >  {  }
+pub type big_hive_iroh::PartStoreClient = PeerRpcClient < IrohHttp , IrohHttp >
 pub use big_hive_iroh::route :: AS_HEADER
 pub use big_hive_iroh::route :: RouteLimits
 pub use big_hive_iroh::route :: RouteRefused

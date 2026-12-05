@@ -94,6 +94,8 @@ pub(super) struct TestEmbedder {
     db: Db,
     seeds: std::sync::Mutex<std::collections::BTreeMap<IndividualId, [u8; 32]>>,
     env: Env,
+    /// Reproduce an embedder which needs a SQLite snapshot to resolve the keyring entry.
+    keks_use_db: bool,
 }
 
 impl TestEmbedder {
@@ -114,6 +116,7 @@ impl TestEmbedder {
             db: FaultyDb::new(db),
             seeds: Default::default(),
             env,
+            keks_use_db: false,
         })
     }
 
@@ -125,6 +128,14 @@ impl TestEmbedder {
             Env::real(),
         )
         .await
+    }
+
+    pub(super) async fn strict_with_db_keks() -> Arc<Self> {
+        let mut embedder = Self::strict().await;
+        Arc::get_mut(&mut embedder)
+            .expect("just constructed")
+            .keks_use_db = true;
+        embedder
     }
 
     /// The database the hive stored in, which no fault touches: to look at what is in the file.
@@ -145,6 +156,16 @@ impl TestEmbedder {
         .expect("a signing key is a valid key");
         self.seeds.lock().unwrap().insert(who, [seed; 32]);
         who
+    }
+
+    /// Store `seed` for `who` in the embedder's keyring (as when importing a [`PrekeyBundle`]).
+    pub(super) fn put_seed(&self, who: IndividualId, seed: [u8; 32]) {
+        self.seeds.lock().unwrap().insert(who, seed);
+    }
+
+    /// Drop `who`'s seed from the embedder's keyring so future asks report [`KeyUnavailable`].
+    pub(super) fn remove_seed(&self, who: IndividualId) {
+        self.seeds.lock().unwrap().remove(&who);
     }
 }
 
@@ -178,8 +199,25 @@ impl Embedder for TestEmbedder {
         futures::future::ready(found.map(Seed::new).ok_or(KeyUnavailable)).boxed()
     }
 
-    fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
-        futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+        async move {
+            if self.keks_use_db {
+                let db = self.database();
+                let tx = db
+                    .begin_read()
+                    .await
+                    .expect("the key index opens a snapshot");
+                sqlite_rs::Sql::new("SELECT 1").query(&tx).await.unwrap();
+                <Database as sqlite_rs::SqliteDb>::end_read(tx)
+                    .await
+                    .unwrap();
+                if !self.seeds.lock().unwrap().contains_key(&who) {
+                    return Err(KeyUnavailable);
+                }
+            }
+            Ok(Kek::new(1, [7; 32]))
+        }
+        .boxed()
     }
 }
 

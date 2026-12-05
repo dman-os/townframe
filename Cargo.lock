@@ -1646,6 +1646,7 @@ dependencies = [
  "jsonschema",
  "macros",
  "method_core",
+ "postcard",
  "schemars",
  "serde",
  "serde_json",
@@ -1658,6 +1659,7 @@ dependencies = [
  "unicode-segmentation",
  "utils_rs",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

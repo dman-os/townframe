@@ -1,0 +1,266 @@
+{
+  "defs": {
+    "Cursor": {
+      "nullable": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "ref": "#LogKey",
+          "type": "ref"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "type": "object"
+    },
+    "LogKey": {
+      "properties": {
+        "Member": {
+          "properties": {
+            "obj": {
+              "type": "string"
+            },
+            "part": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "obj",
+            "part"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "Namespace": {
+      "type": "string"
+    },
+    "PageEvent": {
+      "properties": {
+        "Changed": {
+          "properties": {
+            "obj_key": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "unknown"
+            },
+            "rev": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "targets": {
+              "items": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "rev",
+            "obj_key",
+            "targets",
+            "payload"
+          ],
+          "type": "object"
+        },
+        "Removed": {
+          "properties": {
+            "obj_key": {
+              "type": "string"
+            },
+            "rev": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "target": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rev",
+            "obj_key",
+            "target"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "PageSession": {
+      "nullable": [
+        "linger_ms"
+      ],
+      "properties": {
+        "hold_ms": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "linger_ms": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "ref": "#TargetCursor",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "namespace",
+        "session_id",
+        "targets",
+        "limit",
+        "hold_ms"
+      ],
+      "type": "object"
+    },
+    "SessionPage": {
+      "properties": {
+        "events": {
+          "items": {
+            "ref": "#PageEvent",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "verdicts": {
+          "items": {
+            "ref": "#TargetVerdict",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events",
+        "verdicts"
+      ],
+      "type": "object"
+    },
+    "TargetCursor": {
+      "properties": {
+        "cursor": {
+          "ref": "#Cursor",
+          "type": "ref"
+        },
+        "target": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target",
+        "cursor"
+      ],
+      "type": "object"
+    },
+    "TargetVerdict": {
+      "properties": {
+        "target": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verdict": {
+          "ref": "#Verdict",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "target",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "Verdict": {
+      "properties": {
+        "drained": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "events",
+            "refused",
+            "generationChanged"
+          ],
+          "type": "string"
+        },
+        "resume": {
+          "ref": "#Cursor",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "One round: page some of the session's targets from the client's cursors.",
+      "errors": [
+        {
+          "description": "the server does not hold this session",
+          "name": "UnknownSession"
+        },
+        {
+          "description": "the round named a target the session does not hold",
+          "name": "UnknownTarget"
+        },
+        {
+          "description": "the request is over a server limit",
+          "name": "Limit"
+        },
+        {
+          "description": "the request is malformed: {0}",
+          "name": "Invalid"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#PageSession",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#SessionPage",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.replay.pageSession",
+  "lexicon": 1
+}

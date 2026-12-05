@@ -45,7 +45,7 @@ use tokio::sync::watch;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
-mod sqlite;
+pub(crate) mod sqlite;
 
 pub(crate) async fn migrate(sql: &Database) -> Res<()> {
     sql.apply_migrations(
@@ -508,17 +508,9 @@ pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<Dr
 pub(crate) async fn mirror_docs(sql: &Database, docs: &[DocId]) -> Res<()> {
     migrate(sql).await?;
     let drawer = DocId::new([9; 32]).to_string();
-    sql.execute(
-        "INSERT OR IGNORE INTO big_blobs_drawers (drawer_id) VALUES (?)",
-        (drawer.clone(),),
-    )
-    .await?;
+    sqlite::queries::insert_drawer(sql, drawer.clone()).await?;
     for doc in docs {
-        sql.execute(
-            "INSERT OR IGNORE INTO big_blobs_drawer_docs (drawer_id, doc_id) VALUES (?, ?)",
-            (drawer.clone(), doc.to_string()),
-        )
-        .await?;
+        sqlite::queries::insert_drawer_doc(sql, drawer.clone(), doc.to_string()).await?;
     }
     Ok(())
 }

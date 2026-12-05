@@ -1,0 +1,122 @@
+{
+  "defs": {
+    "FingerprintSeed": {
+      "items": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxLength": 16,
+      "minLength": 16,
+      "type": "array"
+    },
+    "LeafBucketRequest": {
+      "nullable": [
+        "after"
+      ],
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "buck_id": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "buck_id"
+      ],
+      "type": "object"
+    },
+    "LeafBucketsRequest": {
+      "nullable": [
+        "limit_hint"
+      ],
+      "properties": {
+        "buckets": {
+          "items": {
+            "ref": "#LeafBucketRequest",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "limit_hint": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "part_key": {
+          "type": "string"
+        },
+        "seed": {
+          "ref": "#FingerprintSeed",
+          "type": "ref"
+        },
+        "since": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "namespace",
+        "part_key",
+        "since",
+        "buckets",
+        "seed"
+      ],
+      "type": "object"
+    },
+    "LeafBucketsResponse": {
+      "properties": {
+        "pages": {
+          "type": "unknown"
+        }
+      },
+      "required": [
+        "pages"
+      ],
+      "type": "object"
+    },
+    "Namespace": {
+      "type": "string"
+    },
+    "main": {
+      "errors": [
+        {
+          "description": "The part is unknown, or the requester may not read it: both answer alike, so a refusal\ndoes not confirm the part exists.",
+          "name": "UnknownPart"
+        },
+        {
+          "description": "the request names more buckets than the responder answers at once; none was answered",
+          "name": "TooManyBuckets"
+        },
+        {
+          "description": "the request is malformed: {0}",
+          "name": "Invalid"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#LeafBucketsRequest",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#LeafBucketsResponse",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.rpc.leafBuckets",
+  "lexicon": 1
+}

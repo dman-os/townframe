@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-04
+Updated: 2026-12-05
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -299,6 +299,14 @@ Items are open unless noted; verify against the stack before starting.
 - **Agents' identity depends on context;** ADR 043 pairing is accepted (per-client and per-agent actors). The identity doc stays thin on purpose.
 - **Open (ADR 050 §2 amendment, next week):** with "no per-resource substitution for collections", §2's own rule (an NSID only if substitutable) would drop collections to owner-local names. Clay keeps `nsid#def` tokens until then.
 - **The idle-exit ADR** (intxt, accepted): the registry is `utils_rs::activity`. intxt does the Client and Call holds and the CLI; this lane does Sync, Blob, Upkeep and Guest holds, after the micros nodule.
+
+### Drawer invites, ADR 077 (2026-12-05)
+
+- **MVP is the backend half.** Five `org.example.daybook.drawers` methods (`issueInvite`, `openInvite`, `submitInviteBid`, `listInvites`, `manageInvite`) over `ManagerMeta` records/decisions/custody, frozen prekey bundles, isolated usher/owner, commitment verification before binding `G''`, and local single-use/caps/expiry/close/rotation exclusion. Claytxt uses those five and never the five-step handshake. ADR 077 is normative; the happy path is pinned by the Cabinet, node/blob, browser, strict-matrix and three-node Iroh runs.
+- **An ambiguous bid realm is rejected, not guessed.** A realm that roots more than one document lists as nothing and both decisions fail with `AmbiguousInviteBid`; each attempt mints a new realm.
+- **Address lists are ordered preference lists.** First success, no retry after the chosen connection ends, no relay/anchor/preferred tags, no N-node dissemination in this version.
+- **MVP-plus-one is the pending-bid redial.** `submitInviteBid` dials `bid_addresses` once and the manager's post-commit `D''` dial is best effort; nothing redials either end today. The next delivery step is the existing drawer follower redialing while an unbound proxy is pending: the manager can retry from the bid's `invitee_addresses` (already in the bid datum), and the bidder must redial the invite's `bid_addresses` as `D''` with the dial list's backoff, which needs `bid_addresses` and `bid_node_card` saved with the unbound realm row (`open_invite` holds them in memory only). Not a new worker, and still before an inbox.
+- **The distributed half is open and needs decisions** (details in ADR 077 Deferred): publish the Subduction first-contact fix and repin (any unacquainted peer needs it); a durable bid-fetch route for managers who are not the issuer (custody replicates, bid documents do not); cross-replica single-use/caps and conflicting role overrides (serialize admissions, deterministically revoke losers, or accept over-admission); discovery that a second rooted bid document exists before another manager admits it (ambiguity is judged from the local replica); durable admission delivery (redial is the interim, an inbox is the answer); sponsored inboxes with per-inbox budgets and unbound-proxy GC, so a leaked link cannot mint bid realms on manager nodes for free; then N serving nodes per invite and relay federation with cross-relay signatures/metering.
 
 ## Open questions for the operator
 

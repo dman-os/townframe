@@ -50,11 +50,10 @@
 //! # Sessions and introductions
 //!
 //! A connection is one keyhive session ([`Sessions`], which also tells the driver) and one Hub
-//! peer (the subduction peer id; the principal is always ours, the node's). A peer's keyhive
-//! contact card is out of band: [`BigHive::local_keyhive_contact_card`] is what the embedder
-//! hands to a peer, and [`BigHive::receive_keyhive_contact_card`] takes the peer's, before or
-//! after connecting. It is taken under [`OUT_OF_BAND`], a session no connection has, because the
-//! card is not a frame of any connection.
+//! peer (the subduction peer id; the principal is always ours, the node's). An embedder can take
+//! a peer's keyhive card out of band with [`BigHive::receive_keyhive_contact_card`], before or after
+//! connecting. It is taken under [`OUT_OF_BAND`], a session no connection has. A wire card is
+//! taken under its peer's live session and wakes the hive's rounds only after it commits.
 //!
 //! **A connection that Subduction holds has its keyhive session registered.** The keyhive handler's
 //! table of sessions is what a reply, and a round we start, are sent through, and a frame that finds
@@ -1876,7 +1875,15 @@ impl<D: SqliteDb> BigHive<D> {
         let me = self.acting(as_);
         let signer = self.keyring.signer(me).await?;
         let sessions = self.slot.sessions.sibling();
-        let access = Access::new(self.keyhive.clone(), sessions.clone(), me);
+        let access = Access::new(self.keyhive.clone(), sessions.clone(), me).on_card({
+            let hub = self.hub.clone();
+            let us = PeerId::new(Identifier::from(me).to_bytes());
+            move |peer| {
+                let peer = PeerId::new(peer);
+                hub.keyhive_changed(peer, us);
+                hub.card_received(peer);
+            }
+        });
         let (peers, rounds, tasks, commands) = Peers::start(
             signer,
             access,
@@ -2199,9 +2206,14 @@ impl<D: SqliteDb> ServingNode<D> {
     }
 
     /// The hive's injected time, which an in-process server of this node's parts runs on.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clock(&self) -> big_automata::kit::Clock {
         Arc::clone(&self.hive.clock)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn hive(&self) -> &Arc<BigHive<D>> {
+        &self.hive
     }
 
     /// The part store, for the embedder to bind to its RPC server (`big_automata_rpc` hosts a

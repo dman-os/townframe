@@ -1,0 +1,112 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "expiresAt",
+        "maxAdmissions"
+      ],
+      "properties": {
+        "bidAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bidNodeCard": {
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "grantRole": {
+          "knownValues": [
+            "memberRead",
+            "memberEdit",
+            "curator",
+            "memberManager"
+          ],
+          "type": "string"
+        },
+        "inviteCommitment": {
+          "type": "string"
+        },
+        "inviteDescriptor": {
+          "type": "string"
+        },
+        "inviteDoc": {
+          "type": "string"
+        },
+        "inviteDrawer": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "maxAdmissions": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "ownerDeviceBundle": {
+          "type": "string"
+        },
+        "ownerGroup": {
+          "type": "string"
+        },
+        "ownerStewardBundle": {
+          "type": "string"
+        },
+        "readerId": {
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "open",
+            "closed",
+            "expired"
+          ],
+          "type": "string"
+        },
+        "usherBundle": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "inviteDrawer",
+        "inviteDescriptor",
+        "inviteDoc",
+        "kind",
+        "grantRole",
+        "status",
+        "createdBy",
+        "createdAt",
+        "nonce",
+        "inviteCommitment",
+        "usherBundle",
+        "ownerGroup",
+        "ownerStewardBundle",
+        "ownerDeviceBundle",
+        "readerId",
+        "bidAddresses",
+        "bidNodeCard"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.invite.record",
+  "lexicon": 1
+}

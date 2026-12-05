@@ -1,0 +1,13 @@
+-- name: unbound_realm :optional
+-- param: group_id Vec<u8>
+-- returns: group_id Vec<u8>, steward Vec<u8>, device Vec<u8>, invite_drawer Vec<u8>, invite_realm Vec<u8>, bid_doc Vec<u8>, nonce Vec<u8>, invite_commitment Vec<u8>
+SELECT group_id
+     , steward
+     , device
+     , invite_drawer
+     , invite_realm
+     , bid_doc
+     , nonce
+     , invite_commitment
+  FROM big_cabinet_unbound_realms
+ WHERE group_id = :group_id;

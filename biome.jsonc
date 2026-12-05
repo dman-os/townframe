@@ -12,6 +12,8 @@
       "**",
       // Generated Tailwind output: var-fallback duplicates and !important are its idiom.
       "!src/ui/assets/tailwind.css",
+      // Generated wire contracts are checked byte-for-byte by `cargo x guardrails wire`.
+      "!src/wire_surfaces/snapshot",
       // Build artifacts
       "!node_modules",
       "!**/.expo",

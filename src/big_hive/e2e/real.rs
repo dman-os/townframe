@@ -53,6 +53,7 @@ impl Keyhive {
             crate::Observer::default(),
             clock(),
             Arc::clone(&world.hive),
+            Arc::default(),
         );
         let mine = Mine {
             handle,

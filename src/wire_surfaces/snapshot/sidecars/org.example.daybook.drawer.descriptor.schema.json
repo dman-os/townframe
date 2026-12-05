@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "DrawerDescriptor": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's Meta node.\n\nCarries what the graph cannot say: which node plays which role, and which kinds of doc the\ndrawer takes. The doc's id travels with the drawer's ([`DrawerRef`]); the doc names the\ndrawer back ([`Self::drawer`]), and a reader accepts a descriptor only if both sides agree\nand the doc is rooted in the Meta node the roles name. A descriptor that does not name the\ndrawer it was found for is somebody else's.",
+      "properties": {
+        "accepts": {
+          "description": "The kinds of doc the drawer accepts.",
+          "items": {
+            "knownValues": [
+              "owned",
+              "shared",
+              "reshared",
+              "included"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "drawer": {
+          "description": "The Drawer node this describes.",
+          "type": "string"
+        },
+        "inventories": {
+          "description": "The blob inventories of the drawer (`meta.inventories`), by name.",
+          "items": {
+            "$ref": "#/$defs/InventoryEntry"
+          },
+          "type": "array"
+        },
+        "managerMeta": {
+          "description": "The manager-only metadata doc rooted in `ManagerMeta` (ADR 077 section 3): holds invite\nrecords, custody bundles and admission decisions, readable only by Owners and MemberManagers.",
+          "type": "string"
+        },
+        "realmDefault": {
+          "default": false,
+          "description": "Whether this is its realm's default drawer, the one loose docs go to.",
+          "type": "boolean"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/RoleEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "roles",
+        "accepts",
+        "managerMeta"
+      ],
+      "title": "DrawerDescriptor",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.descriptor"
+    },
+    "InventoryEntry": {
+      "additionalProperties": true,
+      "description": "A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the Meta node, so\nevery role that reads metadata reads it, and named here so a reader finds it without scanning.\nFurther named inventories are added by an Admin of the drawer, who founds the doc and rewrites\nthe descriptor in one plan.",
+      "properties": {
+        "doc": {
+          "$ref": "#/$defs/ObjKey"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "doc"
+      ],
+      "type": "object"
+    },
+    "ObjKey": {
+      "type": "string"
+    },
+    "RoleEntry": {
+      "additionalProperties": true,
+      "description": "One role of a drawer and the node that plays it.",
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "role": {
+          "knownValues": [
+            "owners",
+            "memberManagers",
+            "members",
+            "curators",
+            "relays",
+            "shared",
+            "meta",
+            "managerMeta",
+            "sensitive",
+            "links",
+            "delisted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/DrawerDescriptor",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

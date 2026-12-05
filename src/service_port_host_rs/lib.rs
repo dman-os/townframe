@@ -16,6 +16,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::future::AbortHandle;
 use futures::future::Abortable;
+use futures::future::Aborted;
 use futures::stream::FuturesUnordered;
 use http::Request;
 use service_port_rs::Down;
@@ -83,15 +84,17 @@ where
                 }
             }
             down = outgoing.next() => {
-                if let Some(down) = down {
-                    if sink.send(down).await.is_err() {
-                        break;
-                    }
+                if let Some(down) = down
+                    && sink.send(down).await.is_err()
+                {
+                    break;
                 }
             }
             finished = running.select_next_some() => {
                 // A request ends by answering or by being aborted; either way it is done.
-                drop(finished);
+                match finished {
+                    Ok(()) | Err(Aborted) => {}
+                }
             }
         }
         flights.retain(|_, flight| !flight.abort.is_aborted());
@@ -103,7 +106,10 @@ where
 
 /// Runs one request through the router and sends its response, chunk by acked chunk. A router
 /// never fails (an error is a response), so only a malformed request is [`Down::Failed`].
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "in-flight request fields and channel handles passed from the select loop into one per-request task"
+)]
 async fn answer(
     id: u64,
     method: String,
@@ -158,7 +164,11 @@ async fn answer(
     while let Some(chunk) = body.next().await {
         match chunk {
             Ok(data) => {
-                send(Down::Chunk { id, data, end: false });
+                send(Down::Chunk {
+                    id,
+                    data,
+                    end: false,
+                });
                 // The next chunk waits for the page to take this one.
                 if acks.next().await.is_none() {
                     return;

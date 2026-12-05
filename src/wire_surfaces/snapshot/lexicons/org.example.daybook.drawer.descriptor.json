@@ -1,0 +1,100 @@
+{
+  "defs": {
+    "InventoryEntry": {
+      "properties": {
+        "doc": {
+          "ref": "#ObjKey",
+          "type": "ref"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "doc"
+      ],
+      "type": "object"
+    },
+    "ObjKey": {
+      "type": "string"
+    },
+    "RoleEntry": {
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "role": {
+          "knownValues": [
+            "owners",
+            "memberManagers",
+            "members",
+            "curators",
+            "relays",
+            "shared",
+            "meta",
+            "managerMeta",
+            "sensitive",
+            "links",
+            "delisted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "node"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "properties": {
+        "accepts": {
+          "items": {
+            "knownValues": [
+              "owned",
+              "shared",
+              "reshared",
+              "included"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "drawer": {
+          "type": "string"
+        },
+        "inventories": {
+          "items": {
+            "ref": "#InventoryEntry",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "managerMeta": {
+          "type": "string"
+        },
+        "realmDefault": {
+          "default": false,
+          "type": "boolean"
+        },
+        "roles": {
+          "items": {
+            "ref": "#RoleEntry",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "roles",
+        "accepts",
+        "managerMeta"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.descriptor",
+  "lexicon": 1
+}

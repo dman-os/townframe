@@ -36,6 +36,9 @@
         "command": {
           "type": "string"
         },
+        "drawer": {
+          "type": "string"
+        },
         "sourceId": {
           "type": "string"
         },
@@ -45,6 +48,7 @@
       },
       "required": [
         "capability",
+        "drawer",
         "sourceId",
         "at",
         "targetId"

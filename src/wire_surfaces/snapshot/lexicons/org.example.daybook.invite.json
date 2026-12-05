@@ -1,0 +1,94 @@
+{
+  "defs": {
+    "InviteNotice": {
+      "nullable": [
+        "summary",
+        "title"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "tier": {
+          "knownValues": [
+            "minimal",
+            "titled",
+            "detailed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "expiresAt",
+        "inboxGroup"
+      ],
+      "properties": {
+        "bidAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bidNodeCard": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "inboxGroup": {
+          "type": "string"
+        },
+        "inviteCommitment": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "notice": {
+          "ref": "#InviteNotice",
+          "type": "ref"
+        },
+        "status": {
+          "knownValues": [
+            "open",
+            "closed"
+          ],
+          "type": "string"
+        },
+        "usherCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "status",
+        "notice",
+        "usherCard",
+        "bidAddresses",
+        "bidNodeCard",
+        "nonce",
+        "inviteCommitment"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.invite",
+  "lexicon": 1
+}

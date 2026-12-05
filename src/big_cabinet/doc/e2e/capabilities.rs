@@ -132,7 +132,9 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
         (3, bound.capability_id, None, &owner),
     ] {
         let write = WriteDatums {
-            drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+            drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                big_cabinet_core::drawer::GroupKey([0; 32]),
+            ),
             capability,
             command: None,
             doc_id: created.doc_id.clone(),
@@ -259,7 +261,9 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey([0; 32])
+                    ),
                     capability: narrowed.capability_id,
                     command: None,
                     doc_id: created.doc_id,
@@ -301,7 +305,9 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey([0; 32])
+                    ),
                     capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
@@ -320,7 +326,9 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey([0; 32])
+                    ),
                     capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
@@ -338,7 +346,9 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey([0; 32])
+                    ),
                     capability,
                     command: None,
                     doc_id: created.doc_id,
@@ -614,7 +624,9 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
                     }
                     .metadata(),
                     WriteDatums {
-                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                            big_cabinet_core::drawer::GroupKey([0; 32])
+                        ),
                         capability: delegate.capability_id,
                         command: None,
                         doc_id: created.doc_id.clone(),
@@ -631,7 +643,9 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: delegate.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
@@ -671,7 +685,9 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: introduced.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
@@ -794,163 +810,150 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
         no_use.capability_id,
         CapId::default(),
     ] {
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    ReadDatums {
-                        capability,
-                        doc_id: created.doc_id.clone(),
-                        at: At::Current,
-                        datums: None,
-                        optimistic: false,
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    ListDatums {
-                        capability,
-                        doc_id: created.doc_id.clone(),
-                        at: At::Current,
-                        with_authors: false,
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    WriteDatums {
-                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
-                        capability,
-                        command: None,
-                        doc_id: created.doc_id.clone(),
-                        mode: WriteMode::AtCurrent,
-                        set: BTreeMap::new(),
-                        remove: BTreeSet::new(),
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    CreateDoc {
-                        capability,
-                        command: "denied-create".to_owned().try_into().unwrap(),
-                        placement: PLACEMENT.into(),
-                        datums: BTreeMap::new(),
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    BranchDoc {
-                        capability,
-                        command: "denied-branch".to_owned().try_into().unwrap(),
-                        doc_id: created.doc_id.clone(),
-                        at: At::Current,
-                        path: "/denied".into(),
-                        stealth: false,
-                        placement: PLACEMENT.into(),
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    MergeDoc {
-                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
-                        capability,
-                        command: None,
-                        source_id: created.doc_id.clone(),
-                        at: At::Current,
-                        target_id: created.doc_id.clone(),
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        assert_eq!(
-            op(node
-                .client()
-                .call(
-                    RequestContext::root(),
-                    PollDatums {
-                        capability,
-                        predicate: Predicate::IsDoc {
-                            doc_id: created.doc_id.clone()
-                        },
-                        datums: DatumSelection::All,
-                        after: 0,
-                        limit: 0,
-                        hold_ms: 0,
-                    }
-                )
-                .await),
-            Err(DocsError::Denied)
-        );
-        for drawer_id in [None, Some(created.doc_id.clone())] {
-            assert_eq!(
-                op(node
-                    .client()
-                    .call(
-                        RequestContext::root(),
-                        QueryDatumRefs {
-                            capability,
-                            drawer_id,
-                            selector: DatumRefSelector::Origin {
-                                doc_id: created.doc_id.clone(),
-                                datum_key: None,
-                            },
-                        },
-                    )
-                    .await),
-                Err(DocsError::Denied),
-            );
-        }
-        assert!(matches!(
-            node.client()
-                .call(
-                    RequestContext::root(),
-                    PollDatums {
-                        capability,
-                        predicate: Predicate::IsDoc {
-                            doc_id: created.doc_id.clone()
-                        },
-                        datums: DatumSelection::All,
-                        after: 0,
-                        limit: 0,
-                        hold_ms: 0,
-                    }
-                )
-                .await,
-            Err(ClientError::Method(DocsError::Denied))
-        ));
+        assert_resource_requests_denied(&node, capability, &created.doc_id).await;
     }
     node.stop().await;
+}
+
+async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id: &DocId) {
+    let dummy_drawer =
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32]));
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability,
+                    doc_id: doc_id.clone(),
+                    at: At::Current,
+                    datums: None,
+                    optimistic: false,
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                ListDatums {
+                    capability,
+                    doc_id: doc_id.clone(),
+                    at: At::Current,
+                    with_authors: false,
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                WriteDatums {
+                    drawer: dummy_drawer,
+                    capability,
+                    command: None,
+                    doc_id: doc_id.clone(),
+                    mode: WriteMode::AtCurrent,
+                    set: BTreeMap::new(),
+                    remove: BTreeSet::new(),
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                CreateDoc {
+                    capability,
+                    command: "denied-create".to_owned().try_into().unwrap(),
+                    placement: PLACEMENT.into(),
+                    datums: BTreeMap::new(),
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                BranchDoc {
+                    capability,
+                    command: "denied-branch".to_owned().try_into().unwrap(),
+                    doc_id: doc_id.clone(),
+                    at: At::Current,
+                    path: "/denied".into(),
+                    stealth: false,
+                    placement: PLACEMENT.into(),
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(node
+            .client()
+            .call(
+                RequestContext::root(),
+                MergeDoc {
+                    drawer: dummy_drawer,
+                    capability,
+                    command: None,
+                    source_id: doc_id.clone(),
+                    at: At::Current,
+                    target_id: doc_id.clone(),
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    for drawer_id in [None, Some(doc_id.clone())] {
+        assert_eq!(
+            op(node
+                .client()
+                .call(
+                    RequestContext::root(),
+                    QueryDatumRefs {
+                        capability,
+                        drawer_id,
+                        selector: DatumRefSelector::Origin {
+                            doc_id: doc_id.clone(),
+                            datum_key: None,
+                        },
+                    },
+                )
+                .await),
+            Err(DocsError::Denied),
+        );
+    }
+    assert!(matches!(
+        node.client()
+            .call(
+                RequestContext::root(),
+                PollDatums {
+                    capability,
+                    predicate: Predicate::IsDoc {
+                        doc_id: doc_id.clone()
+                    },
+                    datums: DatumSelection::All,
+                    after: 0,
+                    limit: 0,
+                    hold_ms: 0,
+                },
+            )
+            .await,
+        Err(ClientError::Method(DocsError::Denied))
+    ));
 }
 
 /// Delegates to the ledger, but parks every placement forever after reporting it, so a create or

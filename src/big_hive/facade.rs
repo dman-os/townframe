@@ -189,8 +189,11 @@ pub(crate) mod directory;
 mod interest;
 mod net;
 mod plan;
+mod prekey_bundle;
 mod spawn;
 mod sync;
+#[cfg(any(test, feature = "test-support"))]
+mod test_link;
 
 use directory::DocDirectory;
 use net::Connections;
@@ -214,11 +217,15 @@ pub use plan::MembershipBatch;
 pub use plan::Plan;
 pub use plan::PlanOutputs;
 pub use plan::Slot;
+pub use prekey_bundle::PrekeyBundle;
+pub use prekey_bundle::PrekeyBundleError;
 #[cfg(test)]
 pub(crate) use spawn::NodeSpawn;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
 pub use sync::SyncKeyhiveError;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_link::connect_in_memory;
 mod edit;
 
 pub use edit::DocEdit;
@@ -245,6 +252,10 @@ pub struct Seed(zeroize::Zeroizing<[u8; 32]>);
 impl Seed {
     pub fn new(bytes: [u8; 32]) -> Self {
         Self(zeroize::Zeroizing::new(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
@@ -440,9 +451,10 @@ impl<E: Embedder> Keys<E> {
         })
     }
 
-    /// The keyhive signer of `who`, asking the embedder for its seed, and entering the individual's
-    /// subduction signer in [`Opened`]. A seed that is not `who`'s is the embedder's bug.
-    async fn open(&self, who: IndividualId) -> Result<KeyhiveSigner, KeyUnavailable> {
+    /// The seed and keyhive signer of `who`, asking the embedder for its seed, and entering the
+    /// individual's subduction signer in [`Opened`]. A seed that is not `who`'s is the embedder's
+    /// bug.
+    async fn open_seed(&self, who: IndividualId) -> Result<(Seed, KeyhiveSigner), KeyUnavailable> {
         let seed = self.embedder.seed(who).await?;
         let signing = ed25519_dalek::SigningKey::from_bytes(&seed.0);
         assert_eq!(
@@ -455,7 +467,13 @@ impl<E: Embedder> Keys<E> {
             .lock()
             .expect("never held across a panic")
             .insert(who, SubductionSigner::from_bytes(&seed.0));
-        Ok(KeyhiveSigner(signing))
+        Ok((seed, KeyhiveSigner(signing)))
+    }
+
+    /// The keyhive signer of `who`, asking the embedder for its seed, and entering the individual's
+    /// subduction signer in [`Opened`]. A seed that is not `who`'s is the embedder's bug.
+    async fn open(&self, who: IndividualId) -> Result<KeyhiveSigner, KeyUnavailable> {
+        self.open_seed(who).await.map(|(_, signer)| signer)
     }
 
     async fn key_encryption_keys(
@@ -489,6 +507,22 @@ trait Keyring: Send + Sync {
     /// needs) and its registry row, written in one transaction, so a crash leaves all of it or
     /// none. Idempotent, and a registered individual is not asked for entropy.
     fn register(&self, who: IndividualId) -> BoxFuture<'_, Result<(), KeyUnavailable>>;
+
+    /// Import `bundle`'s prekey pair(s) and signed prekey operations in one transaction, recording
+    /// `who` in `hive_frozen_individual` and `frozen_set` when `frozen` is `true`.
+    fn register_imported<'a>(
+        &'a self,
+        bundle: &'a PrekeyBundle,
+        frozen: bool,
+        frozen_set: &'a Mutex<BTreeSet<IndividualId>>,
+    ) -> BoxFuture<'a, Result<(), KeyUnavailable>>;
+
+    /// Export a [`PrekeyBundle`] from `who`'s seed, stored prekey operations, and only the share
+    /// key pairs referenced by those prekey operations.
+    fn export_bundle(
+        &self,
+        who: IndividualId,
+    ) -> BoxFuture<'_, Result<PrekeyBundle, KeyUnavailable>>;
 
     /// The subduction signer of `who`, for a node that serves as it.
     fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<SubductionSigner, KeyUnavailable>>;
@@ -555,6 +589,108 @@ impl<E: Embedder> Keyring for Keys<E> {
                 <E::Db>::commit(tx).await.expect("the individual commits");
             }
             Ok(())
+        }
+        .boxed()
+    }
+
+    fn register_imported<'a>(
+        &'a self,
+        bundle: &'a PrekeyBundle,
+        frozen: bool,
+        frozen_set: &'a Mutex<BTreeSet<IndividualId>>,
+    ) -> BoxFuture<'a, Result<(), KeyUnavailable>> {
+        async move {
+            let who = bundle.individual_id();
+            let (seed, _) = self.open_seed(who).await?;
+            assert_eq!(
+                *seed.as_bytes(),
+                bundle.seed_bytes(),
+                "the embedder's seed for an imported individual does not match the bundle"
+            );
+            let keks = self.key_encryption_keys(who).await?;
+            let db = self.embedder.db();
+            let store = SqliteKeyhiveStore::<Ref, E::Db>::new(db.clone(), who, keks);
+            let tx = db.begin_write().await.expect("a write begins");
+            {
+                let session = store.session(&tx);
+                session
+                    .put_key_pairs(&bundle.key_pairs_vec())
+                    .await
+                    .expect("the key pairs are kept");
+                session
+                    .append_prekey_ops(who, &bundle.prekey_ops_vec())
+                    .await
+                    .expect("the prekey operations are kept");
+                session
+                    .register_individual()
+                    .await
+                    .expect("the individual is registered");
+                if frozen {
+                    crate::sqlite::queries::freeze_individual(
+                        &tx,
+                        Identifier::from(who).to_bytes().to_vec(),
+                    )
+                    .await
+                    .expect("the frozen individual is recorded");
+                }
+            }
+            if frozen {
+                frozen_set
+                    .lock()
+                    .expect("never held across a panic")
+                    .insert(who);
+            }
+            <E::Db>::commit(tx)
+                .await
+                .expect("the imported individual commits");
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn export_bundle(
+        &self,
+        who: IndividualId,
+    ) -> BoxFuture<'_, Result<PrekeyBundle, KeyUnavailable>> {
+        async move {
+            let (seed, _) = self.open_seed(who).await?;
+            let keks = self.key_encryption_keys(who).await?;
+            let db = self.embedder.db();
+            let store = SqliteKeyhiveStore::<Ref, E::Db>::new(db.clone(), who, keks);
+            let reader = db.begin_read().await.expect("a read begins");
+            let prekey_ops = store
+                .session(&reader)
+                .load_prekey_ops(who)
+                .await
+                .expect("the prekey operations load");
+            let all_pairs = store
+                .session(&reader)
+                .load_key_pairs()
+                .await
+                .expect("the key pairs load");
+            <E::Db>::end_read(reader).await.expect("a read ends");
+
+            let mut referenced = BTreeSet::new();
+            for op in &prekey_ops {
+                match op.as_ref() {
+                    keyhive_core::principal::individual::op::KeyOp::Add(add) => {
+                        referenced.insert(add.payload().share_key);
+                    }
+                    keyhive_core::principal::individual::op::KeyOp::Rotate(rot) => {
+                        referenced.insert(rot.payload().old);
+                        referenced.insert(rot.payload().new);
+                    }
+                }
+            }
+            let key_pairs: BTreeMap<_, _> = all_pairs
+                .into_iter()
+                .filter(|(pk, _)| referenced.contains(pk))
+                .collect();
+            let ops = prekey_ops.into_iter().map(|op| (*op).clone());
+            Ok(
+                PrekeyBundle::from_parts(zeroize::Zeroizing::new(*seed.as_bytes()), key_pairs, ops)
+                    .expect("a registered individual's stored prekey state and secrets are valid"),
+            )
         }
         .boxed()
     }
@@ -849,6 +985,10 @@ pub struct BigHive<D: SqliteDb> {
     /// so a `std` mutex. Shared with the Hub's catalog, which reads it: a document is readable
     /// while some of these individuals reads it.
     registered: Arc<Mutex<BTreeSet<IndividualId>>>,
+    /// Subset of [`registered`](Self::registered) imported as frozen shared-custody individuals
+    /// ([`BigHive::register_imported_individual`]), whose boundary lanes run with
+    /// `prekey_floor = 0` so no node refills or diverges their prekeys.
+    frozen: Arc<Mutex<BTreeSet<IndividualId>>>,
     keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
@@ -940,6 +1080,7 @@ impl<D: SqliteDb> BigHive<D> {
                 .into_iter()
                 .collect(),
         ));
+        let frozen = prekey_bundle::load_frozen(&db).await;
 
         let parts = crate::declared::open_parts(db.clone(), Arc::clone(&clock), rng.clone())
             .await
@@ -969,6 +1110,7 @@ impl<D: SqliteDb> BigHive<D> {
                 founder: Some(Arc::clone(&backend) as Arc<dyn Founder<D>>),
             },
             PARTITIONS,
+            Arc::clone(&frozen),
         );
         let keyhive_loop = n0_future::task::spawn(async move {
             if let Exit::Trapped { during, cause } = keyhive_loop.await {
@@ -1037,6 +1179,7 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive,
             directory,
             registered,
+            frozen,
             keyring: keys,
             parts,
             group_parts,
@@ -1335,6 +1478,7 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive,
             directory,
             registered,
+            frozen,
             keyring,
             db,
             parts,
@@ -1410,7 +1554,9 @@ impl<D: SqliteDb> BigHive<D> {
         drop((
             heads, backend, registry, interests, slot, keyline, trees, backoff,
         ));
-        drop((observer, rng, wall, clock, parts, db, keyring, registered));
+        drop((
+            observer, rng, wall, clock, parts, db, keyring, frozen, registered,
+        ));
         // every other holder of the keyhive driver's handle (the cipher, the catalog, the nodes'
         // handlers) went with the loops above, so this is the last, and the driver ends
         drop(keyhive);

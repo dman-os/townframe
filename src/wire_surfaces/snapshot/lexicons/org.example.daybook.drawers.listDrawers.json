@@ -1,59 +1,69 @@
 {
   "defs": {
-    "Drawer": {
+    "DrawerRef": {
       "properties": {
-        "layout": {
-          "refs": [
-            "org.example.daybook.drawer.selfDoc",
-            "org.example.daybook.drawer.singleGroup"
-          ],
-          "type": "union"
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
         }
       },
       "required": [
-        "layout"
+        "drawer",
+        "descriptor"
       ],
       "type": "object"
     },
-    "ListedDrawer": {
+    "DrawerView": {
       "properties": {
-        "access": {
-          "enum": [
-            "Relay",
-            "Read",
-            "Write",
-            "Admin"
-          ],
-          "type": "string"
+        "at": {
+          "minimum": 0,
+          "type": "integer"
         },
-        "descriptor": {
-          "ref": "#Drawer",
+        "docs": {
+          "items": {
+            "ref": "#ListedDoc",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "drawer": {
+          "ref": "#DrawerRef",
           "type": "ref"
         },
-        "drawerId": {
+        "level": {
+          "enum": [
+            "read",
+            "edit"
+          ],
           "type": "string"
         },
-        "layout": {
-          "refs": [
-            "org.example.daybook.drawer.selfDoc",
-            "org.example.daybook.drawer.singleGroup"
+        "realmDefault": {
+          "type": "boolean"
+        },
+        "standing": {
+          "enum": [
+            "owner",
+            "member",
+            "lapsed"
           ],
-          "type": "union"
+          "type": "string"
         }
       },
       "required": [
-        "drawerId",
-        "layout",
-        "descriptor",
-        "access"
+        "standing",
+        "drawer",
+        "realmDefault",
+        "docs"
       ],
       "type": "object"
     },
-    "ListedDrawers": {
+    "DrawerViews": {
       "properties": {
         "drawers": {
           "items": {
-            "ref": "#ListedDrawer",
+            "ref": "#DrawerView",
             "type": "ref"
           },
           "type": "array"
@@ -64,13 +74,60 @@
       ],
       "type": "object"
     },
+    "EntryKind": {
+      "enum": [
+        "owned",
+        "shared"
+      ],
+      "type": "string"
+    },
+    "EntryState": {
+      "properties": {
+        "at": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "listed",
+            "delisted",
+            "lapsed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "ListedDoc": {
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "kind": {
+          "ref": "#EntryKind",
+          "type": "ref"
+        },
+        "state": {
+          "ref": "#EntryState",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "doc",
+        "kind",
+        "state"
+      ],
+      "type": "object"
+    },
     "main": {
+      "description": "The drawers the acting individual stands in (or lost standing in, until dismissed).",
       "errors": [
         {
+          "description": "The capability does not reach what the request names.",
           "name": "Denied"
-        },
-        {
-          "name": "SelfChild"
         },
         {
           "name": "Authority"
@@ -79,72 +136,62 @@
           "name": "AuthorityUnavailable"
         },
         {
-          "name": "Docs"
+          "description": "The acting individual does not stand where the operation needs: an Admin of this role.",
+          "name": "NeedsStanding"
         },
         {
-          "name": "DocsUnavailable"
+          "description": "The drawer has no such role.",
+          "name": "NoRole"
         },
         {
-          "description": "Keyhive storage or the engine failed; nothing the caller named is at fault.",
-          "name": "Keyhive"
-        },
-        {
-          "description": "A named group or doc id that is not a 32-byte Ed25519 point.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "A Keyhive group this node does not hold, perhaps not yet synced.",
-          "name": "UnknownGroup"
-        },
-        {
-          "description": "A principal group the caller named that this node does not hold.",
-          "name": "UnknownPrincipal"
-        },
-        {
-          "name": "Storage"
-        },
-        {
+          "description": "This node holds no readable descriptor for the drawer, or the one it holds names another.",
           "name": "UnknownDrawer"
         },
         {
-          "description": "A peer this node has not met: its keyhive identity arrives with a live connection.",
-          "name": "UnknownPeer"
+          "description": "A request named a key that is not a valid public key.",
+          "name": "InvalidKey"
         },
         {
-          "name": "SelfDoc"
+          "description": "A request named a value that is not a doc id.",
+          "name": "InvalidDoc"
         },
         {
-          "name": "AlreadyDrawer"
+          "description": "An invite link token or URL could not be parsed or names an unsupported envelope/transport.",
+          "name": "InvalidInviteLink"
         },
         {
-          "name": "NotAnEntry"
+          "description": "No matching invite record or bid exists for the named drawer.",
+          "name": "InviteNotFound"
         },
         {
-          "name": "ForeignLayout"
+          "description": "The invite was closed and no longer accepts bids or admissions.",
+          "name": "InviteClosed"
         },
         {
-          "name": "CommandInFlight"
+          "description": "The invite's expiry timestamp has passed.",
+          "name": "InviteExpired"
         },
         {
-          "name": "CommandReused"
+          "description": "The invite has already reached its `max_admissions` limit.",
+          "name": "InviteExhausted"
         },
         {
-          "name": "RosterUnreadable"
+          "description": "The bid or offered realm proxy was already decided or admitted.",
+          "name": "DuplicateInviteBid"
         },
         {
-          "name": "InvalidMetaDocSlot"
+          "description": "The named bid realm roots more than one document, so which one is the bid is ambiguous.",
+          "name": "AmbiguousInviteBid"
         },
         {
-          "name": "SuccessorCycle"
-        },
-        {
-          "name": "SuccessorSelf"
+          "description": "The hive did not commit the change, or the service's storage failed; nothing the caller\nnamed is at fault.",
+          "name": "Failed"
         }
       ],
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#ListedDrawers",
+          "ref": "#DrawerViews",
           "type": "ref"
         }
       },
@@ -154,9 +201,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "capability"
-        ],
         "type": "params"
       },
       "type": "query"

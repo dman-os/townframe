@@ -14,8 +14,9 @@ use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::keyed_frontier::TransactionIsolation;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use tokio::sync::Mutex;
-use tokio::sync::OwnedMutexGuard;
+use std::sync::Mutex;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
 use tokio::sync::watch;
 
 pub trait MemoryKeyedFrontierSelector<K>: Send + Sync + 'static {
@@ -190,7 +191,7 @@ where
 }
 
 struct OwnedMemoryKeyedFrontierSource<K, V> {
-    inner: Arc<Mutex<MemoryKeyedFrontierTable<K, V>>>,
+    table: Arc<Mutex<MemoryKeyedFrontierTable<K, V>>>,
 }
 
 #[async_trait]
@@ -200,25 +201,30 @@ where
     V: Clone + Send + Sync,
 {
     async fn view(&self) -> KeyedFrontierResult<MemoryKeyedFrontierView<K, V>> {
-        Ok(self.inner.lock().await.view())
+        Ok(self.table.lock().expect("memory frontier poisoned").view())
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct MemoryKeyedFrontier<K, V> {
-    inner: Arc<Mutex<MemoryKeyedFrontierTable<K, V>>>,
+    table: Arc<Mutex<MemoryKeyedFrontierTable<K, V>>>,
+    /// Single-writer lease mirroring SQLite's write serialization while allowing
+    /// concurrent `view()` snapshots without blocking on uncommitted transactions.
+    writer: Arc<Semaphore>,
 }
 
 impl<K, V> Default for MemoryKeyedFrontier<K, V> {
     fn default() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(MemoryKeyedFrontierTable::default())),
+            table: Arc::new(Mutex::new(MemoryKeyedFrontierTable::default())),
+            writer: Arc::new(Semaphore::new(1)),
         }
     }
 }
 
 pub struct MemoryKeyedFrontierTxn<K, V> {
-    guard: OwnedMutexGuard<MemoryKeyedFrontierTable<K, V>>,
+    table: Arc<Mutex<MemoryKeyedFrontierTable<K, V>>>,
+    _writer: OwnedSemaphorePermit,
     staged: BTreeMap<K, Option<V>>,
     context: (),
     reserved_revision: Option<FrontierRevision>,
@@ -242,21 +248,22 @@ where
         if let Some(revision) = self.reserved_revision {
             return Ok(revision);
         }
-        let revision = self
-            .guard
-            .revision()
-            .checked_add(1)
-            .expect("frontier revision overflow");
+        let current = self
+            .table
+            .lock()
+            .expect("memory frontier poisoned")
+            .revision();
+        let revision = current.checked_add(1).expect("frontier revision overflow");
         self.reserved_revision = Some(revision);
         Ok(revision)
     }
 
     async fn get(&mut self, key: &K) -> KeyedFrontierResult<Option<V>> {
-        Ok(self
-            .staged
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| self.guard.get(key).and_then(|entry| entry.value.clone())))
+        if let Some(staged) = self.staged.get(key) {
+            return Ok(staged.clone());
+        }
+        let table = self.table.lock().expect("memory frontier poisoned");
+        Ok(table.get(key).and_then(|entry| entry.value.clone()))
     }
 
     async fn put(&mut self, key: K, value: V) -> KeyedFrontierResult<()> {
@@ -273,7 +280,11 @@ where
 
     async fn commit(mut self) -> KeyedFrontierResult<FrontierRevision> {
         if self.staged.is_empty() && self.reserved_revision.is_none() {
-            return Ok(self.guard.revision());
+            return Ok(self
+                .table
+                .lock()
+                .expect("memory frontier poisoned")
+                .revision());
         }
         let revision = self.revision().await?;
         let mutations =
@@ -283,7 +294,10 @@ where
                     Some(value) => FrontierMutation::Put { key, value },
                     None => FrontierMutation::Delete { key },
                 });
-        self.guard.apply_at(revision, mutations)?;
+        self.table
+            .lock()
+            .expect("memory frontier poisoned")
+            .apply_at(revision, mutations)?;
         Ok(revision)
     }
 
@@ -462,7 +476,7 @@ where
     {
         let source: Arc<dyn MemoryKeyedFrontierSource<K, V>> =
             Arc::new(OwnedMemoryKeyedFrontierSource {
-                inner: Arc::clone(&self.inner),
+                table: Arc::clone(&self.table),
             });
         open_memory_keyed_frontier(source, selector).await
     }
@@ -511,8 +525,13 @@ where
         Self: 'a;
 
     async fn begin<'a>(&'a self) -> KeyedFrontierResult<Self::Transaction<'a>> {
+        let writer = Arc::clone(&self.writer)
+            .acquire_owned()
+            .await
+            .expect("memory frontier writer semaphore is never closed");
         Ok(MemoryKeyedFrontierTxn {
-            guard: Arc::clone(&self.inner).lock_owned().await,
+            table: Arc::clone(&self.table),
+            _writer: writer,
             staged: BTreeMap::new(),
             context: (),
             reserved_revision: None,
@@ -523,12 +542,7 @@ where
         &'a self,
         _context: Self::Context<'a>,
     ) -> KeyedFrontierResult<Self::Transaction<'a>> {
-        Ok(MemoryKeyedFrontierTxn {
-            guard: Arc::clone(&self.inner).lock_owned().await,
-            staged: BTreeMap::new(),
-            context: (),
-            reserved_revision: None,
-        })
+        self.begin().await
     }
 
     async fn open(

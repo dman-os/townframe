@@ -177,7 +177,11 @@ impl DocAccess for KeylineAccess {
             let Some(drawer) = placement_drawer(placement) else {
                 return Err(AccessError::Refused("invalid drawer placement".into()));
             };
-            let reference = self.drawers.reference_of(drawer).await.map_err(unavailable)?;
+            let reference = self
+                .drawers
+                .reference_of(drawer)
+                .await
+                .map_err(unavailable)?;
             let held = self
                 .drawers
                 .listing()
@@ -188,12 +192,10 @@ impl DocAccess for KeylineAccess {
                 .any(|entry| entry.doc == *document);
             if !held {
                 self.drawers
-                    .add_doc(
-                        AddDoc {
-                            drawer: reference,
-                            doc: Some(document.clone()),
-                        },
-                    )
+                    .add_doc(AddDoc {
+                        drawer: reference,
+                        doc: Some(document.clone()),
+                    })
                     .await
                     .map_err(unavailable)?;
             }
@@ -201,18 +203,18 @@ impl DocAccess for KeylineAccess {
         })
     }
 
-    fn writes_in<'a>(
-        &'a self,
-        doc: &'a DocId,
-        drawer: DrawerId,
-    ) -> AccessFuture<'a, bool> {
+    fn writes_in<'a>(&'a self, doc: &'a DocId, drawer: DrawerId) -> AccessFuture<'a, bool> {
         Box::pin(async move {
             if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
                 return Ok(false);
             }
             // the drawer lists the doc, or its descriptor names it as an inventory
             let listing = self.drawers.listing();
-            Ok(listing.drawers_listing(doc).await.map_err(unavailable)?.contains(&drawer)
+            Ok(listing
+                .drawers_listing(doc)
+                .await
+                .map_err(unavailable)?
+                .contains(&drawer)
                 || listing.inventory_drawer(doc).await.map_err(unavailable)? == Some(drawer))
         })
     }
@@ -248,13 +250,7 @@ impl DocAccess for KeylineAccess {
     }
 
     fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
-        Box::pin(async move {
-            self.drawers
-                .listing()
-                .catch_up()
-                .await
-                .map_err(unavailable)
-        })
+        Box::pin(async move { self.drawers.listing().catch_up().await.map_err(unavailable) })
     }
 
     fn scoped_docs<'a>(
@@ -317,6 +313,7 @@ mod tests {
                 crate::keyline_drawers::test_hive::index(&db).await,
                 test.secrets,
                 NODE,
+                Arc::new(crate::keyline_drawers::invites::NoopInviteNetwork),
             )
             .await
             .unwrap(),
@@ -327,31 +324,63 @@ mod tests {
             .unwrap();
         // the node's docs are founded by its realm's device in the drawer
         let device = drawers.realm(reference.drawer).await.unwrap().device;
-        let access = KeylineAccess::new(Arc::clone(&hive), Acting::node(device), Arc::clone(&drawers));
+        let access = KeylineAccess::new(
+            Arc::clone(&hive),
+            Acting::node(device),
+            Arc::clone(&drawers),
+        );
         let placement = format!("drawer {}", DocId::new(reference.drawer.node().0));
         let context = RequestContext::root();
 
         // the node's realm owns the drawer, so it may create in it; a bad placement is refused
-        assert!(access
-            .check(&context, Holder::Operator, AccessRequest::Create { placement: &placement })
-            .await
-            .unwrap());
-        assert!(!access
-            .check(&context, Holder::Operator, AccessRequest::Create { placement: "elsewhere" })
-            .await
-            .unwrap());
+        assert!(
+            access
+                .check(
+                    &context,
+                    Holder::Operator,
+                    AccessRequest::Create {
+                        placement: &placement
+                    }
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !access
+                .check(
+                    &context,
+                    Holder::Operator,
+                    AccessRequest::Create {
+                        placement: "elsewhere"
+                    }
+                )
+                .await
+                .unwrap()
+        );
 
         // a doc the individual founds is placed by supplying it into the drawer, and then listed
         let created = hive.create_doc(device, NewDoc::default()).await.unwrap();
         let doc = crate::hive::doc_id(created);
-        assert!(access
-            .check(&context, Holder::Operator, AccessRequest::Write(&doc))
+        assert!(
+            access
+                .check(&context, Holder::Operator, AccessRequest::Write(&doc))
+                .await
+                .unwrap()
+        );
+        access
+            .place(&context, None, &doc, &placement)
             .await
-            .unwrap());
-        access.place(&context, None, &doc, &placement).await.unwrap();
-        access.place(&context, None, &doc, &placement).await.unwrap();
+            .unwrap();
+        access
+            .place(&context, None, &doc, &placement)
+            .await
+            .unwrap();
         let readable = access
-            .readable_in_drawer(&context, Holder::Operator, &DocId::new(reference.drawer.node().0))
+            .readable_in_drawer(
+                &context,
+                Holder::Operator,
+                &DocId::new(reference.drawer.node().0),
+            )
             .await
             .unwrap()
             .expect("the owner reads the drawer");
@@ -360,11 +389,20 @@ mod tests {
         // a doc held for others is not its to write: no individual of this node has standing on a
         // doc founded in another node's hive (the people of one test hive are all local)
         let (elsewhere, strangers) = crate::keyline_drawers::test_hive::people(1).await;
-        let other = elsewhere.create_doc(strangers[0].device, NewDoc::default()).await.unwrap();
-        assert!(!access
-            .check(&context, Holder::Operator, AccessRequest::Write(&crate::hive::doc_id(other)))
+        let other = elsewhere
+            .create_doc(strangers[0].device, NewDoc::default())
             .await
-            .unwrap());
+            .unwrap();
+        assert!(
+            !access
+                .check(
+                    &context,
+                    Holder::Operator,
+                    AccessRequest::Write(&crate::hive::doc_id(other))
+                )
+                .await
+                .unwrap()
+        );
         drop((access, drawers));
         hive.shutdown().await;
     }

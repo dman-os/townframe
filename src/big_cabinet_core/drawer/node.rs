@@ -148,7 +148,12 @@ pub enum RoleKind {
     /// inventory) are rooted in.
     #[serde(rename = "meta")]
     Meta,
-    /// The node metadata docs relays must not read are rooted in.
+    /// Non-rotating manager-only metadata node: rooted in Owners at Edit, with MemberManagers at
+    /// Edit (rewired when MemberManagers rotates). Plain Members, Curators and Relays hold no
+    /// standing over it (ADR 077 section 3).
+    #[serde(rename = "managerMeta")]
+    ManagerMeta,
+    /// Reserved for metadata docs relays must not read. Keyline drawers do not mint this role yet.
     #[serde(rename = "sensitive")]
     Sensitive,
     /// The role through which other drawers include this one's children (section 6).
@@ -166,13 +171,14 @@ impl RoleKind {
     /// listed and added to. Sensitive and Links are added when a drawer first uses them (adding a
     /// role later is minting a key and a few grants, and changes nothing existing, but only an
     /// owner can write the descriptor that names it).
-    pub const FOUNDING: [RoleKind; 8] = [
+    pub const FOUNDING: [RoleKind; 9] = [
         Self::Owners,
         Self::MemberManagers,
         Self::Members,
         Self::Curators,
         Self::Relays,
         Self::Meta,
+        Self::ManagerMeta,
         Self::Shared,
         Self::Delisted,
     ];
@@ -259,6 +265,10 @@ pub struct DrawerDescriptor {
     /// Whether this is its realm's default drawer, the one loose docs go to.
     #[serde(default)]
     pub realm_default: bool,
+    /// The manager-only metadata doc rooted in `ManagerMeta` (ADR 077 section 3): holds invite
+    /// records, custody bundles and admission decisions, readable only by Owners and MemberManagers.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub manager_meta: DocId,
     /// The blob inventories of the drawer (`meta.inventories`), by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventories: Vec<InventoryEntry>,
@@ -316,6 +326,7 @@ mod tests {
             ],
             accepts: vec![DocKind::Owned],
             realm_default: true,
+            manager_meta: DocId::new([6; 32]),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -333,6 +344,17 @@ mod tests {
         assert_eq!(descriptor.role(&RoleKind::Relays), None);
         assert!(descriptor.accepts(&DocKind::Owned));
         assert!(!descriptor.accepts(&DocKind::Shared));
+        assert_eq!(RoleKind::FOUNDING.len(), 9);
+        assert_eq!(RoleKind::FOUNDING[5], RoleKind::Meta);
+        assert_eq!(RoleKind::FOUNDING[6], RoleKind::ManagerMeta);
+        assert_eq!(
+            serde_json::to_value(RoleKind::ManagerMeta).unwrap(),
+            json!("managerMeta")
+        );
+        assert_eq!(
+            serde_json::from_value::<RoleKind>(json!("managerMeta")).unwrap(),
+            RoleKind::ManagerMeta
+        );
     }
 
     #[test]
@@ -345,11 +367,15 @@ mod tests {
             ],
             "accepts": ["owned", "mirrored"],
             "realmDefault": false,
+            "managerMeta": DocId::new([6; 32]).to_string(),
             "future": {"x": 1},
         });
         let carried: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(carried.roles[0].role, RoleKind::Owners);
-        assert_eq!(carried.roles[1].role, RoleKind::Unknown("archivists".into()));
+        assert_eq!(
+            carried.roles[1].role,
+            RoleKind::Unknown("archivists".into())
+        );
         assert_eq!(carried.accepts[1], DocKind::Unknown("mirrored".into()));
         assert!(carried.accepts(&DocKind::Unknown("mirrored".into())));
         assert_eq!(serde_json::to_value(carried).unwrap(), value);
@@ -369,6 +395,9 @@ mod tests {
             value,
             json!({"drawer": id.to_string(), "descriptor": DocId::new([5; 32]).to_string()})
         );
-        assert_eq!(serde_json::from_value::<DrawerRef>(value).unwrap(), reference);
+        assert_eq!(
+            serde_json::from_value::<DrawerRef>(value).unwrap(),
+            reference
+        );
     }
 }

@@ -135,7 +135,7 @@ pub struct big_cartridges_core::protocol::CartridgesScope  { publish: bool, name
 pub struct big_cartridges_core::protocol::GetCartridge  { id: CartridgeId }
 pub struct big_cartridges_core::protocol::GetCartridgeVersion  { id: CartridgeId, version: Version }
 pub struct big_cartridges_core::protocol::GetPublisher  {  }
-pub struct big_cartridges_core::protocol::ImportCartridgeDocument  { doc_id: DocId, read: CapId, reach: CapId }
+pub struct big_cartridges_core::protocol::ImportCartridgeDocument  { doc_id: DocId, read: CapId }
 pub struct big_cartridges_core::protocol::ListCartridges  {  }
 pub struct big_cartridges_core::protocol::MintCartridgesCapability  { scope: CartridgesScope, rights: Rights, subject: Option < Uuid7 > }
 pub struct big_cartridges_core::protocol::PublishCartridgeVersion  { envelope: Cartridge }

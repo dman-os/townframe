@@ -1,5 +1,10 @@
 # Realm proxies: design for review (no code written)
 
+Status: Implemented on `stack/node-138-realm-proxies` (§1-§8 record the pre-implementation design and proposals; §6 records the operator simplification; §10 records what was built and open operator questions)
+Owner: nodule / realm-proxies lane
+Updated: 2026-12-03
+Scope: Per-drawer realm proxy groups, steward/device keys and KEKs in the keyring, `Acting` resolution through the drawer listing, and the `org.example.daybook.drawers.*` protocol (ADR 066, ADR 067, ADR 073)
+
 Branch `stack/node-138-realm-proxies`, off `stack/node-129-node-on-hive` (f17cc4c1c). Spec: ADR 073 sections 1 and 7 (+ ledger
 sections 2 Q13/Q15 and 7, keyring and offline notes), ADR 066 sections 2-3, ADR 067 sections 2-3. Operator direction: the keyring
 is `secrets_rs` as it is (native `SecretStore`; browser: PR #466 wrapped secrets).

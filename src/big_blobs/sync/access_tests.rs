@@ -104,8 +104,11 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
 
 struct Fixture {
     owner: Peer,
-    /// The receiver node: its hive serves the receiver individual (which acts) and the owner.
+    owner_hive: crate::test_hive::TestHive,
+    owner_serving: big_hive::ServingNode<sqlite_rs::Database>,
+    /// The receiver node: its own hive serves only the receiver individual.
     hive: crate::test_hive::TestHive,
+    receiver_serving: big_hive::ServingNode<sqlite_rs::Database>,
     receiver_endpoint: iroh::Endpoint,
     receiver_lookup: iroh::address_lookup::MemoryLookup,
     mirrors: InventoryMirrors,
@@ -142,7 +145,11 @@ impl Fixture {
         .await?;
         let receiver = Peer::boot(112, None).await?;
         let runtime = SqliteRuntime::new(Default::default());
-        let hive = crate::test_hive::TestHive::open_as(&runtime, &[112, 111]).await;
+        let owner_hive = crate::test_hive::TestHive::open(&runtime, 111).await;
+        let hive = crate::test_hive::TestHive::open(&runtime, 112).await;
+        let owner_serving = owner_hive.hive.serve(owner_hive.who).await?;
+        let receiver_serving = hive.hive.serve(hive.who).await?;
+        big_hive::connect_in_memory(&receiver_serving, &owner_serving).await;
         let sql = hive.sql.clone();
         let parts = hive.parts().await;
         let (blobs, blob_stop) = crate::boot(crate::Config {
@@ -178,12 +185,15 @@ impl Fixture {
             receiver_lookup.clone(),
         );
         backend.register_peer_addr(
-            PeerKey::new(hive.individuals[1].as_bytes()),
+            PeerKey::new(owner_hive.who.as_bytes()),
             owner.router.endpoint().addr(),
         );
         Ok(Self {
             owner,
+            owner_hive,
+            owner_serving,
             hive,
+            receiver_serving,
             receiver_endpoint,
             receiver_lookup,
             mirrors,
@@ -196,7 +206,7 @@ impl Fixture {
     }
 
     fn owner(&self) -> IndividualId {
-        self.hive.individuals[1]
+        self.owner_hive.who
     }
 
     async fn receiver_access(&self, inventory: &DocId) -> Res<Option<Power>> {
@@ -259,7 +269,10 @@ impl Fixture {
 
     async fn shutdown(self) -> Res<()> {
         self.stop.stop().await;
+        self.receiver_serving.shutdown().await;
+        self.owner_serving.shutdown().await;
         self.hive.shutdown().await;
+        self.owner_hive.shutdown().await;
         self.receiver_endpoint.close().await;
         self.owner.shutdown().await
     }
@@ -273,11 +286,11 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
     let fixture = Fixture::boot(&bytes).await?;
     let result = std::panic::AssertUnwindSafe(async {
         assert_ne!(fixture.hive.who, fixture.owner());
-        let inventory = fixture.hive.create_doc_as(fixture.owner()).await;
+        let inventory = fixture.owner_hive.create_doc().await;
         assert_eq!(fixture.receiver_access(&inventory).await?, None);
         let receiver = Identifier::from(fixture.hive.who);
         fixture
-            .hive
+            .owner_hive
             .hive
             .grant_doc_access(
                 fixture.owner(),
@@ -285,6 +298,10 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
                 receiver,
                 Power::Read,
             )
+            .await?;
+        fixture
+            .receiver_serving
+            .sync_keyhive_with_peer(Identifier::from(fixture.owner()))
             .await?;
         assert_eq!(
             fixture.receiver_access(&inventory).await?,
@@ -336,13 +353,17 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
                 .is_none()
         );
         fixture
-            .hive
+            .owner_hive
             .hive
             .revoke_doc_access(
                 fixture.owner(),
                 big_cabinet::hive::document_id(&inventory)?,
                 receiver,
             )
+            .await?;
+        fixture
+            .receiver_serving
+            .sync_keyhive_with_peer(Identifier::from(fixture.owner()))
             .await?;
         assert_eq!(fixture.receiver_access(&inventory).await?, None);
         assert!(!fixture.mirrors.projection.readable(&inventory).await?);

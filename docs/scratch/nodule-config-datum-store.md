@@ -65,7 +65,7 @@ observation. These are docs-domain operations; they do not depend on big_tasks.
 `CommandId` here is the existing docs-domain idempotency key, not an executor
 command or a task.
 
-[`GrantDrawer` / `RevokeDrawer`](../../src/big_cabinet_core/drawer/protocol.rs)
+[`GrantDrawer` / `RevokeDrawer` (since replaced by `MintHostCapability` / `HostScope`)](../../src/big_cabinet_core/drawer/service.rs)
 operate on a local actor. **Correction to the earlier scope discussion:**
 `RevokePrincipal` revokes a Keyhive peer/group membership; it does not revoke
 nodule actors. Uninstall must revoke this service's local drawer grants, not call

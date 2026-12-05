@@ -1,0 +1,135 @@
+{
+  "defs": {
+    "BucketSummary": {
+      "properties": {
+        "changed_at": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dead_fp": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "len": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "live_count": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "live_fp": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "len",
+        "live_count",
+        "live_fp",
+        "dead_fp",
+        "changed_at"
+      ],
+      "type": "object"
+    },
+    "GetChangedBucketsRequest": {
+      "properties": {
+        "limit_hint": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "offset": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "part_key": {
+          "type": "string"
+        },
+        "since": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to_level": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "namespace",
+        "part_key",
+        "offset",
+        "to_level",
+        "since",
+        "limit_hint"
+      ],
+      "type": "object"
+    },
+    "GetChangedBucketsResponse": {
+      "properties": {
+        "buckets": {
+          "items": {
+            "ref": "#BucketSummary",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "buckets"
+      ],
+      "type": "object"
+    },
+    "Namespace": {
+      "type": "string"
+    },
+    "main": {
+      "description": "Changed buckets are returned for every level from [`Self::offset`].level()\nthrough to [`Self::to_level`], in bucket order.\n\nIf a level is exhausted, the next depth is started from the first bucket of that level.",
+      "errors": [
+        {
+          "description": "The part is unknown, or the requester may not read it: both answer alike, so a refusal\ndoes not confirm the part exists.",
+          "name": "UnknownPart"
+        },
+        {
+          "description": "the request names more buckets than the responder answers at once; none was answered",
+          "name": "TooManyBuckets"
+        },
+        {
+          "description": "the request is malformed: {0}",
+          "name": "Invalid"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#GetChangedBucketsRequest",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#GetChangedBucketsResponse",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.rpc.changedBuckets",
+  "lexicon": 1
+}
