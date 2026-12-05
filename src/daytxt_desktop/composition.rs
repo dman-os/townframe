@@ -146,7 +146,7 @@ pub(crate) async fn assemble<St: OrderedStore + Send + Sync + 'static>(
     packages: Vec<PackageFiles>,
     errors: Vec<String>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
-    daytxt_native::native_runtime(store, packages, &[], errors, engine, &|_| None, &|_| None).await
+    daytxt_native::native_runtime(store, packages, &[], errors, engine, &|_| None).await
 }
 
 #[cfg(test)]

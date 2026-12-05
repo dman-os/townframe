@@ -198,28 +198,15 @@ pub fn wasmtime_engine(
 /// every micro, so none can call a node method (Clay on the node §3).
 pub type MicroEgresses<'a> = &'a dyn Fn(&str) -> Option<Arc<dyn DispatchEgress>>;
 
-/// The configuration datum a composition's install writes for a micro, by its id text: `(tag,
-/// key, value)`, as `clay_node::NodeComposition::config_datum` produces it. `None` for a micro
-/// with none. A host with no node answers `None` for every micro.
-pub type MicroConfigs<'a> = &'a dyn Fn(&str) -> Option<(String, String, serde_json::Value)>;
-
 /// Parse each package and make it a catalog entry run by `engine`. An unparseable package is
-/// reported per entry and never stops the shell. Also answers the routes and values of the
-/// configuration datums `configs` holds for the packages, to write once the composition has
-/// bound the configuration documents.
+/// reported per entry and never stops the shell.
 fn package_micros(
     packages: Vec<PackageFiles>,
     cartridges: &[clay_node::CartridgeMicro],
     engine: impl PackageEngine,
     egresses: MicroEgresses<'_>,
-    configs: MicroConfigs<'_>,
-) -> (
-    Vec<InstalledMicro>,
-    Vec<(FacetRoute, serde_json::Value)>,
-    Vec<String>,
-) {
+) -> (Vec<InstalledMicro>, Vec<String>) {
     let mut installed = Vec::new();
-    let mut config_writes = Vec::new();
     let mut errors = Vec::new();
     // A discovered package is admitted disabled until a user enables it (a stored install datum
     // always wins over this). `DAYTXT_ENABLE_MICROS=all` admits every package enabled instead,
@@ -270,39 +257,6 @@ fn package_micros(
         let sidecar = package.sidecar().clone();
         let bytes = package.bytes().to_vec();
         let egress = node_id.and_then(egresses);
-        if let Some((tag, key, value)) = node_id.and_then(configs) {
-            // A manifest names the facets it reads by tag and never the document, and
-            // the composition keeps one document per configuration binding, so the
-            // datum goes in the document of the binding whose request asks for its tag.
-            // An install that states a datum the micro does not request is a
-            // composition mistake, not something to skip.
-            let request = sidecar
-                .manifest
-                .configuration_requests
-                .iter()
-                .find(|request| {
-                    request.facets.iter().any(|facet| {
-                        facet.tag.as_str() == tag
-                            && facet.key_id.as_deref().is_none_or(|id| id == key)
-                    })
-                })
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{}'s install writes the config datum {tag}/{key}, which its \
-                                 manifest does not request",
-                        package.id()
-                    )
-                });
-            config_writes.push((
-                FacetRoute {
-                    document: daytxt_core::config_document(&request.binding),
-                    branch: daytxt_core::CONFIG_BRANCH.into(),
-                    tag,
-                    key_id: key,
-                },
-                value,
-            ));
-        }
         let engine = engine.clone();
         installed.push(InstalledMicro {
             enabled_on_admission: enable_all
@@ -325,19 +279,15 @@ fn package_micros(
             )
         });
     }
-    (installed, config_writes, errors)
+    (installed, errors)
 }
 
 /// Assemble the native composition over `store` with bundled `packages` and published
 /// `cartridges` installed beside the linked built-ins. Only a micro loaded from `cartridges`
-/// receives the node egress and configuration of its full published id. `package_errors` are
-/// the shell's own discovery failures (an unreadable directory, a missing asset), reported
-/// beside the parse failures. Async because durable
-/// collections load before they report bootstrap, which parks on a disk-backed store. `egresses`
-/// is each package micro's node access (see [`MicroEgresses`]), and `configs` the configuration
-/// datum its install states (see [`MicroConfigs`]), which is written into the micro's
-/// configuration document on every start: an install's datum carries what the node minted for
-/// this boot (a document capability), so it replaces whatever an earlier start persisted.
+/// receives the node egress of its full published id. `package_errors` are the shell's own
+/// discovery failures (an unreadable directory, a missing asset), reported beside the parse
+/// failures. Async because durable collections load before they report bootstrap, which parks
+/// on a disk-backed store.
 pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
     packages: Vec<PackageFiles>,
@@ -345,26 +295,18 @@ pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     package_errors: Vec<String>,
     engine: impl PackageEngine,
     egresses: MicroEgresses<'_>,
-    configs: MicroConfigs<'_>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
     let mut installed = native_micros();
-    let (packages, config_writes, errors) =
-        package_micros(packages, cartridges, engine, egresses, configs);
+    let (packages, errors) = package_micros(packages, cartridges, engine, egresses);
     installed.extend(packages);
     let mut runtime = CompositionRuntime::new(store, installed).await?;
-    for (route, value) in config_writes {
-        runtime
-            .documents()
-            .mock_documents()
-            .external_change(route, Some(value));
-    }
     runtime.installation_errors.extend(package_errors);
     runtime.installation_errors.extend(errors);
     micro_sample::seed_mock_defaults(runtime.documents());
     // Demo seed for the counter package: start its config at zero so the guest renders its
     // value instead of the absent-config notice.
     runtime.documents().mock_documents().seed(
-        clay_docs::FacetRoute {
+        FacetRoute {
             document: "counter-config".into(),
             branch: "main".into(),
             tag: micro_counter_manifest::CONFIG_TAG.into(),
@@ -474,7 +416,6 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         package_errors,
         engine,
         &|micro| node.egress(micro),
-        &|micro| node.config_datum(micro).cloned(),
     )
     .await
     .map_err(|error| format!("cannot load the store: {error}"))
@@ -787,26 +728,10 @@ fn use_wry_host_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clay_mdk::ConfigDecl;
     use std::sync::atomic::Ordering;
 
-    struct FixtureConfig;
-
-    impl ConfigDecl for FixtureConfig {
-        const BINDING: &'static str = "fixture";
-        const NSID: &'static str = "org.example.fixture.config";
-        const KEY: &'static str = "main";
-        type Value = String;
-    }
-
     fn fixture_sidecar() -> clay_mdk::Sidecar {
-        clay_mdk::Sidecar::new(
-            "config-fixture",
-            1,
-            clay_mdk::ManifestBuilder::new()
-                .config::<FixtureConfig>()
-                .build(),
-        )
+        clay_mdk::Sidecar::new("fixture", 1, clay_mdk::ManifestBuilder::new().build())
     }
     #[tokio::test]
     async fn system_back_is_claimed_only_while_the_shell_can_go_back() {
@@ -836,11 +761,11 @@ mod tests {
         let theme_lab = package("theme-lab", &micro_theme_lab_manifest::sidecar());
         // Diagnostics do not authenticate a package, even if a path looks like a catalog origin.
         let fixture = package(
-            "cartridge did:example:publisher/config-fixture",
+            "cartridge did:example:publisher/fixture",
             &fixture_sidecar(),
         );
         let theme_lab_id = clay_mdk::MicroId::local(micro_theme_lab_manifest::ID);
-        let fixture_id = clay_mdk::MicroId::local("config-fixture");
+        let fixture_id = clay_mdk::MicroId::local("fixture");
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
             vec![theme_lab, fixture],
@@ -848,7 +773,6 @@ mod tests {
             Vec::new(),
             wasmtime_engine,
             &|_| panic!("a bundled package must not look up node credentials"),
-            &|_| panic!("a bundled package must not look up node configuration"),
         )
         .await
         .unwrap();
@@ -861,25 +785,23 @@ mod tests {
         assert!(!runtime.is_enabled(&fixture_id));
     }
 
-    /// Replacing a bundle by name must not merge two publishers or route a config or egress
-    /// lookup to the local namespace. Each factory receives its own component, and the one
-    /// install that supplies a config writes it at the manifest's requested binding.
+    /// A cartridge replaces a bundle by name, but not another publisher's cartridge. Each
+    /// factory receives its own component and the node is asked for egress by its full id.
     #[tokio::test]
-    async fn cartridge_packages_keep_their_publishers_for_node_access_and_configuration() {
+    async fn cartridge_packages_keep_their_publishers_for_node_access() {
         let manifest_json = serde_json::to_vec(&fixture_sidecar()).unwrap();
         let bundled = PackageFiles {
             origin: "fixture".to_owned(),
             manifest_json: manifest_json.clone(),
             component: vec![],
         };
-        let id = "did:example:publisher/config-fixture";
-        let other_id = "did:example:other/config-fixture";
+        let id = "did:example:publisher/fixture";
+        let other_id = "did:example:other/fixture";
         let cartridge = |id: &str, component: &[u8]| clay_node::CartridgeMicro {
             micro: id.to_owned(),
             manifest_json: manifest_json.clone(),
             component: component.to_vec(),
         };
-        let datum = serde_json::json!("installed config");
         let egress_ids = std::cell::RefCell::new(Vec::new());
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
@@ -903,15 +825,6 @@ mod tests {
                 egress_ids.borrow_mut().push(micro.to_owned());
                 None
             },
-            &|micro| match micro {
-                published if published == id => Some((
-                    FixtureConfig::NSID.into(),
-                    FixtureConfig::KEY.into(),
-                    datum.clone(),
-                )),
-                published if published == other_id => None,
-                other => panic!("unexpected config lookup {other}"),
-            },
         )
         .await
         .unwrap();
@@ -933,17 +846,7 @@ mod tests {
         assert!(
             !runtime
                 .micros()
-                .contains(&clay_mdk::MicroId::local("config-fixture"))
-        );
-        let route = FacetRoute {
-            document: daytxt_core::config_document(FixtureConfig::BINDING),
-            branch: daytxt_core::CONFIG_BRANCH.into(),
-            tag: FixtureConfig::NSID.into(),
-            key_id: FixtureConfig::KEY.into(),
-        };
-        assert_eq!(
-            runtime.documents().mock_documents().get(&route),
-            Some(datum)
+                .contains(&clay_mdk::MicroId::local("fixture"))
         );
     }
 }
