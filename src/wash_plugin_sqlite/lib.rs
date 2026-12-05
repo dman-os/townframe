@@ -125,10 +125,6 @@ impl SqliteReadTransactionToken {
 }
 
 impl Held<Tx> {
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the guard serializes use of one transaction handle across its awaited statements"
-    )]
     pub async fn query(
         &self,
         sql: &str,
@@ -142,10 +138,6 @@ impl Held<Tx> {
             .map_err(to_wit_error)
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the guard serializes use of one transaction handle across its awaited statements"
-    )]
     pub async fn execute(
         &self,
         sql: &str,
@@ -159,10 +151,6 @@ impl Held<Tx> {
             .map_err(to_wit_error)
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the guard serializes use of one transaction handle across its awaited statements"
-    )]
     pub async fn execute_batch(
         &self,
         sql: &str,
@@ -176,10 +164,6 @@ impl Held<Tx> {
 }
 
 impl Held<ReadTx> {
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the guard serializes use of one transaction handle across its awaited statements"
-    )]
     pub async fn query(
         &self,
         sql: &str,
