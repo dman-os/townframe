@@ -13,6 +13,12 @@ On 2026-12-05 the four real `wasm32-wasip3` components were built locally on an 
 
 For each component: `wasm-tools strip --delete '^[.]debug_' "$component" -o "$copy"` (wasm-tools 1.261.0), `wasm-tools validate --features all "$copy"`, `stat -c%s` and `gzip -n -6 -c | wc -c` on both files. Lab's `wasm-tools component wit` output was identical before and after. **Debug sections account for about 89% of Lab's uncompressed bytes.** No installed bytes or digests were changed. These are artifact sizes, not measured HTTP transfers, memory, or latency. Test release packaging *before* signing/indexing a component, preserve the matching debug artifact for diagnosis, and compare the same browser journey before drawing a runtime conclusion.
 
+## Packaged pre-Drawers run: no runtime baseline yet
+
+On `6ac07a092` the standard site served a 30,583,287-byte Lab component (BLAKE3 `4b4aa0144544b50835a9b359e2f0413b526c5784ad75b8b17da98a88d76d17c6`, verified against the index). This is a later build than the stripping experiment above. The host was 13,596,948 bytes; the four indexed guests totaled 89,723,655 bytes. These counts are decoded bodies, not compressed transfers.
+
+**0 of 3 fresh Chromium profiles passed strict mode** (Chromium 156.0.8078.4, Playwright 1.64.1). All three reached the reply in Mock review, but each reported four host panics and four corresponding `pageerror: unreachable` events. Do not use their timing, CPU or memory samples. In this host's Wasm disassembly the only direct caller of `SystemTime::elapsed` is Dioxus `SerializedVisibleData::from`. The pinned `49e05de` serializer reads the *age* of the observation while its decoder expects its *timestamp* (`packages/html/src/events/visible.rs`). That clock read also panics on `wasm32-unknown-unknown`. Tests replaying already-serialized events bypass the failing conversion; keep a real visibility event in the strict browser journey when verifying a fork fix.
+
 ## Run the interaction benchmark
 
 From the repo root in `nix develop`, with daytxt_web's pinned Playwright already provisioned:
