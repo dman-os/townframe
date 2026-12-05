@@ -4,12 +4,20 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-11-24 (rebased onto node-76; layers 56-63: CI fixed and scoped, NSID clay half, the micro clock, blob reach)
+Updated: 2026-12-05 (local laptop-only drawer preparation on frozen main)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
 
-## Where things are (2026-11-25)
+## Local drawer preparation (2026-12-05)
+
+`stack/claytxt-115-drawer-prep` is linear on frozen main `9f05714ab`; the published branch tips have not been rebased. The first 75 commits project clean path changes from the 90 source edges `a3d9a7322..9a07363d5`. Four integration commits adapt the remaining paths, including #414's Clay host changes, shared CLI boot and packaging without the intxt product. These are topical review layers, not 79 independently buildable releases. `5e9828940` is the integrated common cut.
+
+The next 38 commits through `df155be47` integrate #435's kit and parts changes (`43f101e49`), #424's ADR 059 (`6d389c62c`), #438's identity (`c2c771360`), #429's scrub (`364c623ca`), #412's ADR 058 (`0c661d1f8`) and #426's rack (`02218d6c7`). ADR 057 includes the separate clarification from `be15e0d7d`. #414's source is `00dd8773e`; its old nodules merge is not a parent here. The standalone `micro_review` package stays with intxt. A generated stylesheet may differ from the source tip because that package no longer contributes classes.
+
+**Next base:** the green nodules successor to `integration/node-149-phase2` (last inspected: `c36f22b72`, #537), not a future merge to main. The operator-side browser test bridge is not a micro API. [Lab → Drawers acceptance](./dayframe-shell-ledger.md#drawer-mvp-2026-12-05) defines what must work before calling this a two-peer demo.
+
+## Previous stack (2026-11-25)
 
 - **Tip:** layer 79 (#380). #344 (layer 69) was green on CI; layers 70-79 are drafts. Three cuts to main are in
   flight from a lane: the facet-grant port (`clay_docs::FacetAccess`), then the legacy workspace exclusion, then

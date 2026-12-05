@@ -6,7 +6,13 @@ Status: Investigation and plan. Read from `origin/feat/desktop-node` (cf3a90bf).
 Owner: claytxt lane; operator decides the items under "Decisions".
 Scope: `daytxt_desktop`, `daytxt_mobile`, `daytxt_web` (renamed), the Wasm micro packages, the intxt guest, `src/nix/`, `.github/workflows/`.
 
-## Today
+## Current package set (2026-12-05)
+
+Clay no longer builds or installs the intxt product. `daytxt-packages` ships Lab; `daytxt-packages-dev` and the local desktop/web dev build contain Counter, Layout, Lab and Theme Lab. Android stages Counter and Layout. Lab's mock review experiment uses `review_mock`, not the intxt review cartridge. The node's own `micros_nodule_guest` remains part of the node. A standalone component/sidecar pair carries no drawer grant.
+
+The investigation below is dated: its intxt guest, review packages, CI proposals and machine assignments are **not** current build or deployment instructions. The implemented package definitions are in `src/nix/packages.nix` and `x/daytxt-packages.ts`.
+
+## Original investigation (2026-11-18)
 
 Artifacts exist only as developer-demo builds, all inside `nix develop` shells:
 

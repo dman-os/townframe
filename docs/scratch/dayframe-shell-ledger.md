@@ -8,6 +8,25 @@ Updated: 2026-11-05 (S1, S2, S2b and S3 landed)
 Branch `feat/dayframe-shell`, stacked on PR #79 (`feat/better-collections`). Design: FDR 006
 (shell grammar) and ADR 032 (shell micro and component kit), both accepted 2026-11-05.
 
+## Drawer MVP (2026-12-05)
+
+The next demo is **Lab → Drawers**, in the existing sandboxed `micro_lab`, not a new cartridge product. The test is whether two people can share a drawer, see a note change on the other node, and understand what revocation does. Pegboard, scrub-strip polish, the production review viewer (intxt's stack) and further Web Components work are out of this cut. The UI must not claim encrypted or synced on the strength of a local write receipt.
+
+- **Authority gate:** the same installed cartridge `uses`, operator-approved grants, core `micros.handles`/`awaitHandles`, actor binding and `dispatch.local` path as any other micro. The operator can install or consent, never perform a guest query on its behalf. Missing authority is a different UI state from a successfully empty drawer. Never put a bearer in the DOM, trace or URL. A Lab grant is for the entire Lab micro, not just one experiment.
+- **Handoff to nodules:** the Keyline drawer wire differs from main's. Pin the green commit and check method Lexicons, signed invitation flow, per-operation scopes and revocation there before implementing membership controls. The two-context scenario in `src/big_node_web/e2e/node.spec.ts` on node-149 is transport evidence; its operator-side test bridge is not the guest API. Blob mirroring is a gate for cross-peer attachments, not for a text note. No `/work` mount is needed for this demo.
+- **Acceptance:** use isolated browser storage and distinct node IDs. Drive the guest UI to share and edit, reload, then revoke; check the peer cannot read a *new* edit (not that already-read plaintext disappeared). Keep same-origin tab/leader-lock behavior as a separate test. Record edit-to-peer-visible latency, bytes for a small edit and a burst, idle CPU and memory, plus what a user actually sees while waiting or denied.
+- **Plugin cost:** baseline the packaged Lab before changing its mount. Compare repeated guest interactions on the same laptop, with the Wasm build, browser, and samples recorded. Separate host/renderer totals from guest memory. Conditional next experiment: ADR 059 layer 3's generated element and shared sheets, measured on the same workload; DSD, `exportparts`, slots and external embedding need not precede this demo.
+- **Open question: web events alongside collections?** Collect a concrete transient interaction (e.g. an invitation-completed notification) that does not fit a state map or an existing callback. Before adding an API, specify sender/receiver scope, what a late subscriber misses, and what happens at unmount or revocation. Do not implement a global event bus for the demo.
+
+### What the green handoff must supply
+
+| Boundary | Evidence now | Evidence needed for the demo |
+|---|---|---|
+| Publish and consent | `big_cartridges::import::micro_pair` publishes a standalone sidecar as `description`, with empty `micro.uses`. Adding permissions to the description does not change this. | Publish the actual Lab bytes and author declarations in the staged `Cartridge` envelope; resolve its pin and inspect its `#method` and read `#drawers` uses. Independently consent to one drawer and not a second. |
+| Browser egress | Frozen-main wcmp declines `wasi:http/client.send`. Node-149 has `wcmp_wasi::http::Egress`; its browser test uses a page bridge. | Bind the published guest's requests through the shared egress and worker port. The mounted guest, not a page helper, must see only its granted drawer, and lose it after withdrawal. |
+| Discovery and sharing | At `c36f22b72` the node test calls `introduceTicket`, `connectTicket`, `realmCard`, `introduceRealm`, `welcomeRealm` on its bridge. `PrepareAdmission` and member changes are drawer methods. | Confirm the five peer/realm functions' guest-callable equivalents or the non-guest setup they legitimately require. Check effective powers and a truthful roster separately from `ListDrawers`: Keyline returns standing, not a grant to administer the drawer. |
+| Confidentiality | The webnode test checks a sealed endpoint key and two-way transfer; neither demonstrates that a relay cannot read the note. | Record the protection boundary for the actual note and what the relay can observe. After revoke and a new edit, keep an authorized peer online as a positive control so a disconnected receiver does not count as denial. |
+
 ## Operator decisions (2026-11-05)
 
 - Most micros ship as Wasm; native only where needed. Wasmtime runs on Android.
