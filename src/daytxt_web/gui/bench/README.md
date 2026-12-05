@@ -19,6 +19,17 @@ On `6ac07a092` the standard site served a 30,583,287-byte Lab component (BLAKE3 
 
 **0 of 3 fresh Chromium profiles passed strict mode** (Chromium 156.0.8078.4, Playwright 1.64.1). All three reached the reply in Mock review, but each reported four host panics and four corresponding `pageerror: unreachable` events. Do not use their timing, CPU or memory samples. In this host's Wasm disassembly the only direct caller of `SystemTime::elapsed` is Dioxus `SerializedVisibleData::from`. The pinned `49e05de` serializer reads the *age* of the observation while its decoder expects its *timestamp* (`packages/html/src/events/visible.rs`). That clock read also panics on `wasm32-unknown-unknown`. Tests replaying already-serialized events bypass the failing conversion; keep a real visibility event in the strict browser journey when verifying a fork fix.
 
+## First Lab build with the scoped Drawers query
+
+The locally built guest importing `wasi:http/client@0.3.0` came within 4,533,994 bytes of the native cartridge loader's 64 MiB limit. Compare the actual component files, not the pre-rack estimate:
+
+| Lab build (BLAKE3 prefix) | As built | gzip -6 | Without `.debug_*` | Without `.debug_*`, gzip -6 |
+|---|---:|---:|---:|---:|
+| Served pre-Drawers, `4b4aa0144544` | 30,583,287 | 6,510,808 | 3,247,591 | 933,730 |
+| Drawers candidate, `1ec477d3d22d` | 62,574,870 | 12,695,891 | 3,996,834 | 1,151,289 |
+
+Of the 31,991,583-byte raw increase, 749,243 bytes remain after removing the debug sections. All four files validated; stripping each copy left its WIT unchanged. The Drawers row is a local artifact, not evidence of an HTTP transfer, a mounted cartridge or permission to list a drawer. Raising the loader limit would not address the size of the debug payload.
+
 ## Run the interaction benchmark
 
 From the repo root in `nix develop`, with daytxt_web's pinned Playwright already provisioned:
