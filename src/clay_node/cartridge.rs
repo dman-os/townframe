@@ -216,12 +216,8 @@ impl NodeComposition {
                     // handles are announced on; the new handles are bound to them.
                     Some(Installed { egress, state, .. }) => (egress, state),
                     None => (
-                        Arc::new(MicroEgress::attached(
-                            minting.dispatch.clone(),
-                            handles.actor,
-                            Some(handles.handles.dispatch),
-                        )),
-                        Arc::new(MintedState::new(handles.handles.docs)),
+                        Arc::new(MicroEgress::detached(minting.dispatch.clone())),
+                        Arc::new(MintedState::new(None)),
                     ),
                 };
                 let watched = Watched {
@@ -229,8 +225,7 @@ impl NodeComposition {
                     egress: Arc::clone(&egress),
                     state: Arc::clone(&state),
                 };
-                watched.bind(Some(handles), true);
-                self.follower.watch(micro.clone(), watched);
+                self.follower.watch(micro.clone(), watched, handles);
                 Installed {
                     egress,
                     config: None,
@@ -273,34 +268,18 @@ struct Watched {
 }
 
 impl Watched {
-    /// Binds the micro's egress and document capability to `micro`'s handles, or takes them away
-    /// when the node answers none (the cartridge's micro was disabled). With `announce`, the
-    /// handles are reported changed to whoever follows [`NodeComposition::handles_changed`].
-    fn bind(&self, micro: Option<&MicroHandles>, announce: bool) {
-        match micro {
-            Some(micro) => {
-                self.egress
-                    .rebind(micro.actor, Some(micro.handles.dispatch));
-                *self
-                    .state
-                    .doc_capability
-                    .lock()
-                    .expect("doc capability lock") = micro.handles.docs;
-            }
-            None => {
-                self.egress.unbind();
-                *self
-                    .state
-                    .doc_capability
-                    .lock()
-                    .expect("doc capability lock") = None;
-            }
-        }
-        if announce {
-            self.state
-                .generation
-                .send_modify(|generation| *generation += 1);
-        }
+    /// Replaces the handles as one egress binding, then announces the updated document state
+    /// to followers. A missing micro withdraws the binding even from already mounted guests.
+    fn bind(&self, micro: Option<&MicroHandles>) {
+        self.egress.bind(micro);
+        *self
+            .state
+            .doc_capability
+            .lock()
+            .expect("doc capability lock") = micro.and_then(|micro| micro.handles.docs);
+        self.state
+            .generation
+            .send_modify(|generation| *generation += 1);
     }
 }
 
@@ -329,15 +308,18 @@ impl HandlesFollower {
     }
 
     /// Follows `watched` from now on, replacing an earlier one of the same micro.
-    fn watch(&self, micro: String, watched: Watched) {
+    fn watch(&self, micro: String, watched: Watched, handles: &MicroHandles) {
         self.watched.send_modify(|all| {
+            watched.bind(Some(handles));
             all.insert(micro, watched);
         });
     }
 
     fn unwatch(&self, micro: &str) {
         self.watched.send_modify(|all| {
-            all.remove(micro);
+            all.remove(micro)
+                .expect("an installed cartridge micro is watched")
+                .bind(None);
         });
     }
 
@@ -382,15 +364,20 @@ async fn follow_handles(
                 moved.expect("following the handles of the cartridges' micros")
             }
         };
-        watched.send_modify(|all| {
-            for (cartridge, handles) in moved.cartridges {
-                // A micro dropped while the poll was out is no longer followed.
-                let Some(watched) = all.get_mut(&cartridge) else {
-                    continue;
-                };
-                watched.revision = handles.revision;
-                watched.bind(handles.micros.first(), true);
+        watched.send_if_modified(|all| {
+            // A mount can be replaced after awaitHandles wins the select but before this write.
+            // Never bind the old poll's answer to a new incarnation, even one of the same id.
+            if changes.has_changed().expect(SENDER_LIVES) {
+                return false;
             }
+            for (cartridge, handles) in moved.cartridges {
+                let watched = all
+                    .get_mut(&cartridge)
+                    .expect("the response is for a polled cartridge");
+                watched.revision = handles.revision;
+                watched.bind(handles.micros.first());
+            }
+            true
         });
     }
 }

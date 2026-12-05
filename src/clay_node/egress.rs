@@ -16,6 +16,8 @@ use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::drawer::protocol::DrawersError;
+use big_cabinet_core::drawer::protocol::ListDrawers;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
@@ -25,47 +27,69 @@ use big_nodule::egress::WorkloadCaller;
 use clay_guest_session::egress::DispatchEgress;
 use clay_guest_session::egress::EgressBody;
 use futures::future::BoxFuture;
+use http::StatusCode;
+use method_core::Method as _;
+use micros_nodule::MicroHandles;
+use service_client_core_rs::xrpc::XrpcBody;
+use service_client_core_rs::xrpc::encode_request;
 use service_client_native_rs::Client;
+use service_core_rs::xrpc::XrpcErrorEnvelope;
 use service_core_rs::xrpc::bearer_header_value;
+use service_core_rs::xrpc::domain_error_envelope;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-/// What the host signs as and presents for one micro.
-#[derive(Clone, Copy)]
+/// One mint's credentials. The host prepares the scoped list target at bind time; it never
+/// gives this URI to the guest, and a call cannot mix handles from different mints.
+#[derive(Clone)]
 struct Binding {
-    /// The micro's own actor capability, the signer of every call, so dispatch binds the call to
-    /// this actor.
     signer: CapId,
-    /// The capability the host presents for the micro, or `None` for a micro with no granted
-    /// methods (or none minted), whose every call is then refused for want of a credential.
-    capability: Option<CapId>,
+    dispatch: CapId,
+    list_drawers: Option<http::Uri>,
 }
 
-/// One micro's `dispatch.local` egress: calls are signed by the micro's actor and present the
-/// micro's capability. Clones share the binding, so the egress a host handed to the micro's
-/// incarnation follows [`Self::rebind`], and the binding is read at each call, so a re-mint
-/// reaches a micro that is running.
+impl From<&MicroHandles> for Binding {
+    fn from(micro: &MicroHandles) -> Self {
+        Self {
+            signer: micro.actor,
+            dispatch: micro.handles.dispatch,
+            list_drawers: micro.handles.drawers.map(|capability| {
+                let scoped = encode_request(
+                    ListDrawers::XRPC,
+                    &RequestContext::root(),
+                    &Default::default(),
+                    &ListDrawers { capability },
+                )
+                .expect("the node's typed list query encodes");
+                format!("/{}", scoped.path)
+                    .parse()
+                    .expect("a list query URI")
+            }),
+        }
+    }
+}
+
+/// One micro's `dispatch.local` egress. Its clones share a binding, read once per call,
+/// so a running incarnation follows the node's re-mints without a guest-held capability.
 #[derive(Clone)]
 pub struct MicroEgress {
     dispatch: Client<DispatchProtocol>,
-    binding: Arc<Mutex<Binding>>,
+    binding: Arc<Mutex<Option<Binding>>>,
 }
 
 impl MicroEgress {
-    /// The egress of a micro whose handles the node's `micros` nodule minted: `signer` is the
-    /// micro's actor capability and `capability` its dispatch handle, as `micros.handles` answers
-    /// them. The host mints nothing for it.
-    pub fn attached(
-        dispatch: Client<DispatchProtocol>,
-        signer: CapId,
-        capability: Option<CapId>,
-    ) -> Self {
+    /// A mount has no authority until the host binds the node's published handles to it.
+    pub(crate) fn detached(dispatch: Client<DispatchProtocol>) -> Self {
         Self {
             dispatch,
-            binding: Arc::new(Mutex::new(Binding { signer, capability })),
+            binding: Arc::default(),
         }
+    }
+
+    pub(crate) fn bind(&self, micro: Option<&MicroHandles>) {
+        *self.binding.lock().expect("binding lock") = micro.map(Binding::from);
     }
 
     /// Gives `actor` (the micro's actor, opened by the host) a capability for exactly `scope`,
@@ -74,7 +98,7 @@ impl MicroEgress {
     /// not a way to say "everything".
     ///
     /// INTERIM, for a micro that is in no cartridge ([`crate::MicroInstall`]): a cartridge's micro
-    /// is minted by the node ([`Self::attached`]).
+    /// is minted by the node and bound to the egress as one set of handles.
     pub async fn install(
         dispatch: Client<DispatchProtocol>,
         minter: Authorization,
@@ -82,7 +106,7 @@ impl MicroEgress {
         scope: DispatchScope,
     ) -> Result<Self, ClientError<DispatchError>> {
         if scope.operations.is_empty() && scope.authorities.is_empty() {
-            return Ok(Self::attached(dispatch, actor.capability, None));
+            return Ok(Self::detached(dispatch));
         }
         let minted = dispatch
             .call_with(
@@ -96,29 +120,34 @@ impl MicroEgress {
                 },
             )
             .await?;
-        Ok(Self::attached(
+        Ok(Self {
             dispatch,
-            actor.capability,
-            Some(minted.capability_id),
-        ))
+            binding: Arc::new(Mutex::new(Some(Binding {
+                signer: actor.capability,
+                dispatch: minted.capability_id,
+                list_drawers: None,
+            }))),
+        })
     }
 
-    /// Signs as `signer` and presents `capability` from the next call on. This is how a re-mint
-    /// the node made reaches a running micro: its incarnation holds this egress, not a capability.
-    /// The node retracts the handles it replaced.
-    pub fn rebind(&self, signer: CapId, capability: Option<CapId>) {
-        *self.binding.lock().expect("binding lock") = Binding { signer, capability };
-    }
-
-    /// Presents no capability from the next call on: the micro's handles were taken away.
-    pub fn unbind(&self) {
-        self.binding.lock().expect("binding lock").capability = None;
-    }
-
-    /// The capability the host presents for the micro, `None` for a micro that can call nothing.
+    /// The dispatch capability presented by the host, if one is bound.
     pub fn capability(&self) -> Option<CapId> {
-        self.binding.lock().expect("binding lock").capability
+        self.binding
+            .lock()
+            .expect("binding lock")
+            .as_ref()
+            .map(|bound| bound.dispatch)
     }
+}
+
+fn drawers_denied() -> http::Response<EgressBody> {
+    egress::http_response(
+        StatusCode::FORBIDDEN,
+        XrpcBody::json(
+            serde_json::to_vec(&domain_error_envelope(&DrawersError::Denied))
+                .expect("a drawer error envelope serializes"),
+        ),
+    )
 }
 
 impl DispatchEgress for MicroEgress {
@@ -127,26 +156,53 @@ impl DispatchEgress for MicroEgress {
         mut request: http::Request<EgressBody>,
     ) -> BoxFuture<'static, http::Response<EgressBody>> {
         let dispatch = self.dispatch.clone();
-        let Binding { signer, capability } = *self.binding.lock().expect("binding lock");
+        let binding = self.binding.lock().expect("binding lock").clone();
         Box::pin(async move {
+            let listing = request.method() == http::Method::GET
+                && request.uri().path().strip_prefix("/xrpc/") == Some(ListDrawers::XRPC.nsid);
+            if listing {
+                if request.uri().query().is_some_and(|query| !query.is_empty()) {
+                    return egress::http_response(StatusCode::BAD_REQUEST, XrpcBody::json(
+                        br#"{"error":"InvalidRequest","message":"listDrawers takes no guest parameters"}"#.as_slice(),
+                    ));
+                }
+                let Some(target) = binding
+                    .as_ref()
+                    .and_then(|bound| bound.list_drawers.as_ref())
+                else {
+                    return drawers_denied();
+                };
+                // Substitute only the typed target. The original GET body, trace, and budget
+                // still go through the same validation as any other guest request.
+                *request.uri_mut() = target.clone();
+            }
             // The engine already drops a guest's credential; the composition owns the header
             // regardless, so no engine can leak one through.
             request.headers_mut().remove(http::header::AUTHORIZATION);
-            if let Some(capability) = capability {
+            let caller = binding.map(|bound| {
                 request.headers_mut().insert(
                     http::header::AUTHORIZATION,
                     http::HeaderValue::from_str(&bearer_header_value(&Authorization::id_text(
-                        capability,
+                        bound.dispatch,
                     )))
                     .expect("a bearer capability id is a valid header value"),
                 );
+                WorkloadCaller {
+                    signer: bound.signer,
+                    missing_authority: None,
+                }
+            });
+            let (status, body) = egress::call_http(&dispatch, caller.as_ref(), request).await;
+            // Shared dispatch reports a refused method as an untyped XRPC Denied. The scoped
+            // list has a domain Denied for this; never turn other HTTP/transport failures into it.
+            if listing
+                && status == StatusCode::FORBIDDEN
+                && let XrpcBody::Json(bytes) = &body
+                && serde_json::from_slice::<XrpcErrorEnvelope>(bytes)
+                    .is_ok_and(|error| error.error() == "Denied" && error.details().is_empty())
+            {
+                return drawers_denied();
             }
-            // A micro is not a nodule's routine, so no refusal is refined to a missing authority.
-            let caller = WorkloadCaller {
-                signer,
-                missing_authority: None,
-            };
-            let (status, body) = egress::call_http(&dispatch, Some(&caller), request).await;
             egress::http_response(status, body)
         })
     }

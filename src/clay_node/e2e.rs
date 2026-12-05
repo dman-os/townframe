@@ -68,6 +68,7 @@ use operator::Operator;
 
 mod egress;
 mod operator;
+mod scoped_drawers;
 
 const ECHO: &str = "org.example.clay.test.dispatch.echo";
 const REVEAL: &str = "org.example.clay.test.dispatch.reveal";
