@@ -1,6 +1,6 @@
 version = 1
 role = "application"
-dependency_reason = "The CLI reaches a node either through its server's socket or by booting big_node in process, and serves the node's dispatch router to itself in the second case."
+dependency_reason = "day_node finds or boots the node. The CLI calls its typed operations over the holder's socket, or serves big_node's dispatch router in process when it holds the node itself."
 allowed_dependencies = [
     "big_blobs_core",
     "big_cabinet",
@@ -10,11 +10,10 @@ allowed_dependencies = [
     "big_dispatch_core",
     "big_node",
     "big_nodule_core",
-    "big_repo",
+    "day_node",
     "method_core",
     "secrets_rs",
     "service_utils_rs",
-    "sqlite_rs",
     "utils_rs",
 ]
 allow_external_api_types = false

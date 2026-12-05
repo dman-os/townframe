@@ -20,14 +20,12 @@ path = "main.rs"
 # internal
 method_core.workspace = true
 utils_rs.workspace = true
-sqlite_rs.workspace = true
-secrets_rs.workspace = true
 service_utils_rs.workspace = true
 big_node.workspace = true
+day_node.workspace = true
 big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_nodule_core.workspace = true
-big_repo.workspace = true
 big_cabinet.workspace = true
 big_cartridges_core.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest"] }
@@ -67,12 +65,7 @@ serde_json.workspace = true
 data-encoding.workspace = true
 
 #
-# crypto
-rand.workspace = true
-
-#
 # fs and os
-directories.workspace = true
 libc = "0.2"
 
 [build-dependencies]
