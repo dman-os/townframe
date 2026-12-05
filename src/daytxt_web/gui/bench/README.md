@@ -1,5 +1,20 @@
 # Sandboxed Lab on a laptop
 
+## Laptop size checkpoint before the drawer UI
+
+On 2026-12-05 the four real `wasm32-wasip3` components were built locally on an AMD Ryzen 9 7940HS with `--profile wasm-release` (opt level 3, thin LTO, line tables). This was the pre-rack, pre-Drawers guest source at the common layer-79 cut; the hashes below identify the actual measured files, not a hypothetical release. Sizes are bytes.
+
+| Guest | SHA-256 prefix | As built | gzip -6 | Without `.debug_*` | Without `.debug_*`, gzip -6 |
+|---|---|---:|---:|---:|---:|
+| Counter | `b2b5f09f49e4` | 18,292,326 | 3,980,963 | 1,529,552 | 461,997 |
+| Layout | `98ce827c2328` | 18,720,098 | 4,089,485 | 1,667,024 | 501,957 |
+| Lab | `3810b992aca8` | 30,408,788 | 6,488,346 | 3,245,807 | 932,978 |
+| Theme Lab | `217d40f2f8c4` | 21,390,397 | 4,548,313 | 2,284,926 | 635,966 |
+
+For each component: `wasm-tools strip --delete '^[.]debug_' "$component" -o "$copy"` (wasm-tools 1.261.0), `wasm-tools validate --features all "$copy"`, `stat -c%s` and `gzip -n -6 -c | wc -c` on both files. Lab's `wasm-tools component wit` output was identical before and after. **Debug sections account for about 89% of Lab's uncompressed bytes.** No installed bytes or digests were changed. These are artifact sizes, not measured HTTP transfers, memory, or latency. Test release packaging *before* signing/indexing a component, preserve the matching debug artifact for diagnosis, and compare the same browser journey before drawing a runtime conclusion.
+
+## Run the interaction benchmark
+
 From the repo root in `nix develop`, with daytxt_web's pinned Playwright already provisioned:
 
 ```sh
