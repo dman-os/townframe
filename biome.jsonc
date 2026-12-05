@@ -14,6 +14,10 @@
       "!src/ui/assets/tailwind.css",
       // Generated wire contracts are checked byte-for-byte by `cargo x guardrails wire`.
       "!src/wire_surfaces/snapshot",
+      // Generated Quint models: `spec/<model>.py regen` compiles the model and writes the TLC
+      // graph as compact JSON, which the conformance tests parse. Reformatting it would make
+      // every regen a formatter diff without changing a graph.
+      "!**/spec/*.graph.json",
       // Build artifacts
       "!node_modules",
       "!**/.expo",

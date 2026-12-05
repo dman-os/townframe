@@ -8,9 +8,12 @@ import { expect, test } from "@playwright/test";
 for (const objects of [1000, 10000]) {
   test(`whole sync of ${objects} objects in the browser`, async ({ page }) => {
     const failures: string[] = [];
-    page.on("pageerror", (error) => failures.push(`pageerror: ${error.message}`));
+    page.on("pageerror", (error) =>
+      failures.push(`pageerror: ${error.message}`),
+    );
     page.on("console", (message) => {
-      if (message.type() === "error") failures.push(`console: ${message.text()}`);
+      if (message.type() === "error")
+        failures.push(`console: ${message.text()}`);
     });
     await page.goto(`/?mode=bench&n=${objects}&rtt_ms=0`);
     await expect(page.locator("#bench")).toContainText("BENCH_RECORD", {
@@ -21,7 +24,9 @@ for (const objects of [1000, 10000]) {
       // `target` is filled in by x/bench.ts from the tier, not by the page.
       console.log(line);
     }
-    expect(lines.some((line) => line.includes('"metric":"wall_ns"'))).toBe(true);
+    expect(lines.some((line) => line.includes('"metric":"wall_ns"'))).toBe(
+      true,
+    );
     expect(failures).toEqual([]);
   });
 }
