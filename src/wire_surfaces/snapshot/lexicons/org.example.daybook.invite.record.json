@@ -2,8 +2,7 @@
   "defs": {
     "main": {
       "nullable": [
-        "expiresAt",
-        "maxAdmissions"
+        "expiresAt"
       ],
       "properties": {
         "bidAddresses": {
@@ -53,10 +52,6 @@
             "pairingInvite"
           ],
           "type": "string"
-        },
-        "maxAdmissions": {
-          "minimum": 0,
-          "type": "integer"
         },
         "nonce": {
           "type": "string"

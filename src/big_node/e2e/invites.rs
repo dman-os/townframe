@@ -5,7 +5,6 @@
 
 use super::harness::Cluster;
 use super::operator;
-use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
@@ -16,7 +15,6 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteNoticeTier;
-use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -48,7 +46,6 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
                     extra: Default::default(),
                 },
                 expires_at: None,
-                max_admissions: Some(1),
                 base_url: Some("https://daybook.local/join".into()),
             },
         )
@@ -156,7 +153,8 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
         })
         .await;
 
-    // Alice admits Bob; admitting Carol afterwards hits `max_admissions == 1` (`InviteExhausted`).
+    // Alice admits Bob, then Carol's separate bid as well: the invite has no admission cap, so
+    // every reviewed bid is admitted (single-use/caps wait for big tasks).
     let alice = cluster.node(0);
     alice
         .core
@@ -177,7 +175,7 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
         )
         .await
         .unwrap();
-    let carol_attempt = alice
+    alice
         .core
         .drawers
         .client
@@ -194,14 +192,8 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
                 },
             },
         )
-        .await;
-    assert!(
-        matches!(
-            carol_attempt,
-            Err(ClientError::Method(DrawersError::InviteExhausted))
-        ),
-        "expected InviteExhausted, got {carol_attempt:?}"
-    );
+        .await
+        .unwrap();
 
     // Bob's node verifies `invite_commitment`, binds `G''`, reads Alice's existing note, and
     // publishes a new note that syncs back to Alice.

@@ -56,13 +56,6 @@
           ],
           "type": "string"
         },
-        "maxAdmissions": {
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "nonce": {
           "type": "string"
         },

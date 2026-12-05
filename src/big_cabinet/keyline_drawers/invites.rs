@@ -86,7 +86,7 @@ pub struct NoopInviteNetwork;
 impl InviteNetwork for NoopInviteNetwork {
     fn local_addresses(&self) -> Vec<DnodeAddress> {
         vec![
-            "dnode:https:in-memory.local"
+            "dnode:iroh:in-memory.local"
                 .parse()
                 .expect("static dnode address is valid"),
         ]
@@ -112,8 +112,6 @@ pub enum InviteHostError {
     Closed,
     #[error("the invite has expired")]
     Expired,
-    #[error("the invite has reached its maximum number of admissions")]
-    Exhausted,
     #[error("the invite bid has already been decided")]
     DuplicateBid,
     #[error("the bid realm {0:?} roots more than one document")]
@@ -232,7 +230,6 @@ impl KeylineDrawers {
             created_by: open.acting().group,
             created_at: Timestamp::now(),
             expires_at: params.expires_at,
-            max_admissions: params.max_admissions,
             nonce: encode_b64url(&nonce),
             invite_commitment: encode_b64url(&commitment),
             usher_bundle: encode_b64url(usher_bundle.to_bytes().as_slice()),

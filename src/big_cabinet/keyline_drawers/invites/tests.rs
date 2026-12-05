@@ -165,7 +165,7 @@ async fn assert_zero_target_invite_edges(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn multi_invitee_isolation_reader_reuse_caps_and_bulletin_board_close() {
+async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
@@ -189,7 +189,6 @@ async fn multi_invitee_isolation_reader_reuse_caps_and_bulletin_board_close() {
                 extra: Default::default(),
             },
             expires_at: None,
-            max_admissions: Some(1),
             base_url: Some("https://daybook.example/join".into()),
         })
         .await
@@ -271,7 +270,8 @@ async fn multi_invitee_isolation_reader_reuse_caps_and_bulletin_board_close() {
     })
     .await;
 
-    // Admit Bob's bid; re-admitting Bob fails with DuplicateBid and admitting Carol fails with Exhausted.
+    // Admit Bob's bid; re-admitting Bob fails with DuplicateBid, and Carol's separate bid is
+    // admitted too because the invite carries no admission cap.
     alice
         .drawers
         .manage_invite(
@@ -298,20 +298,18 @@ async fn multi_invitee_isolation_reader_reuse_caps_and_bulletin_board_close() {
             .await,
         Err(HostError::Invite(InviteHostError::DuplicateBid))
     ));
-    assert!(matches!(
-        alice
-            .drawers
-            .manage_invite(
-                target.clone(),
-                InviteAction::AdmitBid {
-                    invite_drawer: issued.invite_drawer.drawer,
-                    invite_realm: carol_bid.invite_realm.drawer,
-                    grant_role: None,
-                },
-            )
-            .await,
-        Err(HostError::Invite(InviteHostError::Exhausted))
-    ));
+    alice
+        .drawers
+        .manage_invite(
+            target.clone(),
+            InviteAction::AdmitBid {
+                invite_drawer: issued.invite_drawer.drawer,
+                invite_realm: carol_bid.invite_realm.drawer,
+                grant_role: None,
+            },
+        )
+        .await
+        .unwrap();
 
     // Bob's follower verifies `invite_commitment` and binds `G''` to `target`.
     until("bob binds admitted drawer", || async {
@@ -422,7 +420,6 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
                 extra: Default::default(),
             },
             expires_at: None,
-            max_admissions: Some(1),
             base_url: None,
         })
         .await
@@ -584,7 +581,6 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
                 extra: Default::default(),
             },
             expires_at: None,
-            max_admissions: None,
             base_url: None,
         })
         .await
@@ -660,7 +656,6 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
                     .checked_sub(Duration::from_secs(60))
                     .unwrap(),
             ),
-            max_admissions: None,
             base_url: None,
         })
         .await
@@ -706,7 +701,6 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
                 extra: Default::default(),
             },
             expires_at: None,
-            max_admissions: None,
             base_url: None,
         })
         .await
@@ -903,7 +897,6 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
                         extra: Default::default(),
                     },
                     expires_at: None,
-                    max_admissions: None,
                     base_url: None,
                 })
                 .await

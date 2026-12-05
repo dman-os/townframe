@@ -522,8 +522,6 @@ pub struct InviteRecord {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_admissions: Option<u64>,
     pub nonce: String,
     pub invite_commitment: String,
     pub usher_bundle: String,

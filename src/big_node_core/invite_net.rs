@@ -79,12 +79,6 @@ impl InviteNetwork for PeersInviteNetwork {
                             }
                         }
                     }
-                    DnodeAddress::Https(_) | DnodeAddress::Wss(_) => {
-                        last_error = Some(format!(
-                            "dnode transport `{}` is not enabled on this node",
-                            address.transport()
-                        ));
-                    }
                 }
             }
             Err(last_error.unwrap_or_else(|| "invite carries no dialable dnode address".to_owned()))

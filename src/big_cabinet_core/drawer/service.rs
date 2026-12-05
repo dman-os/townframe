@@ -113,9 +113,6 @@ pub enum DrawersError {
     /// The invite's expiry timestamp has passed.
     #[error("the invite has expired")]
     InviteExpired,
-    /// The invite has already reached its `max_admissions` limit.
-    #[error("the invite has reached its maximum number of admissions")]
-    InviteExhausted,
     /// The bid or offered realm proxy was already decided or admitted.
     #[error("the invite bid has already been decided")]
     DuplicateInviteBid,

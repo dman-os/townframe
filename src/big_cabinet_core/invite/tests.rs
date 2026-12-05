@@ -26,8 +26,7 @@ fn sample_link() -> InviteLink {
         reader_bundle: SecretBytes::new(vec![0xaa, 0xbb, 0xcc, 0xdd]),
         addresses: vec![
             DnodeAddress::iroh("endpointticket12345").unwrap(),
-            DnodeAddress::https("relay.example.com:8443/subduction").unwrap(),
-            DnodeAddress::wss("[::1]:9443/ws").unwrap(),
+            DnodeAddress::iroh("relayticket67890").unwrap(),
         ],
         node_card: vec![0x01, 0x02, 0x03],
         expires_at_ms: Some(1_765_000_000_000),
@@ -159,18 +158,18 @@ fn invite_link_round_trips_binary_bare_and_fragment_urls_and_rejects_bad_envelop
     ));
 
     for (kind, reader, addrs, card) in [
-        ("", vec![1u8], vec!["dnode:https:example.com"], vec![1u8]),
+        ("", vec![1u8], vec!["dnode:iroh:ticket"], vec![1u8]),
         (
             "drawer-invite",
             vec![],
-            vec!["dnode:https:example.com"],
+            vec!["dnode:iroh:ticket"],
             vec![1u8],
         ),
         ("drawer-invite", vec![1u8], vec![], vec![1u8]),
         (
             "drawer-invite",
             vec![1u8],
-            vec!["dnode:https:example.com"],
+            vec!["dnode:iroh:ticket"],
             vec![],
         ),
     ] {
@@ -314,7 +313,7 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
         "ownerStewardBundle": encode_b64url(b"steward-bundle"),
         "ownerDeviceBundle": encode_b64url(b"device-bundle"),
         "readerId": group(6).to_string(),
-        "bidAddresses": ["dnode:https:relay.example.com:443/sync"],
+        "bidAddresses": ["dnode:iroh:relayticket"],
         "bidNodeCard": encode_b64url(b"node-card"),
         "futureRecordField": "kept"
     });
@@ -547,7 +546,6 @@ mod declaration {
             created_by: group(6),
             created_at: timestamp("2026-12-05T08:15:30Z"),
             expires_at: Some(timestamp("2026-12-12T08:15:30Z")),
-            max_admissions: Some(10),
             nonce: encode_b64url(&[0x12; 32]),
             invite_commitment: encode_b64url(&[0x34; 32]),
             usher_bundle: encode_b64url(b"u-bundle"),
@@ -555,7 +553,7 @@ mod declaration {
             owner_steward_bundle: encode_b64url(b"s-bundle"),
             owner_device_bundle: encode_b64url(b"d-bundle"),
             reader_id: group(8),
-            bid_addresses: vec!["dnode:wss:relay.example.com:443/ws".into()],
+            bid_addresses: vec!["dnode:iroh:relayticket".into()],
             bid_node_card: encode_b64url(b"relay-card"),
             extra: [("note".into(), json!("conference qr"))].into(),
         };

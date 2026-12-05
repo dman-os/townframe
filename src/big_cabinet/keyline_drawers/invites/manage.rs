@@ -183,7 +183,6 @@ impl KeylineDrawers {
                 created_by: record.created_by,
                 created_at: record.created_at,
                 expires_at: record.expires_at,
-                max_admissions: record.max_admissions,
                 admitted_count,
                 pending_bids,
                 admissions: admission_views,
@@ -284,16 +283,6 @@ impl KeylineDrawers {
         }) {
             return Err(InviteHostError::DuplicateBid.into());
         }
-        let admitted_count = for_invite
-            .filter(|a| a.status.known() == Some(KnownInviteAdmissionStatus::Admitted))
-            .count() as u64;
-        if record
-            .max_admissions
-            .is_some_and(|max| admitted_count >= max)
-        {
-            return Err(InviteHostError::Exhausted.into());
-        }
-
         let (usher, _, _) = self.import_record_custody(&record, true).await?;
         let (bid_realm_ref, bid_doc, bid) = match self
             .discover_usher_bids(usher)

@@ -138,7 +138,7 @@ pub(super) struct MeshEndpoint {
 
 impl MeshEndpoint {
     pub(super) fn addr(site: usize) -> DnodeAddress {
-        DnodeAddress::https(format!("node-{site}.local")).unwrap()
+        DnodeAddress::iroh(format!("node-{site}.local")).unwrap()
     }
 
     fn site_of(addr: &DnodeAddress) -> Option<usize> {

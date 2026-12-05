@@ -110,8 +110,7 @@
     },
     "InviteView": {
       "nullable": [
-        "expiresAt",
-        "maxAdmissions"
+        "expiresAt"
       ],
       "properties": {
         "admissions": {
@@ -158,10 +157,6 @@
             "pairingInvite"
           ],
           "type": "string"
-        },
-        "maxAdmissions": {
-          "minimum": 0,
-          "type": "integer"
         },
         "pendingBids": {
           "items": {
@@ -241,10 +236,6 @@
         {
           "description": "The invite's expiry timestamp has passed.",
           "name": "InviteExpired"
-        },
-        {
-          "description": "The invite has already reached its `max_admissions` limit.",
-          "name": "InviteExhausted"
         },
         {
           "description": "The bid or offered realm proxy was already decided or admitted.",

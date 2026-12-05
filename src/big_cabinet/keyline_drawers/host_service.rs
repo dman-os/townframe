@@ -174,7 +174,6 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawersError {
         HostError::Invite(InviteHostError::NotFound(id)) => DrawersError::InviteNotFound(*id),
         HostError::Invite(InviteHostError::Closed) => DrawersError::InviteClosed,
         HostError::Invite(InviteHostError::Expired) => DrawersError::InviteExpired,
-        HostError::Invite(InviteHostError::Exhausted) => DrawersError::InviteExhausted,
         HostError::Invite(InviteHostError::DuplicateBid) => DrawersError::DuplicateInviteBid,
         HostError::Invite(InviteHostError::AmbiguousBid(id)) => {
             DrawersError::AmbiguousInviteBid(*id)

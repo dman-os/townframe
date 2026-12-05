@@ -30,8 +30,6 @@ pub struct IssueInvite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_admissions: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
 }
 
@@ -98,8 +96,6 @@ pub struct InviteView {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_admissions: Option<u64>,
     pub admitted_count: u64,
     pub pending_bids: Vec<InviteBidView>,
     pub admissions: Vec<InviteAdmissionView>,
@@ -132,8 +128,8 @@ pub struct DrawerInvites {
     rename_all_fields = "camelCase"
 )]
 pub enum InviteAction {
-    /// Admit the bid in `invite_realm` directly into `drawer`, enforcing status, expiry,
-    /// `max_admissions`, and duplicate checks against `ManagerMeta`.
+    /// Admit the bid in `invite_realm` directly into `drawer`, enforcing status, expiry, and
+    /// duplicate checks against `ManagerMeta`.
     AdmitBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,

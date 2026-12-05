@@ -119,10 +119,6 @@
           "name": "InviteExpired"
         },
         {
-          "description": "The invite has already reached its `max_admissions` limit.",
-          "name": "InviteExhausted"
-        },
-        {
           "description": "The bid or offered realm proxy was already decided or admitted.",
           "name": "DuplicateInviteBid"
         },
