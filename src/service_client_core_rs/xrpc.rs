@@ -10,6 +10,7 @@ use http::Method;
 use http::StatusCode;
 use http::header;
 use method_core::ByteBody;
+use method_core::Encoding;
 use method_core::HttpInput;
 use method_core::HttpMethod;
 use method_core::MethodKind;
@@ -18,6 +19,7 @@ use method_core::XrpcMethod;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use service_core_rs::Body;
 use service_core_rs::ClientError;
 use service_core_rs::Envelope;
 use service_core_rs::HttpMetadata;
@@ -152,16 +154,17 @@ pub struct Xrpc<H>(pub H);
 impl<H: HttpTransport, P: Unary> UnaryTransport<P> for Xrpc<H> {
     async fn call(
         &self,
-        request: Envelope<P>,
+        mut request: Envelope<P>,
     ) -> Result<ResponseEnvelope<P::Output>, ClientError<P::Error>> {
-        let Envelope {
-            context,
-            metadata,
-            params,
-            ..
-        } = request;
-        let encoded = encode_request(P::XRPC, &context, &metadata, &params)
-            .map_err(XrpcClientError::<P::Error>::Encode)?;
+        let body = request.take_body();
+        let encoded = encode_request_with_body(
+            P::XRPC,
+            &request.context,
+            &request.metadata,
+            &request.params,
+            body,
+        )
+        .map_err(XrpcClientError::<P::Error>::Encode)?;
         let outcome_unknown = P::XRPC.kind == MethodKind::Procedure;
         let response =
             self.0
@@ -173,7 +176,7 @@ impl<H: HttpTransport, P: Unary> UnaryTransport<P> for Xrpc<H> {
                 })?;
         Ok(decode_response(
             P::XRPC,
-            context.request_id,
+            request.context.request_id,
             response.status,
             &response.headers,
             &response.body,
@@ -234,37 +237,87 @@ pub fn write_context_headers(
     Ok(())
 }
 
+/// Encodes a call with only typed parameters. A byte-input call also needs the stream
+/// attached to its [`Envelope`]; use [`Xrpc`] to send that envelope over HTTP.
 pub fn encode_request<P: Serialize>(
     operation: XrpcMethod,
     context: &RequestContext,
     metadata: &HttpMetadata,
     params: &P,
 ) -> Result<XrpcRequest, String> {
+    encode_request_with_body(operation, context, metadata, params, None)
+}
+
+fn encode_request_with_body<P: Serialize>(
+    operation: XrpcMethod,
+    context: &RequestContext,
+    metadata: &HttpMetadata,
+    params: &P,
+    attachment: Option<Body>,
+) -> Result<XrpcRequest, String> {
     if operation.kind == MethodKind::Subscription {
         return Err("the unary HTTP adapter does not support subscriptions".to_owned());
     }
     let mut path = format!("xrpc/{}", operation.nsid);
-    let body = match operation.input {
-        HttpInput::Query => {
-            let query = serde_urlencoded::to_string(params).map_err(|error| error.to_string())?;
-            if !query.is_empty() {
-                path.push('?');
-                path.push_str(&query);
-            }
-            XrpcBody::json(Vec::new())
+    if operation.input == HttpInput::Query {
+        let query = serde_urlencoded::to_string(params).map_err(|error| error.to_string())?;
+        if !query.is_empty() {
+            path.push('?');
+            path.push_str(&query);
         }
-        HttpInput::JsonBody => {
-            XrpcBody::json(serde_json::to_vec(params).map_err(|error| error.to_string())?)
-        }
-    };
+    }
     let mut headers = HeaderMap::new();
     write_context_headers(&mut headers, context, metadata)?;
-    if operation.input == HttpInput::JsonBody {
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-    }
+    let body = match (operation.input_encoding, attachment) {
+        (Encoding::Json, None) => match operation.input {
+            HttpInput::Query => XrpcBody::Json(Vec::new()),
+            HttpInput::JsonBody => {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                XrpcBody::Json(serde_json::to_vec(params).map_err(|error| error.to_string())?)
+            }
+        },
+        (Encoding::Bytes { mime }, Some(Body::Bytes(stream))) => {
+            // Keep the sender's media type (including parameters) on the wire; dispatch
+            // compares its essence with the declared type. The transport pulls the stream.
+            let sent = stream.mime.as_deref();
+            if let (Some(declared), Some(sent)) = (mime, sent)
+                && !method_core::content_type_essence(sent).eq_ignore_ascii_case(declared)
+            {
+                return Err(format!(
+                    "{} expects {declared}, received {sent}",
+                    operation.nsid
+                ));
+            }
+            let content_type = sent.or(mime).unwrap_or("application/octet-stream");
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(content_type).map_err(|error| error.to_string())?,
+            );
+            if let Some(length) = stream.length {
+                headers.insert(header::CONTENT_LENGTH, length.into());
+            }
+            XrpcBody::Bytes(stream)
+        }
+        (Encoding::Bytes { .. }, None) => {
+            return Err(format!("{} requires a byte body", operation.nsid));
+        }
+        (Encoding::Descriptors, _) => {
+            return Err(format!(
+                "{} requires file descriptors, which HTTP cannot carry",
+                operation.nsid
+            ));
+        }
+        (_, Some(body)) => {
+            return Err(format!(
+                "{} does not accept an attached {} body",
+                operation.nsid,
+                body.case()
+            ));
+        }
+    };
     Ok(XrpcRequest {
         method: match operation.method {
             HttpMethod::Get => Method::GET,
