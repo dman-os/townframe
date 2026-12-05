@@ -7,7 +7,6 @@ use super::harness::Cluster;
 use super::operator;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
-use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::OpenInvite;
@@ -210,25 +209,14 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
         .note_is(0, &bobs_reply, "main", "hello from bob via invite")
         .await;
 
-    // Carol holds no standing in Alice's drawer.
-    let carol = cluster.node(2);
-    let carol_drawers = carol
-        .core
-        .drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            operator(carol).metadata(),
-            ListDrawers { capability: None },
-        )
-        .await
-        .unwrap();
-    assert!(
-        carol_drawers
-            .drawers
-            .iter()
-            .all(|d| d.drawer.drawer != drawer.id())
-    );
+    // Carol was admitted through her own bid as well, so she follows the drawer and reads the
+    // note Alice wrote before either invitee existed.
+    cluster
+        .until(async |cluster| cluster.follows(2, &drawer).await)
+        .await;
+    cluster
+        .note_is(2, &initial_note, "main", "welcome to the drawer")
+        .await;
 
     cluster.stop_all().await;
 }
