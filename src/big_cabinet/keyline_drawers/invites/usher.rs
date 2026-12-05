@@ -36,8 +36,12 @@ pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostErr
 
 /// What one per-invitee bid realm offers for review.
 pub(super) enum DiscoveredBid {
-    /// The invitee's bid: the one document rooted in the realm.
-    Bid { doc: DocId, bid: InviteBid },
+    /// The invitee's bid: the one document rooted in the realm. Boxed because `InviteBid` is the
+    /// large variant and the realm list is a cold review path, not a per-message cost.
+    Bid {
+        doc: DocId,
+        bid: Box<InviteBid>,
+    },
     /// The realm roots more than one document, so which one is the bid cannot be known. No
     /// admission can be reviewed from it; [`discover_usher_bids`](KeylineDrawers::discover_usher_bids)
     /// records it so `admitBid` and `rejectBid` fail instead of picking one.
@@ -217,14 +221,14 @@ impl KeylineDrawers {
                         reference,
                         DiscoveredBid::Bid {
                             doc: doc_id,
-                            bid,
+                            bid: Box::new(bid),
                         },
                     ));
                 }
             }
         }
         // One entry per realm, and realms are distinct drawers, so this is a total order.
-        bids.sort_by(|a, b| a.0.drawer.cmp(&b.0.drawer));
+        bids.sort_by_key(|a| a.0.drawer);
         Ok(bids)
     }
 
