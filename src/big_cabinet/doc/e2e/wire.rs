@@ -543,7 +543,9 @@ fn merge_doc_wire() {
         (
             "merge_doc_with_command",
             MergeDoc {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: capability(1),
                 command: Some(command("merge-1")),
                 source_id: document(2),
@@ -554,7 +556,9 @@ fn merge_doc_wire() {
         (
             "merge_doc_bare",
             MergeDoc {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: capability(1),
                 command: None,
                 source_id: document(2),
@@ -573,7 +577,9 @@ fn write_datums_wire() {
         (
             "write_datums_with_command",
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: capability(1),
                 command: Some(command("write-1")),
                 doc_id: document(1),
@@ -587,7 +593,9 @@ fn write_datums_wire() {
         (
             "write_datums_bare",
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                    big_cabinet_core::drawer::GroupKey([0; 32]),
+                ),
                 capability: capability(1),
                 command: None,
                 doc_id: document(1),

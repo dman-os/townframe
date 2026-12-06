@@ -279,7 +279,8 @@ impl AuthorityService {
         let node_key = actor::unseal(&wrapping, NODE_KEY_OWNER, &node.sealed, &node.public_key)?;
         if node_key.to_bytes() != node_seed {
             return Err(AuthorityError::StateCorrupt(
-                "the node database holds another node key than the identity it was booted with".into(),
+                "the node database holds another node key than the identity it was booted with"
+                    .into(),
             ));
         }
         transaction.commit().await?;

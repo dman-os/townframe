@@ -64,15 +64,16 @@ use big_cabinet_core::drawer::node::MAIN_INVENTORY;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_hive::DocReservation;
+use big_hive::GroupRef;
 use big_hive::GroupReservation;
 use big_hive::Known;
 use big_hive::MembershipBatch;
-use big_hive::NewDoc;
 use big_hive::Plan;
 use big_hive::Principal;
 use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -120,8 +121,9 @@ pub fn key(group: GroupId) -> GroupKey {
 pub struct Reserved {
     proxy: GroupReservation,
     drawer: GroupReservation,
-    roles: [GroupReservation; 8],
+    roles: [GroupReservation; 9],
     descriptor: DocReservation,
+    manager_meta_doc: DocReservation,
     main_inventory: DocReservation,
 }
 
@@ -132,6 +134,7 @@ impl Reserved {
             drawer: hive.reserve_group(),
             roles: std::array::from_fn(|_| hive.reserve_group()),
             descriptor: hive.reserve_doc(),
+            manager_meta_doc: hive.reserve_doc(),
             main_inventory: hive.reserve_doc(),
         }
     }
@@ -144,6 +147,11 @@ impl Reserved {
     /// The descriptor doc the plan will found.
     pub fn descriptor(&self) -> DocId {
         crate::hive::doc_id(self.descriptor.id())
+    }
+
+    /// The manager-only metadata doc the plan will found.
+    pub fn manager_meta(&self) -> DocId {
+        crate::hive::doc_id(self.manager_meta_doc.id())
     }
 
     /// The founder's realm proxy group the plan will found.
@@ -167,13 +175,33 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     new: NewDrawer,
     content: impl FnOnce(&DrawerDescriptor) -> Result<Automerge, E>,
 ) -> Result<FoundedDrawer, FoundError<E>> {
-    assert_eq!(founder.drawer, reserved.drawer(), "the founder's realm is in the drawer founded");
-    assert_eq!(founder.group, reserved.proxy(), "the founder's realm group is the one reserved");
+    assert_eq!(
+        founder.drawer,
+        reserved.drawer(),
+        "the founder's realm is in the drawer founded"
+    );
+    assert_eq!(
+        founder.group,
+        reserved.proxy(),
+        "the founder's realm group is the one reserved"
+    );
     let Reserved {
         proxy,
         drawer,
-        roles: [owners, meta, member_managers, members, curators, relays, shared, delisted],
+        roles:
+            [
+                owners,
+                meta,
+                manager_meta,
+                member_managers,
+                members,
+                curators,
+                relays,
+                shared,
+                delisted,
+            ],
         descriptor: descriptor_doc,
+        manager_meta_doc,
         main_inventory,
     } = reserved;
     let by = founder.steward;
@@ -185,6 +213,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         (RoleKind::Curators, &curators),
         (RoleKind::Relays, &relays),
         (RoleKind::Meta, &meta),
+        (RoleKind::ManagerMeta, &manager_meta),
         (RoleKind::Shared, &shared),
         (RoleKind::Delisted, &delisted),
     ]
@@ -208,6 +237,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             .collect(),
         accepts: new.accepts,
         realm_default: new.realm_default,
+        manager_meta: crate::hive::doc_id(manager_meta_doc.id()),
         inventories: vec![InventoryEntry {
             name: MAIN_INVENTORY.into(),
             doc: crate::hive::doc_id(main_inventory.id()),
@@ -217,61 +247,37 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     };
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
 
-    let mut batch = MembershipBatch::new();
-    let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
-    // the founder's realm proxy group: its steward is its root Admin (and signs this plan), its
-    // device an Edit member, so the device acts alone up to Edit and a lost device revokes nothing
-    let proxy_ref = batch.found_group(
-        Roots::Explicit(vec![(Principal::Id(founder.steward.into()), Power::Admin)]),
-        Some(&proxy),
+    let FoundingBatch {
+        batch,
+        owners_ref,
+        meta_ref,
+        manager_meta_ref,
+    } = build_founding_batch(
+        founder,
+        &proxy,
+        &drawer,
+        [
+            &owners,
+            &meta,
+            &manager_meta,
+            &member_managers,
+            &members,
+            &curators,
+            &relays,
+            &shared,
+            &delisted,
+        ],
+        descriptor_doc.id(),
     );
-    batch.add(founder.device, proxy_ref, Power::Edit);
-    // the group, not a key, is the root audience of Owners at Admin: the owner seat
-    let owners_ref = batch.found_group(admins(proxy_ref), Some(&owners));
-    let meta_ref = batch.found_group(
-        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
-        Some(&meta),
-    );
-    let managers_ref = batch.found_group(admins(owners_ref), Some(&member_managers));
-    let members_ref = batch.found_group(admins(managers_ref), Some(&members));
-    let curators_ref = batch.found_group(admins(managers_ref), Some(&curators));
-    let relays_ref = batch.found_group(admins(owners_ref), Some(&relays));
-    let drawer_ref = batch.found_group(
-        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
-        Some(&drawer),
-    );
-    // Shared and Delisted are founded with the drawer, not on first use: only an owner may write
-    // the descriptor that names them, and a plain member adding a shared doc is not one. Both
-    // are empty nodes; the Drawer node is Shared's root audience at Edit (everyone in the drawer
-    // reaches what is supplied into it), and nobody administers either.
-    batch.found_group(
-        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Edit)]),
-        Some(&shared),
-    );
-    batch.found_group(
-        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Read)]),
-        Some(&delisted),
-    );
-    batch
-        .add(curators_ref, drawer_ref, Power::Edit)
-        .add(members_ref, drawer_ref, Power::Edit)
-        .add(members_ref, meta_ref, Power::Read)
-        .add(curators_ref, meta_ref, Power::Read)
-        // a relay joins its role at Read: the role's own supply caps content at Relay, and a
-        // Relay-level membership would cap the metadata at Relay too
-        .add(relays_ref, drawer_ref, Power::Relay)
-        .add(relays_ref, meta_ref, Power::Read)
-        // the discovery edge, after the descriptor is founded
-        .add(descriptor_doc.id(), drawer_ref, Power::Relay);
     let mut plan = Plan::<_, Infallible>::new(hive);
     plan.memberships(by, batch);
     plan.found(
         by,
         // Meta is the root audience, so every role that reads metadata reads the descriptor.
-            // Owners is a root audience too, because keyhive lets a document's history be started
-            // only by an Admin of a root audience (the steward administers Owners through its
-            // group, not Meta). It adds no one: Owners already holds Edit over Meta, and never
-            // rotates.
+        // Owners is a root audience too, because keyhive lets a document's history be started
+        // only by an Admin of a root audience (the steward administers Owners through its
+        // group, not Meta). It adds no one: Owners already holds Edit over Meta, and never
+        // rotates.
         Founding::new()
             .rooted(vec![
                 (Principal::Founded(meta_ref), Power::Edit),
@@ -279,6 +285,20 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             ])
             .with_history(first_history)
             .reserved(&descriptor_doc)
+            .into_new_doc(),
+    )
+    .map_err(|_| FoundError::Unstorable)?;
+    // The manager-only metadata doc is founded with the drawer: rooted in ManagerMeta and Owners
+    // so only Owners and MemberManagers hold standing over it, and named in the descriptor so any
+    // manager's follower pulls it without revealing invite counts or targets to Members or Relays.
+    plan.found(
+        by,
+        Founding::new()
+            .rooted(vec![
+                (Principal::Founded(manager_meta_ref), Power::Edit),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ])
+            .reserved(&manager_meta_doc)
             .into_new_doc(),
     )
     .map_err(|_| FoundError::Unstorable)?;
@@ -307,6 +327,89 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     })
 }
 
+struct FoundingBatch {
+    batch: MembershipBatch,
+    owners_ref: GroupRef,
+    meta_ref: GroupRef,
+    manager_meta_ref: GroupRef,
+}
+
+fn build_founding_batch(
+    founder: &Realm,
+    proxy: &GroupReservation,
+    drawer: &GroupReservation,
+    [
+        owners,
+        meta,
+        manager_meta,
+        member_managers,
+        members,
+        curators,
+        relays,
+        shared,
+        delisted,
+    ]: [&GroupReservation; 9],
+    descriptor_doc: DocumentId,
+) -> FoundingBatch {
+    let mut batch = MembershipBatch::new();
+    let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
+    // the founder's realm proxy group: its steward is its root Admin (and signs this plan), its
+    // device an Edit member, so the device acts alone up to Edit and a lost device revokes nothing
+    let proxy_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Id(founder.steward.into()), Power::Admin)]),
+        Some(proxy),
+    );
+    batch.add(founder.device, proxy_ref, Power::Edit);
+    // the group, not a key, is the root audience of Owners at Admin: the owner seat
+    let owners_ref = batch.found_group(admins(proxy_ref), Some(owners));
+    let meta_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
+        Some(meta),
+    );
+    let manager_meta_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
+        Some(manager_meta),
+    );
+    let managers_ref = batch.found_group(admins(owners_ref), Some(member_managers));
+    let members_ref = batch.found_group(admins(managers_ref), Some(members));
+    let curators_ref = batch.found_group(admins(managers_ref), Some(curators));
+    let relays_ref = batch.found_group(admins(owners_ref), Some(relays));
+    let drawer_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
+        Some(drawer),
+    );
+    // Shared and Delisted are founded with the drawer, not on first use: only an owner may write
+    // the descriptor that names them, and a plain member adding a shared doc is not one. Both
+    // are empty nodes; the Drawer node is Shared's root audience at Edit (everyone in the drawer
+    // reaches what is supplied into it), and nobody administers either.
+    batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Edit)]),
+        Some(shared),
+    );
+    batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Read)]),
+        Some(delisted),
+    );
+    batch
+        .add(managers_ref, manager_meta_ref, Power::Edit)
+        .add(curators_ref, drawer_ref, Power::Edit)
+        .add(members_ref, drawer_ref, Power::Edit)
+        .add(members_ref, meta_ref, Power::Read)
+        .add(curators_ref, meta_ref, Power::Read)
+        // a relay joins its role at Read: the role's own supply caps content at Relay, and a
+        // Relay-level membership would cap the metadata at Relay too
+        .add(relays_ref, drawer_ref, Power::Relay)
+        .add(relays_ref, meta_ref, Power::Read)
+        // the discovery edge, after the descriptor is founded
+        .add(descriptor_doc, drawer_ref, Power::Relay);
+    FoundingBatch {
+        batch,
+        owners_ref,
+        meta_ref,
+        manager_meta_ref,
+    }
+}
+
 /// Found the realm proxy group of a person admitted to a drawer they did not found: `realm.group`,
 /// under `reservation`, with the steward its root Admin and the device an Edit member, signed by
 /// the steward. Their admission then names this group, never a device. The group stands alone
@@ -316,15 +419,30 @@ pub async fn found_proxy(
     reservation: GroupReservation,
     realm: &Realm,
 ) -> Result<(), PlanError<Infallible, Infallible>> {
-    assert_eq!(realm.group, key(reservation.id()), "the realm's group is the one reserved");
+    assert_eq!(
+        realm.group,
+        key(reservation.id()),
+        "the realm's group is the one reserved"
+    );
+    found_proxy_keys(hive, reservation, realm.steward, realm.device).await
+}
+
+/// Found a realm proxy group from its steward and device individuals before a target drawer id is
+/// bound to it (used for unbound invite bid proxies `G''` and bound admissions alike).
+pub async fn found_proxy_keys(
+    hive: &Arc<Hive>,
+    reservation: GroupReservation,
+    steward: keyhive_core::principal::individual::id::IndividualId,
+    device: keyhive_core::principal::individual::id::IndividualId,
+) -> Result<(), PlanError<Infallible, Infallible>> {
     let mut batch = MembershipBatch::new();
     let proxy = batch.found_group(
-        Roots::Explicit(vec![(Principal::Id(realm.steward.into()), Power::Admin)]),
+        Roots::Explicit(vec![(Principal::Id(steward.into()), Power::Admin)]),
         Some(&reservation),
     );
-    batch.add(realm.device, proxy, Power::Edit);
+    batch.add(device, proxy, Power::Edit);
     let mut plan = Plan::<_, Infallible>::new(hive);
-    plan.memberships(realm.steward, batch);
+    plan.memberships(steward, batch);
     hive.write_docs(plan).await.map(drop)
 }
 
@@ -381,7 +499,10 @@ mod tests {
         .expect("the drawer is founded");
 
         // the descriptor states exactly the nodes that were founded, and this drawer
-        let descriptor = stated.into_inner().unwrap().expect("the content was asked for");
+        let descriptor = stated
+            .into_inner()
+            .unwrap()
+            .expect("the content was asked for");
         assert_eq!(descriptor.drawer_id(), founded.reference.drawer);
         assert!(descriptor.realm_default);
         let roles: BTreeMap<_, _> = founded.roles.iter().cloned().collect();
@@ -396,10 +517,8 @@ mod tests {
         // the owner seat is the founder's realm group, never a key of the realm
         let me = identifier(founder.group);
         let drawer = identifier(founded.reference.drawer.node());
-        let descriptor_doc = Identifier::from_bytes(
-            founded.reference.descriptor.to_bytes32().unwrap(),
-        )
-        .unwrap();
+        let descriptor_doc =
+            Identifier::from_bytes(founded.reference.descriptor.to_bytes32().unwrap()).unwrap();
 
         // each role holds its portfolio over the Drawer node
         let direct = hive.members_of(&[drawer], Reach::Direct).await;
@@ -412,19 +531,53 @@ mod tests {
         let meta = identifier(roles[&RoleKind::Meta]);
         let meta_members = hive.members_of(&[meta], Reach::Direct).await;
         let meta_members = &meta_members[&meta];
-        assert_eq!(meta_members[&identifier(roles[&RoleKind::Owners])], Power::Edit);
-        assert_eq!(meta_members[&identifier(roles[&RoleKind::Members])], Power::Read);
-        assert_eq!(meta_members[&identifier(roles[&RoleKind::Relays])], Power::Read);
+        assert_eq!(
+            meta_members[&identifier(roles[&RoleKind::Owners])],
+            Power::Edit
+        );
+        assert_eq!(
+            meta_members[&identifier(roles[&RoleKind::Members])],
+            Power::Read
+        );
+        assert_eq!(
+            meta_members[&identifier(roles[&RoleKind::Relays])],
+            Power::Read
+        );
+
+        let manager_meta = identifier(roles[&RoleKind::ManagerMeta]);
+        let manager_meta_members = hive.members_of(&[manager_meta], Reach::Direct).await;
+        let manager_meta_members = &manager_meta_members[&manager_meta];
+        assert_eq!(
+            manager_meta_members[&identifier(roles[&RoleKind::Owners])],
+            Power::Edit
+        );
+        assert_eq!(
+            manager_meta_members[&identifier(roles[&RoleKind::MemberManagers])],
+            Power::Edit
+        );
+        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Members])));
+        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Curators])));
+        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Relays])));
 
         // the founder's group is an owner: it administers every class below and writes the descriptor
-        for role in [RoleKind::Owners, RoleKind::MemberManagers, RoleKind::Members] {
-            assert_eq!(power(me, identifier(roles[&role])).await, Some(Power::Admin), "{role:?}");
+        for role in [
+            RoleKind::Owners,
+            RoleKind::MemberManagers,
+            RoleKind::Members,
+        ] {
+            assert_eq!(
+                power(me, identifier(roles[&role])).await,
+                Some(Power::Admin),
+                "{role:?}"
+            );
         }
         assert!(power(me, descriptor_doc).await >= Some(Power::Edit));
 
         // the main blob inventory was founded with the drawer, named by the descriptor, and is rooted
         // in Meta: the founder writes it and every role that reads metadata reads it
-        let main = descriptor.inventory(MAIN_INVENTORY).expect("the main inventory is named");
+        let main = descriptor
+            .inventory(MAIN_INVENTORY)
+            .expect("the main inventory is named");
         let main = Identifier::from_bytes(main.to_bytes32().unwrap()).unwrap();
         assert!(power(me, main).await >= Some(Power::Edit));
         let members = identifier(roles[&RoleKind::Members]);
@@ -446,6 +599,7 @@ mod tests {
 mod realm_probe {
     use super::*;
     use crate::keyline_drawers::test_hive::hive;
+    use big_hive::NewDoc;
     use keyhive_core::principal::individual::id::IndividualId;
 
     #[tokio::test(flavor = "multi_thread")]
@@ -465,10 +619,14 @@ mod realm_probe {
         );
         let starters_ref = batch.found_group(Roots::Admins(Vec::new()), Some(&starters));
         batch.add(d, g_ref, Power::Edit).add(d2, g_ref, Power::Edit);
-        batch.add(d, starters_ref, Power::Admin).add(d2, starters_ref, Power::Admin);
+        batch
+            .add(d, starters_ref, Power::Admin)
+            .add(d2, starters_ref, Power::Admin);
         let mut plan = Plan::<_, Infallible>::new(&hive);
         plan.memberships(s, batch);
-        hive.write_docs(plan).await.expect("S founds the realm and the drawer");
+        hive.write_docs(plan)
+            .await
+            .expect("S founds the realm and the drawer");
 
         let access = async |agent: IndividualId, node: Identifier| {
             hive.agent_access_on(Identifier::from(agent), node).await
@@ -478,38 +636,96 @@ mod realm_probe {
             Identifier::from(owners.id()),
             Identifier::from(drawer.id()),
         );
-        eprintln!("PROBE standing S: G={:?} Owners={:?} Drawer={:?}", access(s, g_id).await, access(s, owners_id).await, access(s, drawer_id).await);
-        eprintln!("PROBE standing D: G={:?} Owners={:?} Drawer={:?}", access(d, g_id).await, access(d, owners_id).await, access(d, drawer_id).await);
+        eprintln!(
+            "PROBE standing S: G={:?} Owners={:?} Drawer={:?}",
+            access(s, g_id).await,
+            access(s, owners_id).await,
+            access(s, drawer_id).await
+        );
+        eprintln!(
+            "PROBE standing D: G={:?} Owners={:?} Drawer={:?}",
+            access(d, g_id).await,
+            access(d, owners_id).await,
+            access(d, drawer_id).await
+        );
 
         let drawer_p = Principal::Id(drawer_id);
         let g_p = Principal::Id(g_id);
         let owners_p = Principal::Id(owners_id);
         let starters_id = Identifier::from(starters.id());
         let starters_p = Principal::Id(starters_id);
-        eprintln!("PROBE standing D over Starters={:?}, S over Starters={:?}", access(d, starters_id).await, access(s, starters_id).await);
+        eprintln!(
+            "PROBE standing D over Starters={:?}, S over Starters={:?}",
+            access(d, starters_id).await,
+            access(s, starters_id).await
+        );
         let cases: Vec<(&str, Vec<(Principal, Power)>)> = vec![
             ("roots=[Drawer Edit]", vec![(drawer_p, Power::Edit)]),
             ("roots=[G Edit]", vec![(g_p, Power::Edit)]),
-            ("roots=[Drawer Edit, G Edit]", vec![(drawer_p, Power::Edit), (g_p, Power::Edit)]),
-            ("roots=[Drawer Edit, Owners Edit]", vec![(drawer_p, Power::Edit), (owners_p, Power::Edit)]),
-            ("roots=[Drawer Edit, G Read]", vec![(drawer_p, Power::Edit), (g_p, Power::Read)]),
-            ("roots=[Drawer Edit, Starters Relay]", vec![(drawer_p, Power::Edit), (starters_p, Power::Relay)]),
-            ("roots=[Drawer Edit, Starters Read]", vec![(drawer_p, Power::Edit), (starters_p, Power::Read)]),
-            ("roots=[Drawer Edit, D Admin] (rejected design)", vec![(drawer_p, Power::Edit), (Principal::Id(Identifier::from(d)), Power::Admin)]),
+            (
+                "roots=[Drawer Edit, G Edit]",
+                vec![(drawer_p, Power::Edit), (g_p, Power::Edit)],
+            ),
+            (
+                "roots=[Drawer Edit, Owners Edit]",
+                vec![(drawer_p, Power::Edit), (owners_p, Power::Edit)],
+            ),
+            (
+                "roots=[Drawer Edit, G Read]",
+                vec![(drawer_p, Power::Edit), (g_p, Power::Read)],
+            ),
+            (
+                "roots=[Drawer Edit, Starters Relay]",
+                vec![(drawer_p, Power::Edit), (starters_p, Power::Relay)],
+            ),
+            (
+                "roots=[Drawer Edit, Starters Read]",
+                vec![(drawer_p, Power::Edit), (starters_p, Power::Read)],
+            ),
+            (
+                "roots=[Drawer Edit, D Admin] (rejected design)",
+                vec![
+                    (drawer_p, Power::Edit),
+                    (Principal::Id(Identifier::from(d)), Power::Admin),
+                ],
+            ),
         ];
         for (name, roots) in cases {
             let outcome = hive
-                .create_doc(d, NewDoc { parents: Vec::new(), roots: Some(roots), content: None, reservation: None })
+                .create_doc(
+                    d,
+                    NewDoc {
+                        parents: Vec::new(),
+                        roots: Some(roots),
+                        content: None,
+                        reservation: None,
+                    },
+                )
                 .await;
             eprintln!("PROBE D founds with {name}: {outcome:?}");
             if let Ok(doc) = outcome {
                 let doc = Identifier::from(doc);
-                eprintln!("PROBE   standing over the doc: D={:?} D2={:?} S={:?} G={:?} Starters={:?}", access(d, doc).await, access(d2, doc).await, access(s, doc).await, hive.agent_access_on(g_id, doc).await, hive.agent_access_on(starters_id, doc).await);
+                eprintln!(
+                    "PROBE   standing over the doc: D={:?} D2={:?} S={:?} G={:?} Starters={:?}",
+                    access(d, doc).await,
+                    access(d2, doc).await,
+                    access(s, doc).await,
+                    hive.agent_access_on(g_id, doc).await,
+                    hive.agent_access_on(starters_id, doc).await
+                );
             }
         }
         // and S, for reference
         let outcome = hive
-            .create_doc(s, NewDoc { parents: Vec::new(), roots: Some(vec![(drawer_p, Power::Edit)]), content: None, reservation: None })
+            .create_doc(
+                s,
+                NewDoc {
+                    parents: Vec::new(),
+                    roots: Some(vec![(drawer_p, Power::Edit)]),
+                    content: None,
+                    reservation: None,
+                },
+            )
             .await;
         eprintln!("PROBE S founds with roots=[Drawer Edit]: {outcome:?}");
         hive.shutdown().await;

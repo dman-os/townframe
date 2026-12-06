@@ -15,3 +15,6 @@ default_features = true
 features = []
 required_features = []
 default_features = true
+
+[migrations]
+"src/secret_utils_rs/src/kek_rows/sqlite/migrations/001_kek_secret.sql" = "a09f84b65c9ace4563cebfed511aeaad7cc6005ea73728616ac4441795517274"

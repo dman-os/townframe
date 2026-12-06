@@ -19,11 +19,13 @@ pub(crate) fn peers() -> Option<PeersConfig> {
 /// connection when it returns.
 pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
     let dialer_peers = dialer
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .expect("the dialer has a peers attachment");
     let listener_peers = listener
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .expect("the listener has a peers attachment");
     let dialer_key = Identifier::from(dialer.core.contact_card().await.id());
@@ -48,7 +50,8 @@ pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
         .contains(&dialer_key)
     {
         loop {
-            if let big_node_core::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
+            if let big_node_core::peers::PeersEvent::Connected { peer, .. } =
+                events.recv().await.unwrap()
                 && peer == dialer_key
             {
                 break;

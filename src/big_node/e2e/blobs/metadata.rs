@@ -15,7 +15,7 @@ async fn drawer_capability(node: &BigNode, scope: DrawerScope) -> CapId {
             RequestContext::root(),
             Authorization::identity(node.drawers_actor.capability).metadata(),
             MintDrawerCapability {
- capability: None,
+                capability: None,
                 scope,
                 rights: Rights::USE,
                 subject: None,
@@ -76,12 +76,9 @@ async fn metadata_issuer_mints_only_requested_documents_without_root_or_content_
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql.clone()))
+        .await
+        .unwrap();
     let issuer = crate::blob_boot::metadata_capability(
         sql.clone(),
         node.docs.client.clone(),

@@ -493,7 +493,7 @@ pub enum Command {
     /// Take the keyhive lock exclusively. Answer: [`KeyhiveBoundary::lock_acquired`].
     AcquireLock { call: CallId },
     /// Open the write transaction. Answer: [`KeyhiveBoundary::began`].
-    Begin { call: CallId },
+    Begin { call: CallId, batch: bool },
     /// Run the operation (`None` is a refill alone), write what keyhive reports into the
     /// transaction, and refill the prekeys if `refill`. Answer: [`KeyhiveBoundary::ran`].
     Run {

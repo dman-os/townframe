@@ -208,7 +208,12 @@ impl IrohHttp {
         endpoint_addr: iroh::EndpointAddr,
         max_response_bytes: usize,
     ) -> Self {
-        Self::on(endpoint, endpoint_addr, max_response_bytes, IROH_XRPC_HTTP_ALPN)
+        Self::on(
+            endpoint,
+            endpoint_addr,
+            max_response_bytes,
+            IROH_XRPC_HTTP_ALPN,
+        )
     }
 
     /// [`Self::new`] for an XRPC server the peer hosts on `alpn` instead of [`IROH_XRPC_HTTP_ALPN`]:

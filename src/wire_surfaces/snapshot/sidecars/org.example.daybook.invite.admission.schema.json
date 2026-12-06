@@ -1,0 +1,89 @@
+{
+  "$defs": {
+    "InviteAdmission": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.invite.admission`: manager-only record of a reviewed, admitted, or rejected bid in `ManagerMeta` (ADR 077 section 3).",
+      "properties": {
+        "bidDoc": {
+          "type": "string"
+        },
+        "decidedAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decidedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deviceCard": {
+          "type": "string"
+        },
+        "didClaim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inviteDrawer": {
+          "type": "string"
+        },
+        "inviteRealm": {
+          "type": "string"
+        },
+        "inviteRealmDescriptor": {
+          "type": "string"
+        },
+        "inviteeAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "offeredGroup": {
+          "type": "string"
+        },
+        "proof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "admitted",
+            "rejected"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "inviteDrawer",
+        "inviteRealm",
+        "inviteRealmDescriptor",
+        "bidDoc",
+        "offeredGroup",
+        "deviceCard",
+        "proof",
+        "status"
+      ],
+      "title": "InviteAdmission",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.invite.admission"
+    }
+  },
+  "$ref": "#/$defs/InviteAdmission",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

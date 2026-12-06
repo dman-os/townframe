@@ -9,18 +9,17 @@ use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::GetDocAvailability;
 use big_cartridges_core::Digest;
-use big_dispatch_router::Operation;
-use big_dispatch_router::Provider;
-use big_dispatch_router::ProviderKind;
-use big_dispatch_router::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use method_core::Method;
 use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
 use service_client_native_rs::DescriptorClient;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
@@ -227,7 +226,8 @@ async fn import_file_batches_descriptors_over_the_native_socket() {
             serde_json::from_value(result["info"].clone()).unwrap();
         assert_eq!(info.blob_id, BlobId::new(Digest::of(bytes).0));
         let body = node
-            .core.blobs
+            .core
+            .blobs
             .read(
                 RequestContext::root(),
                 super::blob_caps::read_cap(&node, &info.blob_id).await,
@@ -326,7 +326,8 @@ async fn descriptor_import_is_refused_from_a_remote_origin() {
     let capability = super::blob_caps::put_cap(&node).await;
     let descriptor: OwnedFd = std::fs::File::open("/etc/hosts").unwrap().into();
     let result = node
-        .core.dispatch
+        .core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -454,10 +455,7 @@ async fn a_stale_socket_is_replaced_but_a_live_socket_or_a_foreign_file_is_not()
     // A second node on the same path must not take the live socket over.
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let mut second = config(
-        Arc::clone(&secrets),
-        sql,
-    );
+    let mut second = config(Arc::clone(&secrets), sql);
     second.listeners = unix(&socket);
     let Err(error) = BigNode::boot(second).await else {
         panic!("a live socket must not be replaced");
@@ -474,10 +472,7 @@ async fn a_stale_socket_is_replaced_but_a_live_socket_or_a_foreign_file_is_not()
     std::fs::write(&file, b"not a socket").unwrap();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let mut config = config(
-        Arc::clone(&secrets),
-        sql,
-    );
+    let mut config = config(Arc::clone(&secrets), sql);
     config.listeners = unix(&file);
     let Err(error) = BigNode::boot(config).await else {
         panic!("a regular file must not be replaced");
@@ -498,10 +493,7 @@ async fn a_socket_directory_other_users_can_enter_is_refused() {
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let mut config = config(
-        Arc::clone(&secrets),
-        sql,
-    );
+    let mut config = config(Arc::clone(&secrets), sql);
     config.listeners = unix(&parent.join("node.sock"));
     let Err(error) = BigNode::boot(config).await else {
         panic!("an open directory must be refused");
@@ -560,12 +552,12 @@ impl Provider for AlwaysOk {
     }
 }
 
-
 pub(super) const LOCAL_ONLY: &str = "org.example.local.only";
 
 /// Registers [`LOCAL_ONLY`], a local-only method (ADR 042 §3) that answers `{"ok": true}`.
 pub(super) fn register_local_only(node: &BigNode) {
-    node.core.dispatch
+    node.core
+        .dispatch
         .router
         .register(
             "local",

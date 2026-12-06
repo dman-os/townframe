@@ -1,21 +1,5 @@
-//! Keeping the node interested in what its drawers list (ADR 073): a document a drawer the acting
-//! individual stands in lists is the node's to hold, so the hive pulls it from whoever has it. The hive
-//! holds no durable interest (ADR 066: callers assert it, and it lapses a grace after the lease
-//! drops), so this is the caller that asserts it for every doc of every drawer, as long as the drawer
-//! lists it and the individual stands in the drawer.
-//!
-//! The listing is driven, not spawned ([`super::listing`]), and a certificate that arrives from a peer
-//! (a doc supplied into the drawer, a member admitted) moves no row until something catches it up. This
-//! is the node's driver: the hive moves for every write and lease ([`BigHive::moves`]), and each of
-//! them catches the listing up, which is a read of the certificate head when nothing arrived. An
-//! admission this node prepared is driven the same way: what it waits for (the inviter's delegation, the
-//! descriptor and its content reaching this node) moves the hive and no row of the listing, so each
-//! move judges the admissions still pending ([`KeylineDrawers::follow_admitted`]), and a drawer that
-//! starts being followed is a batch of the listing that names no doc.
-//!
-//! What a drawer lists is read once, whole; after that the follower settles only the docs a commit of
-//! the listing names ([`Listing::subscribe_moves`]), so a write costs what it moved and not what the
-//! drawers hold.
+//! Keeping the node interested in what its drawers list (ADR 073) and in the manager metadata,
+//! invite drawers, and incoming usher bid documents of its managed invites (ADR 077).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -27,6 +11,7 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
 use big_hive::Subject;
+use keyhive_core::principal::individual::id::IndividualId;
 use sqlite_rs::Database;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -41,11 +26,12 @@ struct Following {
     descriptors: BTreeMap<DrawerId, Interest<Database>>,
     /// The listed docs the node holds an interest in.
     docs: BTreeMap<DocId, Interest<Database>>,
+    /// Manager metadata docs, invite drawers, and incoming usher bid documents.
+    invites: BTreeMap<(IndividualId, DocId), Interest<Database>>,
 }
 
 impl Following {
-    /// The interest of this node's realm device in `drawer` in `doc`: the device is the individual
-    /// that holds the drawer's docs here.
+    /// The interest of this node's realm device in `drawer` in `doc`.
     async fn want(&self, drawer: DrawerId, doc: &DocId) -> Result<Interest<Database>, HostError> {
         let document = crate::hive::document_id(doc).expect("a listed doc id is a document id");
         let device = self.drawers.realm(drawer).await?.device;
@@ -54,6 +40,25 @@ impl Following {
             .interest(device, Subject::Document(document))
             .await
             .expect("the hive outlives the follower"))
+    }
+
+    async fn refresh_invites(&mut self) -> Result<(), HostError> {
+        let wanted: BTreeSet<(IndividualId, DocId)> =
+            self.drawers.invite_interests().await?.into_iter().collect();
+        self.invites.retain(|key, _| wanted.contains(key));
+        for (who, doc) in wanted {
+            if !self.invites.contains_key(&(who, doc.clone())) {
+                let document =
+                    crate::hive::document_id(&doc).expect("an invite doc id is a document id");
+                let interest = self
+                    .hive
+                    .interest(who, Subject::Document(document))
+                    .await
+                    .expect("the hive outlives the follower");
+                self.invites.insert((who, doc), interest);
+            }
+        }
+        Ok(())
     }
 
     /// Reads every drawer and settles the interests on what they list now.
@@ -84,11 +89,10 @@ impl Following {
                 self.docs.insert(doc, interest);
             }
         }
-        Ok(())
+        self.refresh_invites().await
     }
 
-    /// Settles the docs a commit of the listing named. A drawer gained or lost since the last read
-    /// moves what every doc of it means to this node, so it is read whole instead.
+    /// Settles the docs a commit of the listing named.
     async fn moved(&mut self, moved: &[DocId]) -> Result<(), HostError> {
         let held: BTreeSet<DrawerId> = self
             .drawers
@@ -119,13 +123,11 @@ impl Following {
                 _ => {}
             }
         }
-        Ok(())
+        self.refresh_invites().await
     }
 }
 
-/// Follows the drawers this node's realms stand in until `cancelled`: an interest in each document they list
-/// and in each descriptor, dropped when the drawer stops listing it or the individual stops standing
-/// in it. An error is the drawer host's own failure: the caller's task unwraps it.
+/// Follows the drawers this node's realms stand in until `cancelled`.
 pub async fn follow(
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
@@ -139,6 +141,7 @@ pub async fn follow(
         hive,
         descriptors: BTreeMap::new(),
         docs: BTreeMap::new(),
+        invites: BTreeMap::new(),
     };
     following.everything().await?;
     loop {
@@ -147,7 +150,6 @@ pub async fn follow(
             () = &mut cancelled => return Ok(()),
             batch = moves.recv() => match batch {
                 Ok(moved) => following.moved(&moved).await?,
-                // The docs it missed are not named again.
                 Err(RecvError::Lagged(_)) => following.everything().await?,
                 Err(RecvError::Closed) => unreachable!("the listing outlives the follower"),
             },
@@ -155,6 +157,7 @@ pub async fn follow(
                 changed.expect("the hive outlives the follower");
                 drawers.listing().catch_up().await?;
                 drawers.follow_admitted().await?;
+                following.everything().await?;
             }
         }
     }

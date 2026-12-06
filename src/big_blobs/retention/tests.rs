@@ -479,12 +479,12 @@ async fn names_sharing_an_inventory_keep_its_pin_until_the_last_is_gone() -> Res
         2
     );
     for name in ["public", "backup"] {
-        h.sql
-            .execute(
-                "DELETE FROM big_blobs_drawer_inventories WHERE drawer_id = ? AND name = ?",
-                (drawer.to_string(), name),
-            )
-            .await?;
+        crate::drawers::sqlite::queries::delete_drawer_inventory(
+            &h.sql,
+            drawer.to_string(),
+            name.to_owned(),
+        )
+        .await?;
         retention.refresh_targets(&document).await?;
         retention.flush().await?;
         assert_eq!(

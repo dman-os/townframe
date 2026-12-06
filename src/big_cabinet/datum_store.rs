@@ -2,7 +2,6 @@ use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::DocId;
-use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DatumEvent;
@@ -23,6 +22,7 @@ use big_cabinet_core::doc::StoreSnapshot;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use futures::FutureExt;
@@ -68,8 +68,6 @@ pub struct DatumStoreHandle<S> {
     docs: Client<DocsProtocol>,
     capability: CapId,
     doc_id: DocId,
-    /// The drawer every write of the document goes through.
-    drawer: DrawerId,
     sender: mpsc::Sender<StoreRequest<S>>,
 }
 
@@ -171,7 +169,6 @@ impl<S: DatumStore> DatumStoreHandle<S> {
                 docs,
                 capability,
                 doc_id,
-                drawer,
                 sender,
             },
             stop_token,

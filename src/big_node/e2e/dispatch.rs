@@ -11,7 +11,8 @@ use method_core::Method;
 pub(super) async fn narrowed(node: &BigNode, scope: DispatchScope) -> Authorization {
     let operator = Authorization::identity(node.core.authority.root);
     let capability = node
-        .core.dispatch
+        .core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -43,12 +44,9 @@ async fn the_built_in_services_claim_their_declared_operations_without_collision
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql,
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql))
+        .await
+        .unwrap();
     let router = &node.core.dispatch.router;
     for (provider_id, expected) in [
         ("builtin:docs", CreateDoc::XRPC.nsid),
@@ -147,12 +145,17 @@ async fn get_node_info_reports_the_default_drawer() {
     .await
     .unwrap();
     let output = node
-        .core.dispatch
+        .core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
             Authorization::identity(node.core.authority.root).metadata(),
-            big_dispatch_core::Invoke::json(big_node_core::GET_NODE_INFO, json!({}), Default::default()),
+            big_dispatch_core::Invoke::json(
+                big_node_core::GET_NODE_INFO,
+                json!({}),
+                Default::default(),
+            ),
         )
         .await
         .unwrap();
@@ -164,4 +167,3 @@ async fn get_node_info_reports_the_default_drawer() {
     );
     shutdown(node, stop).await;
 }
-

@@ -6,6 +6,8 @@
 //! capability and origin. What a capability may touch is a [`HostScope`], a narrowing only: who may
 //! do what inside a drawer is the authority graph's to decide, and the service asks Keyline.
 
+pub mod invites;
+
 use std::collections::BTreeMap;
 
 use method_core::ContextError;
@@ -13,9 +15,24 @@ use serde::Deserialize;
 use serde::Serialize;
 use service_core_rs::declare_service_protocol;
 
-use super::GroupKey;
+pub use invites::DrawerInvites;
+pub use invites::InviteAction;
+pub use invites::InviteAdmissionView;
+pub use invites::InviteBidView;
+pub use invites::InviteView;
+pub use invites::IssueInvite;
+pub use invites::IssuedInvite;
+pub use invites::ListInvites;
+pub use invites::ManageInvite;
+pub use invites::OpenInvite;
+pub use invites::OpenedInvite;
+pub use invites::SubmitInviteBid;
+pub use invites::SubmittedInviteBid;
+
 use super::DrawerAccess;
+use super::GroupKey;
 use super::node::DocKind;
+use super::node::DrawerDescriptor;
 use super::node::DrawerId;
 use super::node::DrawerRef;
 use super::node::RoleKind;
@@ -85,6 +102,24 @@ pub enum DrawersError {
     /// A request named a value that is not a doc id.
     #[error("{0} is not a doc id")]
     InvalidDoc(DocId),
+    /// An invite link token or URL could not be parsed or names an unsupported envelope/transport.
+    #[error("invalid invite link: {0}")]
+    InvalidInviteLink(String),
+    /// No matching invite record or bid exists for the named drawer.
+    #[error("invite {0:?} was not found")]
+    InviteNotFound(DrawerId),
+    /// The invite was closed and no longer accepts bids or admissions.
+    #[error("the invite is closed")]
+    InviteClosed,
+    /// The invite's expiry timestamp has passed.
+    #[error("the invite has expired")]
+    InviteExpired,
+    /// The bid or offered realm proxy was already decided or admitted.
+    #[error("the invite bid has already been decided")]
+    DuplicateInviteBid,
+    /// The named bid realm roots more than one document, so which one is the bid is ambiguous.
+    #[error("the invite bid realm {0:?} roots more than one document")]
+    AmbiguousInviteBid(DrawerId),
     /// The hive did not commit the change, or the service's storage failed; nothing the caller
     /// named is at fault.
     #[error("the change did not commit: {0}")]
@@ -146,6 +181,22 @@ pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
 }
 
+/// Read a drawer's descriptor: the roles that play it, the kinds of doc it accepts, its
+/// manager-only metadata doc and its inventories.
+///
+/// This is the descriptor as the node holds it, not a signed datum: the descriptor is
+/// authority-adjacent metadata whose truth is checked against the graph at founding and on every
+/// rewrite, so the drawer host is asked to open the drawer and answer what it read.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeDrawer {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub drawer: DrawerRef,
+}
+
 /// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
 /// 7) and answers the realm's group, the principal the inviter admits. The drawer is followed once
 /// the admission arrives.
@@ -203,20 +254,43 @@ pub struct PutDoc {
 )]
 pub enum MemberChange {
     /// Admit to Members at a level. Needs Admin over Members.
-    AddMember { who: PrincipalKey, level: MemberLevel },
+    AddMember {
+        who: PrincipalKey,
+        level: MemberLevel,
+    },
     /// A plain member invites at or below their own level, riding their own standing. Provisional:
     /// it dies with the inviter.
-    InviteProvisionally { who: PrincipalKey, level: MemberLevel },
-    RemoveMember { who: PrincipalKey },
-    SetLevel { who: PrincipalKey, level: MemberLevel },
-    AddCurator { who: PrincipalKey },
-    RemoveCurator { who: PrincipalKey },
-    AddMemberManager { who: PrincipalKey },
+    InviteProvisionally {
+        who: PrincipalKey,
+        level: MemberLevel,
+    },
+    RemoveMember {
+        who: PrincipalKey,
+    },
+    SetLevel {
+        who: PrincipalKey,
+        level: MemberLevel,
+    },
+    AddCurator {
+        who: PrincipalKey,
+    },
+    RemoveCurator {
+        who: PrincipalKey,
+    },
+    AddMemberManager {
+        who: PrincipalKey,
+    },
     /// Remove a member manager and rotate the classes below it, as one plan. Needs an owner.
-    RemoveMemberManager { who: PrincipalKey },
+    RemoveMemberManager {
+        who: PrincipalKey,
+    },
     /// Admit to Relays: served the drawer, unable to read its content. Needs Admin over Relays.
-    AddRelay { who: PrincipalKey },
-    RemoveRelay { who: PrincipalKey },
+    AddRelay {
+        who: PrincipalKey,
+    },
+    RemoveRelay {
+        who: PrincipalKey,
+    },
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -314,6 +388,7 @@ method_core::methods! {
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
+    DescribeDrawer => DrawerDescriptor, procedure, "describeDrawer";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -321,6 +396,11 @@ method_core::methods! {
     ChangeLinks => (), procedure, "changeLinks";
     ChangeListing => (), procedure, "changeListing";
     AddInventory => AddedInventory, procedure, "addInventory";
+    IssueInvite => IssuedInvite, procedure, "issueInvite";
+    ListInvites => DrawerInvites, query, "listInvites";
+    ManageInvite => (), procedure, "manageInvite";
+    OpenInvite => OpenedInvite, procedure, "openInvite";
+    SubmitInviteBid => SubmittedInviteBid, procedure, "submitInviteBid";
 }
 
 declare_service_protocol! {
@@ -330,13 +410,19 @@ declare_service_protocol! {
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
+            DescribeDrawer(DescribeDrawer),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
             ChangeLinks(ChangeLinks),
             ChangeListing(ChangeListing),
-            AddInventory(AddInventory)
+            AddInventory(AddInventory),
+            IssueInvite(IssueInvite),
+            ListInvites(ListInvites),
+            ManageInvite(ManageInvite),
+            OpenInvite(OpenInvite),
+            SubmitInviteBid(SubmitInviteBid)
         }
         stream {}
     }

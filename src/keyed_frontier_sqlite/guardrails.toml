@@ -17,3 +17,6 @@ default_features = true
 features = []
 required_features = []
 default_features = true
+
+[migrations]
+"src/keyed_frontier_sqlite/sqlite/migrations/001_frontier_state.sql" = "15cac91188d7f4dad4afd2fb702168d1ba84c6afe5683910e03fc43ed9cec745"

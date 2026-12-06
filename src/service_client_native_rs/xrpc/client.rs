@@ -144,11 +144,15 @@ impl XrpcClient {
         let encoded = encode_request(operation, &context, metadata, params)
             .map_err(XrpcClientError::Encode)?;
         let outcome_unknown = operation.kind == MethodKind::Procedure;
-        let response = self.exchange(encoded).await.map_err(|(message, unknown)| {
-            XrpcClientError::Transport {
+        let response = self.exchange(encoded).await.map_err(|error| match error {
+            ExchangeError::Transport(message) => XrpcClientError::Transport {
                 message,
-                outcome_unknown: unknown || outcome_unknown,
-            }
+                outcome_unknown,
+            },
+            ExchangeError::Protocol(message) => XrpcClientError::Protocol {
+                message,
+                outcome_unknown,
+            },
         })?;
         decode_response(
             operation,
@@ -160,13 +164,12 @@ impl XrpcClient {
     }
 
     /// One HTTP exchange: the request goes out and the response is read, a JSON body whole up to
-    /// `max_response_bytes` and any other body as a stream. The error says whether the request
-    /// may have reached the server.
-    async fn exchange(&self, encoded: XrpcRequest) -> Result<XrpcResponse, (String, bool)> {
+    /// `max_response_bytes` and any other body as a stream.
+    async fn exchange(&self, encoded: XrpcRequest) -> Result<XrpcResponse, ExchangeError> {
         let url = self
             .base_url
             .join(&encoded.path)
-            .map_err(|error| (error.to_string(), false))?;
+            .map_err(|error| ExchangeError::Transport(error.to_string()))?;
         // No reqwest timeout: `Transport` owns the deadline, so a spent budget surfaces as
         // `ContextError::DeadlineExceeded` and not as a racing transport error.
         let response = self
@@ -179,7 +182,7 @@ impl XrpcClient {
             })
             .send()
             .await
-            .map_err(|error| (error.to_string(), true))?;
+            .map_err(|error| ExchangeError::Transport(error.to_string()))?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = read_response_body(response, self.max_response_bytes).await?;
@@ -304,7 +307,13 @@ impl RemoteXrpc for XrpcClient {
         Box::pin(async move {
             this.exchange(request)
                 .await
-                .map_err(|(message, _)| HttpTransportError { message })
+                .map_err(|error| HttpTransportError {
+                    message: match error {
+                        ExchangeError::Transport(message) | ExchangeError::Protocol(message) => {
+                            message
+                        }
+                    },
+                })
         })
     }
 
@@ -317,10 +326,15 @@ impl RemoteXrpc for XrpcClient {
     }
 }
 
+enum ExchangeError {
+    Transport(String),
+    Protocol(String),
+}
+
 async fn read_response_body(
     response: reqwest::Response,
     max_bytes: usize,
-) -> Result<XrpcBody, (String, bool)> {
+) -> Result<XrpcBody, ExchangeError> {
     let mime = response
         .headers()
         .get(http::header::CONTENT_TYPE)
@@ -332,19 +346,17 @@ async fn read_response_body(
         .is_none_or(method_core::is_json_content_type)
     {
         if length.is_some_and(|length| length > max_bytes as u64) {
-            return Err((
+            return Err(ExchangeError::Protocol(
                 "XRPC response body exceeds configured limit".to_owned(),
-                false,
             ));
         }
         let mut body = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| (error.to_string(), true))?;
+            let chunk = chunk.map_err(|error| ExchangeError::Transport(error.to_string()))?;
             if body.len().saturating_add(chunk.len()) > max_bytes {
-                return Err((
+                return Err(ExchangeError::Protocol(
                     "XRPC response body exceeds configured limit".to_owned(),
-                    true,
                 ));
             }
             body.extend_from_slice(&chunk);

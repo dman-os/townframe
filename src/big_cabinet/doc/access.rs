@@ -290,7 +290,12 @@ impl DocsService {
                 return Err(DocsError::Denied);
             }
         }
-        if self.access.writes_in(doc, drawer).await.map_err(super::access_error)? {
+        if self
+            .access
+            .writes_in(doc, drawer)
+            .await
+            .map_err(super::access_error)?
+        {
             Ok(())
         } else {
             Err(DocsError::Denied)

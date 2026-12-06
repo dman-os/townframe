@@ -144,36 +144,36 @@ impl Handler<UnsafeInspectDatum> for DocsService {
             .is_some();
         let context = request.context.clone();
         let output = Self::on_doc(&document, move |doc| {
-                context.validate()?;
-                check_heads(&params.doc_id, doc, &params.heads)?;
-                let native_value = match doc
-                    .get_at(automerge::ROOT, "datums", &params.heads)
-                    .map_err(ClaimHistoryError::from)?
-                {
-                    None => None,
-                    Some((Value::Object(ObjType::Map), datums)) => NativeValue::read_at_heads(
-                        doc,
-                        &datums,
-                        params.datum_key.to_string(),
-                        &params.heads,
-                        &mut NativeReadBudget::default(),
-                    )
-                    .map_err(ClaimHistoryError::from)?
-                    .map(|value| encode_native(&value).into()),
-                    Some(_) => {
-                        return Err(DocsError::MalformedEvidence {
-                            reason: "datums is not a map".into(),
-                        });
-                    }
-                };
-                let claims = Self::claims(doc, params.doc_id, params.datum_key, params.heads)?;
-                Ok::<_, DocsError>(UnsafeDatumInspection {
-                    native_value,
-                    schema_known,
-                    claims,
-                })
+            context.validate()?;
+            check_heads(&params.doc_id, doc, &params.heads)?;
+            let native_value = match doc
+                .get_at(automerge::ROOT, "datums", &params.heads)
+                .map_err(ClaimHistoryError::from)?
+            {
+                None => None,
+                Some((Value::Object(ObjType::Map), datums)) => NativeValue::read_at_heads(
+                    doc,
+                    &datums,
+                    params.datum_key.to_string(),
+                    &params.heads,
+                    &mut NativeReadBudget::default(),
+                )
+                .map_err(ClaimHistoryError::from)?
+                .map(|value| encode_native(&value).into()),
+                Some(_) => {
+                    return Err(DocsError::MalformedEvidence {
+                        reason: "datums is not a map".into(),
+                    });
+                }
+            };
+            let claims = Self::claims(doc, params.doc_id, params.datum_key, params.heads)?;
+            Ok::<_, DocsError>(UnsafeDatumInspection {
+                native_value,
+                schema_known,
+                claims,
             })
-            .await??;
+        })
+        .await??;
         Ok(output.into())
     }
 }

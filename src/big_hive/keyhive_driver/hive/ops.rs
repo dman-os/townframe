@@ -417,7 +417,12 @@ impl Operation {
         match op {
             None => Self::None,
             Some(LockedOp::Membership(bytes)) => Self::Membership(Membership::decode(&bytes)),
-            Some(LockedOp::Ingest { from, peer, events, welcome }) => Self::Ingest {
+            Some(LockedOp::Ingest {
+                from,
+                peer,
+                events,
+                welcome,
+            }) => Self::Ingest {
                 from,
                 peer,
                 events: codec::decode_events(&events),

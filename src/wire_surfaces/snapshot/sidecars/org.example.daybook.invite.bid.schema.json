@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "InviteBid": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.invite.bid`: an invitee's bid document inside its per-invitee invite realm (ADR 077 section 6).",
+      "properties": {
+        "deviceCard": {
+          "type": "string"
+        },
+        "didClaim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "didProof": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inviteeAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "offeredGroup": {
+          "type": "string"
+        },
+        "proof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "offeredGroup",
+        "deviceCard",
+        "proof"
+      ],
+      "title": "InviteBid",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.invite.bid"
+    }
+  },
+  "$ref": "#/$defs/InviteBid",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -24,8 +24,8 @@
 //! in flight is delayed again.
 //!
 //! A round that failed for want of the peer's contact card ([`RoundFailure::NoContactCard`]) has no
-//! retry task: no backoff supplies a card. The embedder's receipt of it is a notification of the
-//! peer ([`Hub::keyhive_wanted`]), and starts the round that was waiting.
+//! retry task: no backoff supplies a card. Receipt wakes a waiting round, or is latched for the
+//! active round in case its missing-card result is still on the way.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -147,6 +147,8 @@ pub struct PeerRound {
     /// The last round failed for want of the peer's contact card, and none has started since: it
     /// waits for [`Hub::card_received`].
     card_wanted: bool,
+    /// A card committed while this round was active; its earlier lookup may still report missing.
+    card_arrived: bool,
 }
 
 impl PeerRound {
@@ -162,6 +164,7 @@ impl PeerRound {
             restart: false,
             retry: Retry::None,
             card_wanted: false,
+            card_arrived: false,
         }
     }
 }
@@ -266,19 +269,23 @@ where
     /// The embedder took the contact card of `peer`, as one of our principals. The card is the
     /// hive's (every individual knows the peer from it), so it starts the round of every
     /// principal the peer is connected as whose last round failed for want of it, not only of the
-    /// one that took it.
+    /// one that took it. An active round may already have read "missing"; remember the receipt
+    /// until its result is handled, without forcing a follow-up if that round reconciles.
     pub fn card_received(&mut self, peer: &P) {
-        let waiting: Vec<L> = self
-            .peers
-            .iter()
-            .filter(|((p, _), round)| p == peer && round.card_wanted)
-            .map(|((_, principal), _)| principal.clone())
-            .collect();
+        let mut waiting = Vec::new();
+        for ((p, principal), round) in &mut self.peers {
+            if p != peer {
+                continue;
+            }
+            match round.state {
+                RoundState::Idle if std::mem::take(&mut round.card_wanted) => {
+                    waiting.push(principal.clone());
+                }
+                RoundState::Active { .. } => round.card_arrived = true,
+                _ => {}
+            }
+        }
         for principal in waiting {
-            self.peers
-                .get_mut(&(peer.clone(), principal.clone()))
-                .expect("found above")
-                .card_wanted = false;
             self.keyhive_wanted(peer, &principal, None);
         }
     }
@@ -339,20 +346,19 @@ where
                 if required > self.admitted_head {
                     round.state = RoundState::Deferred { call, required };
                 } else {
-                    self.finish_round(&key, RoundEnd::Reconciled);
+                    self.finish_round(&key, RoundEnd::Reconciled, false);
                 }
             }
             RoundResult::Failed(why) => {
-                self.finish_round(&key, RoundEnd::Failed(why));
-                if why == RoundFailure::NoContactCard {
-                    // a backoff cannot supply the card: the embedder does, and its receipt is a
-                    // notification of the peer ([`Hub::keyhive_wanted`]), which starts a round
+                let round = self.peers.get_mut(&key).expect("found above");
+                let missing_card = why == RoundFailure::NoContactCard;
+                let card_ready = missing_card && round.card_arrived;
+                round.card_wanted = missing_card && !card_ready;
+                if missing_card {
                     self.drop_retry(&key);
-                    self.peers
-                        .get_mut(&key)
-                        .expect("the round's connection stands")
-                        .card_wanted = true;
-                } else {
+                }
+                self.finish_round(&key, RoundEnd::Failed(why), card_ready);
+                if !missing_card {
                     self.retry_round(&key, now);
                 }
             }
@@ -376,7 +382,7 @@ where
             })
             .collect();
         for key in ready {
-            self.finish_round(&key, RoundEnd::Reconciled);
+            self.finish_round(&key, RoundEnd::Reconciled, false);
         }
     }
 
@@ -571,6 +577,8 @@ where
         round.started = None;
         round.slow_reported = false;
         round.restart = false;
+        round.card_wanted = false;
+        round.card_arrived = false;
         self.pending.push(Command::StartRound {
             call,
             peer: key.0.clone(),
@@ -578,9 +586,9 @@ where
         });
     }
 
-    /// The round ended: resolve its waiters, then start the one follow-up the demand that
-    /// arrived meanwhile asks for.
-    fn finish_round(&mut self, key: &(P, L), end: RoundEnd) {
+    /// The round ended: resolve its waiters, then start one follow-up if new demand or a card
+    /// that arrived during a missing-card round requires it.
+    fn finish_round(&mut self, key: &(P, L), end: RoundEnd, card_ready: bool) {
         let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Idle;
         let admitted = std::mem::take(&mut round.admitted);
@@ -606,11 +614,16 @@ where
             }
         }
         self.resolve(admitted.into_iter(), end);
-        // a failed round is followed at once only by the waiters that asked meanwhile; a
-        // notification alone, or nobody, is answered by the retry task
+        // On failure, a plain notification relies on backoff; a just-arrived card or queued
+        // waiter has a reason to run immediately.
         match follow_up {
-            Some(next) if self.life == super::Life::Open && (reconciled || !next.is_empty()) => {
-                self.start_round(key, next);
+            next if self.life == super::Life::Open
+                && (card_ready
+                    || next
+                        .as_ref()
+                        .is_some_and(|next| reconciled || !next.is_empty())) =>
+            {
+                self.start_round(key, next.unwrap_or_default());
             }
             // (only a Hub that is draining gets here with waiters, and resolves them all)
             Some(next) if self.life != super::Life::Open => {

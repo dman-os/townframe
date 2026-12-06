@@ -12,7 +12,8 @@ use method_core::ByteBody;
 /// Puts `bytes` through the node's blobs service with a fresh put handle: the node's answer is the
 /// authoritative [`BlobInfo`].
 pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
-    node.core.blobs
+    node.core
+        .blobs
         .put(
             RequestContext::root(),
             put_cap(node).await,
@@ -29,7 +30,8 @@ pub(super) async fn blob_cap(
     scope: BlobsScope,
     subject: Option<big_cabinet_core::dmeta::Uuid7>,
 ) -> CapId {
-    node.core.blobs
+    node.core
+        .blobs
         .client
         .call_with(
             RequestContext::root(),
@@ -97,7 +99,8 @@ pub(super) async fn all_datums(node: &BigNode, doc: &DocId) -> DatumsRead {
         },
     )
     .await;
-    node.core.docs
+    node.core
+        .docs
         .client
         .call_with(
             RequestContext::root(),

@@ -26,7 +26,8 @@ service_client_core_rs.workspace = true
 #
 # misc
 futures.workspace = true
-# Channels, `select!` and the I/O traits only; the runtime is n0-future's.
+# Channels, `select!` and the I/O traits; the runtime is n0-future's. The Unix descriptor socket's
+# `tokio/net` is a target-scoped dependency below, because `mio` has no wasm build.
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -37,6 +38,11 @@ serde_urlencoded = "0.7"
 base64 = "0.22"
 sha1 = "0.10"
 thiserror.workspace = true
+
+# The descriptor socket (`fd`) is a Unix transport and tokio's `net` pulls `mio`, which has no
+# wasm32-unknown-unknown build. `cfg(unix)` is false on the wasm targets, so they never see it.
+[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 tracing.workspace = true

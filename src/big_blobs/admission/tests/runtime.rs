@@ -1,5 +1,4 @@
 use super::*;
-use automerge::transaction::Transactable;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;

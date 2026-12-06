@@ -69,10 +69,6 @@ use super::members::OpenDrawer;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "generated statements take their arity from the query (`put_entry` binds eight columns)"
-)]
 pub mod sqlite {
     include!("listing/sqlite/gen.rs");
 }
@@ -199,6 +195,21 @@ impl Listing {
                 })
                 .collect(),
         )
+    }
+
+    /// Whether this drawer currently lists the document, excluding historical lapsed rows.
+    pub(super) async fn is_listed(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<bool, ListingError> {
+        Ok(sqlite::entry(
+            &self.db,
+            bytes(node(drawer.node())),
+            doc.as_bytes().to_vec(),
+        )
+        .await?
+        .is_some_and(|entry| entry.state == "listed"))
     }
 
     /// The drawer whose descriptor names `doc` as one of its blob inventories (one indexed lookup).
@@ -658,7 +669,7 @@ mod tests {
                 realm_default: false,
                 accepts: DocKind::everything(),
             },
-            |descriptor| descriptor_doc::stage(descriptor),
+            descriptor_doc::stage,
         )
         .await
         .unwrap();
@@ -765,6 +776,20 @@ mod tests {
                 "the device signed"
             );
         }
+        // Historical rows remain visible but cannot authorize a write through this drawer.
+        assert!(
+            listing
+                .drawers_listing(&id(alice_doc))
+                .await
+                .unwrap()
+                .contains(&reference.drawer)
+        );
+        assert!(
+            !listing
+                .is_listed(reference.drawer, &id(alice_doc))
+                .await
+                .unwrap()
+        );
 
         // A survivor re-signs: listed again. A lapsed entry the user dismisses is gone.
         let carla_signs = OpenDrawer::open(&hive, carla, reference.clone())

@@ -171,6 +171,53 @@ jobs:
           retention-days: 14
 
 
+  tests-foundations:
+    name: tests (automata and hive)
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+        with:
+          # Only enable a project substituter when its signed cache is provisioned.
+          extra-conf: |
+            extra-substituters = ${{ vars.NIX_CI_CACHE_PUBLIC_KEY != '' && vars.NIX_CI_CACHE_URL || '' }}
+            extra-trusted-public-keys = ${{ vars.NIX_CI_CACHE_URL != '' && vars.NIX_CI_CACHE_PUBLIC_KEY || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Hash the compiler used by the build, not the hosted runner's ambient Rust.
+          cmd-format: 'nix develop .#ci-rust --command {0}'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: rust tests
+        env:
+          UTILS_RS_TIMEOUT_MULTIPLIER: 3
+          RUST_BACKTRACE: 1
+          RUST_LOG_TEST: info
+          DAYB_STRESS_DIAGNOSTIC_TIMEOUT_SECS: 150
+        run: |
+          scope=(-p big_automata -p big_automata_sqlite -p big_hive -p sim_rs)
+          filter=()
+          # Scheduled, main, and full dispatch runs keep the full 100-seed corpus.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            filter=(-E 'not test(/::seeds::long_test_extended_seed_/)')
+          fi
+          nix develop .#ci-rust --command timeout --signal=INT --kill-after=90s 70m \
+            cargo nextest run --locked --lib --bins --tests --examples --profile "$NEXTEST_PROFILE" \
+            "${scope[@]}" "${filter[@]}"
+          nix develop .#ci-rust --command cargo test --locked --doc "${scope[@]}"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: foundations-nextest-results
+          path: target/nextest/ci/results.xml
+          retention-days: 14
+      - name: Publish Test Summary
+        uses: test-summary/action@v2
+        if: always()
+        with:
+          paths: target/nextest/ci/results.xml
+
   tests:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
@@ -222,7 +269,6 @@ jobs:
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_wflows --target wasm32-wasip3 --release
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release
 
-
       - name: rust tests
         run: |
           # `day_cli` is excluded
@@ -242,12 +288,14 @@ jobs:
           # No coverage: `cargo llvm-cov` instruments every crate, Cranelift included, which
           # roughly doubled the node-booting e2e suites (each boot compiles the micros component),
           # and a per-PR coverage delta tells nothing about a stack whose layers CI never runs.
-          nix develop .#ci-desktop --command cargo nextest run \
-            --color=always --workspace --all-targets --profile "$NEXTEST_PROFILE" \
-            --user-config-file .config/nextest-user-ci.toml \
-            --exclude day_cli
+          # Listing the Callgrind benches spawns gungraun-runner; those run in the benchmark job.
+          # Interrupt nextest before the job deadline so it can write JUnit and leave time to upload it.
+          nix develop .#ci-desktop --command timeout --signal=INT --kill-after=90s 85m \
+            cargo nextest run --color=always --workspace --lib --bins --tests --examples --profile "$NEXTEST_PROFILE" \
+            --exclude day_cli --exclude big_automata --exclude big_automata_sqlite --exclude big_hive --exclude sim_rs
           # nextest cannot run doctests, so they go through `cargo test --doc`.
-          nix develop .#ci-desktop --command cargo test --doc --workspace --exclude day_cli
+          nix develop .#ci-desktop --command cargo test --doc --workspace \
+            --exclude day_cli --exclude big_automata --exclude big_automata_sqlite --exclude big_hive --exclude sim_rs
         env:
           UTILS_RS_TIMEOUT_MULTIPLIER: 3
           RUST_BACKTRACE: 1
@@ -264,10 +312,6 @@ jobs:
           # documents and keep the repositories; a healthy phase settles well inside it (the whole
           # test took 134 s on a slow runner).
           DAYB_STRESS_DIAGNOSTIC_TIMEOUT_SECS: 150
-          # Record every captured stdout/stderr stream so a failed job can attach the full test
-          # output as an artifact instead of relying on a truncated CI log.
-          NEXTEST_EXPERIMENTAL_RECORD: 1
-          NEXTEST_STATE_DIR: ${{ github.workspace }}/nextest-state
 
       - uses: actions/upload-artifact@v6
         if: always()
@@ -275,25 +319,6 @@ jobs:
           name: nextest-results
           path: '**/nextest/ci/results.xml'
 
-      - name: export nextest recording
-        if: always()
-        run: |
-          if nix develop .#ci-rust --command cargo nextest store list | grep -qE '^ +[0-9a-f]{8} '; then
-            nix develop .#ci-rust --command cargo nextest store export latest --archive-file nextest-run.zip
-          else
-            echo 'no recorded nextest run to export (the job died before nextest started)' >&2
-          fi
-        env:
-          NEXTEST_EXPERIMENTAL_RECORD: 1
-          NEXTEST_STATE_DIR: ${{ github.workspace }}/nextest-state
-
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: nextest-recording
-          path: nextest-run.zip
-          retention-days: 14
-          if-no-files-found: ignore
       - name: Publish Test Summary
         uses: test-summary/action@v2
         if: always()
@@ -414,8 +439,6 @@ jobs:
           UTILS_RS_TIMEOUT_MULTIPLIER: 3
           RUST_BACKTRACE: 1
           RUST_LOG_TEST: info
-          NEXTEST_EXPERIMENTAL_RECORD: 1
-          NEXTEST_STATE_DIR: ${{ github.workspace }}/nextest-state
           # Inputs go through the environment, never interpolated into the script, so a filter
           # with quotes or `$` reaches nextest unchanged.
           ON_DEMAND_COMMAND: ${{ inputs.command }}
@@ -432,8 +455,8 @@ jobs:
             scope=()
             for p in $ON_DEMAND_PACKAGES; do scope+=(-p "$p"); done
           fi
-          nix develop .#ci-desktop --command cargo nextest run --color=always --all-targets \
-            --profile "$NEXTEST_PROFILE" --user-config-file .config/nextest-user-ci.toml \
+          nix develop .#ci-desktop --command cargo nextest run --color=always --lib --bins --tests --examples \
+            --profile "$NEXTEST_PROFILE" \
             "${scope[@]}" -E "$ON_DEMAND_FILTER"
 
       - uses: actions/upload-artifact@v6

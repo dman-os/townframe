@@ -16,6 +16,13 @@ rustflags = [
   'link-arg=--allow-multiple-definition',
 ]
 
+# C dependencies of the browser build (`sqlite-wasm-rs`'s SQLite amalgamation and musl shim,
+# `aws-lc`'s crypto) are wasm objects, so clang must compile them. `cc` here is gcc, which has no
+# wasm target and preprocesses the shim against the host's glibc headers; cc-rs consults this
+# target-scoped variable before `CC`, and both `ci-rust` and `ci-desktop` put clang on PATH.
+[env]
+CC_wasm32_unknown_unknown = "clang"
+
 [alias]
 x = "run --package xtask --"
 

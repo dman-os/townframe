@@ -10,7 +10,6 @@
 mod collections;
 mod documents;
 
-
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
 pub use clay_guest_session::InitializationFailure;
@@ -903,8 +902,8 @@ pub mod test_utils {
     pub use crate::convert_mutation;
     pub use crate::documents::receipt_to_wire;
     pub use crate::documents::wit;
-    pub use wcmp_wasi::define as define_wasi;
     pub use crate::wit_presentation;
+    pub use wcmp_wasi::define as define_wasi;
 
     /// [`crate::WcmpRuntime::close`], inspecting the store once the guest released its root
     /// and provisions and before the store drops: whatever `inspect` still finds there is what

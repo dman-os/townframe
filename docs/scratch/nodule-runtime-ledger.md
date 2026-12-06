@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-04
+Updated: 2026-12-05
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -299,6 +299,19 @@ Items are open unless noted; verify against the stack before starting.
 - **Agents' identity depends on context;** ADR 043 pairing is accepted (per-client and per-agent actors). The identity doc stays thin on purpose.
 - **Open (ADR 050 §2 amendment, next week):** with "no per-resource substitution for collections", §2's own rule (an NSID only if substitutable) would drop collections to owner-local names. Clay keeps `nsid#def` tokens until then.
 - **The idle-exit ADR** (intxt, accepted): the registry is `utils_rs::activity`. intxt does the Client and Call holds and the CLI; this lane does Sync, Blob, Upkeep and Guest holds, after the micros nodule.
+
+### Drawer invites, ADR 077 (2026-12-05)
+
+- **MVP is the backend half.** Five `org.example.daybook.drawers` methods (`issueInvite`, `openInvite`, `submitInviteBid`, `listInvites`, `manageInvite`) over `ManagerMeta` records/decisions/custody, frozen prekey bundles, isolated usher/owner, commitment verification before binding `G''`, and expiry/duplicate/close/rotation exclusion. Claytxt uses those five and never the five-step handshake. ADR 077 is normative; the happy path is pinned by the Cabinet, node/blob, browser, strict-matrix and three-node Iroh runs.
+- **No admission cap.** `max_admissions`/`InviteExhausted` are removed before the PR. Admission counting and single-use are distributed coordination and wait for big tasks; every reviewed bid is admitted. Cross-replica admission therefore needs no protocol: the same bid admitted twice writes the same idempotent grant and one visible decision, and two different bids admitted is intended. Conflicting role overrides are additive in Keyline (higher power wins); a single visible role is a policy nicety for later.
+- **An ambiguous bid realm is rejected, not guessed.** A realm that roots more than one document lists as nothing and both decisions fail with `AmbiguousInviteBid`; each attempt mints a new realm. The deterministic replacement is to name the bid doc in the invite realm's founding metadata (like `ManagerMeta`), so review never enumerates rooted documents and the rubric cannot change as the set grows; recorded in ADR 077 Deferred.
+- **Address lists are ordered preference lists.** First success, no retry after the chosen connection ends, no relay/anchor/preferred tags, no N-node dissemination in this version.
+- **`dnode:` is Iroh-only.** HTTPS/WSS variants were speculative (no such sync transport exists, and the in-memory mesh was the only user); they are removed. The transport tag stays so a future transport is a variant.
+- **The usher is read-only, forever.** It is a standalone individual granted `Read` on bid realms; managers hold its frozen key bundle in `ManagerMeta` and read bids through it. It never writes a document. Manager-side records and decisions are written by managers in `ManagerMeta`.
+- **Shared identity on many connections is a lower-layer requirement.** Several nodes may serve/connect as the same invite individual, so `big_hive` and below must tolerate N sessions naming the same remote identity (today `peers` keys a slot by `(ours, peer)` and refuses `peer == ours`). This must be settled before managers can fetch bids as the usher or bidders can seed several nodes.
+- **Redial and delivery are deferred behind programmable dialing.** No side retries the one-shot bid/admission dials today. Retries belong to a dial layer programmed by datums in drawers (targets, roles, backoff, session identity), not an ad-hoc follower loop. The data split is: the manager already has the bid's `device_card`/`invitee_addresses`; the bidder needs `bid_addresses`/`bid_node_card` saved with the unbound row. The alternative admission channel is granting the usher `Edit` on the bid document and writing the decision there (separate datum slot, so bid authorship stays visible), with the bidder watching the seeded nodes.
+- **The distributed half is open** (details in ADR 077 Deferred): publish the Subduction first-contact fix and repin (any unacquainted peer needs it); a durable bid-fetch route for managers who are not the issuer (custody replicates, bid documents do not); durable admission delivery (inbox after the dial layer); sponsored inboxes with per-inbox budgets and unbound-proxy GC, so a leaked link cannot mint bid realms on manager nodes for free; then N serving nodes per invite and relay federation with cross-relay signatures/metering.
+- **Verification runs on `mothership-alpha`.** The invite suites, guardrails `api`/`wire`/`lint`, `cargo x sql check --all`, Clippy on the four affected crates, and the real-Iroh node e2e all ran in `~/build/worktrees/node149-invites` on the shared x86 build host. Two gates are already red at the base commit `c36f22b72`, from the pre-base stack rather than the invite work: `cargo fmt --check` flags 67 files (none of this lane's 92 changed Rust files), and `cargo x sql gen --check --all` flags `src/big_blobs/retention` and `src/big_nodule` (this lane regenerated the third, `src/big_cabinet/keyline_drawers/listing`).
 
 ## Open questions for the operator
 

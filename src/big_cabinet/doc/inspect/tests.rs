@@ -1,5 +1,6 @@
 use super::*;
 use crate::authority::Authority;
+use crate::hive::test_support::TestHive;
 use crate::schema::SchemaRepo;
 use automerge::Automerge;
 use automerge::ChangeHash;
@@ -29,7 +30,6 @@ use big_cabinet_core::dmeta::SignedDatumClaim;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::dmeta::cid_of;
 use big_cabinet_core::dmeta::encode_native;
-use crate::hive::test_support::TestHive;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use method_core::ContextError;
@@ -72,7 +72,8 @@ impl Fixture {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node", [7; 32],
+            "test-node",
+            [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await
@@ -594,7 +595,7 @@ async fn invalid_signature_with_available_context_is_proven_forgery() {
 
 #[tokio::test]
 async fn capability_checks_precede_any_repository_lookup() {
-    let mut fixture = Fixture::new().await;
+    let fixture = Fixture::new().await;
     let wrong_object = fixture
         .docs
         .mint_inspection_handle(DocId::new([82; 32]), fixture.issuer.actor.actor_id)
@@ -622,10 +623,7 @@ async fn capability_checks_precede_any_repository_lookup() {
         .await;
     let retracted = fixture
         .docs
-        .mint_inspection_handle(
-            fixture.doc_id.clone(),
-            fixture.issuer.actor.actor_id,
-        )
+        .mint_inspection_handle(fixture.doc_id.clone(), fixture.issuer.actor.actor_id)
         .await
         .unwrap();
     fixture.retract(retracted.capability_id).await;
@@ -859,10 +857,7 @@ async fn boot_requires_exact_actor_association_and_shutdown_closes_inspection_an
     assert_eq!(
         fixture
             .docs
-            .mint_inspection_handle(
-                fixture.doc_id.clone(),
-                fixture.issuer.actor.actor_id
-            )
+            .mint_inspection_handle(fixture.doc_id.clone(), fixture.issuer.actor.actor_id)
             .await
             .unwrap_err(),
         expected
@@ -895,7 +890,9 @@ async fn direct_irpc_and_xrpc_share_exact_heads_evidence_and_denials() {
     let transports = [
         fixture.docs.client.clone(),
         Client::new(Transport::irpc(irpc, CallOrigin::LocalNode)),
-        Client::new(Transport::remote(XrpcClient::new(base, BODY_LIMIT).unwrap())),
+        Client::new(Transport::remote(
+            XrpcClient::new(base, BODY_LIMIT).unwrap(),
+        )),
     ];
     for client in &transports {
         assert_eq!(

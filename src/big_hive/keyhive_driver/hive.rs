@@ -417,9 +417,16 @@ impl Attached {
         R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
     {
         let mut told = Vec::new();
+        let keks = hive
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .plan_keks
+            .take();
         if self.unsealed.is_empty() {
             return Ok(told);
         }
+        let keks = keks.expect("membership edits have sibling key sources loaded before Begin");
         assert!(
             hive.founder.is_some(),
             "a hive with no founder commits no plan"
@@ -436,6 +443,11 @@ impl Attached {
             while let Some(event) = inst.capture.pop_earliest().await {
                 reported.push(event);
             }
+            // An edit can build on heads written or read by another local individual. Adopt
+            // those keys inside this transaction, where both the membership batch and the
+            // routed Keyhive store's next read can see them.
+            shared_keys::adopt_predecessors(hive, inst, keyhive_doc, &entry.plains, Some(&keks))
+                .await?;
             let (contents, ciphertexts, events, held) =
                 match hive.prepare(inst, keyhive_doc, &entry.plains).await {
                     Err(Fail::Refused) => return Err(Fail::Denied(doc)),
@@ -885,6 +897,9 @@ struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng
     prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
+    /// Key-encryption keys for sibling lookups during this membership plan only. An embedder may
+    /// itself query the database to find a key, so these are loaded before taking SQLite's writer.
+    plan_keks: Option<BTreeMap<IndividualId, Arc<dyn KekSource>>>,
     /// Individuals whose instance was opened holding waiting events, until the driver asks for
     /// them to be retried (local sibling sync).
     reopened_pending: Vec<IndividualId>,
@@ -995,6 +1010,7 @@ where
                     cap: event_memory,
                 },
                 locked: None,
+                plan_keks: None,
                 reopened_pending: Vec::new(),
             }),
             shared_calls: AtomicUsize::new(0),
@@ -1191,7 +1207,7 @@ where
         let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         let instr_inst = instr_start.elapsed(); // INSTR
-        shared_keys::adopt_predecessors(self, &inst, who, doc, items).await?;
+        shared_keys::adopt_predecessors(self, &inst, doc, items, None).await?;
         let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
         let instr_prepare = instr_start.elapsed() - instr_inst; // INSTR
         // Read here, still under the shared lock and before any row of this preparation is
@@ -1575,8 +1591,7 @@ where
             // Keys kept before open what is closed: our own learned ones, then a sibling's (see
             // `shared_keys`); a sibling's are new to us and are kept as ours.
             let from_siblings =
-                shared_keys::open_kept(self, &inst, who, doc, &items, &mut plains, &mut listed)
-                    .await?;
+                shared_keys::open_kept(self, &inst, doc, &items, &mut plains, &mut listed).await?;
             for (content_ref, key) in from_siblings {
                 keys.push((content_ref, key.clone()));
                 learned_out.push((content_ref, key));
@@ -1764,7 +1779,7 @@ where
         learned: bool,
     ) -> Result<BTreeMap<Ref, SymmetricKey>, Fail> {
         let mut found = BTreeMap::new();
-        let reader = self.db.begin_read().await.map_err(fault)?;
+        let reader = self.shared.reader(&self.db).await.map_err(fault)?;
         for content_ref in refs {
             let session = inst.store.session(&reader);
             let kept = if learned {
@@ -1777,7 +1792,7 @@ where
                 found.insert(*content_ref, key);
             }
         }
-        D::end_read(reader).await.map_err(fault)?;
+        reader.end().await.map_err(fault)?;
         Ok(found)
     }
 
@@ -1888,8 +1903,7 @@ where
         );
         #[cfg(test)]
         {
-            *LOCK_TAKEN.lock().expect("never held across a panic") =
-                Some(web_time::Instant::now()); // INSTR
+            *LOCK_TAKEN.lock().expect("never held across a panic") = Some(web_time::Instant::now()); // INSTR
         }
     }
 
@@ -1910,9 +1924,28 @@ where
     /// Open the write transaction and route the keyhive instances' stores into it. `who`'s
     /// instance is opened first if it is not, because opening reads committed state through a
     /// snapshot, which a backend without concurrent readers cannot do under the writer.
-    pub(crate) async fn begin(&self, who: IndividualId) -> Result<(), Fail> {
+    pub(crate) async fn begin(
+        &self,
+        who: IndividualId,
+        adopt_predecessors: bool,
+    ) -> Result<(), Fail> {
         self.note("begin");
         self.inst(who).await?;
+        if adopt_predecessors {
+            let siblings = SqliteKeyhiveStore::<Ref, D>::registered_individuals(&self.db)
+                .await
+                .map_err(fault)?;
+            let mut keks = BTreeMap::new();
+            for sibling in siblings.into_iter().filter(|sibling| *sibling != who) {
+                if let Ok(kek) = self.individuals.keks(sibling).await {
+                    keks.insert(sibling, kek);
+                }
+            }
+            self.state
+                .lock()
+                .expect("never held across a panic")
+                .plan_keks = Some(keks);
+        }
         let tx = self.db.begin_write().await.map_err(fault)?;
         self.shared.open(tx);
         Ok(())
@@ -2493,12 +2526,11 @@ where
     pub(crate) async fn rollback(&self) -> Result<(), Fail> {
         self.note("rollback");
         self.routed_keyline.rolled_back_routed();
-        let locked = self
-            .state
-            .lock()
-            .expect("never held across a panic")
-            .locked
-            .take();
+        let locked = {
+            let mut state = self.state.lock().expect("never held across a panic");
+            state.plan_keks = None;
+            state.locked.take()
+        };
         if let Some(locked) = locked {
             locked.tx.rollback().await.map_err(fault)?;
         } else if self.shared.is_open() {

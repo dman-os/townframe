@@ -90,7 +90,9 @@ impl Run {
         let doc = docs.choose(&mut self.rng)?.clone();
         let mut editors = Vec::new();
         for node in self.running_members() {
-            if self.cluster.read_note(node, &doc).await.is_some() {
+            if self.cluster.note_is_writable(node, &doc).await
+                && self.cluster.read_note(node, &doc).await.is_some()
+            {
                 editors.push(node);
             }
         }

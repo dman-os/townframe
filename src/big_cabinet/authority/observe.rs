@@ -67,7 +67,9 @@ mod tests {
             .expect("secret store");
         boot(
             &secrets,
-            "test-node", [7; 32],            sqlite_rs::test_support::db(&[])
+            "test-node",
+            [7; 32],
+            sqlite_rs::test_support::db(&[])
                 .expect("authority database")
                 .clone(),
         )

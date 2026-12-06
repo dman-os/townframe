@@ -46,7 +46,7 @@ fn router(cancelled: Arc<AtomicBool>) -> axum::Router {
                     "org.example.json" => Ok(XrpcFallbackResponse::Json(
                         json!({ "nsid": request.nsid }).into(),
                     )),
-                    
+
                     "org.example.bytes" => {
                         // Reads the whole request, then answers it in chunks of 4096.
                         let body: Vec<u8> = request
@@ -166,7 +166,9 @@ async fn a_typed_client_over_the_port_calls_a_mounted_service() {
     let (sample, _stop) = service_utils_rs::sample::boot("initial");
     let mut xrpc = XrpcRouter::new(1024 * 1024);
     SampleProtocol::mount(&mut xrpc, Arc::clone(&sample.host)).expect("mount sample protocol");
-    let client = Client::new(Transport::<SampleProtocol>::remote(connect(xrpc.into_router())));
+    let client = Client::new(Transport::<SampleProtocol>::remote(connect(
+        xrpc.into_router(),
+    )));
     let put = client
         .call(
             RequestContext::root(),
