@@ -179,9 +179,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: DeterminateSystems/flakehub-cache-action@v3
-      - uses: Swatinem/rust-cache@v2
         with:
+          # Only enable a project substituter when its signed cache is provisioned.
+          extra-conf: |
+            extra-substituters = ${{ vars.NIX_CI_CACHE_PUBLIC_KEY != '' && vars.NIX_CI_CACHE_URL || '' }}
+            extra-trusted-public-keys = ${{ vars.NIX_CI_CACHE_URL != '' && vars.NIX_CI_CACHE_PUBLIC_KEY || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Hash the compiler used by the build, not the hosted runner's ambient Rust.
+          cmd-format: 'nix develop .#ci-rust --command {0}'
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: rust tests
         env:

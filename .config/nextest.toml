@@ -55,7 +55,7 @@ success-output = "never"
 failure-output = "never"
  
 [profile.ci.junit]
-path = "target/nextest/ci/results.xml"
+path = "results.xml"
 store-failure-output = true
 store-success-output = false
 
@@ -67,7 +67,7 @@ inherits = "ci"
 flaky-result = "fail"
 
 [profile.nightly.junit]
-path = "target/nextest/ci/results.xml"
+path = "results.xml"
 store-failure-output = true
 store-success-output = false
 
