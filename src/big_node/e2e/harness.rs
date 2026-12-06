@@ -14,6 +14,8 @@
 //! its scenarios (`add_blob`, `blob_arrives`) return to the arena with it.
 
 use super::*;
+use big_cabinet::doc::access::DocAccess;
+use big_cabinet::keyline_drawers::access::KeylineAccess;
 use big_cabinet_core::doc::BranchDoc;
 use big_cabinet_core::doc::MergeDoc;
 use big_cabinet_core::doc::WriteDatums;
@@ -84,8 +86,8 @@ impl Nicknames {
 struct Running {
     node: BigNode,
     stop: StopToken,
-    /// Tasks that wake [`Cluster::until`] when the node reports a peers event or its datum index
-    /// moves. They are aborted before the node stops.
+    /// Tasks that wake [`Cluster::until`] on peer, hive, datum index, or drawer listing changes.
+    /// They are aborted before the node stops.
     pumps: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -136,23 +138,37 @@ struct Admission {
     card: Option<keyhive_core::contact_card::ContactCard>,
 }
 
-/// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
-/// node holds a realm in.
-async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
-    for drawer in node
-        .core
-        .drawers
-        .drawers
-        .listing()
-        .drawers_listing(doc)
-        .await
-        .unwrap()
-    {
-        if node.core.drawers.drawers.realm(drawer).await.is_ok() {
-            return drawer;
+/// A drawer this node can currently use to write the document, not merely read it.
+async fn writable_drawer(node: &BigNode, doc: &DocId) -> Option<DrawerId> {
+    let drawers = &node.core.drawers.drawers;
+    let access = KeylineAccess::new(
+        node.core.hive.clone(),
+        node.core.acting.clone(),
+        drawers.clone(),
+    );
+    access.catch_up().await.unwrap();
+    let subject = Identifier::from(big_cabinet::hive::document_id(doc).unwrap());
+    for drawer in drawers.listing().drawers_listing(doc).await.unwrap() {
+        if access.writes_in(doc, drawer).await.unwrap() {
+            let realm = drawers.realm(drawer).await.unwrap();
+            if node
+                .core
+                .hive
+                .standing(subject, &[Identifier::from(realm.device)])
+                .await[0]
+                .is_some_and(|power| power.is_editor())
+            {
+                return Some(drawer);
+            }
         }
     }
-    panic!("no drawer this node holds a realm in lists {doc}")
+    None
+}
+
+async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
+    writable_drawer(node, doc)
+        .await
+        .unwrap_or_else(|| panic!("no local drawer realm can write {doc}"))
 }
 
 /// Two realms of one drawer that met through an admission: the inviter's and the invitee's.
@@ -302,10 +318,17 @@ impl Cluster {
                 wake.notify_one();
             }
         });
+        let mut listing = node.core.drawers.drawers.listing().subscribe();
+        let wake = Arc::clone(&self.wake);
+        let listing = tokio::spawn(async move {
+            while listing.changed().await.is_ok() {
+                wake.notify_one();
+            }
+        });
         member.running = Some(Running {
             node,
             stop,
-            pumps: vec![events, index, hive],
+            pumps: vec![events, index, hive, listing],
         });
     }
 
@@ -785,6 +808,10 @@ impl Cluster {
                 self.members[index].nickname
             ),
         }
+    }
+
+    pub(super) async fn note_is_writable(&self, index: usize, doc: &DocId) -> bool {
+        writable_drawer(self.node(index), doc).await.is_some()
     }
 
     /// `None` while the node cannot read the document yet: it does not have it, or has it but has

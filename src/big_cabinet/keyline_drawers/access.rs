@@ -130,6 +130,9 @@ impl DocAccess for KeylineAccess {
                     return Err(AccessError::Refused("insufficient document access".into()));
                 }
             }
+            if !scope.create.is_empty() || !scope.drawers.is_empty() {
+                self.catch_up().await?;
+            }
             for placement in &scope.create {
                 let drawer = placement_drawer(placement)
                     .ok_or_else(|| AccessError::Refused("invalid drawer placement".into()))?;
@@ -153,6 +156,9 @@ impl DocAccess for KeylineAccess {
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool> {
         Box::pin(async move {
+            if matches!(request, AccessRequest::Create { .. }) {
+                self.catch_up().await?;
+            }
             Ok(match request {
                 AccessRequest::Read(doc) => self.over_doc(doc).await? >= Some(Power::Read),
                 AccessRequest::Write(doc) => self.over_doc(doc).await? >= Some(Power::Edit),
@@ -205,11 +211,14 @@ impl DocAccess for KeylineAccess {
 
     fn writes_in<'a>(&'a self, doc: &'a DocId, drawer: DrawerId) -> AccessFuture<'a, bool> {
         Box::pin(async move {
+            // Authorization must account for certificates already held locally, even if the
+            // background listing worker has not projected them yet.
+            let listing = self.drawers.listing();
+            listing.catch_up().await.map_err(unavailable)?;
             if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
                 return Ok(false);
             }
             // the drawer lists the doc, or its descriptor names it as an inventory
-            let listing = self.drawers.listing();
             Ok(listing
                 .drawers_listing(doc)
                 .await
@@ -251,6 +260,10 @@ impl DocAccess for KeylineAccess {
 
     fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
         Box::pin(async move { self.drawers.listing().catch_up().await.map_err(unavailable) })
+    }
+
+    fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.drawers.listing().subscribe())
     }
 
     fn scoped_docs<'a>(
@@ -385,6 +398,47 @@ mod tests {
             .unwrap()
             .expect("the owner reads the drawer");
         assert_eq!(readable, BTreeSet::from([doc.clone()]));
+
+        // Commit graph changes directly, without the host's listing fence or a worker. A local
+        // write authorization must see both the new listing and its later withdrawal.
+        let pending = hive.create_doc(device, NewDoc::default()).await.unwrap();
+        let pending_id = crate::hive::doc_id(pending);
+        let open = drawers.get(reference.clone()).await.unwrap();
+        let mut changes = access.subscribe_changes().unwrap();
+        open.supply(pending, device).await.unwrap();
+        assert!(
+            drawers
+                .listing()
+                .drawers_listing(&pending_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            access
+                .writes_in(&pending_id, reference.drawer)
+                .await
+                .unwrap()
+        );
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        open.delist(pending).await.unwrap();
+        assert!(
+            drawers
+                .listing()
+                .drawers_listing(&pending_id)
+                .await
+                .unwrap()
+                .contains(&reference.drawer)
+        );
+        assert!(
+            !access
+                .writes_in(&pending_id, reference.drawer)
+                .await
+                .unwrap()
+        );
+        assert!(changes.has_changed().unwrap());
+        drop(open);
 
         // a doc held for others is not its to write: no individual of this node has standing on a
         // doc founded in another node's hive (the people of one test hive are all local)

@@ -193,6 +193,9 @@ async fn branches_made_apart_merge_and_converge() {
     let drawer = cluster.share_drawer(0, &[1]).await;
     let note = cluster.create_note(0, &drawer, "base").await;
     cluster.note_is(1, &note, "main", "base").await;
+    cluster
+        .until(async |cluster| cluster.note_is_writable(1, &note).await)
+        .await;
 
     cluster.stop(1).await;
     let feature_a = cluster.branch_note(0, &note, &drawer, "feature-a").await;
@@ -201,7 +204,15 @@ async fn branches_made_apart_merge_and_converge() {
         .await;
 
     cluster.restart(1).await;
+    assert!(
+        cluster.note_is_writable(1, &note).await,
+        "Bob's observed write access survives an offline restart"
+    );
     let feature_b = cluster.branch_note(1, &note, &drawer, "feature-b").await;
+    assert!(
+        cluster.note_is_writable(1, &feature_b).await,
+        "Bob can edit the branch acknowledged by his node while offline: {feature_b}"
+    );
     cluster
         .update_note(1, &feature_b, "aside", "aside from feature b")
         .await;
