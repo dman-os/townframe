@@ -219,11 +219,7 @@ impl DocAccess for KeylineAccess {
                 return Ok(false);
             }
             // the drawer lists the doc, or its descriptor names it as an inventory
-            Ok(listing
-                .drawers_listing(doc)
-                .await
-                .map_err(unavailable)?
-                .contains(&drawer)
+            Ok(listing.is_listed(drawer, doc).await.map_err(unavailable)?
                 || listing.inventory_drawer(doc).await.map_err(unavailable)? == Some(drawer))
         })
     }
@@ -420,6 +416,10 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert_eq!(
+            crate::hive::DocRealms::for_listed(drawers.as_ref(), &pending_id).await,
+            Some(device)
+        );
         assert!(changes.has_changed().unwrap());
         changes.borrow_and_update();
         open.delist(pending).await.unwrap();
@@ -436,6 +436,10 @@ mod tests {
                 .writes_in(&pending_id, reference.drawer)
                 .await
                 .unwrap()
+        );
+        assert_eq!(
+            crate::hive::DocRealms::for_listed(drawers.as_ref(), &pending_id).await,
+            None
         );
         assert!(changes.has_changed().unwrap());
         drop(open);

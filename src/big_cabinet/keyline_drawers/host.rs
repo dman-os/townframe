@@ -149,6 +149,14 @@ impl crate::hive::DocRealms for KeylineDrawers {
                 .await
                 .expect("the listing reads")
             {
+                if !self
+                    .listing
+                    .is_listed(drawer, doc)
+                    .await
+                    .expect("the listing reads")
+                {
+                    continue;
+                }
                 let Some(realm) = self
                     .realms
                     .get(drawer)
