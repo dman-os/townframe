@@ -416,7 +416,11 @@ impl Cluster {
         relay: Option<usize>,
         mut sim: Option<Sim>,
     ) -> Self {
-        utils_rs::testing::setup_tracing_once();
+        // The journal and stall report are enough in CI. Opt into the underlying trace only
+        // when replaying a seed and investigating a particular subsystem.
+        if std::env::var_os("DAYB_HIVE_STRESS_TRACE").is_some() {
+            utils_rs::testing::setup_tracing_once();
+        }
         println!("hive stress `{name}`: TEST_SEED={seed}");
         let counts: Vec<usize> = hives.iter().copied().chain(relay).collect();
         let relay_host = relay.map(|_| counts.len() - 1);

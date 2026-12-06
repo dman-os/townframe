@@ -218,6 +218,16 @@ mod library {
         over_socket.stop().await.unwrap();
         server.stop().await;
 
+        // These are two boots, not two transports to the same live node. The reconciliation
+        // heads describe the particular boot's observations, not the RPC response semantics.
+        for reply in [&mut local[0], &mut remote[0]] {
+            for nodule in reply.body["nodules"].as_array_mut().expect("nodule list") {
+                let record = nodule.as_object_mut().expect("nodule record");
+                for field in ["appliedHeads", "observedHeads"] {
+                    assert!(record.remove(field).is_some_and(|heads| heads.is_array()));
+                }
+            }
+        }
         assert_eq!(local, remote);
         assert_eq!(local[0].status, 200);
         assert_eq!(local[1].status, 404, "{:?}", local[1]);

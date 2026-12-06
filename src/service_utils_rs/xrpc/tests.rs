@@ -536,7 +536,7 @@ async fn malformed_procedure_error_body_is_ambiguous_protocol_failure() {
         let _bytes_read = stream.read(&mut request).await.expect("read request");
         stream
                 .write_all(
-                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 9\r\nContent-Type: application/json\r\n\r\nnot-json",
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 8\r\nContent-Type: application/json\r\n\r\nnot-json",
                 )
                 .await
                 .expect("write malformed response");

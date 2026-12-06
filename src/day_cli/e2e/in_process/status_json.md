@@ -110,7 +110,7 @@ $ day node status --json
           "locked": {
             "contract": "org.example.daybook.micros.minted",
             "provider": "did:key:[..]/core",
-            "version": "0.3.1"
+            "version": "0.3.2"
           }
         },
         "org.example.daybook.micros.minted#write": {
@@ -118,12 +118,12 @@ $ day node status --json
           "locked": {
             "contract": "org.example.daybook.micros.minted",
             "provider": "did:key:[..]/core",
-            "version": "0.3.1"
+            "version": "0.3.2"
           }
         }
       },
 ...
-      "version": "0.3.1"
+      "version": "0.3.2"
     }
   ],
   "path": "[..]/node",

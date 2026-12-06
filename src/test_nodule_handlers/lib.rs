@@ -424,6 +424,7 @@ impl Handler<Config> for Fixture {
         match request.action.as_str() {
             "capability" => Ok(json!({
                 "docId": cx.config_doc_id(),
+                "drawer": cx.config_drawer_id(),
                 "capability": cx.config_capability(),
             })),
             "read" => cx

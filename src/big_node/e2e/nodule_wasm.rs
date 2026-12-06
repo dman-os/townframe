@@ -704,6 +704,7 @@ async fn a_wasm_handler_serves_dispatched_operations_until_disabled() {
     .await
     .expect("the initial settings capability is delivered");
     let old_doc_id = old_config["docId"].as_str().unwrap().to_owned();
+    let old_drawer = old_config["drawer"].as_str().unwrap().to_owned();
     let old_capability = old_config["capability"].as_str().unwrap().to_owned();
     // The echo returns the input, and the headers the host built for the guest: the operator's
     // capability as a bare `Bearer` token (no signer), the idempotency key, the request id and
@@ -775,6 +776,7 @@ async fn a_wasm_handler_serves_dispatched_operations_until_disabled() {
         json!({
             "capability": old_capability,
             "docId": old_doc_id,
+            "drawer": old_drawer,
             "mode": {"mode": "atCurrent"},
             "set": {"org.example.test.settings/main": {"enabled": false}},
             "remove": [],
