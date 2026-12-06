@@ -280,10 +280,12 @@ pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
 async fn one_sided_contact_delivers_a_grant_and_allows_another_dialer_round() {
     use subduction_core::connection::test_utils::ChannelTransport;
 
+    utils_rs::testing::setup_tracing_once();
     let (dialer, acceptor) = (Site::open(&[160]).await, Site::open(&[161]).await);
     dialer.take(0, acceptor.nodes[0].contact_card()).await;
     let doc = dialer.create(0).await;
     dialer.grant(0, doc, acceptor.id(0), Power::Read).await;
+    eprintln!("one-sided contact: grant created; starting handshake");
     let (ours, theirs) = ChannelTransport::pair();
     let (dialed, accepted) = tokio::join!(
         dialer.nodes[0].connect(
@@ -299,6 +301,7 @@ async fn one_sided_contact_delivers_a_grant_and_allows_another_dialer_round() {
     );
     dialed.expect("the dialer connects using the acceptor's card");
     accepted.expect("the acceptor has not taken the dialer's card");
+    eprintln!("one-sided contact: handshake complete; waiting on grant");
     until(
         "the acceptor learns the grant on first contact",
         async || {
@@ -310,10 +313,12 @@ async fn one_sided_contact_delivers_a_grant_and_allows_another_dialer_round() {
         },
     )
     .await;
+    eprintln!("one-sided contact: grant visible; starting explicit reconciliation");
     dialer.nodes[0]
         .sync_keyhive_with_peer(acceptor.id(0))
         .await
         .expect("a fresh dialer reconciliation completes after first contact");
+    eprintln!("one-sided contact: reconciliation complete; shutting down");
     acceptor.shutdown().await;
     dialer.shutdown().await;
 }
