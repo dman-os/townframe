@@ -157,6 +157,51 @@ pub(super) async fn all_datums(node: &BigNode, document: &DocId) -> DatumsRead {
         .unwrap()
 }
 
+/// Waits until the datum `key` lands on `document`. The blob workers write their outputs (a
+/// blob's ciphertext datum, an inventory's pins) separately from the part memberships tests
+/// also wait on, so a test that reads one of them awaits it here: a held poll from the start of
+/// the doc's change stream returns as each datum lands, including ones that already have.
+pub(super) async fn await_datum(node: &BigNode, document: &DocId, key: &DatumKey) {
+    let poll_capability = capability(
+        node,
+        DocScope {
+            read: DocScope::read_all([document.clone()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut after = 0;
+    loop {
+        let page = node
+            .docs
+            .client
+            .call(
+                RequestContext::root(),
+                big_cabinet_core::doc::PollDatums {
+                    capability: poll_capability,
+                    predicate: big_cabinet_core::query::Predicate::IsDoc {
+                        doc_id: document.clone(),
+                    },
+                    datums: big_cabinet_core::query::DatumSelection::All,
+                    after,
+                    limit: 0,
+                    hold_ms: 5_000,
+                },
+            )
+            .await
+            .unwrap();
+        after = page.through;
+        if page.events.iter().any(|event| {
+            matches!(
+                event,
+                big_cabinet_core::doc::DatumEvent::Datum { datum_key, .. } if datum_key == key
+            )
+        }) {
+            return;
+        }
+    }
+}
+
 /// A blobs handle the node operator mints over the wire, from its identity credential alone,
 /// bound to `subject` or, when `None`, to the operator.
 async fn blob_cap(
@@ -314,6 +359,11 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
         }
         changes.next(RevisionReadLimits::default()).await.unwrap();
     }
+    // The inventory memberships above, the ciphertext datum and each inventory's pin are
+    // separate worker outputs: await each before reading it. The cipherBlob shares the Blob
+    // datum's slot (ADR 026 §3).
+    let cipher_key = DatumKey::from_text(big_blobs_core::CipherBlob::ID, "main").unwrap();
+    await_datum(&node, &doc.doc_id, &cipher_key).await;
     let content = all_datums(&node, &doc.doc_id).await;
     let cipher = content
         .datums
@@ -331,11 +381,14 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
     let cipher_id: big_blobs_core::BlobId = cipher.representation.digest.parse().unwrap();
     assert_ne!(cipher_id, info.blob_id);
     for (root, inventory) in &inventories {
-        let pins = all_datums(&node, inventory).await;
         let expected = match root {
             MetaRoot::Public => cipher_id,
             MetaRoot::Sensitive => info.blob_id,
         };
+        let pin_key =
+            DatumKey::from_text(big_blobs_core::BlobPin::ID, expected.digest_str()).unwrap();
+        await_datum(&node, inventory, &pin_key).await;
+        let pins = all_datums(&node, inventory).await;
         let digests: BTreeSet<_> = pins
             .datums
             .iter()
@@ -588,47 +641,10 @@ async fn self_doc_child_uses_containing_drawer_inventories() {
         }
         changes.next(RevisionReadLimits::default()).await.unwrap();
     }
-    // The inventory membership above and the pin datum are separate worker outputs, so the pin
-    // is awaited on its own: a held poll of the sensitive inventory returns when it lands.
+    // The inventory membership above and the pin datum are separate worker outputs.
     let pin_key =
         DatumKey::from_text(big_blobs_core::BlobPin::ID, info.blob_id.digest_str()).unwrap();
-    let poll_capability = capability(
-        &node,
-        DocScope {
-            read: DocScope::read_all([sensitive.clone()]),
-            ..Default::default()
-        },
-    )
-    .await;
-    let mut after = 0;
-    'pinned: loop {
-        let page = node
-            .docs
-            .client
-            .call(
-                RequestContext::root(),
-                big_cabinet_core::doc::PollDatums {
-                    capability: poll_capability,
-                    predicate: big_cabinet_core::query::Predicate::IsDoc {
-                        doc_id: sensitive.clone(),
-                    },
-                    datums: big_cabinet_core::query::DatumSelection::All,
-                    after,
-                    limit: 0,
-                    hold_ms: 5_000,
-                },
-            )
-            .await
-            .unwrap();
-        after = page.through;
-        for event in page.events {
-            if let big_cabinet_core::doc::DatumEvent::Datum { datum_key, .. } = event
-                && datum_key == pin_key
-            {
-                break 'pinned;
-            }
-        }
-    }
+    await_datum(&node, &sensitive, &pin_key).await;
     let pins = all_datums(&node, &sensitive).await;
     assert!(pins.datums.contains_key(&pin_key));
     let view = node
