@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Export `activation.qnt`'s reachable state graph as `activation.graph.json`.
+
+    python3 activation.py regen          # rewrite fixture (inside `nix develop`)
+    python3 activation.py regen --check  # fail if fixture is stale
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MAIN = "graphActivation"
+OUT = HERE / "activation.graph.json"
+
+
+def wrapper(main: str) -> str:
+    prefix = f"{main}_activation_"
+    return f"""---- MODULE ActivationEdges ----
+EXTENDS {main}, TLC
+View == <<{prefix}st>>
+EdgeNext == q_step /\\ PrintT(<<"EDGE", {prefix}st, {prefix}lastEvent', {prefix}lastActs', {prefix}st'>>)
+====
+"""
+
+
+CFG = "INIT q_init\nNEXT EdgeNext\nVIEW View\n"
+
+
+def find_jar() -> Path:
+    if jar := os.environ.get("APALACHE_JAR"):
+        return Path(jar)
+    quint = Path(subprocess.check_output(["which", "quint"], text=True).strip()).resolve()
+    jars = sorted(quint.parent.parent.glob("share/quint/apalache-dist-*/apalache/lib/apalache.jar"))
+    assert jars, "no apalache.jar next to quint; set APALACHE_JAR"
+    return jars[-1]
+
+
+def tlc_edges(main: str) -> tuple[list[str], str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for _ in range(30):
+            done = subprocess.run(
+                ["quint", "compile", "--target=tlaplus", f"--main={main}", "--step=anyStep",
+                 str(HERE / "activation.qnt")],
+                capture_output=True, text=True,
+            )
+            if done.returncode == 0 and done.stdout.rstrip().endswith("=" * 8):
+                break
+            time.sleep(2)
+        else:
+            sys.exit(f"quint compile of {main} failed:\n{done.stderr[-2000:]}")
+        (tmp / f"{main}.tla").write_text(done.stdout.replace(":=", "="))
+        (tmp / "ActivationEdges.tla").write_text(wrapper(main))
+        (tmp / "ActivationEdges.cfg").write_text(CFG)
+        out = subprocess.run(
+            ["java", "-Xmx4G", "-Xss515m", "-XX:+UseParallelGC", "-cp", str(find_jar()), "tlc2.TLC",
+             "-deadlock", "-workers", "1", "-metadir", str(tmp / "meta"), "ActivationEdges.tla"],
+            cwd=tmp, check=True, capture_output=True, text=True,
+        ).stdout
+    assert '<< "EDGE",' in out, "TLC printed no edge:\n" + out[-3000:]
+    chunks = re.split(r'(?m)^(?=<< "EDGE",)', out)
+    return [c for c in chunks if c.startswith('<< "EDGE",')], out
+
+
+TOKEN = re.compile(r'\s*(<<|>>|\|->|:>|@@|"[^"]*"|-?\d+|[A-Za-z_]\w*|[\[\]{}(),])')
+
+
+def parse(text: str):
+    toks = TOKEN.findall(text)
+    pos = 0
+
+    def peek():
+        return toks[pos] if pos < len(toks) else None
+
+    def take(expect=None):
+        nonlocal pos
+        t = toks[pos]
+        pos += 1
+        assert expect is None or t == expect, (expect, t)
+        return t
+
+    def seq(close):
+        items = []
+        while peek() != close:
+            items.append(value())
+            if peek() == ",":
+                take()
+        take(close)
+        return items
+
+    def value():
+        t = take()
+        if t == "<<":
+            return ("seq", seq(">>"))
+        if t == "{":
+            return ("set", seq("}"))
+        if t == "[":
+            rec = {}
+            while peek() != "]":
+                k = take()
+                take("|->")
+                rec[k] = value()
+                if peek() == ",":
+                    take()
+            take("]")
+            return ("rec", rec)
+        if t == "(":
+            fn = {}
+            while True:
+                k = value()
+                take(":>")
+                fn[k] = value()
+                if peek() == "@@":
+                    take()
+                    continue
+                break
+            take(")")
+            return ("fn", fn)
+        if t.startswith('"'):
+            return t[1:-1]
+        if t in ("TRUE", "FALSE"):
+            return t == "TRUE"
+        return int(t)
+
+    return value()
+
+
+def plain(v):
+    if isinstance(v, tuple):
+        kind, body = v
+        if kind == "seq":
+            return [plain(x) for x in body]
+        if kind == "set":
+            return sorted((plain(x) for x in body), key=json.dumps)
+        if kind == "rec":
+            return {k: plain(x) for k, x in body.items()}
+        if kind == "fn":
+            return {"fn": [[k, plain(x)] for k, x in sorted(body.items(), key=lambda kv: kv[0])]}
+    return v
+
+
+def canon(x) -> str:
+    return json.dumps(x, sort_keys=True, separators=(",", ":"))
+
+
+def node_str(s: dict) -> str:
+    return f"{s['phase']}:l{s['lease']}:s{s['step']}:p{s['pending']}:k{s['streak']}:n{s['nextGen']}"
+
+
+def build() -> dict:
+    edge_lines, log = tlc_edges(MAIN)
+    raw = []
+    for line in edge_lines:
+        _, s, ev, acts, s2 = plain(parse(line))
+        raw.append((node_str(s), ev, acts, node_str(s2)))
+    init = raw[0][0]
+    nodes = sorted({r[0] for r in raw} | {r[3] for r in raw})
+    nodes.remove(init)
+    nodes.insert(0, init)
+    events = sorted({canon(r[1]) for r in raw})
+    actlists = sorted({canon(r[2]) for r in raw})
+    ni = {n: i for i, n in enumerate(nodes)}
+    ei = {e: i for i, e in enumerate(events)}
+    ai = {a: i for i, a in enumerate(actlists)}
+    edges = [dict() for _ in nodes]
+    for src, ev, acts, dst in raw:
+        slot = edges[ni[src]]
+        ek = ei[canon(ev)]
+        val = [ai[canon(acts)], ni[dst]]
+        assert slot.get(ek, val) == val, f"nondeterministic edge at {src} on {ev}"
+        slot[ek] = val
+    m = re.search(r"(\d+) states generated, (\d+) distinct states found", log)
+    return {
+        "generated_by": "activation.py regen",
+        "module": MAIN,
+        "stats": {
+            "nodes": len(nodes),
+            "edges": sum(len(e) for e in edges),
+            "tlc_generated": int(m.group(1)) if m else None,
+            "tlc_distinct": int(m.group(2)) if m else None,
+        },
+        "nodes": nodes,
+        "events": [json.loads(e) for e in events],
+        "actions": [json.loads(a) for a in actlists],
+        "edges": [[[k, v[0], v[1]] for k, v in sorted(e.items())] for e in edges],
+    }
+
+
+def main():
+    check = "--check" in sys.argv
+    data = json.dumps(build(), indent=1, sort_keys=False) + "\n"
+    if check:
+        if not OUT.exists() or OUT.read_text() != data:
+            sys.exit(f"{OUT} is stale; run `python3 activation.py regen`")
+        print(f"OK: {OUT.name} is up to date")
+    else:
+        OUT.write_text(data)
+        summary = json.loads(data)["stats"]
+        print(f"Wrote {OUT.name}: {summary}")
+
+
+if __name__ == "__main__":
+    main()

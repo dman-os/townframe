@@ -1,6 +1,6 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: PR 1 (`stack/wflow-01-wdk-replay`) establishes the handler ↔ host step port and partition ↔ host session protocol. §4.1 records the agreed boundary; §7 keeps lifecycle decisions open for PR 2.
+Status: PR 1 (`stack/wflow-01-wdk-replay`) and PR 2 (`stack/wflow-02-core-machines`) complete. PR 2 lands the four partition/host sans-IO machines, domain store traits + memory oracles + shared law suites, and TLC full-graph conformance specs.
 Owner: operator + wflow track
 Updated: 2026-12-07
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
@@ -271,3 +271,39 @@ Follows `src/big_automata/kit/calls.rs` laws 1–9:
 | A wait that timed out replays as a value | `a_recorded_value_of_another_type_is_a_terminal_error`, simulation |
 
   The first run of the retry-loop mutant slipped past the differential at 256 cases, which is why it runs 2048. The seeds proptest saved for the mutants are checked in under `src/proptest-regressions/`.
+
+---
+
+## 9. PR 2 As Built: Partition/Host Machines, Domain Stores & TLC Full-Graph Conformance
+
+1. **Four sans-IO machines in `wflow_core` (legacy modules untouched for compatibility until PR 4):**
+   - **`PartitionMachine` (`partition/{types,job,machine,snapshot}.rs`, 14 laws):** key-only idempotency & monotonic incarnations; `WflowTarget { wflow_key, pin: Option<String> }` recorded at admission; `HandlerUnavailable` and `AttemptFaulted` transition to `Paused` without burning retries; explicit `Resume` resets retries and may re-pin `target`; `live_pins()` counts only live jobs (never settled receipts); named per-topic FIFO signals with `(signal, message_id)` dedup + one-shot named promises with immediate resolution; cooperative `JobPhase::Cancelling` ("stopped before replaced"); bounded `InvocationRetryPolicy` (`OnMaxAttempts::{Pause, Kill}`); compact `Receipt` with frozen `retention_ms`; point-in-time `PartitionStateSnapshot`.
+   - **`SchedulerMachine` (`scheduler.rs`, 8 laws):** priority-then-FIFO runnable queue, node-wide `max_in_flight_leases` cap, durable wall-clock deadlines (`Timer`, `Retry`, `Prune` with separate `max_in_flight_prunes` cap so purges never starve live jobs), and monotonic local timeouts (`Regrant`, `Inactivity`, `Abort`).
+   - **`ActivationMachine` (`activation.rs`, 8 laws):** process-local slot lifecycle (`Spawning -> Running <-> ParkedOnWait -> Draining -> Gone`), lease fencing (dropping stale `SpawnSucceeded` handles), spawn error classification (`Rejected -> ReportHandlerUnavailable` vs `Unavailable -> RevokeAndBackoff` with capped exponential backoff), unexpected session loss recovery without burning retries, and `Draining { pending }` ("stopped before replaced").
+   - **`CompactorMachine` (`compactor.rs`, 8 laws):** decoupled snapshot upload -> monotonic pointer CAS -> snapshot GC alongside bounded `LogStore::trim_through` paging, concurrent-append dirty tracking, graceful shutdown flush, and non-spinning exponential backoff on failures.
+2. **Domain storage split (`store.rs`, `store/memory.rs`, `store/laws.rs`):**
+   - `LogStore` (simple append-only ground truth with epoch fencing + paged `read_range` + bounded `trim_through`), `SnapStore` (decoupled blob uploads + monotonic `commit_pointer` CAS + active-preserving `gc_older_than`), and `MaterializedStore` (indexed `due_deadlines`, `expired_receipts`, `live_pins`, revisioned `watch_since` long-poll seam, and `rebuild_from_stores` parity).
+   - RPITIT async methods with **no `+ Send` bounds** (verified with a `!Send` `Rc`-holding `LogStore` implementation and `wasm32-unknown-unknown` build).
+   - Shared async law suite in `store::laws` gated behind `#[cfg(any(test, feature = "test-harness"))]` so PR 4's `wflow_sqlite` (native + OPFS) runs the exact same contract.
+3. **Verification done in PR 2:**
+   - **Laws + Naive Oracles + Differential Proptests:** every machine has named law tests, an independent naive oracle, and differential proptests passing at `PROPTEST_CASES=4000` (24,000+ multi-step traces across all machines, including JSON snapshot round-trips and epoch bumps).
+   - **Quint + TLC Exhaustive Full-Graph Conformance (38,063 edges total):**
+     - `activation/spec/activation.qnt` (`graphActivation`): 39 nodes, 900 edges; 2/2 spec mutants caught (`mutantReplaceWhileDraining`, `mutantIgnoreLeaseFence`); every edge + key isolation replayed in `activation::tests::conformance`.
+     - `compactor/spec/compactor.qnt` (`graphCompactor`): 2,000 nodes, 6,939 edges; 2/2 spec mutants caught (`mutantTrimThroughFrontier`, `mutantAdvanceOnUpload`); every edge replayed in `compactor::tests::conformance`.
+     - `partition/spec/partition.qnt` (`graphPartition`): 1,230 nodes, 30,224 edges; 2/2 spec mutants caught (`mutantIgnoreEpochFence`, `mutantBurnRetryOnRevoke`); every edge replayed in `partition::tests::conformance`.
+   - **Planted Rust mutants (12/12 caught, then reverted):**
+
+| Planted bug | Caught by |
+| --- | --- |
+| Skip `authority_epoch` fence in `PartitionMachine::check_active_lease` | `law_3_epoch_and_generation_fencing`, `partition::tests::conformance` |
+| `RevokeLease` increments `retry_count` on `Running` | `law_9_crash_revoke_does_not_count_as_failure`, `partition::tests::conformance` |
+| `live_pins()` includes settled receipts | `law_13_and_14_receipt_retention_and_live_pins`, `store::tests` |
+| `Prune` removes receipt before `retained_until_ms` | `law_13_and_14_receipt_retention_and_live_pins`, `partition::tests::conformance` |
+| `SchedulerMachine::drain_grants` exceeds `max_in_flight_leases` | `law_1_and_2_priority_fifo_and_concurrency_cap` |
+| `SchedulerMachine::next_wall_deadline_ms` reports blocked prune | `law_4_5_6_durable_deadlines_and_prune_cap` |
+| `ActivationMachine` spawns immediately while `Draining` | `law_1_and_7`, `law_8`, `activation::tests::conformance` |
+| `ActivationMachine` does not reset unavailable streak on spawn success | `law_3_and_4`, `activation::tests::conformance` |
+| `CompactorMachine` trims through `frontier_lsn` instead of `archived_lsn` | `law_5`, `law_7_and_8`, `compactor::tests::conformance` |
+| `CompactorMachine` advances `archived_lsn` on upload before pointer commit | `law_6`, `compactor::tests::conformance` |
+| `MemoryLogStore::open` does not increment `authority_epoch` | `memory_log_store_obeys_all_laws`, `not_send_store_impl_works_without_shims` |
+| `MemorySnapStore::gc_older_than` deletes active committed snapshot | `memory_snap_store_obeys_all_laws` |

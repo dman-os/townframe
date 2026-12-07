@@ -9,13 +9,24 @@ impl From < eyre :: Report > for wflow_core::kvstore::CasError
 impl From < eyre :: Report > for wflow_core::partition::job_events::JobRunResult
 impl KvStore for wflow_core::kvstore::Arc < utils_rs :: DHashMap < Arc < [u8] > , Arc < [u8] > > >
 impl LogStore for wflow_core::kvstore::log::KvStoreLog
+impl LogStore for wflow_core::store::memory::MemoryLogStore
+impl MaterializedStore for wflow_core::store::memory::MemoryMaterializedStore
 impl MetdataStore for wflow_core::kvstore::metastore::KvStoreMetadtaStore
+impl SnapStore for wflow_core::store::memory::MemorySnapStore
 impl StepPort for wflow_core::session::Shared
 impl WaitIdExt for wflow_core::partition::reduce::job_events :: JobWaitResult
 impl crate :: snapstore :: SnapStore for wflow_core::kvstore::snapstore::KvSnapStore
 impl std :: error :: Error for wflow_core::kvstore::CasError
 impl std :: fmt :: Debug for wflow_core::kvstore::CasGuard
 impl std :: fmt :: Display for wflow_core::kvstore::CasError
+pub const wflow_core::partition::types::MAX_FAULT_TEXT_BYTES: usize
+pub enum wflow_core::activation::ActivationAction { Spawn { key : String , lease : Lease , target : WflowTarget , }, PollSession { key : String , lease : Lease , }, ResumeSession { key : String , lease : Lease , step : StepIndex , }, DropSession { key : String , lease : Lease , }, Abort { key : String , lease : Lease , }, ForceDrop { key : String , lease : Lease , }, ArmInactivity { key : String , lease : Lease , }, ClearInactivity { key : String , }, ArmAbortTimeout { key : String , lease : Lease , }, ClearAbortTimeout { key : String , }, ReportHandlerUnavailable { key : String , lease : Lease , target : WflowTarget , message : String , }, RevokeAndBackoff { key : String , lease : Lease , backoff_ms : u64 , message : String , }, RevokeLease { key : String , lease : Lease , reason : String , } }
+pub enum wflow_core::activation::ActivationEvent { Granted { key : String , lease : Lease , target : WflowTarget , }, SpawnSucceeded { key : String , lease : Lease , }, SpawnFailed { key : String , lease : Lease , error : SpawnError , }, ParkedOnWait { key : String , lease : Lease , step : StepIndex , }, WaitResolved { key : String , lease : Lease , step : StepIndex , }, Drain { key : String , lease : Lease , reason : DrainReason , }, SessionStopped { key : String , lease : Lease , }, AbortTimeout { key : String , lease : Lease , } }
+pub enum wflow_core::activation::ActivationPhase { Spawning { lease : Lease , target : WflowTarget , }, Running { lease : Lease , target : WflowTarget , }, ParkedOnWait { lease : Lease , target : WflowTarget , step : StepIndex , }, Draining { lease : Lease , reason : DrainReason , pending : Option < (Lease , WflowTarget) > , } }
+pub enum wflow_core::activation::DrainReason { Revoked, Inactivity, Cancelled, Settled, Superseded }
+pub enum wflow_core::activation::SpawnError { # [doc = " Permanent mismatch (unknown handler, missing pinned revision, invalid target)."] Rejected { message : String }, # [doc = " Transient capacity, startup, or transport unavailability."] Unavailable { message : String } }
+pub enum wflow_core::compactor::CompactorAction { UploadSnapshot { cut_lsn : Lsn }, CommitPointer { cut_lsn : Lsn , snap_ref : String }, GcSnapshotsOlderThan { cut_lsn : Lsn }, TrimLog { through_lsn : Lsn , page_size : usize } }
+pub enum wflow_core::compactor::SnapPhase { Idle, Uploading { cut_lsn : Lsn }, CommittingPointer { cut_lsn : Lsn , snap_ref : String } }
 pub enum wflow_core::kvstore::CasError { # [doc = " A store error occurred when performing the operation"] StoreError (eyre :: Report), # [doc = " The CAS operation failed because the value was too old. This returns a new CAS handle"] # [doc = " for easy retries. Implementors MUST return a CAS handle that has been updated to the"] # [doc = " latest version or transaction."] CasFailed (CasGuard) }
 pub enum wflow_core::partition::RetryPolicy { Immediate }
 pub enum wflow_core::partition::effects::EffectCommand { Schedule (PartitionEffect) }
@@ -27,16 +38,87 @@ pub enum wflow_core::partition::job_events::JobRunWorkerError { WflowNotFound, J
 pub enum wflow_core::partition::job_events::JobWaitResultDeets { Timer { wait_id : u64 , fire_at : Timestamp }, Message { wait_id : u64 } }
 pub enum wflow_core::partition::log::PartitionLogEntry { JobInit (job_events :: JobInitEvent), JobEffectResult (job_events :: JobRunEvent), JobCancel (job_events :: JobCancelEvent), JobMessage (job_events :: JobMessageEvent), JobTimerFired (job_events :: JobTimerFiredEvent), JobPartitionEffects (JobPartitionEffectsLogEntry) }
 pub enum wflow_core::partition::state::JobStepState { Effect { attempts : Vec < JobEffectResult > } }
+pub enum wflow_core::partition::types::Command { Submit { key : String , target : WflowTarget , args_json : Json , priority : i32 , policy : Option < InvocationRetryPolicy > , retention_ms : u64 , now_ms : u64 , }, GrantLease { key : String , now_ms : u64 , }, RecordStep { key : String , lease : Lease , step : StepIndex , meta : StepMeta , outcome : StepOutcome , now_ms : u64 , }, RegisterWait { key : String , lease : Lease , step : StepIndex , meta : StepMeta , wait : Wait , now_ms : u64 , }, FireDeadline { key : String , step : StepIndex , now_ms : u64 , }, SendSignal { key : String , signal : String , message_id : String , payload_json : Json , now_ms : u64 , }, ResolvePromise { key : String , name : String , outcome : PromiseOutcome , now_ms : u64 , }, AttemptFailed { key : String , lease : Lease , error : String , retry_after_ms : Option < u64 > , now_ms : u64 , }, FireRetry { key : String , now_ms : u64 , }, AttemptFinished { key : String , lease : Lease , steps : StepIndex , result : Result < Json , TerminalError > , now_ms : u64 , }, AttemptFaulted { key : String , lease : Lease , fault : Fault , now_ms : u64 , }, HandlerUnavailable { key : String , lease : Lease , message : String , now_ms : u64 , }, RevokeLease { key : String , lease : Lease , now_ms : u64 , }, RecoverStaleLease { key : String , now_ms : u64 , }, Cancel { key : String , reason : String , now_ms : u64 , }, Pause { key : String , reason : String , now_ms : u64 , }, Resume { key : String , repin : Option < WflowTarget > , now_ms : u64 , }, Prune { key : String , now_ms : u64 , } }
+pub enum wflow_core::partition::types::Decision { Commit (Transition), Noop (NoopReason), Reject (RejectReason) }
+pub enum wflow_core::partition::types::JobOutcome { Completed (Json), TerminalErr (TerminalError), RetriesExhausted { attempts : u32 , last_error : String }, Cancelled { reason : String } }
+pub enum wflow_core::partition::types::JobPhase { Runnable, Running { lease : Lease , }, Waiting { lease : Option < Lease > , wait : ActiveWait , }, RetryBackoff { fire_at_ms : u64 , last_error : String , }, Paused { reason : PauseReason , }, Cancelling { lease : Lease , reason : String , } }
+pub enum wflow_core::partition::types::NoopReason { AlreadyExists, DuplicateSignal, PromiseAlreadyResolved, WaitAlreadyRegistered, AlreadyCancelling, AlreadySettled, AlreadyPaused }
+pub enum wflow_core::partition::types::OnMaxAttempts { # [doc = " Hold the job in [`JobPhase::Paused`] until an operator or controller resumes or cancels it."] Pause, # [doc = " Settle the job with [`JobOutcome::RetriesExhausted`]."] Kill }
+pub enum wflow_core::partition::types::PauseReason { MaxAttemptsExhausted { attempts : u32 , last_error : String , }, HandlerUnavailable { target : WflowTarget , message : String , }, Faulted (Fault), Operator { reason : String , } }
+pub enum wflow_core::partition::types::PromiseOutcome { Resolved (Json), Rejected (TerminalError) }
+pub enum wflow_core::partition::types::RejectReason { UnknownJob, StaleLease, InvalidPhase, StepOutOfOrder, DeadlineNotDue, RetentionNotExpired, InvalidWaitMeta }
+pub enum wflow_core::partition::types::Transition { Admitted { key : String , incarnation : u64 , target : WflowTarget , args_json : Json , priority : i32 , policy : InvocationRetryPolicy , retention_ms : u64 , now_ms : u64 , }, LeaseGranted { key : String , lease : Lease , now_ms : u64 , }, StepRecorded { key : String , step : StepIndex , meta : StepMeta , outcome : StepOutcome , now_ms : u64 , }, WaitRegistered { key : String , wait : ActiveWait , now_ms : u64 , }, WaitResolved { key : String , step : StepIndex , meta : StepMeta , outcome : StepOutcome , resolution : WaitResolution , now_ms : u64 , }, SignalQueued { key : String , signal : String , message_id : String , payload_json : Json , }, PromiseRecorded { key : String , name : String , outcome : PromiseOutcome , }, RetryScheduled { key : String , fire_at_ms : u64 , error : String , now_ms : u64 , }, RetryFired { key : String , }, Paused { key : String , reason : PauseReason , }, Resumed { key : String , repin : Option < WflowTarget > , }, LeaseRevoked { key : String , }, CancelRequested { key : String , reason : String , }, Settled { key : String , outcome : JobOutcome , retained_until_ms : u64 , }, Pruned { key : String , } }
+pub enum wflow_core::partition::types::WaitResolution { Timer, Timeout, SignalDequeued { signal : String , }, SignalDelivered { signal : String , message_id : String , }, PromiseRead { name : String , }, PromiseDelivered { name : String , outcome : PromiseOutcome , } }
 pub enum wflow_core::protocol::Fault { # [doc = " The wflow entered step `step` as `found` where the journal records `expected`: the code"] # [doc = " is not the code that recorded the journal, or it is not deterministic."] Diverged { step : StepIndex , expected : StepMeta , found : StepMeta , }, # [doc = " The wflow returned after `steps` steps where the journal records `recorded`."] Truncated { steps : StepIndex , recorded : StepIndex , }, # [doc = " The wflow dropped step `step` before it settled and went on. Steps are sequential: one"] # [doc = " cannot be cancelled by dropping its future (racing it against a timer, say)."] Abandoned { step : StepIndex } }
 pub enum wflow_core::protocol::Resume { # [doc = " The outcome of [`Yield::Completed`] for `step` is in the journal."] Committed { step : StepIndex }, # [doc = " The wait of [`Yield::Wait`] for `step` resolved with `outcome`, which is in the journal."] Resolved { step : StepIndex , outcome : StepOutcome , } }
 pub enum wflow_core::protocol::Yield { # [doc = " A run finished with `outcome`. The session goes on once the partition has recorded it"] # [doc = " and says [`Resume::Committed`]."] Completed { step : StepIndex , meta : StepMeta , outcome : StepOutcome , }, # [doc = " The job parks on `wait`. The session goes on once the partition says"] # [doc = " [`Resume::Resolved`]; the partition may also drop the session and start another when the"] # [doc = " wait resolves."] Wait { step : StepIndex , meta : StepMeta , wait : Wait , }, # [doc = " The attempt failed at step `at` and another may succeed. `retry_after_ms` is the delay"] # [doc = " the failing run's own retry policy asks for; `None` leaves it to the partition's."] # [doc = " Ends the session."] Failed { at : StepIndex , error : String , retry_after_ms : Option < u64 > , }, # [doc = " The wflow returned `result` after `steps` steps. Ends the session."] Finished { steps : StepIndex , result : Result < Json , TerminalError > , }, # [doc = " The kit stopped the attempt. Ends the session."] Faulted (Fault) }
 pub enum wflow_core::replay::RunFailed { # [doc = " The attempt is over, to be retried: the wflow must not go on."] Ended, # [doc = " The run's policy gave up. The error is being recorded as the step's outcome, and the"] # [doc = " step settles when it is."] GaveUp }
+pub enum wflow_core::scheduler::DurableDeadline { Timer { key : String , step : StepIndex }, Retry { key : String }, Prune { key : String } }
+pub enum wflow_core::scheduler::LocalEvent { InactivityExpired { key : String , lease : Lease }, AbortExpired { key : String , lease : Lease } }
+pub enum wflow_core::store::LogError { # [doc = " Another writer opened the partition at a higher `authority_epoch`."] Fenced { expected_epoch : u64 , actual_epoch : u64 , }, # [doc = " `expected_lsn` did not match `frontier_lsn + 1`."] SequenceMismatch { expected_lsn : Lsn , actual_frontier : Lsn , }, # [doc = " Transient failure where the entry definitely did NOT commit (safe to retry)."] NotCommitted { message : String }, # [doc = " Commit outcome is unknown; the driver must halt/re-open and re-read ground truth."] Ambiguous { message : String }, # [doc = " Storage corruption or invalid persisted data."] Corrupt { message : String } }
+pub enum wflow_core::store::MaterializedError { # [doc = " `lsn` skipped ahead of `applied_lsn + 1`."] SequenceMismatch { expected_lsn : Lsn , actual_lsn : Lsn }, # [doc = " Transient storage unavailability."] Unavailable { message : String }, # [doc = " Storage corruption."] Corrupt { message : String } }
+pub enum wflow_core::store::RebuildError { Log (LogError), Snap (SnapError), Materialized (MaterializedError), Decode { message : String } }
+pub enum wflow_core::store::SnapError { # [doc = " Attempted to commit a pointer at or below the current committed `cut_lsn`."] StaleCut { requested_lsn : Lsn , current_lsn : Lsn , }, # [doc = " Referenced snapshot blob does not exist."] NotFound { snap_ref : String }, # [doc = " Transient storage unavailability."] Unavailable { message : String }, # [doc = " Snapshot data corruption."] Corrupt { message : String } }
+pub enum wflow_core::store::WatchChangeKind { JobUpdated, ReceiptSettled, ReceiptPruned, SnapshotReset }
+pub impl wflow_core::activation::ActivationConfig::const fn bounded_default () -> Self
+pub impl wflow_core::activation::ActivationConfig::fn backoff_ms (& self , streak : u32) -> u64
+pub impl wflow_core::activation::ActivationMachine::fn active_count (& self) -> usize
+pub impl wflow_core::activation::ActivationMachine::fn config (& self) -> ActivationConfig
+pub impl wflow_core::activation::ActivationMachine::fn handle (& mut self , event : ActivationEvent) -> Vec < ActivationAction >
+pub impl wflow_core::activation::ActivationMachine::fn new (config : ActivationConfig) -> Self
+pub impl wflow_core::activation::ActivationMachine::fn slot (& self , key : & str) -> Option < & ActivationPhase >
+pub impl wflow_core::activation::ActivationMachine::fn unavailable_streak (& self , key : & str) -> u32
+pub impl wflow_core::activation::ActivationPhase::fn lease (& self) -> Lease
+pub impl wflow_core::compactor::CompactorConfig::const fn bounded_default () -> Self
+pub impl wflow_core::compactor::CompactorConfig::fn backoff_ms (& self , streak : u32) -> u64
+pub impl wflow_core::compactor::CompactorMachine::fn archived_lsn (& self) -> Lsn
+pub impl wflow_core::compactor::CompactorMachine::fn config (& self) -> CompactorConfig
+pub impl wflow_core::compactor::CompactorMachine::fn dirty_transitions (& self) -> u64
+pub impl wflow_core::compactor::CompactorMachine::fn flush_requested (& self) -> bool
+pub impl wflow_core::compactor::CompactorMachine::fn frontier_lsn (& self) -> Lsn
+pub impl wflow_core::compactor::CompactorMachine::fn new (config : CompactorConfig , frontier_lsn : Lsn , archived_lsn : Lsn , trimmed_lsn : Lsn ,) -> Self
+pub impl wflow_core::compactor::CompactorMachine::fn next_mono_deadline_ms (& self) -> Option < u64 >
+pub impl wflow_core::compactor::CompactorMachine::fn on_durable_append (& mut self , lsn : Lsn , mono_ms : u64)
+pub impl wflow_core::compactor::CompactorMachine::fn on_pointer_commit_failed (& mut self , cut_lsn : Lsn , mono_ms : u64)
+pub impl wflow_core::compactor::CompactorMachine::fn on_pointer_committed (& mut self , cut_lsn : Lsn , mono_ms : u64) -> Vec < CompactorAction >
+pub impl wflow_core::compactor::CompactorMachine::fn on_snapshot_upload_failed (& mut self , cut_lsn : Lsn , mono_ms : u64)
+pub impl wflow_core::compactor::CompactorMachine::fn on_snapshot_uploaded (& mut self , cut_lsn : Lsn , snap_ref : String) -> Vec < CompactorAction >
+pub impl wflow_core::compactor::CompactorMachine::fn on_trim_completed (& mut self , new_trimmed_lsn : Lsn)
+pub impl wflow_core::compactor::CompactorMachine::fn on_trim_failed (& mut self , mono_ms : u64)
+pub impl wflow_core::compactor::CompactorMachine::fn poll (& mut self , mono_ms : u64) -> Vec < CompactorAction >
+pub impl wflow_core::compactor::CompactorMachine::fn request_final_snapshot (& mut self)
+pub impl wflow_core::compactor::CompactorMachine::fn snap_phase (& self) -> & SnapPhase
+pub impl wflow_core::compactor::CompactorMachine::fn trim_in_flight (& self) -> Option < Lsn >
+pub impl wflow_core::compactor::CompactorMachine::fn trimmed_lsn (& self) -> Lsn
 pub impl wflow_core::kvstore::CasGuard::async fn swap (self , value : Arc < [u8] >) -> Res < Result < () , CasError > >
 pub impl wflow_core::kvstore::CasGuard::fn current (& self) -> Option < Arc < [u8] > >
 pub impl wflow_core::kvstore::CasGuard::fn new (current_cb : impl Fn () -> Option < Arc < [u8] > > + Send + Sync + 'static , swap_cb : impl Fn (Arc < [u8] >) -> futures :: future :: BoxFuture < 'static , Res < Result < () , CasError > > > + Send + Sync + 'static ,) -> Self
 pub impl wflow_core::kvstore::log::KvStoreLog::async fn new (kv_store : Arc < dyn KvStore + Send + Sync >) -> Res < Self >
 pub impl wflow_core::kvstore::metastore::KvStoreMetadtaStore::async fn new (kv_store : Arc < dyn KvStore + Send + Sync > , default_partitions : PartitionsMeta ,) -> Res < Self >
 pub impl wflow_core::kvstore::snapstore::KvSnapStore::fn new (kv_store : Arc < dyn KvStore + Send + Sync >) -> Self
+pub impl wflow_core::partition::job::Job::fn active_wait (& self) -> Option < & ActiveWait >
+pub impl wflow_core::partition::job::Job::fn current_lease (& self) -> Option < Lease >
+pub impl wflow_core::partition::job::Job::fn entry_retry_info (& self , now_ms : u64) -> EntryRetryInfo
+pub impl wflow_core::partition::job::Job::fn to_start (& self , job_key : & str , now_ms : u64) -> Start
+pub impl wflow_core::partition::machine::PartitionMachine::fn apply (& mut self , lsn : Lsn , transition : Transition)
+pub impl wflow_core::partition::machine::PartitionMachine::fn authority_epoch (& self) -> u64
+pub impl wflow_core::partition::machine::PartitionMachine::fn job (& self , key : & str) -> Option < & Job >
+pub impl wflow_core::partition::machine::PartitionMachine::fn jobs (& self) -> & BTreeMap < String , Job >
+pub impl wflow_core::partition::machine::PartitionMachine::fn last_lsn (& self) -> Lsn
+pub impl wflow_core::partition::machine::PartitionMachine::fn live_pins (& self) -> BTreeMap < WflowTarget , usize >
+pub impl wflow_core::partition::machine::PartitionMachine::fn new (partition_incarnation : u64 , authority_epoch : u64 , default_policy : InvocationRetryPolicy ,) -> Self
+pub impl wflow_core::partition::machine::PartitionMachine::fn partition_incarnation (& self) -> u64
+pub impl wflow_core::partition::machine::PartitionMachine::fn prepare (& self , command : Command) -> Decision
+pub impl wflow_core::partition::machine::PartitionMachine::fn receipt (& self , key : & str) -> Option < & Receipt >
+pub impl wflow_core::partition::machine::PartitionMachine::fn receipts (& self) -> & BTreeMap < String , Receipt >
+pub impl wflow_core::partition::snapshot::PartitionMachine::fn from_snapshot (snapshot : PartitionStateSnapshot , authority_epoch : u64 , default_policy : InvocationRetryPolicy ,) -> Self
+pub impl wflow_core::partition::snapshot::PartitionMachine::fn to_snapshot (& self) -> PartitionStateSnapshot
+pub impl wflow_core::partition::types::InvocationRetryPolicy::const fn bounded_default () -> Self
+pub impl wflow_core::partition::types::InvocationRetryPolicy::fn delay_ms (& self , failure_count : u32) -> u64
+pub impl wflow_core::partition::types::PromiseOutcome::fn to_step_outcome (& self) -> StepOutcome
+pub impl wflow_core::partition::types::Transition::fn key (& self) -> & str
+pub impl wflow_core::partition::types::WflowTarget::fn pinned (wflow_key : impl Into < String > , pin : impl Into < String >) -> Self
+pub impl wflow_core::partition::types::WflowTarget::fn unpinned (wflow_key : impl Into < String >) -> Self
 pub impl wflow_core::protocol::Yield::fn ends_session (& self) -> bool
 pub impl wflow_core::replay::ReplayMachine::fn cursor (& self) -> StepIndex
 pub impl wflow_core::replay::ReplayMachine::fn enter (& mut self , meta : StepMeta) -> Entered
@@ -50,9 +132,38 @@ pub impl wflow_core::replay::ReplayMachine::fn run_failed (& mut self , now : In
 pub impl wflow_core::replay::ReplayMachine::fn take_settled (& mut self) -> Option < Settled >
 pub impl wflow_core::replay::ReplayMachine::fn take_yield (& mut self) -> Option < Yield >
 pub impl wflow_core::replay::ReplayMachine::fn wait (& mut self , wait : Wait)
+pub impl wflow_core::scheduler::DurableDeadline::fn is_prune (& self) -> bool
+pub impl wflow_core::scheduler::DurableDeadline::fn key (& self) -> & str
+pub impl wflow_core::scheduler::SchedulerConfig::const fn bounded_default () -> Self
+pub impl wflow_core::scheduler::SchedulerMachine::fn arm_abort (& mut self , key : String , lease : Lease , mono_ms : u64)
+pub impl wflow_core::scheduler::SchedulerMachine::fn arm_inactivity (& mut self , key : String , lease : Lease , mono_ms : u64)
+pub impl wflow_core::scheduler::SchedulerMachine::fn cancel_runnable (& mut self , key : & str)
+pub impl wflow_core::scheduler::SchedulerMachine::fn clear_abort (& mut self , key : & str)
+pub impl wflow_core::scheduler::SchedulerMachine::fn clear_durable_deadline (& mut self , deadline : & DurableDeadline)
+pub impl wflow_core::scheduler::SchedulerMachine::fn clear_inactivity (& mut self , key : & str)
+pub impl wflow_core::scheduler::SchedulerMachine::fn config (& self) -> SchedulerConfig
+pub impl wflow_core::scheduler::SchedulerMachine::fn drain_grants (& mut self) -> Vec < String >
+pub impl wflow_core::scheduler::SchedulerMachine::fn enqueue_runnable (& mut self , key : String , priority : i32 , admitted_order : u64)
+pub impl wflow_core::scheduler::SchedulerMachine::fn finish_prune (& mut self , key : & str)
+pub impl wflow_core::scheduler::SchedulerMachine::fn in_flight_leases (& self) -> & BTreeSet < String >
+pub impl wflow_core::scheduler::SchedulerMachine::fn in_flight_prunes (& self) -> & BTreeSet < String >
+pub impl wflow_core::scheduler::SchedulerMachine::fn new (config : SchedulerConfig) -> Self
+pub impl wflow_core::scheduler::SchedulerMachine::fn next_mono_deadline_ms (& self) -> Option < u64 >
+pub impl wflow_core::scheduler::SchedulerMachine::fn next_wall_deadline_ms (& self) -> Option < u64 >
+pub impl wflow_core::scheduler::SchedulerMachine::fn poll_durable (& mut self , wall_ms : u64) -> Vec < DurableDeadline >
+pub impl wflow_core::scheduler::SchedulerMachine::fn poll_local (& mut self , mono_ms : u64) -> Vec < LocalEvent >
+pub impl wflow_core::scheduler::SchedulerMachine::fn release_lease (& mut self , key : & str)
+pub impl wflow_core::scheduler::SchedulerMachine::fn runnable_len (& self) -> usize
+pub impl wflow_core::scheduler::SchedulerMachine::fn schedule_regrant (& mut self , key : String , priority : i32 , admitted_order : u64 , fire_at_mono_ms : u64 ,)
+pub impl wflow_core::scheduler::SchedulerMachine::fn set_durable_deadline (& mut self , deadline : DurableDeadline , fire_at_wall_ms : u64)
 pub impl wflow_core::session::Session < F >::async fn next_yield (& mut self) -> Yield
 pub impl wflow_core::session::Session < F >::fn resume (& mut self , resume : Resume)
 pub impl wflow_core::session::Session < F >::fn start (start : Start , clock : Clock , route : impl FnOnce (& str , WflowCtx , Json) -> Option < F > ,) -> Option < Self >
+pub impl wflow_core::store::memory::MemoryLogStore::fn new () -> Self
+pub impl wflow_core::store::memory::MemoryMaterializedStore::fn new () -> Self
+pub impl wflow_core::store::memory::MemorySnapStore::fn new () -> Self
+pub mod wflow_core::activation
+pub mod wflow_core::compactor
 pub mod wflow_core::kvstore
 pub mod wflow_core::kvstore::log
 pub mod wflow_core::kvstore::metastore
@@ -62,15 +173,27 @@ pub mod wflow_core::log
 pub mod wflow_core::metastore
 pub mod wflow_core::partition
 pub mod wflow_core::partition::effects
+pub mod wflow_core::partition::job
 pub mod wflow_core::partition::job_events
 pub mod wflow_core::partition::log
+pub mod wflow_core::partition::machine
 pub mod wflow_core::partition::reduce
+pub mod wflow_core::partition::snapshot
 pub mod wflow_core::partition::state
+pub mod wflow_core::partition::types
 pub mod wflow_core::protocol
 pub mod wflow_core::r#gen
 pub mod wflow_core::replay
+pub mod wflow_core::scheduler
 pub mod wflow_core::session
 pub mod wflow_core::snapstore
+pub mod wflow_core::store
+pub mod wflow_core::store::laws
+pub mod wflow_core::store::memory
+pub struct wflow_core::activation::ActivationConfig  { unavailable_initial_backoff_ms: u64, unavailable_max_backoff_ms: u64 }
+pub struct wflow_core::activation::ActivationMachine  {  }
+pub struct wflow_core::compactor::CompactorConfig  { snapshot_every_transitions: u64, snapshot_max_dirty_age_ms: u64, trim_page_size: usize, retry_initial_backoff_ms: u64, retry_max_backoff_ms: u64 }
+pub struct wflow_core::compactor::CompactorMachine  {  }
 pub struct wflow_core::kvstore::CasGuard  {  }
 pub struct wflow_core::kvstore::log::KvStoreLog  {  }
 pub struct wflow_core::kvstore::metastore::KvStoreMetadtaStore  {  }
@@ -82,6 +205,8 @@ pub struct wflow_core::partition::effects::PartitionEffect  { job_id: Arc < str 
 pub struct wflow_core::partition::effects::RunJobAttemptDeets  { run_id: u64, preferred_worker_id: Option < Arc < str > > }
 pub struct wflow_core::partition::effects::WaitMessageDeets  { wait_id: u64 }
 pub struct wflow_core::partition::effects::WaitTimerDeets  { wait_id: u64, fire_at: Timestamp, step_id: u64, attempt_id: u64 }
+pub struct wflow_core::partition::job::Job  { incarnation: u64, admitted_lsn: Lsn, target: WflowTarget, args_json: Json, priority: i32, policy: InvocationRetryPolicy, retention_ms: u64, phase: JobPhase, last_generation: u64, steps: Vec < JournalEntry >, retry_count: u32, retry_loop_started_ms: Option < u64 >, signals: BTreeMap < String , VecDeque < SignalEntry > >, seen_signals: BTreeMap < String , BTreeSet < String > >, promises: BTreeMap < String , PromiseOutcome > }
+pub struct wflow_core::partition::job::SignalEntry  { message_id: String, payload_json: Json }
 pub struct wflow_core::partition::job_events::JobCancelEvent  { job_id: Arc < str >, timestamp: Timestamp, reason: Arc < str > }
 pub struct wflow_core::partition::job_events::JobEffectResult  { step_id: u64, attempt_id: u64, start_at: Timestamp, end_at: Timestamp, deets: JobEffectResultDeets }
 pub struct wflow_core::partition::job_events::JobInitEvent  { job_id: Arc < str >, timestamp: Timestamp, args_json: Arc < str >, override_wflow_retry_policy: Option < RetryPolicy >, wflow: WflowMeta }
@@ -90,23 +215,70 @@ pub struct wflow_core::partition::job_events::JobRunEvent  { job_id: Arc < str >
 pub struct wflow_core::partition::job_events::JobTimerFiredEvent  { job_id: Arc < str >, wait_id: u64, timestamp: Timestamp }
 pub struct wflow_core::partition::job_events::JobWaitResult  { step_id: u64, attempt_id: u64, start_at: Timestamp, deets: JobWaitResultDeets }
 pub struct wflow_core::partition::log::JobPartitionEffectsLogEntry  { source_entry_id: u64, effects: Vec < effects :: PartitionEffect > }
+pub struct wflow_core::partition::machine::PartitionMachine  {  }
+pub struct wflow_core::partition::snapshot::PartitionStateSnapshot  { partition_incarnation: u64, cut_lsn: Lsn, next_incarnation: u64, jobs: BTreeMap < String , Job >, receipts: BTreeMap < String , Receipt > }
 pub struct wflow_core::partition::state::JobInboxMessage  { message_id: Arc < str >, timestamp: Timestamp, payload_json: Arc < str > }
 pub struct wflow_core::partition::state::JobState  { init_args_json: Arc < str >, wflow: WflowMeta, override_wflow_retry_policy: Option < RetryPolicy >, cancelling: bool, runs: Vec < JobRunEvent >, steps: Vec < JobStepState >, pending_messages: VecDeque < JobInboxMessage >, active_wait: Option < JobWaitState > }
 pub struct wflow_core::partition::state::JobWaitState  { wait_id: u64, run_id: u64, preferred_worker_id: Option < Arc < str > >, step_id: u64, attempt_id: u64, start_at: Timestamp, deets: crate :: partition :: job_events :: JobWaitResultDeets }
 pub struct wflow_core::partition::state::PartitionJobsState  { active: HashMap < Arc < str > , JobState >, archive: HashMap < Arc < str > , JobState > }
+pub struct wflow_core::partition::types::ActiveWait  { step: StepIndex, meta: StepMeta, wait: Wait, deadline_ms: Option < u64 > }
+pub struct wflow_core::partition::types::BackoffFactor  { 0: u32 }
+pub struct wflow_core::partition::types::InvocationRetryPolicy  { initial_delay_ms: u64, factor: BackoffFactor, max_delay_ms: u64, max_attempts: Option < u32 >, on_max_attempts: OnMaxAttempts }
+pub struct wflow_core::partition::types::Lease  { partition_incarnation: u64, authority_epoch: u64, job_incarnation: u64, generation: u64 }
+pub struct wflow_core::partition::types::Receipt  { incarnation: u64, target: WflowTarget, admitted_lsn: Lsn, settled_lsn: Lsn, steps: StepIndex, outcome: JobOutcome, retained_until_ms: u64 }
+pub struct wflow_core::partition::types::WflowTarget  { wflow_key: String, pin: Option < String > }
 pub struct wflow_core::protocol::EntryRetryInfo  { retry_count: u32, retry_loop_ms: u64 }
 pub struct wflow_core::protocol::JournalEntry  { meta: StepMeta, outcome: StepOutcome }
 pub struct wflow_core::protocol::Start  { job_id: String, wflow_key: String, args_json: Json, journal: Vec < JournalEntry >, retry_info: EntryRetryInfo }
 pub struct wflow_core::replay::ReplayMachine  {  }
+pub struct wflow_core::scheduler::SchedulerConfig  { max_in_flight_leases: usize, max_in_flight_prunes: usize, inactivity_timeout_ms: u64, abort_timeout_ms: u64 }
+pub struct wflow_core::scheduler::SchedulerMachine  {  }
 pub struct wflow_core::session::Session< F >  {  }
 pub struct wflow_core::snapstore::PartitionSnapshot  { jobs: PartitionJobsState, effects: HashMap < EffectId , PartitionEffect > }
 pub struct wflow_core::snapstore::PartitionSnapshotRef< 'a , 'b >  { jobs: & 'a PartitionJobsState, effects: & 'b HashMap < EffectId , PartitionEffect > }
+pub struct wflow_core::store::LoadedSnapshot  { cut_lsn: Lsn, snap_ref: String, bytes: Vec < u8 > }
+pub struct wflow_core::store::LogEntry  { lsn: Lsn, bytes: Vec < u8 > }
+pub struct wflow_core::store::LogHeader  { partition_incarnation: u64, authority_epoch: u64, frontier_lsn: Lsn, archived_lsn: Lsn, trimmed_lsn: Lsn }
+pub struct wflow_core::store::LogPage  { entries: Vec < LogEntry >, next_lsn: Option < Lsn >, frontier_lsn: Lsn }
+pub struct wflow_core::store::SnapPointer  { cut_lsn: Lsn, snap_ref: String }
+pub struct wflow_core::store::TrimProgress  { trimmed_lsn: Lsn, trimmed_count: usize, more_remaining: bool }
+pub struct wflow_core::store::WatchChange  { rev: u64, lsn: Lsn, key: String, kind: WatchChangeKind }
+pub struct wflow_core::store::WatchPage  { rev: u64, changes: Vec < WatchChange > }
+pub struct wflow_core::store::memory::MemoryLogStore  {  }
+pub struct wflow_core::store::memory::MemoryMaterializedStore  {  }
+pub struct wflow_core::store::memory::MemorySnapStore  {  }
 pub trait wflow_core::kvstore::KvStore { async fn get (& self , key : & [u8]) -> Res < Option < Arc < [u8] > > >; async fn set (& self , key : Arc < [u8] > , value : Arc < [u8] >) -> Res < Option < Arc < [u8] > > >; async fn del (& self , key : & [u8]) -> Res < Option < Arc < [u8] > > >; async fn increment (& self , key : & [u8] , delta : i64) -> Res < i64 >; async fn new_cas (& self , key : & [u8]) -> Res < CasGuard > }
 pub trait wflow_core::log::LogStore { async fn append (& self , entry : & [u8]) -> Res < u64 >; fn tail (& '_ self , offset : u64) -> BoxStream < '_ , Res < TailLogEntry > >; async fn latest_idx (& self) -> Res < u64 > }
 pub trait wflow_core::metastore::MetdataStore { async fn get_wflow (& self , key : & str) -> Res < Option < WflowMeta > >; async fn set_wflow (& self , key : & str , meta : & WflowMeta) -> Res < Option < WflowMeta > >; async fn get_partitions (& self) -> Res < PartitionsMeta >; async fn set_partitions (& self , meta : PartitionsMeta) -> Res < () > }
 pub trait wflow_core::snapstore::SnapStore { type Snapshot; fn prepare_snapshot (& self , partition_id : u64 , entry_id : u64 , snapshot : PartitionSnapshotRef ,) -> Res < Self :: Snapshot >; async fn save_snapshot (& self , partition_id : u64 , entry_id : u64 , snapshot : Self :: Snapshot ,) -> Res < () >; async fn load_latest_snapshot (& self , partition_id : u64 ,) -> Res < Option < (u64 , PartitionSnapshot) > > }
+pub trait wflow_core::store::LogStore { fn open (& self , partition_incarnation : u64) -> impl Future < Output = Result < LogHeader , LogError > >; fn append (& self , partition_incarnation : u64 , authority_epoch : u64 , expected_lsn : Lsn , entry_bytes : Vec < u8 > ,) -> impl Future < Output = Result < Lsn , LogError > >; fn read_range (& self , partition_incarnation : u64 , from_lsn : Lsn , limit : usize ,) -> impl Future < Output = Result < LogPage , LogError > >; fn trim_through (& self , partition_incarnation : u64 , authority_epoch : u64 , archived_lsn : Lsn , page_size : usize ,) -> impl Future < Output = Result < TrimProgress , LogError > > }
+pub trait wflow_core::store::MaterializedStore { fn applied_lsn (& self , partition_incarnation : u64 ,) -> impl Future < Output = Result < Lsn , MaterializedError > >; fn apply (& self , partition_incarnation : u64 , lsn : Lsn , transition : & Transition ,) -> impl Future < Output = Result < u64 , MaterializedError > >; fn reset_from_snapshot (& self , partition_incarnation : u64 , snapshot : & PartitionStateSnapshot ,) -> impl Future < Output = Result < u64 , MaterializedError > >; fn get_job (& self , partition_incarnation : u64 , key : & str ,) -> impl Future < Output = Result < Option < Job > , MaterializedError > >; fn get_receipt (& self , partition_incarnation : u64 , key : & str ,) -> impl Future < Output = Result < Option < Receipt > , MaterializedError > >; fn load_active_jobs (& self , partition_incarnation : u64 ,) -> impl Future < Output = Result < Vec < (String , Job) > , MaterializedError > >; fn due_deadlines (& self , partition_incarnation : u64 , now_ms : u64 , limit : usize ,) -> impl Future < Output = Result < Vec < (u64 , DurableDeadline) > , MaterializedError > >; fn expired_receipts (& self , partition_incarnation : u64 , now_ms : u64 , limit : usize ,) -> impl Future < Output = Result < Vec < (u64 , String) > , MaterializedError > >; fn live_pins (& self , partition_incarnation : u64 ,) -> impl Future < Output = Result < BTreeMap < WflowTarget , usize > , MaterializedError > >; fn watch_since (& self , partition_incarnation : u64 , after_rev : u64 , limit : usize ,) -> impl Future < Output = Result < WatchPage , MaterializedError > > }
+pub trait wflow_core::store::SnapStore { fn put_snapshot (& self , partition_incarnation : u64 , cut_lsn : Lsn , bytes : Vec < u8 > ,) -> impl Future < Output = Result < String , SnapError > >; fn commit_pointer (& self , partition_incarnation : u64 , cut_lsn : Lsn , snap_ref : & str ,) -> impl Future < Output = Result < SnapPointer , SnapError > >; fn load_latest (& self , partition_incarnation : u64 ,) -> impl Future < Output = Result < Option < LoadedSnapshot > , SnapError > >; fn gc_older_than (& self , partition_incarnation : u64 , keep_from_lsn : Lsn ,) -> impl Future < Output = Result < usize , SnapError > > }
+pub type wflow_core::partition::types::Lsn = u64
 pub type wflow_core::protocol::StepIndex = u64
 pub use wflow_core::metastore::crate :: r#gen :: metastore :: *
+pub use wflow_core::partition::job :: Job
+pub use wflow_core::partition::job :: SignalEntry
+pub use wflow_core::partition::machine :: PartitionMachine
+pub use wflow_core::partition::snapshot :: PartitionStateSnapshot
+pub use wflow_core::partition::types :: ActiveWait
+pub use wflow_core::partition::types :: BackoffFactor
+pub use wflow_core::partition::types :: Command
+pub use wflow_core::partition::types :: Decision
+pub use wflow_core::partition::types :: InvocationRetryPolicy
+pub use wflow_core::partition::types :: JobOutcome
+pub use wflow_core::partition::types :: JobPhase
+pub use wflow_core::partition::types :: Lease
+pub use wflow_core::partition::types :: Lsn
+pub use wflow_core::partition::types :: NoopReason
+pub use wflow_core::partition::types :: OnMaxAttempts
+pub use wflow_core::partition::types :: PauseReason
+pub use wflow_core::partition::types :: PromiseOutcome
+pub use wflow_core::partition::types :: Receipt
+pub use wflow_core::partition::types :: RejectReason
+pub use wflow_core::partition::types :: Transition
+pub use wflow_core::partition::types :: WaitResolution
+pub use wflow_core::partition::types :: WflowTarget
 pub wflow_core::kvstore::tests::async fn test_kv_store_concurrency (store : Arc < dyn KvStore + Send + Sync >) -> Res < () >
 pub wflow_core::kvstore::tests::async fn test_kv_store_impl (store : Arc < dyn KvStore + Send + Sync >) -> Res < () >
 pub wflow_core::partition::reduce::fn reduce_job_cancel_event (state : & mut state :: PartitionJobsState , effects : & mut Vec < PartitionEffect > , event : job_events :: JobCancelEvent ,)
@@ -114,3 +286,8 @@ pub wflow_core::partition::reduce::fn reduce_job_init_event (state : & mut state
 pub wflow_core::partition::reduce::fn reduce_job_message_event (state : & mut state :: PartitionJobsState , effects : & mut Vec < PartitionEffect > , event : job_events :: JobMessageEvent ,)
 pub wflow_core::partition::reduce::fn reduce_job_run_event (state : & mut state :: PartitionJobsState , effects : & mut Vec < PartitionEffect > , event : job_events :: JobRunEvent ,)
 pub wflow_core::partition::reduce::fn reduce_job_timer_fired_event (state : & mut state :: PartitionJobsState , effects : & mut Vec < PartitionEffect > , event : job_events :: JobTimerFiredEvent ,)
+pub wflow_core::partition::types::fn bounded_text (mut text : String) -> String
+pub wflow_core::store::async fn rebuild_from_stores < L , S , M > (partition_incarnation : u64 , authority_epoch : u64 , default_policy : InvocationRetryPolicy , log : & L , snap : & S , materialized : & M , page_size : usize ,) -> Result < PartitionMachine , RebuildError > where L : LogStore , S : SnapStore , M : MaterializedStore ,
+pub wflow_core::store::laws::async fn assert_log_store_laws < L : LogStore > (store : & L)
+pub wflow_core::store::laws::async fn assert_materialized_and_rebuild_laws < L , S , M > (log : & L , snap : & S , live : & M , rebuilt : & M) where L : LogStore , S : SnapStore , M : MaterializedStore ,
+pub wflow_core::store::laws::async fn assert_snap_store_laws < S : SnapStore > (store : & S)
