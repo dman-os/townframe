@@ -6,7 +6,7 @@ use big_repo::BigRepo;
 use big_repo::BigRepoStopToken;
 use big_repo::Config;
 use big_repo::Storage;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 
 struct ScopeAccess {
     changes: tokio::sync::watch::Sender<u64>,

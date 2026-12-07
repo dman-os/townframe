@@ -5,7 +5,7 @@ allowed_dependencies = [
     "am_utils_rs",
     "big_sync",
     "big_sync_core",
-    "secrets_rs",
+    "secret_utils_rs",
     "sqlite_rs",
     "utils_rs",
 ]

@@ -13,7 +13,7 @@ path = "lib.rs"
 #
 # internal
 utils_rs = { workspace = true, features = ["hash"] }
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 big_sync_core.workspace = true
 big_sync.workspace = true
 am_utils_rs.workspace = true
@@ -84,8 +84,8 @@ test-support = []
 #
 # internal
 big_sync = { workspace = true, features = ["test-support"] }
-# Enables the `secrets_rs` keyring mock store for the keyhive storage tests.
-secrets_rs = { workspace = true, features = ["test-support"] }
+# Enables the `secret_utils_rs` keyring mock store for the keyhive storage tests.
+secret_utils_rs = { workspace = true, features = ["test-support"] }
 
 #
 # misc
