@@ -17686,6 +17686,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wflow_wdk"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "futures",
+ "proptest",
+ "serde",
+ "serde_json",
+ "web-time",
+]
+
+[[package]]
 name = "wgpu"
 version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,19 @@
+version = 1
+role = "interface"
+dependency_reason = "The wflow development kit: the authoring context, the session protocol and the sans-io replay machine every wflow host shares. It depends on no other workspace crate so that a guest, a native host and a JavaScript binding can each take it alone."
+allowed_dependencies = []
+allow_external_api_types = true
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+
+[builds.wasm32-wasip3]
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
