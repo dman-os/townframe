@@ -1,4 +1,4 @@
-//! The replay machine: the guest side of one attempt at a job, sans-IO.
+//! The execution host's replay machine for one attempt, sans-IO.
 //!
 //! A job is run by running its wflow from the top, again and again: after a crash, a failure or
 //! a long wait, a new attempt starts with the journal of the steps recorded so far. The machine
@@ -7,11 +7,10 @@
 //! proposed to the partition and settled by its answer, so the wflow never acts on an outcome
 //! that is not recorded.
 //!
-//! It is one value with no I/O, no clock and no async: [`WflowCtx`](crate::WflowCtx) feeds it
-//! what the wflow does, [`Session`](crate::Session) feeds it what the partition answers and
-//! carries its [`Yield`]s out. Every runtime shares it: a native wflow, a Wasm component and a
-//! JavaScript binding differ only in how the yields travel, so they agree on what a fork is and
-//! on when a run stops being retried.
+//! It is one value with no I/O, clock or async. The execution host feeds it the handler's step
+//! requests and the partition's replies. [`Session`](crate::session::Session) does this directly
+//! for a Rust handler. A component host can do the same behind imports: only the requested
+//! outcome crosses into guest memory, and replay costs no round trips to the partition.
 //!
 //! # Inputs
 //!
@@ -76,7 +75,7 @@
 //! Each law has a `law_N_...` test. `oracle` is a naive machine that keeps the whole history of
 //! the attempt and recomputes every answer from it; a differential proptest drives both with
 //! the same inputs and compares every answer. The whole kit (this machine under the real
-//! [`WflowCtx`](crate::WflowCtx) and [`Session`](crate::Session)) is simulated against a fake
+//! [`WflowCtx`](wflow_wdk::WflowCtx) and [`Session`](crate::session::Session)) is simulated against a fake
 //! partition in `session/tests/sim.rs`, through crashes, lost acknowledgements and retries.
 //!
 //! There is no model-checked spec of this machine alone: it is one actor fed one input at a
@@ -84,38 +83,29 @@
 //! partition, and are modelled with the partition.
 
 use std::collections::VecDeque;
+use wflow_wdk::port::Entered;
+use wflow_wdk::port::Settled;
 
-use crate::Instant;
 use crate::protocol::EntryRetryInfo;
 use crate::protocol::Fault;
 use crate::protocol::JournalEntry;
-use crate::protocol::Json;
 use crate::protocol::Resume;
 use crate::protocol::StepIndex;
-use crate::protocol::StepKind;
-use crate::protocol::StepMeta;
-use crate::protocol::StepOutcome;
-use crate::protocol::TerminalError;
-use crate::protocol::Wait;
 use crate::protocol::Yield;
 use crate::retry::NextRetry;
-use crate::retry::RunRetryPolicy;
+use big_automata::kit::Instant;
+use wflow_wdk::Json;
+use wflow_wdk::RunRetryPolicy;
+use wflow_wdk::TerminalError;
+use wflow_wdk::port::StepKind;
+use wflow_wdk::port::StepMeta;
+use wflow_wdk::port::StepOutcome;
+use wflow_wdk::port::Wait;
 
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
 mod tests;
-
-/// What [`ReplayMachine::enter`] answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Entered {
-    /// The step is recorded: this is its outcome, and the wflow goes on.
-    Replayed(StepOutcome),
-    /// The step is new: the wflow does its work and reports it.
-    Fresh,
-    /// The attempt is over: the wflow must not go on.
-    Ended,
-}
 
 /// What [`ReplayMachine::run_failed`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,15 +115,6 @@ pub enum RunFailed {
     /// The run's policy gave up. The error is being recorded as the step's outcome, and the
     /// step settles when it is.
     GaveUp,
-}
-
-/// How a fresh step was settled.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Settled {
-    /// The outcome the run proposed is recorded.
-    Committed,
-    /// The wait resolved with this outcome.
-    Resolved(StepOutcome),
 }
 
 #[derive(Debug)]
@@ -261,7 +242,7 @@ impl ReplayMachine {
             "no run step is active: {:?}",
             self.phase
         );
-        let retry_after_ms = match policy.map(|policy| policy.next_retry(self.failing(now))) {
+        let retry_after_ms = match policy.map(|policy| self.failing(now).next_retry(policy)) {
             None => None,
             Some(NextRetry::After(delay)) => {
                 Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))

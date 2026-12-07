@@ -15,45 +15,81 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
 
-use crate::Clock;
-use crate::Instant;
-use crate::WflowCtx;
-use crate::WflowError;
-use crate::protocol::Json;
 use crate::protocol::Resume;
 use crate::protocol::Start;
 use crate::protocol::Yield;
 use crate::replay::ReplayMachine;
+use big_automata::kit::Clock;
+use big_automata::kit::Instant;
+use wflow_wdk::Json;
+use wflow_wdk::RunRetryPolicy;
+use wflow_wdk::WflowCtx;
+use wflow_wdk::WflowError;
+use wflow_wdk::port::Entered;
+use wflow_wdk::port::Settled;
+use wflow_wdk::port::StepMeta;
+use wflow_wdk::port::StepOutcome;
+use wflow_wdk::port::StepPort;
+use wflow_wdk::port::Wait;
 
 #[cfg(test)]
 mod tests;
 
-/// What a session and its wflow's [`WflowCtx`] share.
-pub(crate) struct Shared {
+/// The step port and driver share one host-owned machine. Only the port is given to the handler.
+struct Shared {
     clock: Clock,
     state: Mutex<State>,
 }
 
-pub(crate) struct State {
-    pub(crate) machine: ReplayMachine,
+struct State {
+    machine: ReplayMachine,
     /// The wflow, parked on a step the partition has not answered.
-    pub(crate) parked: Option<Waker>,
+    parked: Option<Waker>,
 }
 
 impl Shared {
-    pub(crate) fn now(&self) -> Instant {
+    fn now(&self) -> Instant {
         (self.clock)()
     }
 
     /// The lock is never held across an await: every use is one machine call.
-    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+    fn state(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .expect("the session state lock is poisoned")
     }
 }
 
-/// One attempt at a job: `F` is the wflow's future.
+impl StepPort for Shared {
+    fn enter(&self, meta: StepMeta) -> Entered {
+        self.state().machine.enter(meta)
+    }
+
+    fn ran(&self, outcome: StepOutcome) {
+        self.state().machine.ran(outcome);
+    }
+
+    fn run_failed(&self, error: String, policy: Option<RunRetryPolicy>) {
+        let now = self.now();
+        self.state().machine.run_failed(now, error, policy.as_ref());
+    }
+
+    fn wait(&self, wait: Wait) {
+        self.state().machine.wait(wait);
+    }
+
+    fn poll_settled(&self, task: &mut Context<'_>) -> Poll<Settled> {
+        let mut state = self.state();
+        if let Some(settled) = state.machine.take_settled() {
+            return Poll::Ready(settled);
+        }
+        // Register under the same lock as the readiness check so resume cannot miss a wake.
+        state.parked = Some(task.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// In-process execution host for one attempt: `F` is the handler's future.
 pub struct Session<F> {
     shared: Arc<Shared>,
     /// `None` once the session has ended.
@@ -65,7 +101,7 @@ where
     F: Future<Output = Result<Json, WflowError>>,
 {
     /// Begin the attempt `start` describes. `route` starts the wflow `start.wflow_key` names
-    /// with its context and arguments ([`Bundle::run`](crate::Bundle::run) is one), and its
+    /// with its context and arguments ([`Bundle::run`](wflow_wdk::Bundle::run) is one), and its
     /// `None`, for a key it does not serve, is this function's.
     ///
     /// The wflow has not run when this returns: its first poll is the first
@@ -90,7 +126,7 @@ where
                 parked: None,
             }),
         });
-        let cx = WflowCtx::new(job_id, Arc::clone(&shared));
+        let cx = WflowCtx::new(job_id, Arc::<Shared>::clone(&shared));
         let wflow = route(&wflow_key, cx, args_json)?;
         Some(Self {
             shared,

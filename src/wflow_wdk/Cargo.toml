@@ -11,12 +11,6 @@ path = "lib.rs"
 
 [dependencies]
 #
-# os
-# `Instant` that is std's on native targets and readable on wasm32-unknown-unknown; the same
-# type `big_automata::kit::Instant` is, so a driver's clock passes straight through.
-web-time.workspace = true
-
-#
 # error
 color-eyre.workspace = true
 
@@ -27,4 +21,3 @@ serde_json.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
-proptest.workspace = true

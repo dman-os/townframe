@@ -1,8 +1,22 @@
 version = 1
 role = "domain"
-dependency_reason = "initial guardrail baseline"
-allowed_dependencies = ["utils_rs"]
+dependency_reason = "The execution host implements the handler's wflow_wdk step port and uses the big_automata kit clock. Legacy partition and store code still uses the utils_rs prelude."
+allowed_dependencies = ["big_automata", "utils_rs", "wflow_wdk"]
 allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+features = ["serde", "test-harness"]
+default_features = true
+
+[builds.wasm32-unknown-unknown]
+features = ["serde", "test-harness"]
+required_features = []
+default_features = true
 
 [[exemptions]]
 code = "ERROR_FN_LENGTH"

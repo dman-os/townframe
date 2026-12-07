@@ -16,9 +16,9 @@ use futures::FutureExt;
 use super::*;
 use crate::protocol::EntryRetryInfo;
 use crate::protocol::JournalEntry;
-use crate::protocol::StepKind;
-use crate::protocol::StepMeta;
-use crate::protocol::StepOutcome;
+use wflow_wdk::port::StepKind;
+use wflow_wdk::port::StepMeta;
+use wflow_wdk::port::StepOutcome;
 
 mod scenarios;
 mod sim;

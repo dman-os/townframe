@@ -5,9 +5,9 @@ use std::future::Future;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::Json;
 use crate::WflowCtx;
 use crate::WflowError;
-use crate::protocol::Json;
 
 /// The wflows one host serves, by key. [`bundle!`](crate::bundle) implements it for a list of
 /// `async fn`s; a bundle whose wflows need state of its own (a native host's handles, say)
@@ -81,10 +81,10 @@ macro_rules! bundle {
                 &self,
                 wflow_key: &str,
                 cx: $crate::WflowCtx,
-                args_json: $crate::protocol::Json,
+                args_json: $crate::Json,
             ) -> ::core::option::Option<
                 impl ::core::future::Future<
-                    Output = ::core::result::Result<$crate::protocol::Json, $crate::WflowError>,
+                    Output = ::core::result::Result<$crate::Json, $crate::WflowError>,
                 > + use<>,
             > {
                 let wflow_key = *<Self as $crate::Bundle>::keys(self)

@@ -2,23 +2,21 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use color_eyre::eyre;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::protocol::StepKind;
-use crate::protocol::StepMeta;
-use crate::protocol::StepOutcome;
-use crate::protocol::TerminalError;
-use crate::protocol::Wait;
-use crate::replay::Entered;
-use crate::replay::RunFailed;
-use crate::replay::Settled;
-use crate::retry::RunRetryPolicy;
-use crate::session::Shared;
+use crate::RunRetryPolicy;
+use crate::TerminalError;
+use crate::port::Entered;
+use crate::port::Settled;
+use crate::port::StepHandle;
+use crate::port::StepKind;
+use crate::port::StepMeta;
+use crate::port::StepOutcome;
+use crate::port::Wait;
 
 /// How a wflow, or the closure of one of its runs, fails.
 ///
@@ -114,12 +112,14 @@ impl From<String> for Run {
 ///   swallow by mistake.
 pub struct WflowCtx {
     job_id: String,
-    shared: Arc<Shared>,
+    port: Arc<StepHandle>,
 }
 
 impl WflowCtx {
-    pub(crate) fn new(job_id: String, shared: Arc<Shared>) -> Self {
-        Self { job_id, shared }
+    /// Bind this handler to its host's per-attempt step port. Neither arguments nor the port
+    /// carry a journal into a component: replay is the host's responsibility.
+    pub fn new(job_id: String, port: Arc<StepHandle>) -> Self {
+        Self { job_id, port }
     }
 
     /// The job this attempt belongs to.
@@ -155,7 +155,7 @@ impl WflowCtx {
             kind: StepKind::Run,
             name: Some(name),
         };
-        let entered = self.shared.state().machine.enter(meta);
+        let entered = self.port.enter(meta);
         let outcome = match entered {
             Entered::Replayed(outcome) => return read(&what, &outcome).and_then(present(&what)),
             Entered::Ended => return ended().await,
@@ -169,27 +169,18 @@ impl WflowCtx {
                 Err(WflowError::Terminal(error)) => StepOutcome::TerminalErr(error),
                 Err(WflowError::Transient(error)) => {
                     let message = format!("{error:#}");
-                    let now = self.shared.now();
-                    let failed = self.shared.state().machine.run_failed(
-                        now,
-                        message.clone(),
-                        retry.as_ref(),
-                    );
-                    return match failed {
-                        RunFailed::Ended => ended().await,
-                        RunFailed::GaveUp => {
-                            self.settled().await;
-                            Err(TerminalError { message })
-                        }
-                    };
+                    self.port.run_failed(message.clone(), retry);
+                    // Only a durable give-up settles. On retry the host drops this handler.
+                    self.committed().await;
+                    return Err(TerminalError { message });
                 }
             },
         };
         // Read before the outcome moves into the yield, and returned after the partition has
         // recorded it: the wflow gets what a replay of this step will get.
         let result = read(&what, &outcome).and_then(present(&what));
-        self.shared.state().machine.ran(outcome);
-        self.settled().await;
+        self.port.ran(outcome);
+        self.committed().await;
         result
     }
 
@@ -260,37 +251,30 @@ impl WflowCtx {
 
     /// One wait step: its recorded outcome, or the one the partition resolves it with.
     async fn park(&mut self, meta: StepMeta, wait: Wait) -> StepOutcome {
-        let entered = {
-            let mut state = self.shared.state();
-            let entered = state.machine.enter(meta);
-            if entered == Entered::Fresh {
-                state.machine.wait(wait);
-            }
-            entered
-        };
-        match entered {
+        match self.port.enter(meta) {
             Entered::Replayed(outcome) => outcome,
             Entered::Ended => ended().await,
-            Entered::Fresh => match self.settled().await {
-                Settled::Resolved(outcome) => outcome,
-                Settled::Committed => unreachable!("a wait is resolved, not committed"),
-            },
+            Entered::Fresh => {
+                self.port.wait(wait);
+                match self.settled().await {
+                    Settled::Resolved(outcome) => outcome,
+                    Settled::Committed => unreachable!("a wait is resolved, not committed"),
+                }
+            }
         }
     }
 
     /// Wait for the partition's answer to the step in flight.
     async fn settled(&mut self) -> Settled {
-        std::future::poll_fn(|task| {
-            let mut state = self.shared.state();
-            match state.machine.take_settled() {
-                Some(settled) => Poll::Ready(settled),
-                None => {
-                    state.parked = Some(task.waker().clone());
-                    Poll::Pending
-                }
-            }
-        })
-        .await
+        std::future::poll_fn(|task| self.port.poll_settled(task)).await
+    }
+
+    async fn committed(&mut self) {
+        assert_eq!(
+            self.settled().await,
+            Settled::Committed,
+            "a run must commit"
+        );
     }
 }
 
@@ -300,6 +284,9 @@ impl WflowCtx {
 async fn ended<T>() -> T {
     std::future::pending().await
 }
+
+#[cfg(test)]
+mod tests;
 
 fn named(kind: StepKind, name: &str) -> StepMeta {
     StepMeta {

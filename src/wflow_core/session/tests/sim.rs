@@ -14,12 +14,12 @@ use color_eyre::eyre;
 use proptest::prelude::*;
 
 use super::*;
-use crate::NextRetry;
-use crate::Run;
-use crate::RunRetryPolicy;
-use crate::TerminalError;
 use crate::protocol::Fault;
-use crate::protocol::Wait;
+use crate::retry::NextRetry;
+use wflow_wdk::Run;
+use wflow_wdk::RunRetryPolicy;
+use wflow_wdk::TerminalError;
+use wflow_wdk::port::Wait;
 
 /// How many failures without progress the fake partition's own policy bears.
 const PARTITION_MAX_FAILURES: u32 = 6;
@@ -228,7 +228,7 @@ fn drive(partition: &mut Partition, script: &Script, crashes: &mut VecDeque<bool
                             assert_eq!(error.message, "flaky", "a transient failure, given up on");
                             let policy = retry.expect("only a policy gives up");
                             assert_eq!(
-                                policy.next_retry(partition.failing()),
+                                partition.failing().next_retry(&policy),
                                 NextRetry::GiveUp,
                                 "gave up at {:?}",
                                 partition.failing()
@@ -305,7 +305,7 @@ fn drive(partition: &mut Partition, script: &Script, crashes: &mut VecDeque<bool
                         }
                     };
                     let expected =
-                        policy.map(|policy| match policy.next_retry(partition.failing()) {
+                        policy.map(|policy| match partition.failing().next_retry(&policy) {
                             NextRetry::After(delay) => delay.as_millis() as u64,
                             NextRetry::GiveUp => {
                                 panic!(

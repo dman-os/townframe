@@ -202,7 +202,7 @@ checking remains a tracked follow-up.
   - `./src/wflow_core/`: Core types and logic.
   - `./src/wflow_tokio/`: Tokio implementation for the wflow engine.
   - `./src/wflow_sdk/`: Sdk for writing wflows.
-  - `./src/wflow_wdk/`: The wflow development kit that replaces `wflow_sdk`: the authoring context, the session protocol and the sans-io replay machine every host shares. Builds for native, `wasm32-unknown-unknown` and `wasm32-wasip3`. See `docs/scratch/wflow-automata-plan.md` for the rebuild it is the first layer of.
+  - `./src/wflow_wdk/`: The authoring kit and per-step port for native and Wasm handlers. `wflow_core` implements the port in its native `Session` and owns the replay machine and partition ↔ host protocol. See `docs/scratch/wflow-automata-plan.md` for the Wasm host migration.
   - `./src/test_wflows/`: Wflows used for tests in `wflow`.
 - `./src/mltools/`: ML abstractions.
 - `./src/pauperfuse/`: Worktrees and FUSE.

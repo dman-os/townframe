@@ -1,6 +1,6 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: Design & verification plan, approved. PR 1 (`wflow_wdk`) is built on `stack/wflow-01-wdk-replay`; §8 records where it departs from §4 and §6.
+Status: PR 1 (`stack/wflow-01-wdk-replay`) establishes the handler ↔ host step port and partition ↔ host session protocol. §4.1 records the agreed boundary; §7 keeps lifecycle decisions open for PR 2.
 Owner: operator + wflow track
 Updated: 2026-12-07
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
@@ -57,7 +57,7 @@ All 22 inline review comments on PR #117 (`b3b614d30`) and open items from `wflo
 9. **Monolithic 1,595-line Apalache depth-3 `authority.qnt`:** Replaced by small per-machine TLC specs (`quint verify --backend=tlc`, exhaustive state graph in seconds) + exported `.graph.json` full-graph conformance + planted-bug mutants.
 10. **Deleted e2e test suite (`src/wflow/test.rs` + 11 modules):** Restored with a full ADR 069 §5 public-API behavioral parity ledger running on real `sqlite_rs` (native + OPFS) and real native + Wasm hosts.
 11. **Open smell-audit items fixed structurally:**
-    - **#8 (single-thread `LocalSet` native executor):** Eliminated by portable `Send`-compatible `wflow_wdk_native` (no `LocalSet` thread).
+    - **#8 (single-thread `LocalSet` native executor):** Eliminated by portable native `Session` (no `LocalSet` thread).
     - **#13–15 (full-state JSON snapshot in KV + double-JSON encoding):** Eliminated by decoupled `SnapStore` + structured `WflowTarget` / typed `StepOutcome`.
     - **#19–20 (`submit` ack semantics, unused `start_at`/`end_at`):** Cleaned up in `PartitionMachine` + `Ingress` contract.
     - **#24 (unbounded namespace map in `SqliteFactory`):** Eliminated with `wflow_sqlite` over `sqlite_rs::SqliteDb`.
@@ -82,7 +82,7 @@ In PR #117, `wflow_core` (`W1–W3`), `wflow_tokio/authority_runtime.rs` (`R1–
 ### The 5 Correctness Layers
 1. **Durability & single-writer fencing (`LogStore` + Commit/Halt):** Nothing visible to sessions/waiters/callers before durable append; halt on `Fenced` or `Ambiguous`.
 2. **Partition transition soundness (`PartitionMachine`):** Epoch/lease fencing, replay-divergence faulting, deterministic budgets/deadlines/retention with no wall clock inside the machine.
-3. **Activation & session synchronization (`ActivationMachine` + `ReplayMachine`):** At most one active host slot per lease; stale outcomes dropped; single shared guest `ReplayMachine` so native/Wasm/JS detect identical divergences and evaluate identical `RunRetryPolicy`.
+3. **Activation & session synchronization (`ActivationMachine` + `ReplayMachine`):** At most one active host slot per lease; stale outcomes dropped; single host-side `ReplayMachine` so native/Wasm/JS detect identical divergences and evaluate identical `RunRetryPolicy`.
 4. **Scheduling, time & compaction liveness (`SchedulerMachine` + `CompactorMachine`):** Concurrency cap & priority, inactivity/abort timeouts, bounded in-flight purges, decoupled snapshot -> pointer -> trim never deleting un-snapshotted log entries.
 5. **End-to-end storage & host parity (`wflow_sqlite` + `wflow` + `wflow_web`):** Real SQLite (native + OPFS) crash/fault parity + real native/Wasm host conformance.
 
@@ -93,33 +93,16 @@ In PR #117, `wflow_core` (`W1–W3`), `wflow_tokio/authority_runtime.rs` (`R1–
 ### 4.1 Crate & Target Layout
 
 ```text
-wflow_wdk                 [native, wasm32-unknown-unknown, wasm32-wasip3]
-  WflowCtx (run / sleep / recv / promise), RunRetryPolicy, TerminalError, Bundle
-  + protocol (Start / Yield / Resume: what an attempt and its partition say)
-  + ReplayMachine (pure sans-IO guest replay/retry/yield state machine)
-  + Session<F> (one attempt as a value: the wflow future over a ReplayMachine)
-    ▲                                    ▲
-wflow_core                           wflow_wdk_wasm (PR 4)
-  [native, wasm32-uk]                  [wasm32-wasip3]
-  M1..M4 pure machines +               WIT guest glue: runs a Session in the
-  store traits + memory oracles        guest, passes Yield/Resume to the host
-    ▲                                    ▲
-wflow_driver ──── holds Sessions ────── wash_plugin_wflow [native]
-  [native, wasm32-uk]                    Wasmtime/wash host: a message pipe
-  One portable loop (kit::calls::Pool,   for the same protocol, no replay
-  Clock, n0_future::time; no             logic of its own
-  tokio::spawn, no Send bounds on
-  generics)
-    ▲
-wflow_sqlite [native, wasm32-uk (OPFS)]
-  sqlite_rs::SqliteDb impls of LogStore, SnapStore, MaterializedStore
-    ▲
-wflow [native, wasm32-uk]          wflow_web [wasm32-uk, Playwright e2e]
-  Public facade, Ingress,           Browser OPFS worker e2e harness
-  e2e parity suite
+partition (durable authority; log + materialized jobs)
+     │ Start { one job's journal, args, retry_info, … } / Yield / Resume
+     │ no partition round trip for a replayed step; may cross machines later
+wflow host (owns an attempt's ReplayMachine and replay cursor)
+     ├── native Session<F> ── in-process step port ── handler
+     └── wash_plugin_wflow ── per-step WIT imports ── Wasm handler (PR 4)
+                                                     WflowCtx / wflow_wdk
 ```
 
-*(Note: `wflow_tokio` and `wflow_sdk` are retired. `wflow_driver` may be a crate or module inside `wflow` if fewer crates is preferred. There is no `wflow_wdk_native`: see §8.)*
+`wflow_wdk` (native, `wasm32-unknown-unknown`, `wasm32-wasip3`) contains the authoring API and the per-step vocabulary. `wflow_core` depends on it, not the reverse: it owns the protocol, replay machine and native `Session`; the host can run these without running a partition. There is no per-runtime engine. PR 4 maps the step port to WIT; the wash plugin will own replay, not forward `Start` into the component. The driver, SQLite store, facade and browser harness above these crates are later layers (§6); `wflow_tokio` and `wflow_sdk` stay in place until the migration.
 
 ### 4.2 Storage Split (Simple Log as Ground Truth; SQLite for Materialized State)
 
@@ -154,8 +137,8 @@ wflow [native, wasm32-uk]          wflow_web [wasm32-uk, Playwright e2e]
    - Owns process-local lease lifecycle (`Spawning -> Running <-> ParkedOnWait -> Draining -> Gone`), lease fencing, spawn error classification (`Rejected` -> `ActivationFailed`; `Unavailable` -> `Revoke` + exponential backoff), unexpected session loss recovery, and `Draining` completion tracking ("stopped before replaced").
 4. **`CompactorMachine` (`wflow_core/compactor.rs`):**
    - Owns dirty transitions/age, decoupled async snapshot capture (`SnapStore::put_snapshot` -> `commit_pointer`), and bounded `LogStore::trim_through` paging with non-spinning backoff on `NotCommitted`.
-5. **`ReplayMachine` (`wflow_wdk/replay.rs`):**
-   - Single sans-IO guest replay cursor, `StepMeta` validation, first-fork latch (`Fault::Diverged / Truncated / Abandoned`), and Restate-style `RunRetryPolicy::next_retry(entry_retry_info)` (`After(delay) | GiveUp`; pausing is the partition's, not the run's). It runs on the guest side of every runtime (native, Wasm component, JS binding), so they agree on what a fork is by construction. Built: 12 laws, see §8.
+5. **`ReplayMachine` (`wflow_core/replay.rs`):**
+   - The execution host checks `StepMeta` at its cursor and latches the first fork (`Diverged / Truncated / Abandoned`). The handler specifies `RunRetryPolicy`; the host evaluates it against `EntryRetryInfo` (`After(delay) | GiveUp`). Only the partition records the outcome. Built: 12 laws, see §8.
 
 ### 4.4 External Events: Restate Primitives vs PR #117's `named_recv`
 
@@ -220,49 +203,50 @@ Follows `src/big_automata/kit/calls.rs` laws 1–9:
 
 ## 6. Proposed PR Stack
 
-1. **PR 1 — `wflow_wdk` (built, `stack/wflow-01-wdk-replay`):** Portable WDK (`WflowCtx`, `Bundle`), the session protocol, sans-IO `ReplayMachine` (laws/oracle/differential proptest), `Session` (the native adapter and the guest half of every other one), kit simulation against a fake partition, planted mutants.
+1. **PR 1 — authoring kit and execution host (`stack/wflow-01-wdk-replay`):** `wflow_wdk` (`WflowCtx`, `Bundle`, step port); `wflow_core` (session protocol, replay machine, native `Session`, and its law/oracle/differential/simulation suites).
 2. **PR 2 — `wflow_core` machines + store traits + TLC specs:** `PartitionMachine`, `SchedulerMachine`, `ActivationMachine`, `CompactorMachine`, `LogStore`/`SnapStore`/`MaterializedStore` + memory oracles, TLC `.qnt` specs + full-graph conformance + planted mutants.
 3. **PR 3 — `wflow_driver` + `sim_rs` DST:** Portable `kit::calls::Pool` driver (native + `wasm32-unknown-unknown`), `sim_rs` DST suite (replay determinism, liveness, fault injection, `OneTurn` law 9).
-4. **PR 4 — `wflow_sqlite` + `wflow` facade + `wash_plugin_wflow`:** `sqlite_rs::SqliteDb` storage impls + store law suite + `sqlite_rs::faulty` tests; add `wflow_wdk_wasm` (WIT guest glue over `Session`) and port `wash_plugin_wflow` & `test_wflows` to it; retire `wflow_tokio` & `wflow_sdk`.
+4. **PR 4 — `wflow_sqlite` + `wflow` facade + `wash_plugin_wflow`:** `sqlite_rs::SqliteDb` storage impls + store law suite + `sqlite_rs::faulty` tests; implement the guest step port with WIT imports, run `ReplayMachine` in `wash_plugin_wflow` and port `test_wflows`; retire `wflow_tokio` & `wflow_sdk`.
 5. **PR 5 — E2E Parity Suite + `wflow_web` (Playwright OPFS) + ADR:** Full SQLite e2e parity ledger + native/Wasm conformance + browser OPFS Playwright test + concise architecture ADR.
 
 ---
 
 ## 7. Remaining Open Calls (Non-Blocking; Settle Before PR 2)
 
-- **External events in v1:** Confirm including both **Workflow Promises** (one-shot named) and **Named Signals** (multi-shot per topic, replacing anonymous FIFO `recv`).
+- **Job vs handler lifecycle:** A job outlives an attempt (and may outlive the host process). A waiting, backing-off or paused job can have no handler in memory and still need the same code when it next runs. A receipt need not keep a runner alive. [Restate versioning](https://docs.restate.dev/services/versioning) separates pinning an invocation from retaining its immutable deployment, and allows an explicit compatible re-pin on resume. For wflow, Wasm artifact retention/caching belongs above core; before PR 2 decide when a pin is required/resolved, what happens to a native job on binary upgrade or a missing pin, whether to support re-pin, and when a long-waiting job releases its pin. PR 1 does not decide those policies.
+- **Speculation:** Replaying recorded steps saves partition traffic; it does not authorize two hosts to execute the next side effect. V1 keeps durability before visibility. A fence prevents a stale attempt's *commit*, not an external write its closure already made. Dry replay against another build would also need to prevent out-of-step I/O, not merely suppress fresh `run` closures. No speculative execution in this layer.
 - **Cooperative `Cancelling` / `WFLOW-CLEANUP`:** Decide whether to land `JobPhase::Cancelling` + `RestartPolicy::CleanupOnRestart` inside PR 2 (v1) or right after PR 5 (seam is already in `JobPhase` and `ActivationMachine::Draining`).
 - **Crate granularity:** Keep `wflow_driver` and `wflow_sqlite` as separate crates (matching `big_automata` / `big_automata_sqlite`) or fold `wflow_driver` into `wflow_core`/`wflow`.
 
 ---
 
-## 8. PR 1 As Built (`wflow_wdk`), and Where It Departs From §4 and §6
+## 8. PR 1 As Built: Authoring Port and Host Replay
 
-Decisions made while building, each for the reason given. The first three change the plan's shape and want the operator's nod; the rest are the API the plan left open.
-
-1. **The replay machine runs on the guest side everywhere (Restate's shared-core model).** §4.1 had `wash_plugin_wflow` "reuse `ReplayMachine`" host-side. Instead the wflow's own process holds the journal for the attempt and the machine that replays it; the host carries `Start` in and `Yield`/`Resume` across. A replayed step then costs no boundary crossing (a Wasm job with 500 recorded steps replays them in the guest instead of making 500 host calls), and native, Wasm and a JS binding cannot disagree on what a fork is because they run the same code. The cost: the journal is copied into the guest at the start of each attempt.
+1. **The execution host holds the journal and replay machine.** `Start` carries one job's recorded steps, not the partition log. A host can replay those steps without asking the partition; the partition remains the authority for new outcomes. In Wasm, asking the local host for each step keeps the journal out of guest linear memory. Moving the host to another machine should change the transport here, not the handler API; attempt fencing, reconnect and loss handling still belong to the later partition and driver layers.
 2. **A session is a future the driver holds; there is no `wflow_wdk_native` crate.** `Session<F>` owns the wflow's future and the machine. `next_yield()` polls the wflow until the machine has something to say; `resume()` feeds the answer back. It spawns nothing and has no channel, so the PR 3 driver runs sessions in its `kit::calls::Pool` like any other call and cancels one by dropping it (laws 4 and 7 of `kit/calls.rs`). `Send` is the wflow future's to say: `Session` adds no bound and takes none away (tested both ways).
-3. **`wflow_wdk_wasm` moves to PR 4**, where its host lands and the pair can be tested against each other. PR 1 proves the crate builds for `wasm32-wasip3` and `wasm32-unknown-unknown` (`check-matrix`).
-4. **`wflow_wdk` depends on no workspace crate** (`web-time`, `color-eyre`, `serde`, `serde_json`), so a guest takes it alone. `wflow_wdk::Instant` is `web_time::Instant`, the same type as `big_automata::kit::Instant`; the engine crates (PR 2 and 3) depend on `big_automata` for `kit`.
+3. **WIT bindings and the plugin move together in PR 4.** The Wasm handler takes the same `WflowCtx` but its port is an import adapter, not a `Session`. The WDK contract includes both Wasm targets; the engine's contracts are native and `wasm32-unknown-unknown`.
+4. **Dependency direction:** `wflow_core` consumes the WDK port vocabulary and `big_automata::kit`'s clock and instant. Handlers link no engine or partition protocol, and the WDK does not depend on the workspace.
 5. **Authoring API.** `async fn(WflowCtx, Args) -> Result<Out, WflowError>`; the context is passed by value and its methods take `&mut self`, so steps are sequential by the borrow checker.
    - `cx.run(impl Into<Run>, || async { .. }) -> Result<T, TerminalError>`; `Run::named("x").retry(RunRetryPolicy { .. })`, and a `&str` is a run with no policy.
    - `cx.sleep(Duration)`, `cx.recv::<T>(signal)`, `cx.recv_timeout`, `cx.promise::<T>(name)`, `cx.promise_timeout`.
    - Values are plain serde JSON (main's `Json<T>` wrapper is gone). A run returns the value as read back from its JSON on the first attempt too, so every attempt sees the same value.
    - `WflowError::{Terminal, Transient}`; `?` on an `eyre::Report` is transient unless the report carries a `TerminalError`, so a step's terminal error stays terminal through a helper that returns `eyre::Result`.
    - **An attempt-ending event never returns to the wflow.** A run that failed and is to be retried, and a fault, leave the step's future pending; the session yields the end and drops the wflow. The code after the step does not run, so a failure cannot be swallowed into a result (#117's completion guard existed to catch that after the fact).
-6. **The retry decision is guest-side (Restate).** `RunRetryPolicy::next_retry(EntryRetryInfo)` runs inside the machine. Retry: `Yield::Failed { retry_after_ms: Some }`. Give up: the error becomes the step's durable `StepOutcome::TerminalErr`, which the wflow receives from `run` and may compensate for. No policy: `retry_after_ms: None`, and the partition's `InvocationRetryPolicy` decides. `max_attempts` counts the first try. There is no `Default`.
+6. **The host evaluates the handler's retry parameters.** `EntryRetryInfo::next_retry` is called from the replay machine. Retry: `Yield::Failed { retry_after_ms: Some }`. Give up: the error becomes the step's durable `StepOutcome::TerminalErr`, which the wflow receives from `run` and may compensate for. No policy: `retry_after_ms: None`, and the partition's `InvocationRetryPolicy` decides. `max_attempts` counts the first try. There is no `Default`.
 7. **Protocol.** `Start { job_id, wflow_key, args_json, journal, retry_info }`; `Yield::{Completed, Wait, Failed, Finished, Faulted}`; `Resume::{Committed, Resolved}`; every message names its step by journal index. `Start.journal` holds completed entries only: a wait that is registered and unresolved is yielded again by the next attempt, and the partition dedupes it by step index. That is a requirement on `PartitionMachine` (PR 2).
    - `EntryRetryInfo { retry_count, retry_loop_ms }` is the partition's count of failures since the last recorded step. A crash is not a failure. §4.3's `restarts_since_progress` is not in the protocol: no guest decision reads it.
 8. **Faults.** `Diverged { step, expected, found }` (another kind or name at a recorded step), `Truncated { steps, recorded }` (returned short of the journal), `Abandoned { step }` (a step's future dropped before it settled, then another step taken or the wflow returned). `Fault::Panicked` for a Wasm trap is added with the Wasm host in PR 4; a panic in a native wflow is not caught and panics the driver's future, per the repo's rule that programming errors crash.
-9. **Driver misuse panics, guest input is total.** A resume that does not answer the yield in flight (another step, the other kind, before the yield was taken, after the end) panics. `enter`, `returned` and `failed` accept any order of calls.
+9. **Internal driver invariants vs external input.** A resume that does not answer the yield in flight (another step, the other kind, before the yield was taken, after the end) panics. `enter`, `returned` and `failed` accept any order of calls. Machine operations such as `ran` require a matching active step; the future WIT host must validate import order at the guest boundary, not let a malformed guest call panic the process.
 
 ### Verification done in PR 1
 
+- The standalone WDK test calls `run` with a port that can return only the requested outcome. It exercises a handler without constructing a session, receiving any journal or linking core. The native `Session` tests below drive the real host implementation of the same port.
 - `replay.rs` states 12 laws; `replay/tests/laws.rs` has a `law_N_...` test for each, and `#[should_panic]` tests for each driver misuse.
 - `replay/oracle.rs` is a naive machine that keeps the attempt's history as a list and recomputes every answer from it. `replay/tests/differential.rs` drives both with the same generated inputs (2048 cases) and compares every answer. A fixed-seed test measures the generator's reach (of 400 runs of 60 inputs: 262 settle a fresh step, 123 settle three, 375 end, 25 are still going) and fails if it drops.
 - `session/tests/sim.rs` runs generated wflows on the real `WflowCtx` and `Session` against a fake partition, dropping the session before and after each record. Asserted on every path: a recorded run's closure never runs again, yields number the journal in order, a policy's delays and give-ups are the ones it computes from the partition's own count, the wflow saw exactly what the journal records, a finished journal replays to the same result with no yield and no closure run, a fork is stopped at the step it happens at. Reach, fixed seed, of 400 jobs: 348 finish, 52 wear the partition out, 80 have a run given up on, 252 lose a session to a crash.
 - No Quint model for `ReplayMachine` in this layer. It is one actor with sequential inputs, which the laws, oracle and differential cover; the interleavings worth a model checker are between sessions and the partition, and belong to `partition.qnt` in PR 2.
-- 19 planted bugs, one at a time, each failed at least one test (the tests named are the narrowest that caught it; most were also caught by the differential and the simulation):
+- Two mutations at the new port boundary were also caught: treating `Entered::Replayed` as `Fresh` ran the forbidden closure in `a_handler_replays_via_a_step_port_without_a_journal`; discarding the handler's retry policy in the native port broke `a_policy_that_gives_up_hands_the_wflow_a_recorded_error`.
+- 19 planted bugs from the original replay suite, one at a time, each failed at least one test (the tests named are the narrowest that caught it; most were also caught by the differential and the simulation):
 
 | Planted bug | Caught by |
 | --- | --- |

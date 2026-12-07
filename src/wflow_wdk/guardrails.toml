@@ -1,6 +1,6 @@
 version = 1
 role = "interface"
-dependency_reason = "The wflow development kit: the authoring context, the session protocol and the sans-io replay machine every wflow host shares. It depends on no other workspace crate so that a guest, a native host and a JavaScript binding can each take it alone."
+dependency_reason = "Handlers depend only on the authoring context, step port and vocabulary; journal replay and the partition protocol belong to the execution host."
 allowed_dependencies = []
 allow_external_api_types = true
 

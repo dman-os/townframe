@@ -12,12 +12,12 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::*;
-use crate::Bundle;
-use crate::Run;
-use crate::RunRetryPolicy;
-use crate::TerminalError;
 use crate::protocol::Fault;
-use crate::protocol::Wait;
+use wflow_wdk::Bundle;
+use wflow_wdk::Run;
+use wflow_wdk::RunRetryPolicy;
+use wflow_wdk::TerminalError;
+use wflow_wdk::port::Wait;
 
 /// The wflow of the crate's docs: charge, wait for approval, refund if declined.
 async fn order(world: Arc<World>, mut cx: WflowCtx, item: String) -> Result<String, WflowError> {
@@ -45,7 +45,7 @@ fn start_order(
     let world = Arc::clone(&partition.world);
     partition
         .start("order", "\"tea\"", |_key, cx, args_json| {
-            Some(crate::invoke(cx, args_json, |cx, item| {
+            Some(wflow_wdk::invoke(cx, args_json, |cx, item| {
                 order(world, cx, item)
             }))
         })
@@ -421,10 +421,10 @@ async fn local(mut cx: WflowCtx, _args: ()) -> Result<u32, WflowError> {
 }
 
 struct Demo;
-crate::bundle!(Demo => { "greet" => greet, "nap" => nap });
+wflow_wdk::bundle!(Demo => { "greet" => greet, "nap" => nap });
 
 struct Local;
-crate::bundle!(Local => { "local" => local });
+wflow_wdk::bundle!(Local => { "local" => local });
 
 #[test]
 fn a_bundle_routes_by_key() {

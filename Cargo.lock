@@ -17649,12 +17649,16 @@ name = "wflow_core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "big_automata",
+ "color-eyre",
  "futures",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "tracing",
  "utils_rs",
+ "wflow_wdk",
 ]
 
 [[package]]
@@ -17691,10 +17695,8 @@ version = "0.1.0"
 dependencies = [
  "color-eyre",
  "futures",
- "proptest",
  "serde",
  "serde_json",
- "web-time",
 ]
 
 [[package]]

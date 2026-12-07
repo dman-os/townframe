@@ -11,3 +11,8 @@ pub mod log;
 pub mod metastore;
 pub mod partition;
 pub mod snapstore;
+
+pub mod protocol;
+pub mod replay;
+mod retry;
+pub mod session;

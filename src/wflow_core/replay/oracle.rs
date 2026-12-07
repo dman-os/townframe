@@ -4,21 +4,21 @@
 //! last resume found in it. The differential test holds
 //! [`ReplayMachine`](super::ReplayMachine) to it.
 
-use crate::Instant;
 use crate::protocol::EntryRetryInfo;
 use crate::protocol::Fault;
 use crate::protocol::JournalEntry;
-use crate::protocol::Json;
 use crate::protocol::Resume;
 use crate::protocol::StepIndex;
-use crate::protocol::StepKind;
-use crate::protocol::StepMeta;
-use crate::protocol::StepOutcome;
-use crate::protocol::TerminalError;
-use crate::protocol::Wait;
 use crate::protocol::Yield;
 use crate::retry::NextRetry;
-use crate::retry::RunRetryPolicy;
+use big_automata::kit::Instant;
+use wflow_wdk::Json;
+use wflow_wdk::RunRetryPolicy;
+use wflow_wdk::TerminalError;
+use wflow_wdk::port::StepKind;
+use wflow_wdk::port::StepMeta;
+use wflow_wdk::port::StepOutcome;
+use wflow_wdk::port::Wait;
 
 use super::Entered;
 use super::RunFailed;
@@ -206,7 +206,7 @@ impl Oracle {
         error: String,
         policy: Option<&RunRetryPolicy>,
     ) -> RunFailed {
-        let decision = policy.map(|policy| policy.next_retry(self.failing(now)));
+        let decision = policy.map(|policy| self.failing(now).next_retry(policy));
         if decision == Some(NextRetry::GiveUp) {
             self.ran(StepOutcome::TerminalErr(TerminalError { message: error }));
             return RunFailed::GaveUp;
