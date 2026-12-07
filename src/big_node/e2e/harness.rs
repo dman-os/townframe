@@ -142,9 +142,9 @@ struct Admission {
 async fn writable_drawer(node: &BigNode, doc: &DocId) -> Option<DrawerId> {
     let drawers = &node.core.drawers.drawers;
     let access = KeylineAccess::new(
-        node.core.hive.clone(),
+        std::sync::Arc::clone(&node.core.hive),
         node.core.acting.clone(),
-        drawers.clone(),
+        std::sync::Arc::clone(drawers),
     );
     access.catch_up().await.unwrap();
     let subject = Identifier::from(big_cabinet::hive::document_id(doc).unwrap());
