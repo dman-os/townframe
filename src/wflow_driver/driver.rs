@@ -19,11 +19,15 @@ use wflow_core::activation::ActivationEvent;
 use wflow_core::activation::ActivationMachine;
 use wflow_core::activation::DrainReason;
 use wflow_core::activation::SpawnError;
+use wflow_core::compactor::CompactorAction;
+use wflow_core::compactor::CompactorConfig;
+use wflow_core::compactor::CompactorMachine;
 use wflow_core::partition::Command;
 use wflow_core::partition::Decision;
 use wflow_core::partition::InvocationRetryPolicy;
 use wflow_core::partition::JobPhase;
 use wflow_core::partition::Lease;
+use wflow_core::partition::Lsn;
 use wflow_core::partition::NoopReason;
 use wflow_core::partition::PartitionMachine;
 use wflow_core::partition::PromiseOutcome;
@@ -43,7 +47,10 @@ use wflow_core::store::LogError;
 use wflow_core::store::LogStore;
 use wflow_core::store::MaterializedStore;
 use wflow_core::store::RebuildError;
+use wflow_core::store::SnapError;
+use wflow_core::store::SnapPointer;
 use wflow_core::store::SnapStore;
+use wflow_core::store::TrimProgress;
 use wflow_core::store::rebuild_from_stores;
 use wflow_wdk::Json;
 use wflow_wdk::port::Wait;
@@ -63,6 +70,7 @@ pub struct DriverConfig {
     pub scheduler: SchedulerConfig,
     pub activation: ActivationConfig,
     pub log_page_size: usize,
+    pub compactor: CompactorConfig,
 }
 
 /// Why the loop ended.
@@ -326,7 +334,8 @@ where
     (handle, run)
 }
 
-/// A call the loop polls: spawn an attempt, or run one already-spawned session to its next yield.
+/// A call the loop polls: run one attempt, or one step of snapshotting and trimming. The stores
+/// are held in `Arc`s because a call owns what it needs: nothing in the pool borrows the loop.
 enum Call<H: Host> {
     Spawn {
         key: String,
@@ -338,14 +347,40 @@ enum Call<H: Host> {
         lease: Lease,
         session: H::Session,
     },
+    Upload {
+        partition_incarnation: u64,
+        cut_lsn: Lsn,
+        bytes: Vec<u8>,
+    },
+    CommitPointer {
+        partition_incarnation: u64,
+        cut_lsn: Lsn,
+        snap_ref: String,
+    },
+    Collect {
+        partition_incarnation: u64,
+        keep_from_lsn: Lsn,
+    },
+    Trim {
+        partition_incarnation: u64,
+        authority_epoch: u64,
+        through_lsn: Lsn,
+        page_size: usize,
+    },
 }
 
 impl<H: Host> Call<H> {
-    fn id(&self) -> (String, Lease) {
+    /// The session this call runs, if it runs one. Compaction calls belong to no job and are
+    /// never cancelled.
+    fn id(&self) -> Option<(String, Lease)> {
         match self {
             Self::Spawn { key, lease, .. } | Self::Yield { key, lease, .. } => {
-                (key.clone(), *lease)
+                Some((key.clone(), *lease))
             }
+            Self::Upload { .. }
+            | Self::CommitPointer { .. }
+            | Self::Collect { .. }
+            | Self::Trim { .. } => None,
         }
     }
 }
@@ -367,9 +402,28 @@ enum Done<H: Host> {
         key: String,
         lease: Lease,
     },
+    Uploaded {
+        cut_lsn: Lsn,
+        result: Result<String, SnapError>,
+    },
+    PointerCommitted {
+        cut_lsn: Lsn,
+        result: Result<SnapPointer, SnapError>,
+    },
+    Collected {
+        result: Result<usize, SnapError>,
+    },
+    Trimmed {
+        result: Result<TrimProgress, LogError>,
+    },
 }
 
-async fn run_call<H: Host>(host: Arc<H>, call: Call<H>) -> Done<H> {
+async fn run_call<L, S, H>(host: Arc<H>, log: Arc<L>, snap: Arc<S>, call: Call<H>) -> Done<H>
+where
+    L: LogStore,
+    S: SnapStore,
+    H: Host,
+{
     match call {
         Call::Spawn { key, lease, start } => {
             let result = host.spawn(start).await;
@@ -388,11 +442,57 @@ async fn run_call<H: Host>(host: Arc<H>, call: Call<H>) -> Done<H> {
                 yielded,
             }
         }
+        Call::Upload {
+            partition_incarnation,
+            cut_lsn,
+            bytes,
+        } => {
+            let result = snap
+                .put_snapshot(partition_incarnation, cut_lsn, bytes)
+                .await;
+            Done::Uploaded { cut_lsn, result }
+        }
+        Call::CommitPointer {
+            partition_incarnation,
+            cut_lsn,
+            snap_ref,
+        } => {
+            let result = snap
+                .commit_pointer(partition_incarnation, cut_lsn, &snap_ref)
+                .await;
+            Done::PointerCommitted { cut_lsn, result }
+        }
+        Call::Collect {
+            partition_incarnation,
+            keep_from_lsn,
+        } => {
+            let result = snap
+                .gc_older_than(partition_incarnation, keep_from_lsn)
+                .await;
+            Done::Collected { result }
+        }
+        Call::Trim {
+            partition_incarnation,
+            authority_epoch,
+            through_lsn,
+            page_size,
+        } => {
+            let result = log
+                .trim_through(
+                    partition_incarnation,
+                    authority_epoch,
+                    through_lsn,
+                    page_size,
+                )
+                .await;
+            Done::Trimmed { result }
+        }
     }
 }
 
 struct Driver<L, S, M, H: Host> {
-    log: L,
+    log: Arc<L>,
+    snap: Arc<S>,
     materialized: M,
     host: Arc<H>,
     mono: Clock,
@@ -402,6 +502,7 @@ struct Driver<L, S, M, H: Host> {
     machine: PartitionMachine,
     scheduler: SchedulerMachine,
     activation: ActivationMachine,
+    compactor: CompactorMachine,
     /// Sessions parked between yields, keyed by job. An in-flight yield owns its session instead.
     sessions: BTreeMap<String, (Lease, H::Session)>,
     aborts: Aborts<(String, Lease)>,
@@ -412,7 +513,11 @@ struct Driver<L, S, M, H: Host> {
     /// Outcomes of calls that ended while an inline store await was driven (kit law 9), fed after
     /// the next flush.
     ended: Vec<Done<H>>,
-    _snap: std::marker::PhantomData<S>,
+    /// Compaction calls in the pool. They have no job, so `in_flight` does not count them.
+    compacting: usize,
+    /// Set once the last handle is gone: sessions are stopped, a final snapshot is asked for, and
+    /// the loop ends when nothing is owed or in flight.
+    stopping: bool,
 }
 
 impl<L, S, M, H> Driver<L, S, M, H>
@@ -457,9 +562,17 @@ where
         .map_err(DriverExit::Boot)?;
         let scheduler = SchedulerMachine::new(config.scheduler);
         let activation = ActivationMachine::new(config.activation);
+        let compactor = CompactorMachine::new(
+            config.compactor,
+            header.frontier_lsn,
+            header.archived_lsn,
+            header.trimmed_lsn,
+        );
         let origin = mono();
         Ok(Self {
-            log,
+            compactor,
+            log: Arc::new(log),
+            snap: Arc::new(snap),
             materialized,
             host: Arc::new(host),
             mono,
@@ -474,7 +587,8 @@ where
             outbox: Vec::new(),
             in_flight: std::collections::BTreeSet::new(),
             ended: Vec::new(),
-            _snap: std::marker::PhantomData,
+            compacting: 0,
+            stopping: false,
         })
     }
 
@@ -491,6 +605,8 @@ where
         if let Err(exit) = self.recover(&mut calls).await {
             return exit;
         }
+        // A channel nobody sends to: what the loop waits on once it is only draining.
+        let (_silence, silence) = async_channel::unbounded::<Input>();
         loop {
             calls.extend(self.flush());
             for done in std::mem::take(&mut self.ended) {
@@ -499,20 +615,34 @@ where
                 }
             }
             calls.extend(self.flush());
-            if let Err(exit) = self.grant_runnable(&mut calls).await {
+            if !self.stopping
+                && let Err(exit) = self.grant_runnable(&mut calls).await
+            {
                 return exit;
             }
+            self.compact();
             calls.extend(self.flush());
+            if self.stopping {
+                // Nothing runs a session any more. Once no call is owed or in flight and the
+                // compactor asks for nothing, the partition is put down cleanly.
+                if self.outbox.is_empty() && self.in_flight.is_empty() && self.compacting == 0 {
+                    return DriverExit::Stopped;
+                }
+            }
             let now = (self.mono)();
             let due = self.next_due(now);
-            let event = calls.wait(&inputs, std::future::pending(), now, due).await;
+            let event = if self.stopping {
+                calls.wait(&silence, std::future::pending(), now, due).await
+            } else {
+                calls.wait(&inputs, std::future::pending(), now, due).await
+            };
             match event {
                 Event::Input(Some(input)) => {
                     if let Err(exit) = self.input(input, &mut calls).await {
                         return exit;
                     }
                 }
-                Event::Input(None) => return DriverExit::Stopped,
+                Event::Input(None) => self.begin_stop(),
                 Event::Done(done) => {
                     if let Err(exit) = self.feed(done, &mut calls).await {
                         return exit;
@@ -525,6 +655,61 @@ where
                     }
                 }
             }
+        }
+    }
+
+    /// The last handle is gone. Every session is stopped, so its job gives its lease back to the
+    /// log and the next process starts it afresh, and a final snapshot is asked for. The loop then
+    /// runs until that is done.
+    fn begin_stop(&mut self) {
+        self.stopping = true;
+        let running: Vec<(String, Lease)> = self.in_flight.iter().cloned().collect();
+        for id in running {
+            self.aborts.cancel(&id);
+        }
+        self.compactor.request_final_snapshot();
+    }
+
+    /// Ask the compactor what is due and queue it. It answers with work only when a snapshot or
+    /// a trim page is due, so this runs every turn.
+    fn compact(&mut self) {
+        let actions = self.compactor.poll(self.mono_ms());
+        self.enqueue(actions, self.config.partition_incarnation);
+    }
+
+    fn enqueue(
+        &mut self,
+        actions: impl IntoIterator<Item = CompactorAction>,
+        partition_incarnation: u64,
+    ) {
+        for action in actions {
+            self.outbox.push(match action {
+                CompactorAction::UploadSnapshot { cut_lsn } => Call::Upload {
+                    partition_incarnation,
+                    cut_lsn,
+                    // The loop is the only writer, so the machine is exactly at `cut_lsn` here.
+                    bytes: serde_json::to_vec(&self.machine.to_snapshot())
+                        .expect("a partition snapshot serializes to JSON"),
+                },
+                CompactorAction::CommitPointer { cut_lsn, snap_ref } => Call::CommitPointer {
+                    partition_incarnation,
+                    cut_lsn,
+                    snap_ref,
+                },
+                CompactorAction::GcSnapshotsOlderThan { cut_lsn } => Call::Collect {
+                    partition_incarnation,
+                    keep_from_lsn: cut_lsn,
+                },
+                CompactorAction::TrimLog {
+                    through_lsn,
+                    page_size,
+                } => Call::Trim {
+                    partition_incarnation,
+                    authority_epoch: self.machine.authority_epoch(),
+                    through_lsn,
+                    page_size,
+                },
+            });
         }
     }
 
@@ -598,21 +783,49 @@ where
         Ok(())
     }
 
-    /// Issue every owed call. One concrete future type flows into the pool (kit law 3).
+    /// Issue every owed call. One concrete future type flows into the pool (kit law 3). Once the
+    /// loop is stopping it issues only compaction calls: no session runs again.
     fn flush(&mut self) -> Vec<impl Future<Output = Done<H>> + use<L, S, M, H>> {
-        let owed = std::mem::take(&mut self.outbox);
+        let mut owed = std::mem::take(&mut self.outbox);
+        if self.stopping {
+            owed.retain(|call| call.id().is_none());
+            self.sessions.clear();
+        }
         owed.into_iter().map(|call| self.issue(call)).collect()
     }
 
+    /// A session call is cancellable by its `(job, lease)` and reports `Cancelled` if that
+    /// happens before it finishes. A compaction call belongs to no job and is never cancelled.
+    /// Either way the pool gets one future type: the `async` block below.
     fn issue(&mut self, call: Call<H>) -> impl Future<Output = Done<H>> + use<L, S, M, H> {
         let id = call.id();
-        let cancelled = Done::Cancelled {
-            key: id.0.clone(),
-            lease: id.1,
+        let run = run_call(
+            Arc::clone(&self.host),
+            Arc::clone(&self.log),
+            Arc::clone(&self.snap),
+            call,
+        );
+        let (tracked, untracked) = match id {
+            Some(id) => {
+                self.in_flight.insert(id.clone());
+                let cancelled = Done::Cancelled {
+                    key: id.0.clone(),
+                    lease: id.1,
+                };
+                (Some(self.aborts.track(id, run, cancelled)), None)
+            }
+            None => {
+                self.compacting += 1;
+                (None, Some(run))
+            }
         };
-        let run = run_call(Arc::clone(&self.host), call);
-        self.in_flight.insert(id.clone());
-        self.aborts.track(id, run, cancelled)
+        async move {
+            match (tracked, untracked) {
+                (Some(tracked), _) => tracked.await,
+                (None, Some(run)) => run.await,
+                (None, None) => unreachable!("a call is either tracked or not"),
+            }
+        }
     }
 
     /// Grant leases to runnable jobs under the concurrency cap, then activate each.
@@ -925,6 +1138,63 @@ where
                 self.in_flight.remove(&(key.clone(), lease));
                 self.aborts.finish(&(key.clone(), lease));
                 self.session_stopped(key, lease, calls).await
+            }
+            // Compaction results go back to the compactor, which queues the next step or backs
+            // off. Only the log can fence or leave this process unsure about a write.
+            Done::Uploaded { cut_lsn, result } => {
+                self.compacting -= 1;
+                match result {
+                    Ok(snap_ref) => {
+                        let actions = self.compactor.on_snapshot_uploaded(cut_lsn, snap_ref);
+                        self.enqueue(actions, self.config.partition_incarnation);
+                    }
+                    Err(_) => self
+                        .compactor
+                        .on_snapshot_upload_failed(cut_lsn, self.mono_ms()),
+                }
+                Ok(())
+            }
+            Done::PointerCommitted { cut_lsn, result } => {
+                self.compacting -= 1;
+                match result {
+                    Ok(_) => {
+                        let actions = self.compactor.on_pointer_committed(cut_lsn, self.mono_ms());
+                        self.enqueue(actions, self.config.partition_incarnation);
+                    }
+                    Err(_) => self
+                        .compactor
+                        .on_pointer_commit_failed(cut_lsn, self.mono_ms()),
+                }
+                Ok(())
+            }
+            Done::Collected { result } => {
+                self.compacting -= 1;
+                // Superseded snapshots are not what the partition's state depends on: a failed
+                // sweep leaves them for the next one.
+                match result {
+                    Ok(_) | Err(_) => {}
+                }
+                Ok(())
+            }
+            Done::Trimmed { result } => {
+                self.compacting -= 1;
+                match result {
+                    Ok(progress) => self.compactor.on_trim_completed(progress.trimmed_lsn),
+                    Err(LogError::Fenced {
+                        expected_epoch,
+                        actual_epoch,
+                    }) => {
+                        return Err(DriverExit::Fenced {
+                            expected_epoch,
+                            actual_epoch,
+                        });
+                    }
+                    Err(LogError::Ambiguous { message }) => {
+                        return Err(DriverExit::Ambiguous { message });
+                    }
+                    Err(_) => self.compactor.on_trim_failed(self.mono_ms()),
+                }
+                Ok(())
             }
         }
     }
@@ -1400,7 +1670,13 @@ where
                 _ => at,
             });
         };
-        if let Some(mono) = self.scheduler.next_mono_deadline_ms() {
+        for mono in [
+            self.scheduler.next_mono_deadline_ms(),
+            self.compactor.next_mono_deadline_ms(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             consider(self.origin + Duration::from_millis(mono));
         }
         if let Some(wall) = self.scheduler.next_wall_deadline_ms() {
@@ -1443,6 +1719,7 @@ where
             Err(other) => panic!("the partition log failed an append: {other:?}"),
         };
         self.machine.apply(lsn, transition.clone());
+        self.compactor.on_durable_append(lsn, self.mono_ms());
         let (materialized, finished) = calls
             .drive(
                 self.materialized
@@ -1477,6 +1754,7 @@ mod tests {
             scheduler: SchedulerConfig::bounded_default(),
             activation: ActivationConfig::bounded_default(),
             log_page_size: 64,
+            compactor: CompactorConfig::bounded_default(),
         }
     }
 
@@ -2889,7 +3167,6 @@ mod tests {
         mat: &MemoryMaterializedStore,
         make_host: impl Fn() -> NativeHost<R, F>,
         wall: WallClock,
-        config: DriverConfig,
         key: &'static str,
         target: &'static str,
         ready: impl Fn(&wflow_core::partition::Job) -> bool,
@@ -2904,7 +3181,7 @@ mod tests {
             make_host(),
             mono(),
             wall,
-            config,
+            config(),
         );
         let driver = tokio::spawn(run);
         handle
@@ -2954,7 +3231,7 @@ mod tests {
                 })
             }
         };
-        run_until_the_node_dies(&log, &mat, &host, wall(), config(), "j1", "gated", |job| {
+        run_until_the_node_dies(&log, &mat, &host, wall(), "j1", "gated", |job| {
             matches!(job.phase, JobPhase::Running { .. })
         })
         .await;
@@ -3047,7 +3324,6 @@ mod tests {
             &mat,
             &host,
             Arc::clone(&wall),
-            config(),
             "j1",
             "sleeper",
             |job| matches!(job.phase, JobPhase::Waiting { .. }),
@@ -3089,16 +3365,9 @@ mod tests {
                 })
             }
         };
-        run_until_the_node_dies(
-            &log,
-            &mat,
-            &host,
-            Arc::clone(&wall),
-            config(),
-            "j1",
-            "flaky",
-            |job| matches!(job.phase, JobPhase::RetryBackoff { .. }),
-        )
+        run_until_the_node_dies(&log, &mat, &host, Arc::clone(&wall), "j1", "flaky", |job| {
+            matches!(job.phase, JobPhase::RetryBackoff { .. })
+        })
         .await;
 
         let (handle, run) = start(
@@ -3133,6 +3402,9 @@ mod tests {
             Arc::new(move || now.load(Ordering::SeqCst))
         };
         let log = MemoryLogStore::new();
+        // One snapshot store for both processes: the log is trimmed behind the snapshot the
+        // first one takes, so the second needs that snapshot to rebuild.
+        let snap = MemorySnapStore::new();
         let mat = MemoryMaterializedStore::new();
         let world = Arc::new(AtomicU32::new(0));
         let host = {
@@ -3146,7 +3418,7 @@ mod tests {
         };
         let (handle, run) = start(
             log.clone(),
-            MemorySnapStore::new(),
+            snap.clone(),
             mat.clone(),
             host(),
             mono(),
@@ -3171,7 +3443,7 @@ mod tests {
         // A fresh process still answers for the receipt: the key is still taken.
         let (handle, run) = start(
             log.clone(),
-            MemorySnapStore::new(),
+            snap.clone(),
             mat.clone(),
             host(),
             mono(),
@@ -3224,5 +3496,146 @@ mod tests {
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    /// Start a driver over `log` and `snap` whose read model is `mat`, and run the given `echo`
+    /// jobs to their receipts under it.
+    async fn run_jobs(
+        log: MemoryLogStore,
+        snap: MemorySnapStore,
+        mat: MemoryMaterializedStore,
+        config: DriverConfig,
+        keys: &[&'static str],
+        wall: WallClock,
+    ) -> (
+        tokio::task::JoinHandle<DriverExit>,
+        PartitionHandle,
+        Arc<AtomicU32>,
+    ) {
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "echo").then(|| one_run(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(log, snap, mat.clone(), host, mono(), wall, config);
+        let driver = tokio::spawn(run);
+        for key in keys {
+            handle
+                .submit(
+                    *key,
+                    WflowTarget::unpinned("echo"),
+                    "null".into(),
+                    0,
+                    None,
+                    500,
+                )
+                .await;
+            settled(&mat, key).await;
+        }
+        (driver, handle, world)
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_taken_at_the_threshold_and_the_log_trimmed_behind_it() {
+        let mut config = config();
+        config.compactor.snapshot_every_transitions = 6;
+        config.compactor.trim_page_size = 3;
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let (driver, handle, world) = run_jobs(
+            log.clone(),
+            snap.clone(),
+            MemoryMaterializedStore::new(),
+            config.clone(),
+            &["j1"],
+            wall(),
+        )
+        .await;
+        assert!(
+            snap.load_latest(1).await.unwrap().is_none(),
+            "one job is under the threshold"
+        );
+
+        // The second job crosses it: the state is snapshotted and the log behind it trimmed,
+        // a bounded page at a time.
+        handle
+            .submit(
+                "j2",
+                WflowTarget::unpinned("echo"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let page = log.read_range(1, 1, 1).await.unwrap();
+                if page.entries.is_empty() || page.entries[0].lsn > 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the log is trimmed behind the snapshot");
+        let snapshot = snap
+            .load_latest(1)
+            .await
+            .unwrap()
+            .expect("a snapshot is committed");
+        // Six transitions are durable once the second job is admitted and granted.
+        assert!(snapshot.cut_lsn >= 6, "it is taken as soon as the threshold is crossed");
+        assert_eq!(world.load(Ordering::SeqCst), 2, "each job's step ran once");
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+
+        // A new process rebuilds a fresh read model from the snapshot and the log that is left.
+        let rebuilt = MemoryMaterializedStore::new();
+        let (driver2, handle2, _world2) = run_jobs(
+            log.clone(),
+            snap.clone(),
+            rebuilt.clone(),
+            config,
+            &["j3"],
+            wall(),
+        )
+        .await;
+        for key in ["j1", "j2", "j3"] {
+            assert!(
+                rebuilt.get_receipt(1, key).await.unwrap().is_some(),
+                "{key}'s receipt survived the trim"
+            );
+        }
+
+        drop(handle2);
+        assert!(matches!(driver2.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_clean_stop_takes_a_final_snapshot() {
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let (driver, handle, _world) = run_jobs(
+            log.clone(),
+            snap.clone(),
+            MemoryMaterializedStore::new(),
+            config(),
+            &["j1"],
+            wall(),
+        )
+        .await;
+        let frontier = log.read_range(1, 1, 1).await.unwrap().frontier_lsn;
+        assert!(snap.load_latest(1).await.unwrap().is_none());
+
+        // The last holder of the partition lets go: everything is snapshotted before the loop ends.
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+        let snapshot = snap
+            .load_latest(1)
+            .await
+            .unwrap()
+            .expect("a final snapshot is committed on a clean stop");
+        assert_eq!(snapshot.cut_lsn, frontier);
     }
 }
