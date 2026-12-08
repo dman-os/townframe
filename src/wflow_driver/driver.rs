@@ -2,20 +2,36 @@
 //! execution host through [`big_automata::kit::calls`]'s pool. See the crate docs for the
 //! durability-before-visibility pipeline and the kit laws this loop follows.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use big_automata::kit::Clock;
 use big_automata::kit::Instant;
+use big_automata::kit::calls::Aborts;
 use big_automata::kit::calls::Event;
 use big_automata::kit::calls::Pool;
 use futures::channel::oneshot;
+use wflow_core::activation::ActivationAction;
+use wflow_core::activation::ActivationConfig;
+use wflow_core::activation::ActivationEvent;
+use wflow_core::activation::ActivationMachine;
+use wflow_core::activation::DrainReason;
+use wflow_core::activation::SpawnError;
 use wflow_core::partition::Command;
 use wflow_core::partition::Decision;
 use wflow_core::partition::InvocationRetryPolicy;
+use wflow_core::partition::Lease;
 use wflow_core::partition::PartitionMachine;
 use wflow_core::partition::Transition;
 use wflow_core::partition::WflowTarget;
+use wflow_core::protocol::EntryRetryInfo;
+use wflow_core::protocol::Resume;
+use wflow_core::protocol::Start;
+use wflow_core::protocol::Yield;
+use wflow_core::scheduler::DurableDeadline;
+use wflow_core::scheduler::LocalEvent;
 use wflow_core::scheduler::SchedulerConfig;
 use wflow_core::scheduler::SchedulerMachine;
 use wflow_core::store::LogError;
@@ -25,8 +41,10 @@ use wflow_core::store::RebuildError;
 use wflow_core::store::SnapStore;
 use wflow_core::store::rebuild_from_stores;
 use wflow_wdk::Json;
+use wflow_wdk::port::Wait;
 
 use crate::host::Host;
+use crate::host::HostSession;
 
 /// Milliseconds since the Unix epoch: the machines' durable `now_ms`. Injected so a simulation
 /// drives it from [`sim_rs::VirtualClock`] and a browser from `Date.now`.
@@ -38,6 +56,7 @@ pub struct DriverConfig {
     pub partition_incarnation: u64,
     pub default_policy: InvocationRetryPolicy,
     pub scheduler: SchedulerConfig,
+    pub activation: ActivationConfig,
     pub log_page_size: usize,
 }
 
@@ -131,8 +150,7 @@ where
     let (tx, rx) = async_channel::unbounded();
     let handle = PartitionHandle { tx };
     let run = async move {
-        let mut driver = match Driver::boot(log, snap, materialized, host, mono, wall, config).await
-        {
+        let driver = match Driver::boot(log, snap, materialized, host, mono, wall, config).await {
             Ok(driver) => driver,
             Err(exit) => return exit,
         };
@@ -141,16 +159,93 @@ where
     (handle, run)
 }
 
-struct Driver<L, S, M, H> {
+/// A call the loop polls: spawn an attempt, or run one already-spawned session to its next yield.
+enum Call<H: Host> {
+    Spawn {
+        key: String,
+        lease: Lease,
+        start: Start,
+    },
+    Yield {
+        key: String,
+        lease: Lease,
+        session: H::Session,
+    },
+}
+
+impl<H: Host> Call<H> {
+    fn id(&self) -> (String, Lease) {
+        match self {
+            Self::Spawn { key, lease, .. } | Self::Yield { key, lease, .. } => {
+                (key.clone(), *lease)
+            }
+        }
+    }
+}
+
+/// What a call came back with. A cancelled call still reports once (kit law 5).
+enum Done<H: Host> {
+    Spawned {
+        key: String,
+        lease: Lease,
+        result: Result<H::Session, SpawnError>,
+    },
+    Yielded {
+        key: String,
+        lease: Lease,
+        session: H::Session,
+        yielded: Yield,
+    },
+    Cancelled {
+        key: String,
+        lease: Lease,
+    },
+}
+
+async fn run_call<H: Host>(host: Arc<H>, call: Call<H>) -> Done<H> {
+    match call {
+        Call::Spawn { key, lease, start } => {
+            let result = host.spawn(start).await;
+            Done::Spawned { key, lease, result }
+        }
+        Call::Yield {
+            key,
+            lease,
+            mut session,
+        } => {
+            let yielded = session.next_yield().await;
+            Done::Yielded {
+                key,
+                lease,
+                session,
+                yielded,
+            }
+        }
+    }
+}
+
+struct Driver<L, S, M, H: Host> {
     log: L,
-    snap: S,
     materialized: M,
-    host: H,
+    host: Arc<H>,
     mono: Clock,
     wall: WallClock,
+    origin: Instant,
     config: DriverConfig,
     machine: PartitionMachine,
     scheduler: SchedulerMachine,
+    activation: ActivationMachine,
+    /// Sessions parked between yields, keyed by job. An in-flight yield owns its session instead.
+    sessions: BTreeMap<String, (Lease, H::Session)>,
+    aborts: Aborts<(String, Lease)>,
+    /// Calls owed by the machines, issued by `flush` so the pool holds one concrete future type.
+    outbox: Vec<Call<H>>,
+    /// The ids of calls currently in the pool, so a drain only aborts a call that is in flight.
+    in_flight: std::collections::BTreeSet<(String, Lease)>,
+    /// Outcomes of calls that ended while an inline store await was driven (kit law 9), fed after
+    /// the next flush.
+    ended: Vec<Done<H>>,
+    _snap: std::marker::PhantomData<S>,
 }
 
 impl<L, S, M, H> Driver<L, S, M, H>
@@ -185,7 +280,7 @@ where
         let machine = rebuild_from_stores(
             config.partition_incarnation,
             header.authority_epoch,
-            config.default_policy.clone(),
+            config.default_policy,
             &log,
             &snap,
             &materialized,
@@ -194,24 +289,60 @@ where
         .await
         .map_err(DriverExit::Boot)?;
         let scheduler = SchedulerMachine::new(config.scheduler);
+        let activation = ActivationMachine::new(config.activation);
+        let origin = mono();
         Ok(Self {
             log,
-            snap,
             materialized,
-            host,
+            host: Arc::new(host),
             mono,
             wall,
+            origin,
             config,
             machine,
             scheduler,
+            activation,
+            sessions: BTreeMap::new(),
+            aborts: Aborts::default(),
+            outbox: Vec::new(),
+            in_flight: std::collections::BTreeSet::new(),
+            ended: Vec::new(),
+            _snap: std::marker::PhantomData,
         })
     }
 
+    fn mono_ms(&self) -> u64 {
+        self.origin.elapsed().as_millis() as u64
+    }
+
+    fn wall_ms(&self) -> u64 {
+        (self.wall)()
+    }
+
     async fn run(mut self, inputs: async_channel::Receiver<Input>) -> DriverExit {
-        let mut calls: Pool<std::future::Ready<()>> = Pool::default();
+        let mut calls = Pool::default();
+        // Re-enqueue whatever ground truth says is runnable after a restart.
+        for (key, job) in self.machine.jobs() {
+            if matches!(job.phase, wflow_core::partition::JobPhase::Runnable) {
+                self.scheduler
+                    .enqueue_runnable(key.clone(), job.priority, job.admitted_lsn);
+            }
+        }
         loop {
+            calls.extend(self.flush());
+            for done in std::mem::take(&mut self.ended) {
+                if let Err(exit) = self.feed(done, &mut calls).await {
+                    return exit;
+                }
+            }
+            calls.extend(self.flush());
+            if let Err(exit) = self.grant_runnable(&mut calls).await {
+                return exit;
+            }
+            calls.extend(self.flush());
             let now = (self.mono)();
-            let event = calls.wait(&inputs, std::future::pending(), now, None).await;
+            let due = self.next_due(now);
+            let event = calls.wait(&inputs, std::future::pending(), now, due).await;
             match event {
                 Event::Input(Some(input)) => {
                     if let Err(exit) = self.input(input, &mut calls).await {
@@ -219,17 +350,82 @@ where
                     }
                 }
                 Event::Input(None) => return DriverExit::Stopped,
-                Event::Done(()) => unreachable!("no calls are issued yet"),
+                Event::Done(done) => {
+                    if let Err(exit) = self.feed(done, &mut calls).await {
+                        return exit;
+                    }
+                }
                 Event::Extra(()) => unreachable!("no extra arm"),
-                Event::Timer => {}
+                Event::Timer => {
+                    if let Err(exit) = self.tick(&mut calls).await {
+                        return exit;
+                    }
+                }
             }
         }
+    }
+
+    /// Issue every owed call. One concrete future type flows into the pool (kit law 3).
+    fn flush(&mut self) -> Vec<impl Future<Output = Done<H>> + use<L, S, M, H>> {
+        let owed = std::mem::take(&mut self.outbox);
+        owed.into_iter().map(|call| self.issue(call)).collect()
+    }
+
+    fn issue(&mut self, call: Call<H>) -> impl Future<Output = Done<H>> + use<L, S, M, H> {
+        let id = call.id();
+        let cancelled = Done::Cancelled {
+            key: id.0.clone(),
+            lease: id.1,
+        };
+        let run = run_call(Arc::clone(&self.host), call);
+        self.in_flight.insert(id.clone());
+        self.aborts.track(id, run, cancelled)
+    }
+
+    /// Grant leases to runnable jobs under the concurrency cap, then activate each.
+    async fn grant_runnable(
+        &mut self,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        for key in self.scheduler.drain_grants() {
+            let now_ms = self.wall_ms();
+            match self.machine.prepare(Command::GrantLease {
+                key: key.clone(),
+                now_ms,
+            }) {
+                Decision::Commit(Transition::LeaseGranted { lease, .. }) => {
+                    self.commit(
+                        Transition::LeaseGranted {
+                            key: key.clone(),
+                            lease,
+                            now_ms,
+                        },
+                        calls,
+                    )
+                    .await?;
+                    let target = self
+                        .machine
+                        .job(&key)
+                        .expect("a granted job is live")
+                        .target
+                        .clone();
+                    let actions = self.activation.handle(ActivationEvent::Granted {
+                        key: key.clone(),
+                        lease,
+                        target,
+                    });
+                    self.interpret(actions, calls).await?;
+                }
+                _ => self.scheduler.release_lease(&key),
+            }
+        }
+        Ok(())
     }
 
     async fn input(
         &mut self,
         input: Input,
-        calls: &mut Pool<std::future::Ready<()>>,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
     ) -> Result<(), DriverExit> {
         match input {
             Input::Submit {
@@ -241,7 +437,7 @@ where
                 retention_ms,
                 reply,
             } => {
-                let now_ms = (self.wall)();
+                let now_ms = self.wall_ms();
                 let decision = self.machine.prepare(Command::Submit {
                     key: key.clone(),
                     target,
@@ -254,15 +450,17 @@ where
                 match decision {
                     Decision::Commit(transition) => {
                         self.commit(transition, calls).await?;
-                        let incarnation = self
-                            .machine
-                            .job(&key)
-                            .expect("an admitted job is live")
-                            .incarnation;
-                        let _ = reply.send(SubmitAck::Admitted { incarnation });
+                        let job = self.machine.job(&key).expect("an admitted job is live");
+                        self.scheduler.enqueue_runnable(
+                            key.clone(),
+                            job.priority,
+                            job.admitted_lsn,
+                        );
+                        let incarnation = job.incarnation;
+                        let _sent = reply.send(SubmitAck::Admitted { incarnation });
                     }
                     Decision::Noop(_) => {
-                        let _ = reply.send(SubmitAck::AlreadyExists);
+                        let _sent = reply.send(SubmitAck::AlreadyExists);
                     }
                     Decision::Reject(reason) => {
                         unreachable!("submit is key-only idempotent, never rejected: {reason:?}")
@@ -273,16 +471,446 @@ where
         }
     }
 
+    async fn feed(
+        &mut self,
+        done: Done<H>,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        match done {
+            Done::Spawned { key, lease, result } => {
+                self.in_flight.remove(&(key.clone(), lease));
+                self.aborts.finish(&(key.clone(), lease));
+                let event = match result {
+                    Ok(session) => {
+                        self.sessions.insert(key.clone(), (lease, session));
+                        ActivationEvent::SpawnSucceeded { key, lease }
+                    }
+                    Err(error) => ActivationEvent::SpawnFailed { key, lease, error },
+                };
+                let actions = self.activation.handle(event);
+                self.interpret(actions, calls).await
+            }
+            Done::Yielded {
+                key,
+                lease,
+                session,
+                yielded,
+            } => {
+                self.in_flight.remove(&(key.clone(), lease));
+                self.aborts.finish(&(key.clone(), lease));
+                if !yielded.ends_session() {
+                    self.sessions.insert(key.clone(), (lease, session));
+                }
+                self.on_yield(key, lease, yielded, calls).await
+            }
+            Done::Cancelled { key, lease } => {
+                self.in_flight.remove(&(key.clone(), lease));
+                self.aborts.finish(&(key.clone(), lease));
+                self.sessions.remove(&key);
+                let actions = self
+                    .activation
+                    .handle(ActivationEvent::SessionStopped { key, lease });
+                self.interpret(actions, calls).await
+            }
+        }
+    }
+
+    async fn on_yield(
+        &mut self,
+        key: String,
+        lease: Lease,
+        yielded: Yield,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let now_ms = self.wall_ms();
+        match yielded {
+            Yield::Completed {
+                step,
+                meta,
+                outcome,
+            } => {
+                self.commit(
+                    Transition::StepRecorded {
+                        key: key.clone(),
+                        step,
+                        meta,
+                        outcome,
+                        now_ms,
+                    },
+                    calls,
+                )
+                .await?;
+                // The step is durable: answer the session and poll it onward.
+                if let Some((_, session)) = self.sessions.get_mut(&key) {
+                    session.resume(Resume::Committed { step });
+                }
+                self.poll_session(&key, lease);
+                Ok(())
+            }
+            Yield::Wait { step, meta, wait } => {
+                let transition = match self.machine.prepare(Command::RegisterWait {
+                    key: key.clone(),
+                    lease,
+                    step,
+                    meta,
+                    wait,
+                    now_ms,
+                }) {
+                    Decision::Commit(Transition::WaitRegistered { wait: active, .. }) => {
+                        Transition::WaitRegistered {
+                            key: key.clone(),
+                            wait: active,
+                            now_ms,
+                        }
+                    }
+                    other => unreachable!("a running lease registers its wait: {other:?}"),
+                };
+                if let Transition::WaitRegistered { ref wait, .. } = transition
+                    && let (Wait::Timer { .. }, Some(fire_at)) = (&wait.wait, wait.deadline_ms)
+                {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Timer {
+                            key: key.clone(),
+                            step,
+                        },
+                        fire_at,
+                    );
+                }
+                self.commit(transition, calls).await?;
+                let actions =
+                    self.activation
+                        .handle(ActivationEvent::ParkedOnWait { key, lease, step });
+                self.interpret(actions, calls).await
+            }
+            Yield::Failed {
+                error,
+                retry_after_ms,
+                ..
+            } => {
+                let transition = match self.machine.prepare(Command::AttemptFailed {
+                    key: key.clone(),
+                    lease,
+                    error,
+                    retry_after_ms,
+                    now_ms,
+                }) {
+                    Decision::Commit(t) => t,
+                    other => unreachable!("a running lease reports its failure: {other:?}"),
+                };
+                if let Transition::RetryScheduled { fire_at_ms, .. } = &transition {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Retry { key: key.clone() },
+                        *fire_at_ms,
+                    );
+                }
+                self.commit(transition, calls).await?;
+                self.scheduler.release_lease(&key);
+                let actions = self
+                    .activation
+                    .handle(ActivationEvent::SessionStopped { key, lease });
+                self.interpret(actions, calls).await
+            }
+            Yield::Finished { steps, result } => {
+                let transition = match self.machine.prepare(Command::AttemptFinished {
+                    key: key.clone(),
+                    lease,
+                    steps,
+                    result,
+                    now_ms,
+                }) {
+                    Decision::Commit(t) => t,
+                    other => unreachable!("a running lease finishes: {other:?}"),
+                };
+                if let Transition::Settled {
+                    retained_until_ms, ..
+                } = &transition
+                {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Prune { key: key.clone() },
+                        *retained_until_ms,
+                    );
+                }
+                self.commit(transition, calls).await?;
+                self.scheduler.release_lease(&key);
+                let actions = self
+                    .activation
+                    .handle(ActivationEvent::SessionStopped { key, lease });
+                self.interpret(actions, calls).await
+            }
+            Yield::Faulted(fault) => {
+                let transition = match self.machine.prepare(Command::AttemptFaulted {
+                    key: key.clone(),
+                    lease,
+                    fault,
+                    now_ms,
+                }) {
+                    Decision::Commit(t) => t,
+                    other => unreachable!("a running lease faults: {other:?}"),
+                };
+                self.commit(transition, calls).await?;
+                self.scheduler.release_lease(&key);
+                let actions = self
+                    .activation
+                    .handle(ActivationEvent::SessionStopped { key, lease });
+                self.interpret(actions, calls).await
+            }
+        }
+    }
+
+    fn poll_session(&mut self, key: &str, lease: Lease) {
+        if let Some((held, session)) = self.sessions.remove(key) {
+            if held == lease {
+                self.outbox.push(Call::Yield {
+                    key: key.to_owned(),
+                    lease,
+                    session,
+                });
+            } else {
+                self.sessions.insert(key.to_owned(), (held, session));
+            }
+        }
+    }
+
+    async fn interpret(
+        &mut self,
+        actions: Vec<ActivationAction>,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        for action in actions {
+            match action {
+                ActivationAction::Spawn { key, lease, .. } => {
+                    let start = self.start_for(&key, lease);
+                    self.outbox.push(Call::Spawn { key, lease, start });
+                }
+                ActivationAction::PollSession { key, lease } => {
+                    self.poll_session(&key, lease);
+                }
+                ActivationAction::ResumeSession { key, lease, step } => {
+                    let outcome = self
+                        .machine
+                        .job(&key)
+                        .and_then(|job| job.steps.get(step as usize))
+                        .map(|entry| entry.outcome.clone())
+                        .expect("a resolved wait is recorded");
+                    if let Some((_, session)) = self.sessions.get_mut(&key) {
+                        session.resume(Resume::Resolved { step, outcome });
+                    }
+                    self.poll_session(&key, lease);
+                }
+                ActivationAction::DropSession { key, .. } => {
+                    self.sessions.remove(&key);
+                }
+                ActivationAction::Abort { key, lease } => {
+                    if self.in_flight.contains(&(key.clone(), lease)) {
+                        self.aborts.cancel(&(key, lease));
+                    }
+                }
+                ActivationAction::ForceDrop { key, lease } => {
+                    self.sessions.remove(&key);
+                    if self.in_flight.contains(&(key.clone(), lease)) {
+                        self.aborts.cancel(&(key, lease));
+                    }
+                }
+                ActivationAction::ArmInactivity { key, lease } => {
+                    let at = self.mono_ms() + self.config.scheduler.inactivity_timeout_ms;
+                    self.scheduler.arm_inactivity(key, lease, at);
+                }
+                ActivationAction::ClearInactivity { key } => {
+                    self.scheduler.clear_inactivity(&key);
+                }
+                ActivationAction::ArmAbortTimeout { key, lease } => {
+                    let at = self.mono_ms() + self.config.scheduler.abort_timeout_ms;
+                    self.scheduler.arm_abort(key, lease, at);
+                }
+                ActivationAction::ClearAbortTimeout { key } => {
+                    self.scheduler.clear_abort(&key);
+                }
+                ActivationAction::ReportHandlerUnavailable {
+                    key,
+                    lease,
+                    message,
+                    ..
+                } => {
+                    let now_ms = self.wall_ms();
+                    if let Decision::Commit(t) = self.machine.prepare(Command::HandlerUnavailable {
+                        key: key.clone(),
+                        lease,
+                        message,
+                        now_ms,
+                    }) {
+                        self.commit(t, calls).await?;
+                    }
+                    self.scheduler.release_lease(&key);
+                }
+                ActivationAction::RevokeAndBackoff {
+                    key,
+                    lease,
+                    backoff_ms,
+                    ..
+                } => {
+                    let now_ms = self.wall_ms();
+                    if let Decision::Commit(t) = self.machine.prepare(Command::RevokeLease {
+                        key: key.clone(),
+                        lease,
+                        now_ms,
+                    }) {
+                        self.commit(t, calls).await?;
+                    }
+                    self.scheduler.release_lease(&key);
+                    let job = self.machine.job(&key).expect("a revoked job is live");
+                    let at = self.mono_ms() + backoff_ms;
+                    self.scheduler
+                        .schedule_regrant(key, job.priority, job.admitted_lsn, at);
+                }
+                ActivationAction::RevokeLease { key, lease, .. } => {
+                    let now_ms = self.wall_ms();
+                    match self.machine.prepare(Command::RevokeLease {
+                        key: key.clone(),
+                        lease,
+                        now_ms,
+                    }) {
+                        Decision::Commit(t) => {
+                            self.commit(t, calls).await?;
+                            self.scheduler.release_lease(&key);
+                            let job = self.machine.job(&key).expect("a revoked job is live");
+                            self.scheduler
+                                .enqueue_runnable(key, job.priority, job.admitted_lsn);
+                        }
+                        // The lease may already be released by a settle/failure; nothing to revoke.
+                        Decision::Reject(_) | Decision::Noop(_) => {
+                            self.scheduler.release_lease(&key);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start_for(&self, key: &str, _lease: Lease) -> Start {
+        let job = self.machine.job(key).expect("a spawned job is live");
+        let now_wall = self.wall_ms();
+        Start {
+            job_id: format!("{key}#{}", job.incarnation),
+            wflow_key: job.target.wflow_key.clone(),
+            args_json: job.args_json.clone(),
+            journal: job.steps.clone(),
+            retry_info: EntryRetryInfo {
+                retry_count: job.retry_count,
+                retry_loop_ms: job
+                    .retry_loop_started_ms
+                    .map(|started| now_wall.saturating_sub(started))
+                    .unwrap_or(0),
+            },
+        }
+    }
+
+    async fn tick(
+        &mut self,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let wall_ms = self.wall_ms();
+        for deadline in self.scheduler.poll_durable(wall_ms) {
+            let now_ms = wall_ms;
+            match deadline {
+                DurableDeadline::Timer { key, step } => {
+                    if let Decision::Commit(t) = self.machine.prepare(Command::FireDeadline {
+                        key: key.clone(),
+                        step,
+                        now_ms,
+                    }) {
+                        self.commit(t, calls).await?;
+                        // Resolve the parked session if it is still held, else regrant.
+                        let lease = self.machine.job(&key).and_then(|job| match &job.phase {
+                            wflow_core::partition::JobPhase::Running { lease } => Some(*lease),
+                            _ => None,
+                        });
+                        if let Some(lease) = lease {
+                            let actions = self.activation.handle(ActivationEvent::WaitResolved {
+                                key: key.clone(),
+                                lease,
+                                step,
+                            });
+                            self.interpret(actions, calls).await?;
+                        } else {
+                            let job = self.machine.job(&key).expect("a fired timer's job is live");
+                            self.scheduler
+                                .enqueue_runnable(key, job.priority, job.admitted_lsn);
+                        }
+                    }
+                }
+                DurableDeadline::Retry { key } => {
+                    if let Decision::Commit(t) = self.machine.prepare(Command::FireRetry {
+                        key: key.clone(),
+                        now_ms,
+                    }) {
+                        self.commit(t, calls).await?;
+                        let job = self.machine.job(&key).expect("a fired retry's job is live");
+                        self.scheduler
+                            .enqueue_runnable(key, job.priority, job.admitted_lsn);
+                    }
+                }
+                DurableDeadline::Prune { key } => {
+                    if let Decision::Commit(t) = self.machine.prepare(Command::Prune {
+                        key: key.clone(),
+                        now_ms,
+                    }) {
+                        self.commit(t, calls).await?;
+                    }
+                    self.scheduler.finish_prune(&key);
+                }
+            }
+        }
+        let mono_ms = self.mono_ms();
+        for event in self.scheduler.poll_local(mono_ms) {
+            match event {
+                LocalEvent::InactivityExpired { key, lease } => {
+                    let actions = self.activation.handle(ActivationEvent::Drain {
+                        key,
+                        lease,
+                        reason: DrainReason::Inactivity,
+                    });
+                    self.interpret(actions, calls).await?;
+                }
+                LocalEvent::AbortExpired { key, lease } => {
+                    let actions = self
+                        .activation
+                        .handle(ActivationEvent::AbortTimeout { key, lease });
+                    self.interpret(actions, calls).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn next_due(&self, now: Instant) -> Option<Instant> {
+        let mut due: Option<Instant> = None;
+        let mut consider = |at: Instant| {
+            due = Some(match due {
+                Some(prev) if prev < at => prev,
+                _ => at,
+            });
+        };
+        if let Some(mono) = self.scheduler.next_mono_deadline_ms() {
+            consider(self.origin + Duration::from_millis(mono));
+        }
+        if let Some(wall) = self.scheduler.next_wall_deadline_ms() {
+            let delta = wall.saturating_sub(self.wall_ms());
+            consider(now + Duration::from_millis(delta));
+        }
+        due
+    }
+
     /// Durability before visibility: append, apply to the machine, materialize, and only then let
     /// the caller observe. The inline store awaits are driven beside the pool (kit law 9).
     async fn commit(
         &mut self,
         transition: Transition,
-        calls: &mut Pool<std::future::Ready<()>>,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
     ) -> Result<(), DriverExit> {
         let bytes = serde_json::to_vec(&transition).expect("a transition serializes to JSON");
         let expected = self.machine.last_lsn() + 1;
-        let (appended, _finished) = calls
+        let (appended, finished) = calls
             .drive(self.log.append(
                 self.config.partition_incarnation,
                 self.machine.authority_epoch(),
@@ -290,6 +918,7 @@ where
                 bytes,
             ))
             .await;
+        self.ended.extend(finished);
         let lsn = match appended {
             Ok(lsn) => lsn,
             Err(LogError::Fenced {
@@ -305,12 +934,13 @@ where
             Err(other) => panic!("the partition log failed an append: {other:?}"),
         };
         self.machine.apply(lsn, transition.clone());
-        let (materialized, _finished) = calls
+        let (materialized, finished) = calls
             .drive(
                 self.materialized
                     .apply(self.config.partition_incarnation, lsn, &transition),
             )
             .await;
+        self.ended.extend(finished);
         materialized.expect("the materialized store failed an apply");
         Ok(())
     }
@@ -321,9 +951,13 @@ mod tests {
     use super::*;
     use crate::host::NativeHost;
     use std::future::Ready;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::Ordering;
+    use wflow_core::partition::JobOutcome;
     use wflow_core::store::memory::MemoryLogStore;
     use wflow_core::store::memory::MemoryMaterializedStore;
     use wflow_core::store::memory::MemorySnapStore;
+    use wflow_wdk::WflowCtx;
     use wflow_wdk::WflowError;
 
     fn config() -> DriverConfig {
@@ -331,6 +965,7 @@ mod tests {
             partition_incarnation: 1,
             default_policy: InvocationRetryPolicy::bounded_default(),
             scheduler: SchedulerConfig::bounded_default(),
+            activation: ActivationConfig::bounded_default(),
             log_page_size: 64,
         }
     }
@@ -373,15 +1008,13 @@ mod tests {
             )
             .await;
         assert_eq!(ack, SubmitAck::Admitted { incarnation: 1 });
-
-        // The ack implies both the log and the read model hold the admission.
-        assert_eq!(mat.applied_lsn(1).await.unwrap(), 1);
+        // The ack implies the admission is durable and materialized; the loop may already be
+        // granting/spawnning onward, so assert at least the admission, not an exact frontier.
+        assert!(mat.applied_lsn(1).await.unwrap() >= 1);
         let page = log.read_range(1, 1, 10).await.unwrap();
         let transition: Transition = serde_json::from_slice(&page.entries[0].bytes).unwrap();
         assert!(matches!(transition, Transition::Admitted { ref key, .. } if key == "j1"));
-        assert!(mat.get_job(1, "j1").await.unwrap().is_some());
 
-        // Key-only idempotency: a second submit of the same key is a durable no-op.
         let again = handle
             .submit(
                 "j1",
@@ -393,7 +1026,98 @@ mod tests {
             )
             .await;
         assert_eq!(again, SubmitAck::AlreadyExists);
-        assert_eq!(mat.applied_lsn(1).await.unwrap(), 1);
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    async fn one_run(
+        world: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        let n: u32 = cx
+            .run("work", || async {
+                world.fetch_add(1, Ordering::SeqCst);
+                Ok(7u32)
+            })
+            .await?;
+        Ok(n.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_one_run_wflow_settles_through_the_full_pipeline() {
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "echo").then(|| one_run(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap.clone(),
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("echo"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // Await the durable receipt.
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(receipt.steps, 1);
+        assert_eq!(
+            world.load(Ordering::SeqCst),
+            1,
+            "the recorded step ran once"
+        );
+
+        // The read model is caught up with the log, and the lease slot is free.
+        let frontier = log.read_range(1, 1, 1).await.unwrap().frontier_lsn;
+        assert_eq!(mat.applied_lsn(1).await.unwrap(), frontier);
+        assert!(mat.live_pins(1).await.unwrap().is_empty());
+
+        // The log records the whole path in order.
+        let page = log.read_range(1, 1, 100).await.unwrap();
+        let kinds: Vec<String> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let t: Transition = serde_json::from_slice(&e.bytes).unwrap();
+                match t {
+                    Transition::Admitted { .. } => "Admitted",
+                    Transition::LeaseGranted { .. } => "LeaseGranted",
+                    Transition::StepRecorded { .. } => "StepRecorded",
+                    Transition::Settled { .. } => "Settled",
+                    other => panic!("unexpected transition {other:?}"),
+                }
+                .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["Admitted", "LeaseGranted", "StepRecorded", "Settled"]
+        );
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
