@@ -1,0 +1,17 @@
+version = 1
+role = "domain"
+dependency_reason = "The driver composes wflow_core's machines and store traits over big_automata's call pool; wflow_wdk supplies the authoring vocabulary the native host routes."
+allowed_dependencies = ["big_automata", "wflow_core", "wflow_wdk"]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true

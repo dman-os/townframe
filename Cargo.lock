@@ -17662,6 +17662,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wflow_driver"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "big_automata",
+ "futures",
+ "serde_json",
+ "sim_rs",
+ "tokio",
+ "wflow_core",
+ "wflow_wdk",
+]
+
+[[package]]
 name = "wflow_sdk"
 version = "0.1.0"
 dependencies = [
