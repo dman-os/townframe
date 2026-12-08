@@ -173,9 +173,10 @@ pub enum ResumeAck {
 /// The durable answer to a cancel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelAck {
-    /// The job had no live session; it settled to `Cancelled` at once.
+    /// The job had no session left to stop (none, or one parked with no call in flight): it
+    /// settled to `Cancelled` before this reply.
     Cancelled,
-    /// The job had a live session; it is draining and settles to `Cancelled` when the session stops.
+    /// A session was running; it is being stopped and the job settles to `Cancelled` once it is.
     Cancelling,
     /// The job was already settled.
     AlreadySettled,
@@ -712,12 +713,8 @@ where
                         self.commit(transition, calls).await?;
                         self.scheduler.release_lease(&key);
                         if let Some(lease) = lease {
-                            let actions = self.activation.handle(ActivationEvent::Drain {
-                                key: key.clone(),
-                                lease,
-                                reason: DrainReason::Superseded,
-                            });
-                            self.interpret(actions, calls).await?;
+                            self.drain(key.clone(), lease, DrainReason::Superseded, calls)
+                                .await?;
                         }
                         PauseAck::Paused
                     }
@@ -771,26 +768,14 @@ where
                         }
                         self.commit(transition, calls).await?;
                         self.scheduler.release_lease(&key);
-                        self.sessions.remove(&key);
-                        if cancelling {
-                            let lease = lease.expect("CancelRequested requires an active lease");
-                            let actions = self.activation.handle(ActivationEvent::Drain {
-                                key: key.clone(),
-                                lease,
-                                reason: DrainReason::Cancelled,
-                            });
-                            self.interpret(actions, calls).await?;
-                            // A parked session has no in-flight call to abort: stop and settle it
-                            // now. A running one reports `Done::Cancelled`, which settles it there.
-                            if !self.in_flight.contains(&(key.clone(), lease)) {
-                                let actions =
-                                    self.activation.handle(ActivationEvent::SessionStopped {
-                                        key: key.clone(),
-                                        lease,
-                                    });
-                                self.interpret(actions, calls).await?;
-                                self.settle_cancelling(key.clone(), calls).await?;
-                            }
+                        if let Some(lease) = lease {
+                            // A running session reports `Done::Cancelled` and settles there; a
+                            // parked one has no call in flight and is stopped by the drain.
+                            self.drain(key.clone(), lease, DrainReason::Cancelled, calls)
+                                .await?;
+                        }
+                        // A session that stopped inside the drain has settled the job already.
+                        if cancelling && self.machine.job(&key).is_some() {
                             CancelAck::Cancelling
                         } else {
                             CancelAck::Cancelled
@@ -815,15 +800,41 @@ where
             Done::Spawned { key, lease, result } => {
                 self.in_flight.remove(&(key.clone(), lease));
                 self.aborts.finish(&(key.clone(), lease));
-                let event = match result {
-                    Ok(session) => {
-                        self.sessions.insert(key.clone(), (lease, session));
-                        ActivationEvent::SpawnSucceeded { key, lease }
-                    }
-                    Err(error) => ActivationEvent::SpawnFailed { key, lease, error },
+                let (event, session) = match result {
+                    Ok(session) => (
+                        ActivationEvent::SpawnSucceeded {
+                            key: key.clone(),
+                            lease,
+                        },
+                        Some(session),
+                    ),
+                    Err(error) => (
+                        ActivationEvent::SpawnFailed {
+                            key: key.clone(),
+                            lease,
+                            error,
+                        },
+                        None,
+                    ),
                 };
                 let actions = self.activation.handle(event);
-                self.interpret(actions, calls).await
+                // A session spawned for a lease nobody waits for any more is dropped on the spot,
+                // never parked over the session of a newer lease. Whatever is not parked here
+                // has stopped as far as this lease is concerned: a spawn that completed or failed
+                // while its slot was draining is the report that ends the drain.
+                let unwanted = actions
+                    .iter()
+                    .any(|action| matches!(action, ActivationAction::DropSession { .. }));
+                match session.filter(|_| !unwanted) {
+                    Some(session) => {
+                        self.sessions.insert(key, (lease, session));
+                        self.interpret(actions, calls).await
+                    }
+                    None => {
+                        self.interpret(actions, calls).await?;
+                        self.session_stopped(key, lease, calls).await
+                    }
+                }
             }
             Done::Yielded {
                 key,
@@ -839,20 +850,14 @@ where
                 }
                 self.on_yield(key.clone(), lease, yielded, calls).await?;
                 if ends {
-                    self.settle_cancelling(key, calls).await?;
+                    self.session_stopped(key, lease, calls).await?;
                 }
                 Ok(())
             }
             Done::Cancelled { key, lease } => {
                 self.in_flight.remove(&(key.clone(), lease));
                 self.aborts.finish(&(key.clone(), lease));
-                self.sessions.remove(&key);
-                let actions = self.activation.handle(ActivationEvent::SessionStopped {
-                    key: key.clone(),
-                    lease,
-                });
-                self.interpret(actions, calls).await?;
-                self.settle_cancelling(key, calls).await
+                self.session_stopped(key, lease, calls).await
             }
         }
     }
@@ -914,10 +919,11 @@ where
         let transition = match self.machine.prepare(command) {
             Decision::Commit(transition) => transition,
             // A stale lease (revoked or regranted) or an already-settled job: this session is no
-            // longer the current attempt, so its report is dropped, not applied.
+            // longer the current attempt, so its report is dropped, not applied. The session of
+            // the current lease, if another one is parked here, is not this report's to end.
             Decision::Reject(_) | Decision::Noop(_) => {
-                self.sessions.remove(&key);
-                return Ok(());
+                self.drop_parked(&key, lease);
+                return self.session_stopped(key, lease, calls).await;
             }
         };
         // Durable deadlines are armed from the transition before it is committed.
@@ -969,13 +975,82 @@ where
             | Transition::Settled { .. }
             | Transition::Paused { .. } => {
                 self.scheduler.release_lease(&key);
-                let actions = self
-                    .activation
-                    .handle(ActivationEvent::SessionStopped { key, lease });
-                self.interpret(actions, calls).await
+                self.session_stopped(key, lease, calls).await
             }
             _ => Ok(()),
         }
+    }
+
+    /// Forget the session parked for `key` if it is the one held under `lease`.
+    fn drop_parked(&mut self, key: &str, lease: Lease) {
+        if self
+            .sessions
+            .get(key)
+            .is_some_and(|(held, _)| *held == lease)
+        {
+            self.sessions.remove(key);
+        }
+    }
+
+    /// A session of `key` has stopped, or never had a call in flight to report that it would.
+    /// The activation machine closes the slot (and starts a newer grant it held waiting), and
+    /// the partition is told what that leaves: a cancelling job settles, a job still running
+    /// under the stopped lease gives the lease back so it is granted again. Neither burns a
+    /// retry: losing a session is the host's doing, not the wflow's.
+    async fn session_stopped(
+        &mut self,
+        key: String,
+        lease: Lease,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        self.drop_parked(&key, lease);
+        let actions = self.activation.handle(ActivationEvent::SessionStopped {
+            key: key.clone(),
+            lease,
+        });
+        self.interpret(actions, calls).await?;
+        match self.machine.job(&key).map(|job| &job.phase) {
+            Some(wflow_core::partition::JobPhase::Cancelling { .. }) => {
+                self.settle_cancelling(key, calls).await
+            }
+            Some(wflow_core::partition::JobPhase::Running { lease: held })
+            | Some(wflow_core::partition::JobPhase::Waiting {
+                lease: Some(held), ..
+            }) if *held == lease => {
+                self.interpret(
+                    vec![ActivationAction::RevokeLease {
+                        key,
+                        lease,
+                        reason: "session stopped".to_owned(),
+                    }],
+                    calls,
+                )
+                .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Stop the session of `key` under `lease` before anything replaces it: cancel its call in
+    /// flight, or, when it is parked and has none, report it stopped here. A newer grant for the
+    /// key waits in the activation machine until that report.
+    async fn drain(
+        &mut self,
+        key: String,
+        lease: Lease,
+        reason: DrainReason,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let actions = self.activation.handle(ActivationEvent::Drain {
+            key: key.clone(),
+            lease,
+            reason,
+        });
+        self.interpret(actions, calls).await?;
+        if !self.in_flight.contains(&(key.clone(), lease)) {
+            self.session_stopped(key, lease, calls).await?;
+        }
+        Ok(())
     }
 
     fn poll_session(&mut self, key: &str, lease: Lease) {
@@ -1013,13 +1088,15 @@ where
                         .and_then(|job| job.steps.get(step as usize))
                         .map(|entry| entry.outcome.clone())
                         .expect("a resolved wait is recorded");
-                    if let Some((_, session)) = self.sessions.get_mut(&key) {
+                    if let Some((held, session)) = self.sessions.get_mut(&key)
+                        && *held == lease
+                    {
                         session.resume(Resume::Resolved { step, outcome });
                     }
                     self.poll_session(&key, lease);
                 }
-                ActivationAction::DropSession { key, .. } => {
-                    self.sessions.remove(&key);
+                ActivationAction::DropSession { key, lease } => {
+                    self.drop_parked(&key, lease);
                 }
                 ActivationAction::Abort { key, lease } => {
                     if self.in_flight.contains(&(key.clone(), lease)) {
@@ -1027,7 +1104,7 @@ where
                     }
                 }
                 ActivationAction::ForceDrop { key, lease } => {
-                    self.sessions.remove(&key);
+                    self.drop_parked(&key, lease);
                     if self.in_flight.contains(&(key.clone(), lease)) {
                         self.aborts.cancel(&(key, lease));
                     }
@@ -1170,18 +1247,18 @@ where
         for event in self.scheduler.poll_local(mono_ms) {
             match event {
                 LocalEvent::InactivityExpired { key, lease } => {
-                    let actions = self.activation.handle(ActivationEvent::Drain {
-                        key,
-                        lease,
-                        reason: DrainReason::Inactivity,
-                    });
-                    self.interpret(actions, calls).await?;
+                    self.drain(key, lease, DrainReason::Inactivity, calls)
+                        .await?;
                 }
                 LocalEvent::AbortExpired { key, lease } => {
-                    let actions = self
-                        .activation
-                        .handle(ActivationEvent::AbortTimeout { key, lease });
+                    let actions = self.activation.handle(ActivationEvent::AbortTimeout {
+                        key: key.clone(),
+                        lease,
+                    });
                     self.interpret(actions, calls).await?;
+                    // The call that ignored its cancellation is dropped; its report never comes,
+                    // so the lease is dealt with here. A late `Done::Cancelled` then finds nothing.
+                    self.session_stopped(key, lease, calls).await?;
                 }
             }
         }
@@ -1734,9 +1811,14 @@ mod tests {
             .await
             .unwrap();
 
-        // The stale report is dropped: no append, no receipt, the current lease still holds, and
-        // the parked session is gone.
-        assert!(!driver.sessions.contains_key("j1"));
+        // A session parked under the current lease is not a stale report's to end: it stays.
+        assert!(
+            driver
+                .sessions
+                .get("j1")
+                .is_some_and(|(held, _)| *held == lease),
+            "the session of the current lease is kept"
+        );
         assert_eq!(
             log.read_range(1, 1, 1).await.unwrap().frontier_lsn,
             frontier
@@ -2484,14 +2566,10 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        // A parked session has no in-flight call: the cancel settles it immediately.
-        assert_eq!(handle.cancel("j1", "stop").await, CancelAck::Cancelling);
-        let receipt = loop {
-            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
-                break receipt;
-            }
-            tokio::task::yield_now().await;
-        };
+        // A parked session has no in-flight call: the cancel stops it and settles the job before
+        // it answers.
+        assert_eq!(handle.cancel("j1", "stop").await, CancelAck::Cancelled);
+        let receipt = mat.get_receipt(1, "j1").await.unwrap().unwrap();
         assert_eq!(
             receipt.outcome,
             JobOutcome::Cancelled {
@@ -2558,5 +2636,168 @@ mod tests {
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn an_inactive_parked_session_gives_up_its_lease_and_the_wait_still_resolves() {
+        use wflow_core::partition::JobPhase;
+
+        let mut config = config();
+        config.scheduler.inactivity_timeout_ms = 40;
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "receiver").then(|| recv_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(log.clone(), snap, mat.clone(), host, mono(), wall(), config);
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("receiver"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // The job parks on a signal with no timeout of its own. The partition's inactivity
+        // timeout takes the lease back from the session that stopped making progress.
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Waiting { lease: None, .. })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The wait is still registered without a session: the value resolves it, and a fresh
+        // attempt replays up to it and goes on.
+        assert_eq!(
+            handle.signal("j1", "go", "m1", "\"hello\"".into()).await,
+            SignalAck::Delivered
+        );
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("hello:7".into()));
+        assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        // Giving up a lease is not a failure: the job never entered retry backoff.
+        let page = log.read_range(1, 1, 100).await.unwrap();
+        let names: Vec<String> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let t: Transition = serde_json::from_slice(&e.bytes).unwrap();
+                format!("{t:?}")
+                    .split([' ', '{', '('])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert!(names.iter().any(|n| n == "LeaseRevoked"));
+        assert!(!names.iter().any(|n| n == "RetryScheduled"));
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn an_abort_timeout_settles_a_cancel_before_the_session_reports() {
+        let mut config = config();
+        config.scheduler.abort_timeout_ms = 0;
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let released = Arc::new(AtomicU32::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let route_released = Arc::clone(&released);
+        let route_notify = Arc::clone(&notify);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "gated").then(|| {
+                gated_then_done(
+                    Arc::clone(&route_released),
+                    Arc::clone(&route_notify),
+                    cx,
+                    args,
+                )
+            })
+        });
+        let mut driver = Driver::boot(log.clone(), snap, mat.clone(), host, mono(), wall(), config)
+            .await
+            .unwrap();
+        let mut calls = Pool::default();
+        calls.extend(driver.flush());
+        let (reply, _rx) = oneshot::channel();
+        driver
+            .input(
+                Input::Submit {
+                    key: "j1".into(),
+                    target: WflowTarget::unpinned("gated"),
+                    args_json: "null".into(),
+                    priority: 0,
+                    policy: None,
+                    retention_ms: 500,
+                    reply,
+                },
+                &mut calls,
+            )
+            .await
+            .unwrap();
+        driver.grant_runnable(&mut calls).await.unwrap();
+        calls.extend(driver.flush());
+        let (reply, ack) = oneshot::channel();
+        // The cancel drains a slot whose call is in flight: from here the loop only waits for
+        // that call's report, and nothing polls the pool to make it arrive.
+        driver
+            .input(
+                Input::Cancel {
+                    key: "j1".into(),
+                    reason: "stop".into(),
+                    reply,
+                },
+                &mut calls,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ack.await.unwrap(), CancelAck::Cancelling);
+        assert!(!driver.aborts.is_empty(), "the call is still tracked");
+
+        // The abort timeout gives up on the report and settles the job regardless.
+        driver.tick(&mut calls).await.unwrap();
+        assert_eq!(
+            mat.get_receipt(1, "j1").await.unwrap().unwrap().outcome,
+            JobOutcome::Cancelled {
+                reason: "stop".into()
+            }
+        );
+
+        // What the cancelled call reports afterwards changes nothing, and is what releases its
+        // cancel handle: a report the commit already collected, or the pool's once polled.
+        let frontier = log.read_range(1, 1, 1).await.unwrap().frontier_lsn;
+        for done in std::mem::take(&mut driver.ended) {
+            driver.feed(done, &mut calls).await.unwrap();
+        }
+        if !driver.aborts.is_empty() {
+            let late = calls.next().await;
+            driver.feed(late, &mut calls).await.unwrap();
+        }
+        assert_eq!(
+            log.read_range(1, 1, 1).await.unwrap().frontier_lsn,
+            frontier
+        );
+        assert!(driver.aborts.is_empty());
+        assert!(driver.in_flight.is_empty());
+        assert!(driver.sessions.is_empty());
     }
 }
