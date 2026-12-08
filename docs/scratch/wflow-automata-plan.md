@@ -1,8 +1,8 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: PR 1 (`stack/wflow-01-wdk-replay`) and PR 2 (`stack/wflow-02-core-machines`) complete. PR 2 lands the four partition/host sans-IO machines, domain store traits + memory oracles + shared law suites, and TLC full-graph conformance specs.
+Status: PR 1 (`stack/wflow-01-wdk-replay`) and PR 2 (`stack/wflow-02-core-machines`) complete. PR 2 lands the four partition/host sans-IO machines, domain stores and laws, and the bounded TLC and Rust conformance checks recorded in §9.
 Owner: operator + wflow track
-Updated: 2026-12-07
+Updated: 2026-12-08
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
 
 ---
@@ -287,10 +287,12 @@ Follows `src/big_automata/kit/calls.rs` laws 1–9:
    - Shared async law suite in `store::laws` gated behind `#[cfg(any(test, feature = "test-harness"))]` so PR 4's `wflow_sqlite` (native + OPFS) runs the exact same contract.
 3. **Verification done in PR 2:**
    - **Laws + Naive Oracles + Differential Proptests:** every machine has named law tests, an independent naive oracle, and differential proptests passing at `PROPTEST_CASES=4000` (24,000+ multi-step traces across all machines, including JSON snapshot round-trips and epoch bumps).
-   - **Quint + TLC Exhaustive Full-Graph Conformance (38,063 edges total):**
+   - **Quint + TLC safety and full-graph conformance are separate checks.** Rust replays 38,063 projected graph edges in total:
      - `activation/spec/activation.qnt` (`graphActivation`): 39 nodes, 900 edges; 2/2 spec mutants caught (`mutantReplaceWhileDraining`, `mutantIgnoreLeaseFence`); every edge + key isolation replayed in `activation::tests::conformance`.
      - `compactor/spec/compactor.qnt` (`graphCompactor`): 2,000 nodes, 6,939 edges; 2/2 spec mutants caught (`mutantTrimThroughFrontier`, `mutantAdvanceOnUpload`); every edge replayed in `compactor::tests::conformance`.
-     - `partition/spec/partition.qnt` (`graphPartition`): 1,230 nodes, 30,224 edges; 2/2 spec mutants caught (`mutantIgnoreEpochFence`, `mutantBurnRetryOnRevoke`); every edge replayed in `partition::tests::conformance`.
+     - `partition/spec/partition.qnt` (`graphPartition`): the original Rust edge replay passed even though TLC rejected the base safety invariant. Revoking a cancelling lease settles the job to a receipt, which has no retry counter; `sCrashIsNotFailure` now compares counts only when the job stays live. The independent cancellation check is unchanged.
+       - **Safety:** TLC exhausted 30,225 distinct states, including the bookkeeping for the last transition. Both mutants produced invariant counterexamples: `mutantIgnoreEpochFence` committed a step at stale epoch 1 under authority epoch 2; `mutantBurnRetryOnRevoke` increased retries from 0 to 1 while revoking a running job back to runnable.
+       - **Conformance:** `partition.py regen --check` confirmed the unchanged fixture (1,230 nodes, 30,224 edges). Rust replayed every edge in `partition::tests::conformance`.
    - **Planted Rust mutants (12/12 caught, then reverted):**
 
 | Planted bug | Caught by |

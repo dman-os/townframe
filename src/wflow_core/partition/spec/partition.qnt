@@ -356,9 +356,10 @@ module partition {
     (lastEvent.kind == "record_step" and (lastEvent.a != prevSt.epoch or lastEvent.b != prevSt.leaseGen or prevSt.leaseEpoch != prevSt.epoch)) implies
       (lastOut.decision != "Commit")
 
-  // Law 9: Revoking a lease (crash) never increments retry count.
+  // Law 9: Revoking a lease preserves a live job's retry count.
+  // Revoking a cancelling job settles it into a receipt, which has no retry counter.
   val sCrashIsNotFailure: bool =
-    (lastEvent.kind == "revoke_lease") implies (st.retries == prevSt.retries)
+    (lastEvent.kind == "revoke_lease" and isLive(st.phase)) implies (st.retries == prevSt.retries)
 
   // Law 12: Cancelling blocks step/finish progress.
   val sCancellingBlocksProgress: bool =
