@@ -28,4 +28,4 @@ futures.workspace = true
 [dev-dependencies]
 color-eyre.workspace = true
 sim_rs.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }

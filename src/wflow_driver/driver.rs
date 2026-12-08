@@ -104,6 +104,16 @@ pub enum Input {
         outcome: PromiseOutcome,
         reply: oneshot::Sender<PromiseAck>,
     },
+    Pause {
+        key: String,
+        reason: String,
+        reply: oneshot::Sender<PauseAck>,
+    },
+    Resume {
+        key: String,
+        repin: Option<WflowTarget>,
+        reply: oneshot::Sender<ResumeAck>,
+    },
 }
 
 /// The durable answer to a submit.
@@ -136,6 +146,21 @@ pub enum PromiseAck {
     /// The promise was already resolved.
     AlreadyResolved,
     /// The job is unknown or cancelling.
+    Rejected(RejectReason),
+}
+
+/// The durable answer to a pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseAck {
+    Paused,
+    AlreadyPaused,
+    Rejected(RejectReason),
+}
+
+/// The durable answer to a resume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeAck {
+    Resumed,
     Rejected(RejectReason),
 }
 
@@ -209,6 +234,32 @@ impl PartitionHandle {
             .await
             .expect("the driver loop outlives its handles");
         rx.await.expect("the driver answers every promise")
+    }
+
+    pub async fn pause(&self, key: impl Into<String>, reason: impl Into<String>) -> PauseAck {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Input::Pause {
+                key: key.into(),
+                reason: reason.into(),
+                reply,
+            })
+            .await
+            .expect("the driver loop outlives its handles");
+        rx.await.expect("the driver answers every pause")
+    }
+
+    pub async fn resume(&self, key: impl Into<String>, repin: Option<WflowTarget>) -> ResumeAck {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Input::Resume {
+                key: key.into(),
+                repin,
+                reply,
+            })
+            .await
+            .expect("the driver loop outlives its handles");
+        rx.await.expect("the driver answers every resume")
     }
 }
 
@@ -612,6 +663,57 @@ where
                     }
                     Decision::Noop(_) => PromiseAck::AlreadyResolved,
                     Decision::Reject(reason) => PromiseAck::Rejected(reason),
+                };
+                let _sent = reply.send(ack);
+                Ok(())
+            }
+            Input::Pause { key, reason, reply } => {
+                // Capture the active lease before the pause drops it, so the session can be drained.
+                let lease = self.machine.job(&key).and_then(|job| job.current_lease());
+                let now_ms = self.wall_ms();
+                let ack = match self.machine.prepare(Command::Pause {
+                    key: key.clone(),
+                    reason,
+                    now_ms,
+                }) {
+                    Decision::Commit(transition) => {
+                        self.commit(transition, calls).await?;
+                        self.scheduler.release_lease(&key);
+                        if let Some(lease) = lease {
+                            let actions = self.activation.handle(ActivationEvent::Drain {
+                                key: key.clone(),
+                                lease,
+                                reason: DrainReason::Superseded,
+                            });
+                            self.interpret(actions, calls).await?;
+                        }
+                        PauseAck::Paused
+                    }
+                    Decision::Noop(_) => PauseAck::AlreadyPaused,
+                    Decision::Reject(reason) => PauseAck::Rejected(reason),
+                };
+                let _sent = reply.send(ack);
+                Ok(())
+            }
+            Input::Resume { key, repin, reply } => {
+                let now_ms = self.wall_ms();
+                let ack = match self.machine.prepare(Command::Resume {
+                    key: key.clone(),
+                    repin,
+                    now_ms,
+                }) {
+                    Decision::Commit(transition) => {
+                        self.commit(transition, calls).await?;
+                        let job = self.machine.job(&key).expect("a resumed job is live");
+                        self.scheduler.enqueue_runnable(
+                            key.clone(),
+                            job.priority,
+                            job.admitted_lsn,
+                        );
+                        ResumeAck::Resumed
+                    }
+                    Decision::Noop(_) => unreachable!("resume is never a noop"),
+                    Decision::Reject(reason) => ResumeAck::Rejected(reason),
                 };
                 let _sent = reply.send(ack);
                 Ok(())
@@ -1951,6 +2053,190 @@ mod tests {
         };
         assert_eq!(receipt.outcome, JobOutcome::Completed("12".into()));
         assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    async fn fails_then_ok(
+        calls: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        let v: u32 = cx
+            .run("work", || async move {
+                if n == 0 {
+                    Err(WflowError::Transient(color_eyre::eyre::eyre!("boom")))
+                } else {
+                    Ok(7u32)
+                }
+            })
+            .await?;
+        Ok(v.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_paused_backoff_resumes_and_completes() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let route_calls = Arc::clone(&calls);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "flaky").then(|| fails_then_ok(Arc::clone(&route_calls), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            advancing_wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("flaky"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // Catch the job in retry backoff after its first transient failure, then hold it.
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::RetryBackoff { .. })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(handle.pause("j1", "operator hold").await, PauseAck::Paused);
+        assert!(matches!(
+            mat.get_job(1, "j1").await.unwrap().unwrap().phase,
+            JobPhase::Paused { .. }
+        ));
+        assert_eq!(handle.pause("j1", "again").await, PauseAck::AlreadyPaused);
+
+        // A paused job makes no progress even past its retry deadline.
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(mat.get_receipt(1, "j1").await.unwrap().is_none());
+
+        // Resume regrants and the second attempt succeeds.
+        assert_eq!(handle.resume("j1", None).await, ResumeAck::Resumed);
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    async fn gated_then_done(
+        released: Arc<AtomicU32>,
+        notify: Arc<tokio::sync::Notify>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        let v: u32 = cx
+            .run("gate", || async move {
+                loop {
+                    if released.load(Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    notify.notified().await;
+                }
+                Ok(1u32)
+            })
+            .await?;
+        Ok(v.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_running_session_is_drained_on_pause_and_respawned_on_resume() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let released = Arc::new(AtomicU32::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let route_released = Arc::clone(&released);
+        let route_notify = Arc::clone(&notify);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "gated").then(|| {
+                gated_then_done(
+                    Arc::clone(&route_released),
+                    Arc::clone(&route_notify),
+                    cx,
+                    args,
+                )
+            })
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("gated"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // The gated step is in flight: the job is Running with a live session.
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Running { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(handle.pause("j1", "hold").await, PauseAck::Paused);
+        assert!(matches!(
+            mat.get_job(1, "j1").await.unwrap().unwrap().phase,
+            JobPhase::Paused { .. }
+        ));
+        // The drained session settles nothing.
+        tokio::task::yield_now().await;
+        assert!(mat.get_receipt(1, "j1").await.unwrap().is_none());
+
+        // Resume regrants a fresh attempt; release the gate so it completes.
+        assert_eq!(handle.resume("j1", None).await, ResumeAck::Resumed);
+        released.store(1, Ordering::SeqCst);
+        notify.notify_waiters();
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("1".into()));
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
