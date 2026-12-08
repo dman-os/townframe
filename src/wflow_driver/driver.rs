@@ -23,6 +23,7 @@ use wflow_core::partition::Command;
 use wflow_core::partition::Decision;
 use wflow_core::partition::InvocationRetryPolicy;
 use wflow_core::partition::Lease;
+use wflow_core::partition::NoopReason;
 use wflow_core::partition::PartitionMachine;
 use wflow_core::partition::PromiseOutcome;
 use wflow_core::partition::RejectReason;
@@ -114,6 +115,11 @@ pub enum Input {
         repin: Option<WflowTarget>,
         reply: oneshot::Sender<ResumeAck>,
     },
+    Cancel {
+        key: String,
+        reason: String,
+        reply: oneshot::Sender<CancelAck>,
+    },
 }
 
 /// The durable answer to a submit.
@@ -161,6 +167,19 @@ pub enum PauseAck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeAck {
     Resumed,
+    Rejected(RejectReason),
+}
+
+/// The durable answer to a cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelAck {
+    /// The job had no live session; it settled to `Cancelled` at once.
+    Cancelled,
+    /// The job had a live session; it is draining and settles to `Cancelled` when the session stops.
+    Cancelling,
+    /// The job was already settled.
+    AlreadySettled,
+    /// The job is unknown.
     Rejected(RejectReason),
 }
 
@@ -260,6 +279,19 @@ impl PartitionHandle {
             .await
             .expect("the driver loop outlives its handles");
         rx.await.expect("the driver answers every resume")
+    }
+
+    pub async fn cancel(&self, key: impl Into<String>, reason: impl Into<String>) -> CancelAck {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Input::Cancel {
+                key: key.into(),
+                reason: reason.into(),
+                reply,
+            })
+            .await
+            .expect("the driver loop outlives its handles");
+        rx.await.expect("the driver answers every cancel")
     }
 }
 
@@ -718,6 +750,59 @@ where
                 let _sent = reply.send(ack);
                 Ok(())
             }
+            Input::Cancel { key, reason, reply } => {
+                let now_ms = self.wall_ms();
+                let lease = self.machine.job(&key).and_then(|job| job.current_lease());
+                let ack = match self.machine.prepare(Command::Cancel {
+                    key: key.clone(),
+                    reason,
+                    now_ms,
+                }) {
+                    Decision::Commit(transition) => {
+                        let cancelling = matches!(transition, Transition::CancelRequested { .. });
+                        if let Transition::Settled {
+                            retained_until_ms, ..
+                        } = &transition
+                        {
+                            self.scheduler.set_durable_deadline(
+                                DurableDeadline::Prune { key: key.clone() },
+                                *retained_until_ms,
+                            );
+                        }
+                        self.commit(transition, calls).await?;
+                        self.scheduler.release_lease(&key);
+                        self.sessions.remove(&key);
+                        if cancelling {
+                            let lease = lease.expect("CancelRequested requires an active lease");
+                            let actions = self.activation.handle(ActivationEvent::Drain {
+                                key: key.clone(),
+                                lease,
+                                reason: DrainReason::Cancelled,
+                            });
+                            self.interpret(actions, calls).await?;
+                            // A parked session has no in-flight call to abort: stop and settle it
+                            // now. A running one reports `Done::Cancelled`, which settles it there.
+                            if !self.in_flight.contains(&(key.clone(), lease)) {
+                                let actions =
+                                    self.activation.handle(ActivationEvent::SessionStopped {
+                                        key: key.clone(),
+                                        lease,
+                                    });
+                                self.interpret(actions, calls).await?;
+                                self.settle_cancelling(key.clone(), calls).await?;
+                            }
+                            CancelAck::Cancelling
+                        } else {
+                            CancelAck::Cancelled
+                        }
+                    }
+                    Decision::Noop(NoopReason::AlreadySettled) => CancelAck::AlreadySettled,
+                    Decision::Noop(_) => CancelAck::Cancelling,
+                    Decision::Reject(reason) => CancelAck::Rejected(reason),
+                };
+                let _sent = reply.send(ack);
+                Ok(())
+            }
         }
     }
 
@@ -748,19 +833,26 @@ where
             } => {
                 self.in_flight.remove(&(key.clone(), lease));
                 self.aborts.finish(&(key.clone(), lease));
-                if !yielded.ends_session() {
+                let ends = yielded.ends_session();
+                if !ends {
                     self.sessions.insert(key.clone(), (lease, session));
                 }
-                self.on_yield(key, lease, yielded, calls).await
+                self.on_yield(key.clone(), lease, yielded, calls).await?;
+                if ends {
+                    self.settle_cancelling(key, calls).await?;
+                }
+                Ok(())
             }
             Done::Cancelled { key, lease } => {
                 self.in_flight.remove(&(key.clone(), lease));
                 self.aborts.finish(&(key.clone(), lease));
                 self.sessions.remove(&key);
-                let actions = self
-                    .activation
-                    .handle(ActivationEvent::SessionStopped { key, lease });
-                self.interpret(actions, calls).await
+                let actions = self.activation.handle(ActivationEvent::SessionStopped {
+                    key: key.clone(),
+                    lease,
+                });
+                self.interpret(actions, calls).await?;
+                self.settle_cancelling(key, calls).await
             }
         }
     }
@@ -1092,6 +1184,38 @@ where
                     self.interpret(actions, calls).await?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A cancelling job settles to `Cancelled` once its session is gone: revoking the cancelling
+    /// lease is the transition that writes the receipt. A no-op for any other phase.
+    async fn settle_cancelling(
+        &mut self,
+        key: String,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let lease = match self.machine.job(&key).map(|job| &job.phase) {
+            Some(wflow_core::partition::JobPhase::Cancelling { lease, .. }) => *lease,
+            _ => return Ok(()),
+        };
+        let now_ms = self.wall_ms();
+        if let Decision::Commit(transition) = self.machine.prepare(Command::RevokeLease {
+            key: key.clone(),
+            lease,
+            now_ms,
+        }) {
+            if let Transition::Settled {
+                retained_until_ms, ..
+            } = &transition
+            {
+                self.scheduler.set_durable_deadline(
+                    DurableDeadline::Prune { key: key.clone() },
+                    *retained_until_ms,
+                );
+            }
+            self.commit(transition, calls).await?;
+            self.scheduler.release_lease(&key);
         }
         Ok(())
     }
@@ -2237,6 +2361,200 @@ mod tests {
             tokio::task::yield_now().await;
         };
         assert_eq!(receipt.outcome, JobOutcome::Completed("1".into()));
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_drains_a_running_session_to_a_cancelled_receipt() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let released = Arc::new(AtomicU32::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let route_released = Arc::clone(&released);
+        let route_notify = Arc::clone(&notify);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "gated").then(|| {
+                gated_then_done(
+                    Arc::clone(&route_released),
+                    Arc::clone(&route_notify),
+                    cx,
+                    args,
+                )
+            })
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("gated"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Running { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        // The live session is drained; the job settles to a cancelled receipt.
+        assert_eq!(handle.cancel("j1", "stop").await, CancelAck::Cancelling);
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(
+            receipt.outcome,
+            JobOutcome::Cancelled {
+                reason: "stop".into()
+            }
+        );
+        assert_eq!(
+            handle.cancel("j1", "again").await,
+            CancelAck::AlreadySettled
+        );
+        assert_eq!(
+            handle.cancel("ghost", "x").await,
+            CancelAck::Rejected(RejectReason::UnknownJob)
+        );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_settles_a_parked_job_at_once() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "receiver").then(|| recv_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("receiver"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Waiting { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        // A parked session has no in-flight call: the cancel settles it immediately.
+        assert_eq!(handle.cancel("j1", "stop").await, CancelAck::Cancelling);
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(
+            receipt.outcome,
+            JobOutcome::Cancelled {
+                reason: "stop".into()
+            }
+        );
+        assert_eq!(world.load(Ordering::SeqCst), 0, "the effect never ran");
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_of_a_paused_job_settles_immediately() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let route_calls = Arc::clone(&calls);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "flaky").then(|| fails_then_ok(Arc::clone(&route_calls), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            advancing_wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("flaky"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::RetryBackoff { .. })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(handle.pause("j1", "hold").await, PauseAck::Paused);
+
+        // A paused job has no session: the cancel settles it at once.
+        assert_eq!(handle.cancel("j1", "stop").await, CancelAck::Cancelled);
+        let receipt = mat.get_receipt(1, "j1").await.unwrap().unwrap();
+        assert_eq!(
+            receipt.outcome,
+            JobOutcome::Cancelled {
+                reason: "stop".into()
+            }
+        );
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
