@@ -375,3 +375,18 @@ fail), heavy runs on mothership-alpha (`ssh dman-os@mothership-alpha`, worktree 
    unavailable spikes, duplicate yields) with `assert_replays`; `turn::OneTurn` law 9 fixture;
    quiet-drain liveness; planted Rust mutants caught and reverted; clippy, `check-matrix`
    (native + `wasm32-unknown-unknown`), `guardrails api --bless`, lint/doctor.
+
+### Progress (PR 3)
+
+Each task lands as its own commit on `stack/wflow-03-driver-dst`, verified locally and on
+mothership-alpha (`cargo nextest run -p wflow_driver`, clippy `-D warnings`).
+
+| Task | Commit(s) | Pinning tests |
+| --- | --- | --- |
+| 1 host seam | `a15a2f2a4` | routes a known key; unknown key `Rejected`; a `!Send` wflow future through the seam |
+| 2 boot + submit | `a15a2f2a4` | ack only after append + materialize; duplicate key `AlreadyExists` |
+| 3 vertical slice | `d3f1c2b87` | one-run wflow settles; closure ran once; `applied_lsn == frontier_lsn` |
+| 4 crash + stale | `ed6d67d2c`, `cd1837f35` | crash between append and materialize recovers the receipt without rerunning the step; a yield under a revoked lease is dropped, not applied |
+| 5 waits/retries/cancel | — | pending |
+| 6 compactor + prunes | — | pending |
+| 7 DST + mutants + matrix | — | pending |
