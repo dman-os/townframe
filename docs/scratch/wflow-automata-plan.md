@@ -387,6 +387,6 @@ mothership-alpha (`cargo nextest run -p wflow_driver`, clippy `-D warnings`).
 | 2 boot + submit | `a15a2f2a4` | ack only after append + materialize; duplicate key `AlreadyExists` |
 | 3 vertical slice | `d3f1c2b87` | one-run wflow settles; closure ran once; `applied_lsn == frontier_lsn` |
 | 4 crash + stale | `ed6d67d2c`, `cd1837f35` | crash between append and materialize recovers the receipt without rerunning the step; a yield under a revoked lease is dropped, not applied |
-| 5 waits/retries/cancel | — | pending |
+| 5 waits/retries/cancel | `e737556ec`, `47af055ae`, `fbb5396a3`, `b263be536`, `13f89343e` | durable timer fires a parked wflow; transient failure retries and replays recorded steps; signal/promise resolve a parked wait (queued + deduped); pause drains the session, resume regrants; cooperative cancel drains to a `Cancelled` receipt (running, parked, paused). Inactivity/abort timeouts still pending |
 | 6 compactor + prunes | — | pending |
 | 7 DST + mutants + matrix | — | pending |
