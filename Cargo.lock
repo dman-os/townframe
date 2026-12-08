@@ -17667,6 +17667,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "big_automata",
+ "color-eyre",
  "futures",
  "serde_json",
  "sim_rs",

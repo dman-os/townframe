@@ -1457,4 +1457,124 @@ mod tests {
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
     }
+
+    async fn fails_once(
+        first: Arc<AtomicU32>,
+        second_calls: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        // Step 0: a durable effect that must run exactly once across attempts.
+        let a: u32 = cx
+            .run("first", || async {
+                first.fetch_add(1, Ordering::SeqCst);
+                Ok(1u32)
+            })
+            .await?;
+        // Step 1: transient on the first attempt, succeeds on the next.
+        let call = second_calls.fetch_add(1, Ordering::SeqCst);
+        let b: u32 = cx
+            .run("second", || async move {
+                if call == 0 {
+                    Err(WflowError::Transient(color_eyre::eyre::eyre!("boom")))
+                } else {
+                    Ok(2u32)
+                }
+            })
+            .await?;
+        Ok((a + b).to_string())
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_retries_and_replays_recorded_steps() {
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let first = Arc::new(AtomicU32::new(0));
+        let second_calls = Arc::new(AtomicU32::new(0));
+        let route_first = Arc::clone(&first);
+        let route_second = Arc::clone(&second_calls);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "flaky").then(|| {
+                fails_once(
+                    Arc::clone(&route_first),
+                    Arc::clone(&route_second),
+                    cx,
+                    args,
+                )
+            })
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            advancing_wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("flaky"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("3".into()));
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "the recorded first step was replayed, not rerun"
+        );
+        assert_eq!(
+            second_calls.load(Ordering::SeqCst),
+            2,
+            "the failing step ran twice: fail then success"
+        );
+
+        let page = log.read_range(1, 1, 100).await.unwrap();
+        let kinds: Vec<String> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let t: Transition = serde_json::from_slice(&e.bytes).unwrap();
+                format!("{t:?}")
+                    .split([' ', '{', '('])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert!(kinds.iter().any(|k| k == "RetryScheduled"));
+        assert!(kinds.iter().any(|k| k == "RetryFired"));
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|k| k.as_str() == "LeaseGranted")
+                .count(),
+            2,
+            "a fresh lease per attempt"
+        );
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|k| k.as_str() == "StepRecorded")
+                .count(),
+            2
+        );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
 }
