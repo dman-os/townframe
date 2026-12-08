@@ -523,23 +523,91 @@ where
         calls: &mut Pool<impl Future<Output = Done<H>>>,
     ) -> Result<(), DriverExit> {
         let now_ms = self.wall_ms();
-        match yielded {
+        let command = match yielded {
             Yield::Completed {
                 step,
                 meta,
                 outcome,
+            } => Command::RecordStep {
+                key: key.clone(),
+                lease,
+                step,
+                meta,
+                outcome,
+                now_ms,
+            },
+            Yield::Wait { step, meta, wait } => Command::RegisterWait {
+                key: key.clone(),
+                lease,
+                step,
+                meta,
+                wait,
+                now_ms,
+            },
+            Yield::Failed {
+                error,
+                retry_after_ms,
+                ..
+            } => Command::AttemptFailed {
+                key: key.clone(),
+                lease,
+                error,
+                retry_after_ms,
+                now_ms,
+            },
+            Yield::Finished { steps, result } => Command::AttemptFinished {
+                key: key.clone(),
+                lease,
+                steps,
+                result,
+                now_ms,
+            },
+            Yield::Faulted(fault) => Command::AttemptFaulted {
+                key: key.clone(),
+                lease,
+                fault,
+                now_ms,
+            },
+        };
+        let transition = match self.machine.prepare(command) {
+            Decision::Commit(transition) => transition,
+            // A stale lease (revoked or regranted) or an already-settled job: this session is no
+            // longer the current attempt, so its report is dropped, not applied.
+            Decision::Reject(_) | Decision::Noop(_) => {
+                self.sessions.remove(&key);
+                return Ok(());
+            }
+        };
+        // Durable deadlines are armed from the transition before it is committed.
+        match &transition {
+            Transition::WaitRegistered { wait, .. } => {
+                if let (Wait::Timer { .. }, Some(fire_at)) = (&wait.wait, wait.deadline_ms) {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Timer {
+                            key: key.clone(),
+                            step: wait.step,
+                        },
+                        fire_at,
+                    );
+                }
+            }
+            Transition::RetryScheduled { fire_at_ms, .. } => {
+                self.scheduler
+                    .set_durable_deadline(DurableDeadline::Retry { key: key.clone() }, *fire_at_ms);
+            }
+            Transition::Settled {
+                retained_until_ms, ..
             } => {
-                self.commit(
-                    Transition::StepRecorded {
-                        key: key.clone(),
-                        step,
-                        meta,
-                        outcome,
-                        now_ms,
-                    },
-                    calls,
-                )
-                .await?;
+                self.scheduler.set_durable_deadline(
+                    DurableDeadline::Prune { key: key.clone() },
+                    *retained_until_ms,
+                );
+            }
+            _ => {}
+        }
+        self.commit(transition.clone(), calls).await?;
+        match transition {
+            Transition::StepRecorded { step, .. } => {
                 // The step is durable: answer the session and poll it onward.
                 if let Some((_, session)) = self.sessions.get_mut(&key) {
                     session.resume(Resume::Committed { step });
@@ -547,113 +615,24 @@ where
                 self.poll_session(&key, lease);
                 Ok(())
             }
-            Yield::Wait { step, meta, wait } => {
-                let transition = match self.machine.prepare(Command::RegisterWait {
-                    key: key.clone(),
+            Transition::WaitRegistered { wait, .. } => {
+                let actions = self.activation.handle(ActivationEvent::ParkedOnWait {
+                    key,
                     lease,
-                    step,
-                    meta,
-                    wait,
-                    now_ms,
-                }) {
-                    Decision::Commit(Transition::WaitRegistered { wait: active, .. }) => {
-                        Transition::WaitRegistered {
-                            key: key.clone(),
-                            wait: active,
-                            now_ms,
-                        }
-                    }
-                    other => unreachable!("a running lease registers its wait: {other:?}"),
-                };
-                if let Transition::WaitRegistered { ref wait, .. } = transition
-                    && let (Wait::Timer { .. }, Some(fire_at)) = (&wait.wait, wait.deadline_ms)
-                {
-                    self.scheduler.set_durable_deadline(
-                        DurableDeadline::Timer {
-                            key: key.clone(),
-                            step,
-                        },
-                        fire_at,
-                    );
-                }
-                self.commit(transition, calls).await?;
-                let actions =
-                    self.activation
-                        .handle(ActivationEvent::ParkedOnWait { key, lease, step });
+                    step: wait.step,
+                });
                 self.interpret(actions, calls).await
             }
-            Yield::Failed {
-                error,
-                retry_after_ms,
-                ..
-            } => {
-                let transition = match self.machine.prepare(Command::AttemptFailed {
-                    key: key.clone(),
-                    lease,
-                    error,
-                    retry_after_ms,
-                    now_ms,
-                }) {
-                    Decision::Commit(t) => t,
-                    other => unreachable!("a running lease reports its failure: {other:?}"),
-                };
-                if let Transition::RetryScheduled { fire_at_ms, .. } = &transition {
-                    self.scheduler.set_durable_deadline(
-                        DurableDeadline::Retry { key: key.clone() },
-                        *fire_at_ms,
-                    );
-                }
-                self.commit(transition, calls).await?;
+            Transition::RetryScheduled { .. }
+            | Transition::Settled { .. }
+            | Transition::Paused { .. } => {
                 self.scheduler.release_lease(&key);
                 let actions = self
                     .activation
                     .handle(ActivationEvent::SessionStopped { key, lease });
                 self.interpret(actions, calls).await
             }
-            Yield::Finished { steps, result } => {
-                let transition = match self.machine.prepare(Command::AttemptFinished {
-                    key: key.clone(),
-                    lease,
-                    steps,
-                    result,
-                    now_ms,
-                }) {
-                    Decision::Commit(t) => t,
-                    other => unreachable!("a running lease finishes: {other:?}"),
-                };
-                if let Transition::Settled {
-                    retained_until_ms, ..
-                } = &transition
-                {
-                    self.scheduler.set_durable_deadline(
-                        DurableDeadline::Prune { key: key.clone() },
-                        *retained_until_ms,
-                    );
-                }
-                self.commit(transition, calls).await?;
-                self.scheduler.release_lease(&key);
-                let actions = self
-                    .activation
-                    .handle(ActivationEvent::SessionStopped { key, lease });
-                self.interpret(actions, calls).await
-            }
-            Yield::Faulted(fault) => {
-                let transition = match self.machine.prepare(Command::AttemptFaulted {
-                    key: key.clone(),
-                    lease,
-                    fault,
-                    now_ms,
-                }) {
-                    Decision::Commit(t) => t,
-                    other => unreachable!("a running lease faults: {other:?}"),
-                };
-                self.commit(transition, calls).await?;
-                self.scheduler.release_lease(&key);
-                let actions = self
-                    .activation
-                    .handle(ActivationEvent::SessionStopped { key, lease });
-                self.interpret(actions, calls).await
-            }
+            _ => Ok(()),
         }
     }
 
@@ -954,6 +933,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
     use std::sync::atomic::Ordering;
     use wflow_core::partition::JobOutcome;
+    use wflow_core::store::MaterializedError;
     use wflow_core::store::memory::MemoryLogStore;
     use wflow_core::store::memory::MemoryMaterializedStore;
     use wflow_core::store::memory::MemorySnapStore;
@@ -1121,5 +1101,172 @@ mod tests {
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    /// A read model that crashes (pends forever) when it is asked to materialize the target job's
+    /// settlement, after the log append already happened. The inner store never sees that apply.
+    struct CrashOnSettled {
+        inner: MemoryMaterializedStore,
+        crash: Arc<std::sync::atomic::AtomicBool>,
+        target: String,
+    }
+
+    impl MaterializedStore for CrashOnSettled {
+        async fn applied_lsn(
+            &self,
+            inc: u64,
+        ) -> Result<wflow_core::partition::Lsn, MaterializedError> {
+            self.inner.applied_lsn(inc).await
+        }
+        async fn apply(
+            &self,
+            inc: u64,
+            lsn: wflow_core::partition::Lsn,
+            transition: &Transition,
+        ) -> Result<u64, MaterializedError> {
+            if matches!(transition, Transition::Settled { key, .. } if key == &self.target) {
+                self.crash.store(true, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
+            self.inner.apply(inc, lsn, transition).await
+        }
+        async fn reset_from_snapshot(
+            &self,
+            inc: u64,
+            snapshot: &wflow_core::partition::PartitionStateSnapshot,
+        ) -> Result<u64, MaterializedError> {
+            self.inner.reset_from_snapshot(inc, snapshot).await
+        }
+        async fn get_job(
+            &self,
+            inc: u64,
+            key: &str,
+        ) -> Result<Option<wflow_core::partition::Job>, MaterializedError> {
+            self.inner.get_job(inc, key).await
+        }
+        async fn get_receipt(
+            &self,
+            inc: u64,
+            key: &str,
+        ) -> Result<Option<wflow_core::partition::Receipt>, MaterializedError> {
+            self.inner.get_receipt(inc, key).await
+        }
+        async fn load_active_jobs(
+            &self,
+            inc: u64,
+        ) -> Result<Vec<(String, wflow_core::partition::Job)>, MaterializedError> {
+            self.inner.load_active_jobs(inc).await
+        }
+        async fn due_deadlines(
+            &self,
+            inc: u64,
+            now_ms: u64,
+            limit: usize,
+        ) -> Result<Vec<(u64, DurableDeadline)>, MaterializedError> {
+            self.inner.due_deadlines(inc, now_ms, limit).await
+        }
+        async fn expired_receipts(
+            &self,
+            inc: u64,
+            now_ms: u64,
+            limit: usize,
+        ) -> Result<Vec<(u64, String)>, MaterializedError> {
+            self.inner.expired_receipts(inc, now_ms, limit).await
+        }
+        async fn live_pins(
+            &self,
+            inc: u64,
+        ) -> Result<BTreeMap<WflowTarget, usize>, MaterializedError> {
+            self.inner.live_pins(inc).await
+        }
+        async fn watch_since(
+            &self,
+            inc: u64,
+            after_rev: u64,
+            limit: usize,
+        ) -> Result<wflow_core::store::WatchPage, MaterializedError> {
+            self.inner.watch_since(inc, after_rev, limit).await
+        }
+    }
+
+    #[tokio::test]
+    async fn crash_after_append_before_materialize_recovers_without_rerunning() {
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let real = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let crash = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let faulty = CrashOnSettled {
+            inner: real.clone(),
+            crash: Arc::clone(&crash),
+            target: "j1".into(),
+        };
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "echo").then(|| one_run(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap.clone(),
+            faulty,
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("echo"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // Reach the crash point: the settlement is durable in the log, not yet materialized.
+        while !crash.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        driver.abort();
+        let _crashed = driver.await;
+        assert!(
+            real.get_receipt(1, "j1").await.unwrap().is_none(),
+            "the settlement was never materialized before the crash"
+        );
+        assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        // Restart on the same ground truth: replay reconstructs the receipt, never rerunning the
+        // recorded step.
+        let route_world2 = Arc::clone(&world);
+        let host2 = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "echo").then(|| one_run(Arc::clone(&route_world2), cx, args))
+        });
+        let (handle2, run2) = start(
+            log.clone(),
+            snap.clone(),
+            real.clone(),
+            host2,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver2 = tokio::spawn(run2);
+        let receipt = loop {
+            if let Some(receipt) = real.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(
+            world.load(Ordering::SeqCst),
+            1,
+            "the recorded step was not rerun on recovery"
+        );
+        drop(handle2);
+        assert!(matches!(driver2.await.unwrap(), DriverExit::Stopped));
     }
 }
