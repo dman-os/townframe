@@ -22,6 +22,7 @@ use wflow_core::activation::SpawnError;
 use wflow_core::partition::Command;
 use wflow_core::partition::Decision;
 use wflow_core::partition::InvocationRetryPolicy;
+use wflow_core::partition::JobPhase;
 use wflow_core::partition::Lease;
 use wflow_core::partition::NoopReason;
 use wflow_core::partition::PartitionMachine;
@@ -487,12 +488,8 @@ where
 
     async fn run(mut self, inputs: async_channel::Receiver<Input>) -> DriverExit {
         let mut calls = Pool::default();
-        // Re-enqueue whatever ground truth says is runnable after a restart.
-        for (key, job) in self.machine.jobs() {
-            if matches!(job.phase, wflow_core::partition::JobPhase::Runnable) {
-                self.scheduler
-                    .enqueue_runnable(key.clone(), job.priority, job.admitted_lsn);
-            }
+        if let Err(exit) = self.recover(&mut calls).await {
+            return exit;
         }
         loop {
             calls.extend(self.flush());
@@ -529,6 +526,76 @@ where
                 }
             }
         }
+    }
+
+    /// Take up where the log says the partition stopped. A lease belongs only to the process it
+    /// was granted to, and opening the log made this a new one: every lease still held in the log
+    /// was left behind by a process that died, and is given back here. The deadlines the log
+    /// recorded are re-armed from job and receipt state, because the scheduler that held them
+    /// died with that process.
+    async fn recover(
+        &mut self,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let held: Vec<String> = self
+            .machine
+            .jobs()
+            .iter()
+            .filter(|(_, job)| job.current_lease().is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in held {
+            let now_ms = self.wall_ms();
+            if let Decision::Commit(transition) = self.machine.prepare(Command::RecoverStaleLease {
+                key: key.clone(),
+                now_ms,
+            }) {
+                if let Transition::Settled {
+                    retained_until_ms, ..
+                } = &transition
+                {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Prune { key: key.clone() },
+                        *retained_until_ms,
+                    );
+                }
+                self.commit(transition, calls).await?;
+            }
+        }
+        for (key, job) in self.machine.jobs() {
+            match &job.phase {
+                JobPhase::Runnable => {
+                    self.scheduler
+                        .enqueue_runnable(key.clone(), job.priority, job.admitted_lsn)
+                }
+                JobPhase::RetryBackoff { fire_at_ms, .. } => {
+                    self.scheduler.set_durable_deadline(
+                        DurableDeadline::Retry { key: key.clone() },
+                        *fire_at_ms,
+                    );
+                }
+                JobPhase::Waiting { wait, .. } => {
+                    // A wait with no deadline of its own stays parked until something resolves it.
+                    if let Some(fire_at) = wait.deadline_ms {
+                        self.scheduler.set_durable_deadline(
+                            DurableDeadline::Timer {
+                                key: key.clone(),
+                                step: wait.step,
+                            },
+                            fire_at,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (key, receipt) in self.machine.receipts() {
+            self.scheduler.set_durable_deadline(
+                DurableDeadline::Prune { key: key.clone() },
+                receipt.retained_until_ms,
+            );
+        }
+        Ok(())
     }
 
     /// Issue every owed call. One concrete future type flows into the pool (kit law 3).
@@ -2799,5 +2866,363 @@ mod tests {
         assert!(driver.aborts.is_empty());
         assert!(driver.in_flight.is_empty());
         assert!(driver.sessions.is_empty());
+    }
+
+    /// Wait for `key` to settle, or fail the test instead of hanging if it never does.
+    async fn settled(mat: &MemoryMaterializedStore, key: &str) -> wflow_core::partition::Receipt {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(receipt) = mat.get_receipt(1, key).await.unwrap() {
+                    break receipt;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the job settles")
+    }
+
+    /// Run `key` until `ready`, then drop the driver the way a process dies: nothing it holds
+    /// runs again and nothing is flushed. The log and the stores are all that survive.
+    async fn run_until_the_node_dies<R, F>(
+        log: &MemoryLogStore,
+        mat: &MemoryMaterializedStore,
+        make_host: impl Fn() -> NativeHost<R, F>,
+        wall: WallClock,
+        config: DriverConfig,
+        key: &'static str,
+        target: &'static str,
+        ready: impl Fn(&wflow_core::partition::Job) -> bool,
+    ) where
+        R: Fn(&str, WflowCtx, Json) -> Option<F> + Send + Sync + 'static,
+        F: Future<Output = Result<Json, WflowError>> + Send + 'static,
+    {
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            make_host(),
+            mono(),
+            wall,
+            config,
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                key,
+                WflowTarget::unpinned(target),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(job) = mat.get_job(1, key).await.unwrap()
+                    && ready(&job)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the job reaches the state the crash happens in");
+        driver.abort();
+        let _died = driver.await;
+    }
+
+    #[tokio::test]
+    async fn a_job_that_was_running_when_the_node_died_is_started_again() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let released = Arc::new(AtomicU32::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let host = {
+            let released = Arc::clone(&released);
+            let notify = Arc::clone(&notify);
+            move || {
+                let released = Arc::clone(&released);
+                let notify = Arc::clone(&notify);
+                NativeHost::new(mono(), move |key, cx, args| {
+                    (key == "gated").then(|| {
+                        gated_then_done(Arc::clone(&released), Arc::clone(&notify), cx, args)
+                    })
+                })
+            }
+        };
+        run_until_the_node_dies(&log, &mat, &host, wall(), config(), "j1", "gated", |job| {
+            matches!(job.phase, JobPhase::Running { .. })
+        })
+        .await;
+        assert!(mat.get_receipt(1, "j1").await.unwrap().is_none());
+
+        // The lease the dead process held belongs to nobody now: the new one takes it back and
+        // starts a fresh attempt.
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            host(),
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                    && matches!(job.phase, JobPhase::Running { .. })
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the job is running again");
+        released.store(1, Ordering::SeqCst);
+        notify.notify_waiters();
+        assert_eq!(
+            settled(&mat, "j1").await.outcome,
+            JobOutcome::Completed("1".into())
+        );
+
+        let page = log.read_range(1, 1, 100).await.unwrap();
+        let names: Vec<String> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let t: Transition = serde_json::from_slice(&e.bytes).unwrap();
+                format!("{t:?}")
+                    .split([' ', '{', '('])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.as_str() == "LeaseGranted")
+                .count(),
+            2,
+            "one attempt per process"
+        );
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.as_str() == "LeaseRevoked")
+                .count(),
+            1
+        );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_timer_that_was_pending_when_the_node_died_still_fires() {
+        use wflow_core::partition::JobPhase;
+
+        // One wall clock for both processes, so the deadline outlives the first one.
+        let wall = advancing_wall();
+        let log = MemoryLogStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let host = {
+            let world = Arc::clone(&world);
+            move || {
+                let world = Arc::clone(&world);
+                NativeHost::new(mono(), move |key, cx, args| {
+                    (key == "sleeper").then(|| sleep_then_effect(Arc::clone(&world), cx, args))
+                })
+            }
+        };
+        run_until_the_node_dies(
+            &log,
+            &mat,
+            &host,
+            Arc::clone(&wall),
+            config(),
+            "j1",
+            "sleeper",
+            |job| matches!(job.phase, JobPhase::Waiting { .. }),
+        )
+        .await;
+
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            host(),
+            mono(),
+            Arc::clone(&wall),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        let receipt = settled(&mat, "j1").await;
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_was_pending_when_the_node_died_still_fires() {
+        use wflow_core::partition::JobPhase;
+
+        let wall = advancing_wall();
+        let log = MemoryLogStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let host = {
+            let calls = Arc::clone(&calls);
+            move || {
+                let calls = Arc::clone(&calls);
+                NativeHost::new(mono(), move |key, cx, args| {
+                    (key == "flaky").then(|| fails_then_ok(Arc::clone(&calls), cx, args))
+                })
+            }
+        };
+        run_until_the_node_dies(
+            &log,
+            &mat,
+            &host,
+            Arc::clone(&wall),
+            config(),
+            "j1",
+            "flaky",
+            |job| matches!(job.phase, JobPhase::RetryBackoff { .. }),
+        )
+        .await;
+
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            host(),
+            mono(),
+            Arc::clone(&wall),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        let receipt = settled(&mat, "j1").await;
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the step fails once, then passes"
+        );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_receipt_kept_across_a_restart_is_pruned_when_its_retention_expires() {
+        // A clock the test sets, so the retention cannot elapse under the first process and the
+        // second one is provably the one that prunes.
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+        let wall: WallClock = {
+            let now = Arc::clone(&now);
+            Arc::new(move || now.load(Ordering::SeqCst))
+        };
+        let log = MemoryLogStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let host = {
+            let world = Arc::clone(&world);
+            move || {
+                let world = Arc::clone(&world);
+                NativeHost::new(mono(), move |key, cx, args| {
+                    (key == "echo").then(|| one_run(Arc::clone(&world), cx, args))
+                })
+            }
+        };
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            host(),
+            mono(),
+            Arc::clone(&wall),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("echo"),
+                "null".into(),
+                0,
+                None,
+                50,
+            )
+            .await;
+        assert_eq!(settled(&mat, "j1").await.retained_until_ms, 1_050);
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+
+        // A fresh process still answers for the receipt: the key is still taken.
+        let (handle, run) = start(
+            log.clone(),
+            MemorySnapStore::new(),
+            mat.clone(),
+            host(),
+            mono(),
+            Arc::clone(&wall),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        assert!(mat.get_receipt(1, "j1").await.unwrap().is_some());
+        assert_eq!(
+            handle
+                .submit(
+                    "j1",
+                    WflowTarget::unpinned("echo"),
+                    "null".into(),
+                    0,
+                    None,
+                    50,
+                )
+                .await,
+            SubmitAck::AlreadyExists
+        );
+
+        // Past the retention, the receipt the first process left is pruned and the key is free.
+        now.store(1_050, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if mat.get_receipt(1, "j1").await.unwrap().is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the receipt is pruned");
+        assert_eq!(
+            handle
+                .submit(
+                    "j1",
+                    WflowTarget::unpinned("echo"),
+                    "null".into(),
+                    0,
+                    None,
+                    50,
+                )
+                .await,
+            SubmitAck::Admitted { incarnation: 2 },
+            "a pruned key can be admitted again, under a new incarnation"
+        );
+        assert_eq!(world.load(Ordering::SeqCst), 2);
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
     }
 }
