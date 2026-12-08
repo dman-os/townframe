@@ -24,11 +24,14 @@ use wflow_core::partition::Decision;
 use wflow_core::partition::InvocationRetryPolicy;
 use wflow_core::partition::Lease;
 use wflow_core::partition::PartitionMachine;
+use wflow_core::partition::PromiseOutcome;
+use wflow_core::partition::RejectReason;
 use wflow_core::partition::Transition;
 use wflow_core::partition::WflowTarget;
 use wflow_core::protocol::EntryRetryInfo;
 use wflow_core::protocol::Resume;
 use wflow_core::protocol::Start;
+use wflow_core::protocol::StepIndex;
 use wflow_core::protocol::Yield;
 use wflow_core::scheduler::DurableDeadline;
 use wflow_core::scheduler::LocalEvent;
@@ -88,6 +91,19 @@ pub enum Input {
         retention_ms: u64,
         reply: oneshot::Sender<SubmitAck>,
     },
+    Signal {
+        key: String,
+        signal: String,
+        message_id: String,
+        payload_json: Json,
+        reply: oneshot::Sender<SignalAck>,
+    },
+    ResolvePromise {
+        key: String,
+        name: String,
+        outcome: PromiseOutcome,
+        reply: oneshot::Sender<PromiseAck>,
+    },
 }
 
 /// The durable answer to a submit.
@@ -95,6 +111,32 @@ pub enum Input {
 pub enum SubmitAck {
     Admitted { incarnation: u64 },
     AlreadyExists,
+}
+
+/// The durable answer to a signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalAck {
+    /// The job was parked on this signal; the value resolved its wait.
+    Delivered,
+    /// The job was not parked on it; the value is queued for a later `recv`.
+    Queued,
+    /// This `(signal, message_id)` was already seen.
+    Duplicate,
+    /// The job is unknown or cancelling.
+    Rejected(RejectReason),
+}
+
+/// The durable answer to a promise resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromiseAck {
+    /// The job was parked on this promise; the outcome resolved its wait.
+    Delivered,
+    /// The job was not parked on it; the outcome is recorded for a later read.
+    Recorded,
+    /// The promise was already resolved.
+    AlreadyResolved,
+    /// The job is unknown or cancelling.
+    Rejected(RejectReason),
 }
 
 /// The caller's end of the partition: send commands, await their durable acks.
@@ -127,6 +169,46 @@ impl PartitionHandle {
             .await
             .expect("the driver loop outlives its handles");
         rx.await.expect("the driver answers every submit")
+    }
+
+    pub async fn signal(
+        &self,
+        key: impl Into<String>,
+        signal: impl Into<String>,
+        message_id: impl Into<String>,
+        payload_json: Json,
+    ) -> SignalAck {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Input::Signal {
+                key: key.into(),
+                signal: signal.into(),
+                message_id: message_id.into(),
+                payload_json,
+                reply,
+            })
+            .await
+            .expect("the driver loop outlives its handles");
+        rx.await.expect("the driver answers every signal")
+    }
+
+    pub async fn resolve_promise(
+        &self,
+        key: impl Into<String>,
+        name: impl Into<String>,
+        outcome: PromiseOutcome,
+    ) -> PromiseAck {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Input::ResolvePromise {
+                key: key.into(),
+                name: name.into(),
+                outcome,
+                reply,
+            })
+            .await
+            .expect("the driver loop outlives its handles");
+        rx.await.expect("the driver answers every promise")
     }
 }
 
@@ -468,6 +550,72 @@ where
                 }
                 Ok(())
             }
+            Input::Signal {
+                key,
+                signal,
+                message_id,
+                payload_json,
+                reply,
+            } => {
+                let now_ms = self.wall_ms();
+                let ack = match self.machine.prepare(Command::SendSignal {
+                    key: key.clone(),
+                    signal,
+                    message_id,
+                    payload_json,
+                    now_ms,
+                }) {
+                    Decision::Commit(transition) => {
+                        let resolved = match &transition {
+                            Transition::WaitResolved { step, .. } => Some(*step),
+                            _ => None,
+                        };
+                        self.commit(transition, calls).await?;
+                        if let Some(step) = resolved {
+                            self.resume_resolved_wait(key, step, calls).await?;
+                            SignalAck::Delivered
+                        } else {
+                            SignalAck::Queued
+                        }
+                    }
+                    Decision::Noop(_) => SignalAck::Duplicate,
+                    Decision::Reject(reason) => SignalAck::Rejected(reason),
+                };
+                let _sent = reply.send(ack);
+                Ok(())
+            }
+            Input::ResolvePromise {
+                key,
+                name,
+                outcome,
+                reply,
+            } => {
+                let now_ms = self.wall_ms();
+                let ack = match self.machine.prepare(Command::ResolvePromise {
+                    key: key.clone(),
+                    name,
+                    outcome,
+                    now_ms,
+                }) {
+                    Decision::Commit(transition) => {
+                        let resolved = match &transition {
+                            Transition::WaitResolved { step, .. } => Some(*step),
+                            _ => None,
+                        };
+                        self.commit(transition, calls).await?;
+                        if let Some(step) = resolved {
+                            self.resume_resolved_wait(key, step, calls).await?;
+                            PromiseAck::Delivered
+                        } else {
+                            PromiseAck::Recorded
+                        }
+                    }
+                    Decision::Noop(_) => PromiseAck::AlreadyResolved,
+                    Decision::Reject(reason) => PromiseAck::Rejected(reason),
+                };
+                let _sent = reply.send(ack);
+                Ok(())
+            }
         }
     }
 
@@ -799,23 +947,7 @@ where
                         now_ms,
                     }) {
                         self.commit(t, calls).await?;
-                        // Resolve the parked session if it is still held, else regrant.
-                        let lease = self.machine.job(&key).and_then(|job| match &job.phase {
-                            wflow_core::partition::JobPhase::Running { lease } => Some(*lease),
-                            _ => None,
-                        });
-                        if let Some(lease) = lease {
-                            let actions = self.activation.handle(ActivationEvent::WaitResolved {
-                                key: key.clone(),
-                                lease,
-                                step,
-                            });
-                            self.interpret(actions, calls).await?;
-                        } else {
-                            let job = self.machine.job(&key).expect("a fired timer's job is live");
-                            self.scheduler
-                                .enqueue_runnable(key, job.priority, job.admitted_lsn);
-                        }
+                        self.resume_resolved_wait(key, step, calls).await?;
                     }
                 }
                 DurableDeadline::Retry { key } => {
@@ -860,6 +992,34 @@ where
             }
         }
         Ok(())
+    }
+
+    /// A wait resolved (timer, signal or promise): resume the parked session if the partition still
+    /// holds its lease, else regrant so a fresh attempt replays the resolved step.
+    async fn resume_resolved_wait(
+        &mut self,
+        key: String,
+        step: StepIndex,
+        calls: &mut Pool<impl Future<Output = Done<H>>>,
+    ) -> Result<(), DriverExit> {
+        let lease = self.machine.job(&key).and_then(|job| match &job.phase {
+            wflow_core::partition::JobPhase::Running { lease } => Some(*lease),
+            _ => None,
+        });
+        if let Some(lease) = lease {
+            let actions =
+                self.activation
+                    .handle(ActivationEvent::WaitResolved { key, lease, step });
+            self.interpret(actions, calls).await
+        } else {
+            let job = self
+                .machine
+                .job(&key)
+                .expect("a resolved wait's job is live");
+            self.scheduler
+                .enqueue_runnable(key, job.priority, job.admitted_lsn);
+            Ok(())
+        }
     }
 
     fn next_due(&self, now: Instant) -> Option<Instant> {
@@ -1573,6 +1733,224 @@ mod tests {
                 .count(),
             2
         );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    async fn recv_then_effect(
+        world: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        let msg: String = cx.recv("go").await?;
+        let n: u32 = cx
+            .run("work", || async {
+                world.fetch_add(1, Ordering::SeqCst);
+                Ok(7u32)
+            })
+            .await?;
+        Ok(format!("{msg}:{n}"))
+    }
+
+    #[tokio::test]
+    async fn a_signal_resolves_a_parked_recv() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "receiver").then(|| recv_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("receiver"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // Wait until the job parks on the signal, then deliver a value to it.
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Waiting { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let ack = handle.signal("j1", "go", "m1", "\"hello\"".into()).await;
+        assert_eq!(ack, SignalAck::Delivered);
+
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("hello:7".into()));
+        assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        // A settled job is gone from the partition: a late signal is rejected, not queued.
+        let again = handle.signal("j1", "go", "m1", "\"hello\"".into()).await;
+        assert_eq!(again, SignalAck::Rejected(RejectReason::UnknownJob));
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_signal_queued_before_recv_is_deduped() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "receiver").then(|| recv_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("receiver"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Waiting { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        // A value for a signal the job is not parked on is queued, and its id deduped.
+        assert_eq!(
+            handle.signal("j1", "other", "x1", "\"v\"".into()).await,
+            SignalAck::Queued
+        );
+        assert_eq!(
+            handle.signal("j1", "other", "x1", "\"v\"".into()).await,
+            SignalAck::Duplicate
+        );
+        // The parked signal still delivers and settles the job.
+        assert_eq!(
+            handle.signal("j1", "go", "m1", "\"hello\"".into()).await,
+            SignalAck::Delivered
+        );
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("hello:7".into()));
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+    }
+
+    async fn promise_then_effect(
+        world: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        let v: u32 = cx.promise("ready").await?;
+        let n: u32 = cx
+            .run("work", || async {
+                world.fetch_add(1, Ordering::SeqCst);
+                Ok(7u32)
+            })
+            .await?;
+        Ok((v + n).to_string())
+    }
+
+    #[tokio::test]
+    async fn a_promise_resolves_a_parked_wait() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "awaiter").then(|| promise_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("awaiter"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+        loop {
+            if let Some(job) = mat.get_job(1, "j1").await.unwrap()
+                && matches!(job.phase, JobPhase::Waiting { .. })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        let ack = handle
+            .resolve_promise("j1", "ready", PromiseOutcome::Resolved("5".into()))
+            .await;
+        assert_eq!(ack, PromiseAck::Delivered);
+
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("12".into()));
+        assert_eq!(world.load(Ordering::SeqCst), 1);
 
         drop(handle);
         assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
