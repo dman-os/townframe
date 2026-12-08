@@ -958,6 +958,12 @@ mod tests {
         Arc::new(|| 1_000)
     }
 
+    /// A wall clock that advances with real time, so durable deadlines armed against it come due.
+    fn advancing_wall() -> WallClock {
+        let origin = Instant::now();
+        Arc::new(move || 1_000 + origin.elapsed().as_millis() as u64)
+    }
+
     #[tokio::test]
     async fn submit_acks_only_after_durable_append_and_materialize() {
         let log = MemoryLogStore::new();
@@ -1359,5 +1365,96 @@ mod tests {
             0,
             "the stale finish ran no closure"
         );
+    }
+
+    async fn sleep_then_effect(
+        world: Arc<AtomicU32>,
+        mut cx: WflowCtx,
+        _args: Json,
+    ) -> Result<Json, WflowError> {
+        cx.sleep(Duration::from_millis(30)).await;
+        let n: u32 = cx
+            .run("work", || async {
+                world.fetch_add(1, Ordering::SeqCst);
+                Ok(7u32)
+            })
+            .await?;
+        Ok(n.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_timer_wait_fires_and_the_wflow_goes_on() {
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "sleeper").then(|| sleep_then_effect(Arc::clone(&route_world), cx, args))
+        });
+        let (handle, run) = start(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            advancing_wall(),
+            config(),
+        );
+        let driver = tokio::spawn(run);
+        handle
+            .submit(
+                "j1",
+                WflowTarget::unpinned("sleeper"),
+                "null".into(),
+                0,
+                None,
+                500,
+            )
+            .await;
+
+        // The sleep parks the job; the durable timer fires it and the wflow runs its effect once.
+        let receipt = loop {
+            if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(receipt.outcome, JobOutcome::Completed("7".into()));
+        assert_eq!(receipt.steps, 2, "a sleep step and a run step");
+        assert_eq!(world.load(Ordering::SeqCst), 1);
+
+        let page = log.read_range(1, 1, 100).await.unwrap();
+        let kinds: Vec<String> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let t: Transition = serde_json::from_slice(&e.bytes).unwrap();
+                match t {
+                    Transition::Admitted { .. } => "Admitted",
+                    Transition::LeaseGranted { .. } => "LeaseGranted",
+                    Transition::WaitRegistered { .. } => "WaitRegistered",
+                    Transition::WaitResolved { .. } => "WaitResolved",
+                    Transition::StepRecorded { .. } => "StepRecorded",
+                    Transition::Settled { .. } => "Settled",
+                    other => panic!("unexpected transition {other:?}"),
+                }
+                .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "Admitted",
+                "LeaseGranted",
+                "WaitRegistered",
+                "WaitResolved",
+                "StepRecorded",
+                "Settled"
+            ]
+        );
+
+        drop(handle);
+        assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
     }
 }
