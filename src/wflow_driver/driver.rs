@@ -1269,4 +1269,95 @@ mod tests {
         drop(handle2);
         assert!(matches!(driver2.await.unwrap(), DriverExit::Stopped));
     }
+
+    #[tokio::test]
+    async fn a_yield_from_a_revoked_lease_is_dropped_not_applied() {
+        use wflow_core::partition::JobPhase;
+
+        let log = MemoryLogStore::new();
+        let snap = MemorySnapStore::new();
+        let mat = MemoryMaterializedStore::new();
+        let world = Arc::new(AtomicU32::new(0));
+        let route_world = Arc::clone(&world);
+        let host = NativeHost::new(mono(), move |key, cx, args| {
+            (key == "echo").then(|| one_run(Arc::clone(&route_world), cx, args))
+        });
+        let mut driver = Driver::boot(
+            log.clone(),
+            snap,
+            mat.clone(),
+            host,
+            mono(),
+            wall(),
+            config(),
+        )
+        .await
+        .unwrap();
+        let mut calls = Pool::default();
+        calls.extend(driver.flush());
+
+        // Admit j1 and grant it a lease, so the partition holds a current attempt.
+        let (reply, _rx) = oneshot::channel();
+        driver
+            .input(
+                Input::Submit {
+                    key: "j1".into(),
+                    target: WflowTarget::unpinned("echo"),
+                    args_json: "null".into(),
+                    priority: 0,
+                    policy: None,
+                    retention_ms: 500,
+                    reply,
+                },
+                &mut calls,
+            )
+            .await
+            .unwrap();
+        driver.grant_runnable(&mut calls).await.unwrap();
+        let lease = match &driver.machine.job("j1").unwrap().phase {
+            JobPhase::Running { lease } => *lease,
+            other => panic!("expected a running lease, got {other:?}"),
+        };
+        let frontier = log.read_range(1, 1, 1).await.unwrap().frontier_lsn;
+
+        // Park a real session for the current lease, then report a finish under a stale lease: a
+        // higher generation the partition revoked and never regranted to this session.
+        let start = driver.start_for("j1", lease);
+        let session = driver.host.spawn(start).await.unwrap();
+        driver.sessions.insert("j1".into(), (lease, session));
+        let stale = Lease {
+            generation: lease.generation + 1,
+            ..lease
+        };
+        driver
+            .on_yield(
+                "j1".into(),
+                stale,
+                Yield::Finished {
+                    steps: 1,
+                    result: Ok("99".into()),
+                },
+                &mut calls,
+            )
+            .await
+            .unwrap();
+
+        // The stale report is dropped: no append, no receipt, the current lease still holds, and
+        // the parked session is gone.
+        assert!(!driver.sessions.contains_key("j1"));
+        assert_eq!(
+            log.read_range(1, 1, 1).await.unwrap().frontier_lsn,
+            frontier
+        );
+        assert!(mat.get_receipt(1, "j1").await.unwrap().is_none());
+        assert!(matches!(
+            &driver.machine.job("j1").unwrap().phase,
+            JobPhase::Running { lease: l } if *l == lease
+        ));
+        assert_eq!(
+            world.load(Ordering::SeqCst),
+            0,
+            "the stale finish ran no closure"
+        );
+    }
 }
