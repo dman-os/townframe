@@ -549,11 +549,29 @@ fn law_10_one_end() {
     let mut machine = attempt(vec![entry(run("a"), value("1"))]);
     assert_eq!(machine.enter(run("other")), Entered::Ended);
     machine.failed("later".into());
+    machine.panicked("trap after end".into());
     machine.returned(Ok("1".into()));
     assert!(matches!(
         machine.take_yield(),
         Some(Yield::Faulted(Fault::Diverged { step: 0, .. }))
     ));
+
+    // A guest trap or import-order violation ends with Fault::Panicked and reports active_step_kind.
+    let mut machine = attempt(vec![]);
+    assert_eq!(machine.active_step_kind(), None);
+    assert_eq!(machine.enter(run("a")), Entered::Fresh);
+    assert_eq!(machine.active_step_kind(), Some(StepKind::Run));
+    machine.panicked("wasm trap: unreachable".into());
+    assert!(machine.is_ended());
+    assert_eq!(machine.active_step_kind(), None);
+    assert_eq!(
+        machine.take_yield(),
+        Some(Yield::Faulted(Fault::Panicked {
+            message: "wasm trap: unreachable".into(),
+        }))
+    );
+    machine.panicked("second trap ignored".into());
+    assert_eq!(machine.take_yield(), None);
 }
 
 #[test]

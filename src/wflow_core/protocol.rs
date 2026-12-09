@@ -69,6 +69,8 @@ pub enum Fault {
     /// The wflow dropped step `step` before it settled and went on. Steps are sequential: one
     /// cannot be cancelled by dropping its future (racing it against a timer, say).
     Abandoned { step: StepIndex },
+    /// A Wasm guest trapped or violated the host step-port import contract.
+    Panicked { message: String },
 }
 
 /// What a session tells the partition.

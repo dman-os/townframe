@@ -17727,6 +17727,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "wit-bindgen 0.62.0",
 ]
 
 [[package]]

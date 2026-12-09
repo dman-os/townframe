@@ -176,6 +176,16 @@ impl ReplayMachine {
         matches!(self.phase, Phase::Ended)
     }
 
+    /// The kind of the fresh step currently awaiting a proposal (`ran`, `run_failed`, or `wait`),
+    /// if any. Host boundaries (such as a Wasm WIT plugin) check this before forwarding untrusted
+    /// guest import calls so a protocol violation faults the attempt instead of panicking the host.
+    pub fn active_step_kind(&self) -> Option<StepKind> {
+        match &self.phase {
+            Phase::Active(meta) => Some(meta.kind),
+            _ => None,
+        }
+    }
+
     /// The pending yield, handed over once.
     pub fn take_yield(&mut self) -> Option<Yield> {
         self.outbox.take()
@@ -342,6 +352,16 @@ impl ReplayMachine {
             error,
             retry_after_ms: None,
         });
+    }
+
+    /// A Wasm guest trapped or broke the host step-port import contract.
+    /// Like [`failed`](Self::failed), ignored once the attempt has already ended so the first
+    /// terminal yield stands (law 10).
+    pub fn panicked(&mut self, message: String) {
+        if self.is_ended() {
+            return;
+        }
+        self.end(Yield::Faulted(Fault::Panicked { message }));
     }
 
     /// The fresh step that is active, which must be of `kind`.
