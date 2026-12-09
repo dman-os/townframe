@@ -134,8 +134,6 @@ struct Admission {
     admitted_as: AdmittedAs,
     /// The group the member's node prepared, once it has.
     group: Option<GroupKey>,
-    /// The card of the member's realm device, which comes with the group.
-    card: Option<keyhive_core::contact_card::ContactCard>,
 }
 
 /// A drawer this node can currently use to write the document, not merely read it: one whose
@@ -159,15 +157,6 @@ async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
     writable_drawer(node, doc)
         .await
         .unwrap_or_else(|| panic!("no local drawer realm can write {doc}"))
-}
-
-/// Two realms of one drawer that met through an admission: the inviter's and the invitee's.
-#[derive(Clone)]
-struct RealmMeet {
-    owner: usize,
-    member: usize,
-    drawer: DrawerId,
-    member_card: keyhive_core::contact_card::ContactCard,
 }
 
 /// A document as one node reads it.
@@ -220,8 +209,9 @@ pub(super) struct Cluster {
     /// The admissions not committed yet: the owner admits the member's realm group once the group's
     /// founding has reached it, which needs the nodes connected, so [`Cluster::until`] retries them.
     admissions: std::sync::Mutex<Vec<Admission>>,
-    /// The realm pairs the admissions introduced, redialed whenever their nodes are linked.
-    realm_meets: std::sync::Mutex<Vec<RealmMeet>>,
+    /// Nodes that hold a realm proxy for each drawer (owner plus every prepared member/relay).
+    /// Active links between any two participants of a drawer dial each other's realm proxy devices.
+    drawer_realms: std::sync::Mutex<BTreeMap<DrawerId, BTreeSet<usize>>>,
     nicknames: Nicknames,
     commands: AtomicU64,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
@@ -242,7 +232,7 @@ impl Cluster {
             followed: Default::default(),
             invited: Default::default(),
             admissions: Default::default(),
-            realm_meets: Default::default(),
+            drawer_realms: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
             wake: Arc::default(),
@@ -461,6 +451,12 @@ impl Cluster {
             .await
             .unwrap();
         let drawer = SharedDrawer { reference, owner };
+        self.drawer_realms
+            .lock()
+            .unwrap()
+            .entry(drawer.id())
+            .or_default()
+            .insert(owner);
         for member in members.iter().filter(|member| **member != owner) {
             self.admit(owner, *member, &drawer, MemberLevel::Edit).await;
         }
@@ -470,7 +466,7 @@ impl Cluster {
     /// `owner`'s default drawer, which holds the registry's documents and the node's own, as a drawer
     /// to admit members to.
     pub(super) async fn default_drawer(&self, owner: usize) -> SharedDrawer {
-        SharedDrawer {
+        let drawer = SharedDrawer {
             reference: self
                 .node(owner)
                 .core
@@ -479,7 +475,14 @@ impl Cluster {
                 .await
                 .unwrap(),
             owner,
-        }
+        };
+        self.drawer_realms
+            .lock()
+            .unwrap()
+            .entry(drawer.id())
+            .or_default()
+            .insert(owner);
+        drawer
     }
 
     /// `owner` admits `member` to `drawer` at `level`: the member's node prepares its realm in the
@@ -537,7 +540,6 @@ impl Cluster {
             drawer: drawer.clone(),
             admitted_as,
             group: None,
-            card: None,
         });
         self.settle_admissions().await;
     }
@@ -580,27 +582,37 @@ impl Cluster {
                                 .unwrap()
                         })
                         .collect();
-                    let card = data_encoding::BASE32_NOPAD
+                    let card_bytes = data_encoding::BASE32_NOPAD
                         .decode(prepared.card.to_uppercase().as_bytes())
                         .unwrap();
-                    admission.card =
-                        Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    let member_card =
+                        keyhive_core::contact_card::ContactCard::from_bytes(&card_bytes).unwrap();
                     owner
                         .core
-                        .welcome_group(&prepared.group, admission.card.as_ref().unwrap(), &proof)
+                        .welcome_group(&prepared.group, &member_card, &proof)
                         .await
                         .unwrap();
-                    self.realm_meets.lock().unwrap().push(RealmMeet {
-                        owner: admission.owner,
-                        member: admission.member,
-                        drawer: admission.drawer.id(),
-                        member_card: admission.card.clone().unwrap(),
-                    });
+                    // Introduce the invitee's realm proxy device card to the owner even if the two
+                    // nodes are not directly linked (for example, when they meet through a relay).
+                    owner
+                        .core
+                        .peers
+                        .as_ref()
+                        .unwrap()
+                        .introduce_realm(member_card)
+                        .await
+                        .unwrap();
+                    {
+                        let mut realms = self.drawer_realms.lock().unwrap();
+                        let participants = realms.entry(admission.drawer.id()).or_default();
+                        participants.insert(admission.owner);
+                        participants.insert(admission.member);
+                    }
                     prepared.group
                 }
             };
-            // the two realms meet: the inviter's realm learns the invitee's group (and takes its card), as
-            // the invitee's realm takes the inviter's; the inviter's device dials the invitee's
+            // Dial realm proxy devices across every active link whose endpoints both hold a realm
+            // proxy for the drawer (inviter-invitee, relay-member, and member-member).
             self.dial_realms().await;
             let capability = self
                 .drawer_capability(admission.owner, admission.drawer.id(), DrawerAccess::Admin)
@@ -635,53 +647,51 @@ impl Cluster {
         self.admissions.lock().unwrap().extend(waiting);
     }
 
-    /// Dials every realm pair the admissions have introduced, between nodes that are running and
-    /// linked: the inviter's realm device for the drawer to the invitee's. Idempotent.
+    /// Dials every realm pair whose drawer both endpoints participate in, across every active link
+    /// in `self.links`: `from`'s realm proxy device for the drawer dials `to`'s. Idempotent.
     async fn dial_realms(&self) {
-        let meets = self.realm_meets.lock().unwrap().clone();
-        for meet in meets {
-            if !self.is_running(meet.owner) || !self.is_running(meet.member) {
-                continue;
-            }
-            let (owner, member) = (self.node(meet.owner), self.node(meet.member));
-            let owner_card = owner.core.realm_card(meet.drawer).await.unwrap();
-            owner
-                .core
-                .peers
-                .as_ref()
-                .unwrap()
-                .introduce_realm(meet.member_card.clone())
-                .await
-                .unwrap();
-            member
-                .core
-                .peers
-                .as_ref()
-                .unwrap()
-                .introduce_realm(owner_card)
-                .await
-                .unwrap();
-            let linked = self.links.contains(&(meet.owner, meet.member))
-                || self.links.contains(&(meet.member, meet.owner));
-            if linked {
-                let device = owner
-                    .core
-                    .drawers
-                    .drawers
-                    .realm(meet.drawer)
-                    .await
-                    .unwrap()
-                    .device;
-                owner
+        let drawers = self.drawer_realms.lock().unwrap().clone();
+        for (drawer, participants) in drawers {
+            for &(from, to) in &self.links {
+                if !participants.contains(&from) || !participants.contains(&to) {
+                    continue;
+                }
+                if !self.is_running(from) || !self.is_running(to) {
+                    continue;
+                }
+                let (from_node, to_node) = (self.node(from), self.node(to));
+                let from_card = from_node.core.realm_card(drawer).await.unwrap();
+                let to_card = to_node.core.realm_card(drawer).await.unwrap();
+                from_node
                     .core
                     .peers
                     .as_ref()
                     .unwrap()
-                    .connect_realm(
-                        member.core.peers.as_ref().unwrap().addr(),
-                        device,
-                        meet.member_card.clone(),
-                    )
+                    .introduce_realm(to_card.clone())
+                    .await
+                    .unwrap();
+                to_node
+                    .core
+                    .peers
+                    .as_ref()
+                    .unwrap()
+                    .introduce_realm(from_card)
+                    .await
+                    .unwrap();
+                let device = from_node
+                    .core
+                    .drawers
+                    .drawers
+                    .realm(drawer)
+                    .await
+                    .unwrap()
+                    .device;
+                from_node
+                    .core
+                    .peers
+                    .as_ref()
+                    .unwrap()
+                    .connect_realm(to_node.core.peers.as_ref().unwrap().addr(), device, to_card)
                     .await
                     .unwrap();
             }
