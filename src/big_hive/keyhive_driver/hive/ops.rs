@@ -266,6 +266,7 @@ where
         ServeRequest::SignBytes(_) => "sign_bytes", // INSTR
         ServeRequest::ContactCard => "contact_card", // INSTR
     }; // INSTR
+    let mut instr_detail = String::new(); // INSTR
     let served = match request {
         ServeRequest::TotalOps => Served::TotalOps(
             KeyhiveAccess::<Sendable>::total_ops(keyhive)
@@ -279,6 +280,7 @@ where
                 .await
                 .map_err(read_fault)?;
             hashes.sort_unstable();
+            instr_detail = format!("answer={}", hashes.len()); // INSTR
             Served::PendingEventHashes(hashes)
         }
         ServeRequest::IsKnownAgent(id) => {
@@ -287,7 +289,9 @@ where
                 .hydrate_individuals(&[IndividualId::from(id)])
                 .await
                 .map_err(hydrate_fault)?;
-            Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
+            let known = keyhive.has_agent(id).await.map_err(fault)?;
+            instr_detail = format!("agent={id:?} known={known}"); // INSTR
+            Served::IsKnownAgent(known)
         }
         ServeRequest::IsKnownIndividual(id) => {
             let id = IndividualId::from(agent(id));
@@ -303,27 +307,37 @@ where
                 KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent, within.as_ref())
                     .await
                     .map_err(read_fault)?;
+            let instr_pre = events.len(); // INSTR
             // `own_events` is the events of the individual itself, so a request for those is
             // already restricted to them, and need not compute them a second time.
             if agent != Identifier::from(keyhive.id()) {
                 let ours = own_events(keyhive).await?;
+                instr_detail = format!("agent={agent:?} pre={instr_pre} own={}", ours.len()); // INSTR
                 events.retain(|hash, _| ours.contains(hash));
+            } else {
+                instr_detail = format!("agent={agent:?} pre={instr_pre} own=self"); // INSTR
             }
+            instr_detail.push_str(&format!(" post={}", events.len())); // INSTR
             Served::EventsForAgent(events)
         }
         ServeRequest::EventHashesForAgent(id) => {
             let mut hashes = KeyhiveAccess::<Sendable>::event_hashes_for_agent(keyhive, agent(id))
                 .await
                 .map_err(read_fault)?;
+            let instr_pre = hashes.len(); // INSTR
             let ours = own_events(keyhive).await?;
+            instr_detail = format!("agent={:?} pre={instr_pre} own={}", agent(id), ours.len()); // INSTR
             hashes.retain(|hash| ours.contains(hash));
+            instr_detail.push_str(&format!(" post={}", hashes.len())); // INSTR
             Served::EventHashesForAgent(hashes)
         }
         ServeRequest::AllAgentEvents { skip } => {
             let mut index = KeyhiveAccess::<Sendable>::all_agent_events(keyhive, &skip)
                 .await
                 .map_err(read_fault)?;
+            let instr_pre = index.events.len(); // INSTR
             let ours = own_events(keyhive).await?;
+            instr_detail = format!("pre={instr_pre} own={}", ours.len()); // INSTR
             index.events.retain(|(hash, _)| ours.contains(hash));
             for hashes in index.agent_hashes.values_mut() {
                 hashes.retain(|hash| ours.contains(hash));
@@ -342,7 +356,7 @@ where
             Served::ContactCard(keyhive.get_existing_contact_card().await.to_bytes())
         }
     };
-    tracing::info!(kind = instr_kind, total = ?instr_start.elapsed(), "INSTR keyhive serve timing"); // INSTR
+    tracing::info!(kind = instr_kind, me = ?keyhive.id(), detail = %instr_detail, total = ?instr_start.elapsed(), "INSTR keyhive serve timing"); // INSTR
     Ok(served)
 }
 
