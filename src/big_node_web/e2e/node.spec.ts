@@ -214,11 +214,41 @@ type PreparedAdmissionJson = {
   proof: string[];
 };
 
+type IssuedInviteJson = {
+  inviteDrawer: DrawerRefJson;
+  inviteDoc: string;
+  inviteLink: string;
+};
+
+type OpenedInviteJson = {
+  inviteDoc: string;
+  invite: {
+    notice: {
+      title: string | null;
+    };
+  };
+};
+
+type SubmittedInviteBidJson = {
+  inviteDrawer: DrawerRefJson;
+  inviteRealm: DrawerRefJson;
+  bidDoc: string;
+};
+
 type PeerBridge = {
   nodeInfo: () => Promise<PeerNodeInfo>;
   introduceTicket: (ticket: string) => Promise<null>;
   connectTicket: (ticket: string) => Promise<null>;
   createDrawer: () => Promise<DrawerRefJson>;
+  issueInvite: (
+    drawerRef: DrawerRefJson,
+    title: string,
+  ) => Promise<IssuedInviteJson>;
+  openInvite: (inviteLink: string) => Promise<OpenedInviteJson>;
+  submitInviteBid: (
+    inviteLink: string,
+    displayName: string,
+  ) => Promise<SubmittedInviteBidJson>;
   realmCard: (drawer: string) => Promise<string>;
   prepareAdmission: (
     drawerRef: DrawerRefJson,
@@ -248,6 +278,62 @@ const openPeerContext = async (browser: Browser) => {
   await waitForStatus(page, "ready");
   return { context, page, failures };
 };
+
+test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const issuer = await openPeerContext(browser);
+  const invitee = await openPeerContext(browser);
+
+  const drawer = await issuer.page.evaluate(() =>
+    (window as unknown as { peerNode: PeerBridge }).peerNode.createDrawer(),
+  );
+  const issued = await issuer.page.evaluate(
+    (drawerRef) =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.issueInvite(
+        drawerRef,
+        "Browser invite",
+      ),
+    drawer,
+  );
+
+  const opened = await invitee.page.evaluate(
+    (inviteLink) =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.openInvite(
+        inviteLink,
+      ),
+    issued.inviteLink,
+  );
+  expect(opened.inviteDoc).toEqual(issued.inviteDoc);
+  expect(opened.invite.notice.title).toEqual("Browser invite");
+
+  const bid = await invitee.page.evaluate(
+    (inviteLink) =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.submitInviteBid(
+        inviteLink,
+        "Browser invitee",
+      ),
+    issued.inviteLink,
+  );
+  expect(bid.inviteDrawer).toEqual(issued.inviteDrawer);
+  expect(bid.inviteRealm.drawer).not.toEqual(drawer.drawer);
+  expect(bid.inviteRealm.drawer).not.toEqual(issued.inviteDrawer.drawer);
+  expect(bid.bidDoc).not.toBe("");
+
+  await issuer.page.evaluate(() =>
+    (window as unknown as { peerNode: PeerBridge }).peerNode.stop(),
+  );
+  await invitee.page.evaluate(() =>
+    (window as unknown as { peerNode: PeerBridge }).peerNode.stop(),
+  );
+  await waitForStatus(issuer.page, "ok");
+  await waitForStatus(invitee.page, "ok");
+  expect(issuer.failures).toEqual([]);
+  expect(invitee.failures).toEqual([]);
+  await issuer.context.close();
+  await invitee.context.close();
+});
 
 test("two browser contexts connect through the relay, share a drawer through their realm proxies, and sync documents both ways", async ({
   browser,

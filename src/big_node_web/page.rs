@@ -41,11 +41,17 @@ use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::PrepareAdmission;
+use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::invite::InviteNotice;
+use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::reference::Location;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
@@ -817,6 +823,75 @@ impl PageClient {
             .await
             .map_err(failure)?;
         serde_json::to_string(&reference).map_err(failure)
+    }
+
+    pub async fn issue_drawer_invite(
+        &self,
+        drawer_ref_json: &str,
+        title: &str,
+    ) -> Result<String, JsError> {
+        let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
+        let issued = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                IssueInvite {
+                    capability: None,
+                    drawer,
+                    grant_role: KnownInviteGrantRole::MemberEdit,
+                    notice: InviteNotice {
+                        tier: KnownInviteNoticeTier::Detailed.into(),
+                        title: Some(title.to_owned()),
+                        summary: None,
+                        extra: Default::default(),
+                    },
+                    expires_at: None,
+                    base_url: None,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&issued).map_err(failure)
+    }
+
+    pub async fn open_invite(&self, invite_link: &str) -> Result<String, JsError> {
+        let opened = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                OpenInvite {
+                    capability: None,
+                    invite_link: invite_link.to_owned(),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&opened).map_err(failure)
+    }
+
+    pub async fn submit_invite_bid(
+        &self,
+        invite_link: &str,
+        display_name: &str,
+    ) -> Result<String, JsError> {
+        let submitted = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                SubmitInviteBid {
+                    capability: None,
+                    invite_link: invite_link.to_owned(),
+                    display_name: Some(display_name.to_owned()),
+                    did_claim: None,
+                    did_proof: None,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&submitted).map_err(failure)
     }
 
     pub async fn prepare_drawer_admission(&self, drawer_ref_json: &str) -> Result<String, JsError> {

@@ -256,6 +256,12 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
+                issueInvite: async (drawerRef, title) =>
+                  JSON.parse(await client.issue_drawer_invite(JSON.stringify(drawerRef), title)),
+                openInvite: async (inviteLink) =>
+                  JSON.parse(await client.open_invite(inviteLink)),
+                submitInviteBid: async (inviteLink, displayName) =>
+                  JSON.parse(await client.submit_invite_bid(inviteLink, displayName)),
                 realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
                 prepareAdmission: async (drawerRef) =>
                   JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),

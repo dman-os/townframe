@@ -325,7 +325,7 @@ impl KeylineDrawers {
                     .map_err(InviteHostError::Failed)?;
             }
 
-            let invite = tokio::time::timeout(Duration::from_secs(15), async {
+            let invite = n0_future::time::timeout(Duration::from_secs(15), async {
                 loop {
                     if let Some(Some(invite)) = read_hydrated(self.hive(), &v1.invite_doc, |doc| {
                         read_datum::<Invite>(doc, "main")
