@@ -62,6 +62,15 @@ fn drawer_of(id: &DocId) -> Result<DrawerId, AccessError> {
         .map_err(|_| AccessError::Refused("not a drawer id".into()))
 }
 
+/// The keyline node a doc id names.
+fn doc_node(doc: &DocId) -> Result<Identifier, AccessError> {
+    Identifier::from_bytes(
+        doc.to_bytes32()
+            .map_err(|_| AccessError::Refused("not a document id".into()))?,
+    )
+    .map_err(|_| AccessError::Refused("not a document id".into()))
+}
+
 /// What an individual's standing in a drawer lets it do, in the old access vocabulary.
 fn access_of(standing: Standing) -> Option<DrawerAccess> {
     match standing {
@@ -92,12 +101,10 @@ impl KeylineAccess {
         let Some(who) = self.acting.for_doc(&self.hive, doc).await else {
             return Ok(None);
         };
-        let node = Identifier::from_bytes(
-            doc.to_bytes32()
-                .map_err(|_| AccessError::Refused("not a document id".into()))?,
-        )
-        .map_err(|_| AccessError::Refused("not a document id".into()))?;
-        Ok(self.hive.standing(node, &[Identifier::from(who)]).await[0])
+        Ok(self
+            .hive
+            .standing(doc_node(doc)?, &[Identifier::from(who)])
+            .await[0])
     }
 
     /// What this node's realm in the drawer lets it do: the standing of the realm's group.
@@ -211,16 +218,26 @@ impl DocAccess for KeylineAccess {
 
     fn writes_in<'a>(&'a self, doc: &'a DocId, drawer: DrawerId) -> AccessFuture<'a, bool> {
         Box::pin(async move {
-            // Authorization must account for certificates already held locally, even if the
-            // background listing worker has not projected them yet.
-            let listing = self.drawers.listing();
-            listing.catch_up().await.map_err(unavailable)?;
-            if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
+            // A write through the drawer is signed by this node's realm device there
+            // ([`crate::hive::Acting::for_drawer`]), so the authority question is that device's
+            // standing over the doc, asked of keyline directly. The listing is drawer
+            // membership, not authority: supplying or delisting a doc grants or revokes no
+            // one's access, and a device may hold Edit through delegations the drawer knows
+            // nothing about (it founded the doc, or was granted it elsewhere).
+            let Some(realm) = self
+                .drawers
+                .realms()
+                .get(drawer)
+                .await
+                .map_err(unavailable)?
+            else {
                 return Ok(false);
-            }
-            // the drawer lists the doc, or its descriptor names it as an inventory
-            Ok(listing.is_listed(drawer, doc).await.map_err(unavailable)?
-                || listing.inventory_drawer(doc).await.map_err(unavailable)? == Some(drawer))
+            };
+            Ok(self
+                .hive
+                .standing(doc_node(doc)?, &[Identifier::from(realm.device)])
+                .await[0]
+                >= Some(Power::Edit))
         })
     }
 
@@ -395,8 +412,9 @@ mod tests {
             .expect("the owner reads the drawer");
         assert_eq!(readable, BTreeSet::from([doc.clone()]));
 
-        // Commit graph changes directly, without the host's listing fence or a worker. A local
-        // write authorization must see both the new listing and its later withdrawal.
+        // Commit graph changes directly, without the host's listing fence or a worker. Write
+        // authority is the device's keyline standing and needs no listing projection; the
+        // listing is caught up explicitly to observe membership and the backlink writer.
         let pending = hive.create_doc(device, NewDoc::default()).await.unwrap();
         let pending_id = crate::hive::doc_id(pending);
         let open = drawers.get(reference.clone()).await.unwrap();
@@ -410,12 +428,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // the device founded the doc: it may write it before any listing exists
         assert!(
             access
                 .writes_in(&pending_id, reference.drawer)
                 .await
                 .unwrap()
         );
+        access.catch_up().await.unwrap();
         assert_eq!(
             crate::hive::DocRealms::for_listed(drawers.as_ref(), &pending_id).await,
             Some(device)
@@ -423,20 +443,35 @@ mod tests {
         assert!(changes.has_changed().unwrap());
         changes.borrow_and_update();
         open.delist(pending).await.unwrap();
+        access.catch_up().await.unwrap();
+        // The projection holds the entry as delisted: hidden from the listing, not gone from the
+        // drawer. `drawers_listing` answers the visible drawers, so it no longer names this one.
+        assert!(
+            drawers
+                .listing()
+                .entries(reference.drawer)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.doc == pending_id && entry.state == EntryState::Delisted)
+        );
         assert!(
             drawers
                 .listing()
                 .drawers_listing(&pending_id)
                 .await
                 .unwrap()
-                .contains(&reference.drawer)
+                .is_empty()
         );
+        // Delisting hides the doc from the drawer but removes no one's access: the device
+        // still stands at Edit over what it founded.
         assert!(
-            !access
+            access
                 .writes_in(&pending_id, reference.drawer)
                 .await
                 .unwrap()
         );
+        // The backlink writer publishes into the drawer, so it still respects the listing.
         assert_eq!(
             crate::hive::DocRealms::for_listed(drawers.as_ref(), &pending_id).await,
             None

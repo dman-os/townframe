@@ -776,7 +776,8 @@ mod tests {
                 "the device signed"
             );
         }
-        // Historical rows remain visible but cannot authorize a write through this drawer.
+        // Historical rows remain visible, but the doc is no longer listed: membership is gone,
+        // while write authority stays with keyline (delisting revokes no one's access).
         assert!(
             listing
                 .drawers_listing(&id(alice_doc))

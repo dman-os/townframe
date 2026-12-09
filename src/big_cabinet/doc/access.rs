@@ -80,8 +80,9 @@ pub trait DocAccess: Send + Sync + 'static {
         placement: &'a str,
     ) -> AccessFuture<'a, ()>;
 
-    /// Whether a write through `drawer` may change `doc`: this node's realm in the drawer stands there
-    /// at write level and the drawer lists the doc. A policy with no drawers has nothing to refuse.
+    /// Whether a write through `drawer` may change `doc`: this node's realm device in the drawer
+    /// stands at Edit over the doc in the authority graph. The drawer's listing is membership,
+    /// not authority, and is not consulted. A policy with no drawers has nothing to refuse.
     fn writes_in<'a>(
         &'a self,
         _doc: &'a DocId,

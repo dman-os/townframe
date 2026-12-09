@@ -138,7 +138,8 @@ struct Admission {
     card: Option<keyhive_core::contact_card::ContactCard>,
 }
 
-/// A drawer this node can currently use to write the document, not merely read it.
+/// A drawer this node can currently use to write the document, not merely read it: one whose
+/// realm device stands at Edit over the doc, whether the drawer lists it or not.
 async fn writable_drawer(node: &BigNode, doc: &DocId) -> Option<DrawerId> {
     let drawers = &node.core.drawers.drawers;
     let access = KeylineAccess::new(
@@ -146,20 +147,9 @@ async fn writable_drawer(node: &BigNode, doc: &DocId) -> Option<DrawerId> {
         node.core.acting.clone(),
         std::sync::Arc::clone(drawers),
     );
-    access.catch_up().await.unwrap();
-    let subject = Identifier::from(big_cabinet::hive::document_id(doc).unwrap());
-    for drawer in drawers.listing().drawers_listing(doc).await.unwrap() {
-        if access.writes_in(doc, drawer).await.unwrap() {
-            let realm = drawers.realm(drawer).await.unwrap();
-            if node
-                .core
-                .hive
-                .standing(subject, &[Identifier::from(realm.device)])
-                .await[0]
-                .is_some_and(|power| power.is_editor())
-            {
-                return Some(drawer);
-            }
+    for entry in drawers.realm_entries().await.unwrap() {
+        if access.writes_in(doc, entry.realm.drawer).await.unwrap() {
+            return Some(entry.realm.drawer);
         }
     }
     None
