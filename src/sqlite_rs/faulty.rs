@@ -663,7 +663,9 @@ mod tests {
 
     #[test]
     fn write_sql_detection_skips_leading_comments() {
-        assert!(is_write_sql("-- name: q :exec\n-- param: x i64\nINSERT INTO t VALUES (1)"));
+        assert!(is_write_sql(
+            "-- name: q :exec\n-- param: x i64\nINSERT INTO t VALUES (1)"
+        ));
         assert!(is_write_sql("/* hdr */ \n  update t set a = 1"));
         assert!(!is_write_sql("-- name: q :one\nSELECT * FROM t"));
     }
