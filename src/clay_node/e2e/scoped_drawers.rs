@@ -1754,3 +1754,76 @@ async fn remote_composition_drives_cartridge_micros_over_operator_and_guest_port
     remote.stop().await;
     composition.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn publishing_a_manifest_v2_link_succeeds_and_legacy_dollar_link_is_rejected() {
+    let (_dir, mut composition) = boot_with_test_methods().await;
+    let operator = Operator::of(&composition);
+
+    let make_manifest = |link: Value| {
+        json!({
+            "entrypoints": {
+                "initialize": "townframe:dayframe/micro-lifecycle@0.1.0",
+                "presentation": "townframe:dayframe/presentation-events@0.1.0",
+                "installer": null
+            },
+            "endpoints": {
+                "view": { "$type": "org.example.clay.micro.manifestV2#viewEndpoint" }
+            },
+            "requires": [],
+            "configuration_requests": [],
+            "collection_contracts": [],
+            "collection_requests": [{
+                "binding": "layout-panel",
+                "contract": "org.example.dayframe.layout.panels#panels",
+                "access": "write"
+            }],
+            "contributions": [{
+                "id": "dayframe.lab",
+                "binding": "layout-panel",
+                "key": "dayframe.lab",
+                "value": { "title": "Lab", "content": link },
+                "links": [{ "index": 0, "endpoint": "view" }]
+            }]
+        })
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+    };
+
+    let mut legacy = micro_cartridge("legacy-link", [], []);
+    legacy.resolved.cartridge.micro.as_mut().unwrap().description =
+        make_manifest(json!({ "$link": 0 }));
+    let rejected = operator
+        .try_publish_micro(legacy)
+        .await
+        .expect_err("registry must reject legacy `$link` integer inside micro description");
+    assert!(
+        rejected.to_string().contains("ATProto data model"),
+        "expected ATProto data-model rejection, got: {rejected}"
+    );
+
+    let mut v2 = micro_cartridge("manifest-v2-link", [], []);
+    v2.resolved.cartridge.micro.as_mut().unwrap().description = make_manifest(json!({
+        "$type": "org.example.clay.micro.manifestV2#link",
+        "index": 0
+    }));
+    let id = operator.install_micro(v2).await;
+    let loaded = composition.sync_cartridge_micros().await.unwrap();
+    let [loaded] = loaded.as_slice() else {
+        panic!("one cartridge micro is installed: {loaded:?}");
+    };
+    let loaded = loaded.as_ref().unwrap();
+    assert_eq!(loaded.micro, id.to_string());
+    let sidecar: Value = serde_json::from_slice(&loaded.manifest_json).unwrap();
+    assert_eq!(
+        sidecar["contributions"][0]["value"]["content"],
+        json!({
+            "$type": "org.example.clay.micro.manifestV2#link",
+            "index": 0
+        })
+    );
+    composition.stop().await.unwrap();
+}

@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "org.example.clay.micro.manifest",
+  "id": "org.example.clay.micro.manifestV2",
   "description": "The format of a Clay micro's manifest: what the package can serve, require, request and contribute, inspectable without instantiating it. A breaking change to the format is a new NSID. The manifest is the `description` of the cartridge's micro contribution, filed under this id as its `schema`.",
   "defs": {
     "main": {
@@ -130,12 +130,20 @@
         "key": { "type": "string" },
         "value": {
           "type": "unknown",
-          "description": "The static row body, which the collection's own contract interprets."
+          "description": "The static row body, which the collection's own contract interprets. Any row link is written as a `#link` object tagged with `$type: \"org.example.clay.micro.manifestV2#link\"`."
         },
         "links": {
           "type": "array",
           "items": { "type": "ref", "ref": "#linkDeclaration" }
         }
+      }
+    },
+    "link": {
+      "type": "object",
+      "description": "The JSON wire form of a Clay row link inside a manifest contribution's `value`: stands for CBOR tag 43000 wrapping `index` into the contribution's `links` array.",
+      "required": ["index"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 }
       }
     },
     "linkDeclaration": {

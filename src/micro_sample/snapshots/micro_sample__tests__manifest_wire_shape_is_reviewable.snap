@@ -11,7 +11,7 @@ entrypoints:
   installer: ~
 endpoints:
   detail:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires: []
 configuration_requests:
   - binding: sample
@@ -37,7 +37,8 @@ contributions:
     key: dayframe.sample
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Sample micro
     links:
       - index: 0

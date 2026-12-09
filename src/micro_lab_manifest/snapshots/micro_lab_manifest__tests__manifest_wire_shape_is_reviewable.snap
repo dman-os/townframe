@@ -11,7 +11,7 @@ entrypoints:
   installer: ~
 endpoints:
   view:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires: []
 configuration_requests: []
 collection_contracts: []
@@ -26,7 +26,8 @@ contributions:
     key: dayframe.lab
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Lab
     links:
       - index: 0

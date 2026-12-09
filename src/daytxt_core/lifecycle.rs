@@ -64,7 +64,7 @@ fn manifest() -> MicroManifest {
             key: ID.into(),
             value: serde_json::json!({
                 "title": "Micro lifecycle",
-                "detail": { "$link": 0 },
+                "detail": clay_mdk::Link::at(0),
             }),
             links: vec![LinkDeclaration {
                 index: 0,

@@ -67,7 +67,7 @@ fn gallery() -> FixtureCartridge {
     );
     cartridge.micro = Some(MicroContribution {
         component: "micro".into(),
-        schema: "org.example.clay.micro.manifest".into(),
+        schema: big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA.into(),
         description: Default::default(),
         uses: ["drawers", "notes"]
             .into_iter()

@@ -1619,7 +1619,7 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
                 key: name.into(),
                 value: serde_json::json!({
                     "trigger": trigger,
-                    "provider": { "$link": 0 },
+                    "provider": clay_mdk::Link::at(0),
                 }),
                 links: vec![clay_mdk::LinkDeclaration {
                     index: 0,
@@ -1862,7 +1862,7 @@ fn sheet_micro() -> InstalledMicro {
             value: serde_json::json!({
                 "title": "Pick a color",
                 "sockets": ["sheet"],
-                "content": { "$link": 0 },
+                "content": clay_mdk::Link::at(0),
             }),
             links: vec![clay_mdk::LinkDeclaration {
                 index: 0,

@@ -11,35 +11,35 @@ entrypoints:
   installer: ~
 endpoints:
   back:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.back
   close-sheet:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.closeSheet
   forward:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.forward
   frame:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
   get-theme:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.getTheme
   home:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
   navigate:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.navigate
   navigation-rack:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
     implements: org.example.dayframe.shell.navigationRack
   open-sheet:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.openSheet
   opened:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.opened
   set-theme:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.shell.setTheme
 requires: []
 configuration_requests:
@@ -84,7 +84,8 @@ contributions:
     key: dayframe.shell
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       home: true
       sockets:
         - list
@@ -97,7 +98,8 @@ contributions:
     key: dayframe.shell
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Shell
     links:
       - index: 0

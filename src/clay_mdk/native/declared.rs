@@ -11,6 +11,7 @@ use clay_guest_session::collections::CAPABILITY_ATTACHMENT_TAG;
 use clay_guest_session::collections::CollectionValue;
 use clay_host::MicroId;
 
+use crate::manifest::LINK_TYPE;
 use crate::manifest::Sidecar;
 
 /// The installation scope that holds `micro`'s manifest-declared rows.
@@ -31,7 +32,7 @@ pub type DeclaredRows = BTreeMap<String, BTreeMap<Vec<u8>, Option<CollectionValu
 
 /// The rows `sidecar` declares for the micro installed as `micro`, grouped by binding (validation guarantees each
 /// names a collection request with write access). A key is the CBOR text of the declared key. The value is
-/// the row body as JSON; the one-member object `{"$link": n}` stands for the reserved
+/// the row body as JSON; the typed object `{"$type": LINK_TYPE, "index": n}` stands for the reserved
 /// link tag over index `n` (JSON has no tags). Each declared link becomes the
 /// endpoint of one of the package's own endpoints, so the stored row never retains the
 /// provider (ADR 031 §7).
@@ -91,8 +92,10 @@ pub fn declared_rows(
                 )
             })?;
         let mut body = Vec::new();
-        ciborium::into_writer(&cbor(&contribution.value), &mut body)
-            .expect("CBOR encoding of an in-memory value");
+        let encoded = cbor(&contribution.value).map_err(|reason| {
+            format!("contribution {:?} has invalid link: {reason}", contribution.id)
+        })?;
+        ciborium::into_writer(&encoded, &mut body).expect("CBOR encoding of an in-memory value");
         let mut key = Vec::new();
         ciborium::into_writer(&contribution.key, &mut key)
             .expect("CBOR encoding of an in-memory value");
@@ -110,10 +113,10 @@ pub fn declared_rows(
     Ok(bindings)
 }
 
-/// A JSON value as CBOR, with `{"$link": n}` as the link tag.
-fn cbor(json: &serde_json::Value) -> Value {
+/// A JSON value as CBOR, with `{"$type": LINK_TYPE, "index": n}` as the link tag.
+fn cbor(json: &serde_json::Value) -> Result<Value, String> {
     use serde_json::Value as Json;
-    match json {
+    Ok(match json {
         Json::Null => Value::Null,
         Json::Bool(flag) => Value::Bool(*flag),
         Json::Number(number) => match (number.as_u64(), number.as_i64()) {
@@ -122,18 +125,29 @@ fn cbor(json: &serde_json::Value) -> Value {
             _ => Value::Float(number.as_f64().expect("a JSON number is a finite float")),
         },
         Json::String(text) => Value::Text(text.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(cbor).collect()),
-        Json::Object(members) => match members.get("$link").and_then(Json::as_u64) {
-            Some(index) if members.len() == 1 => Value::Tag(
-                CAPABILITY_ATTACHMENT_TAG,
-                Box::new(Value::Integer(index.into())),
-            ),
-            _ => Value::Map(
+        Json::Array(items) => Value::Array(items.iter().map(cbor).collect::<Result<_, _>>()?),
+        Json::Object(members) => {
+            if members.get("$type").and_then(Json::as_str) == Some(LINK_TYPE) {
+                if members.len() != 2 {
+                    return Err(format!(
+                        "`{LINK_TYPE}` must carry only `$type` and `index`"
+                    ));
+                }
+                let index = members
+                    .get("index")
+                    .and_then(Json::as_u64)
+                    .ok_or_else(|| format!("`{LINK_TYPE}` requires a non-negative integer `index`"))?;
+                return Ok(Value::Tag(
+                    CAPABILITY_ATTACHMENT_TAG,
+                    Box::new(Value::Integer(index.into())),
+                ));
+            }
+            Value::Map(
                 members
                     .iter()
-                    .map(|(name, member)| (Value::Text(name.clone()), cbor(member)))
-                    .collect(),
-            ),
-        },
-    }
+                    .map(|(name, member)| Ok((Value::Text(name.clone()), cbor(member)?)))
+                    .collect::<Result<_, String>>()?,
+            )
+        }
+    })
 }

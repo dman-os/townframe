@@ -16,17 +16,23 @@ pub use clay_collection::Nsid;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The NSID of the manifest format (ADR 028 §4): the `schema` of a plug's micro contribution
-/// (`org.example.daybook.plug.micro`). A manifest carries no version of its own: a breaking
+/// The NSID of the manifest format (ADR 028 §4): the `schema` of a cartridge's micro contribution
+/// (`org.example.daybook.cartridge.micro`). A manifest carries no version of its own: a breaking
 /// change to the format is a new NSID. [`MANIFEST_LEXICON`] is the Lexicon document it names,
-/// whose `main` is the manifest and whose `methodEndpoint`, `callbackEndpoint` and
-/// `viewEndpoint` defs are the `$type`s of [`Endpoint`].
-pub const MANIFEST_NSID: &str = "org.example.clay.micro.manifest";
+/// whose `main` is the manifest, whose `methodEndpoint`, `callbackEndpoint` and `viewEndpoint`
+/// defs are the `$type`s of [`Endpoint`], and whose `link` def is [`LINK_TYPE`], the JSON wire
+/// tag of a row link (`clay_mdk::Link`).
+pub const MANIFEST_NSID: &str = "org.example.clay.micro.manifestV2";
 
-/// The Lexicon document of [`MANIFEST_NSID`] (`lexicons/org.example.clay.micro.manifest.json`).
+/// The `$type` tag of a Clay row link in a JSON manifest (`{"$type": LINK_TYPE, "index": n}`).
+/// Uses ATProto's `$type` key with a plain integer `index` rather than ATProto's reserved CID
+/// `$link` key, so a manifest passes Cabinet's ATProto data-model validation intact.
+pub const LINK_TYPE: &str = "org.example.clay.micro.manifestV2#link";
+
+/// The Lexicon document of [`MANIFEST_NSID`] (`lexicons/org.example.clay.micro.manifestV2.json`).
 /// It is hand-authored beside the Rust types, which are the wire's other half; the
 /// `manifest_lexicon` test admits it and checks a built manifest against it.
-pub const MANIFEST_LEXICON: &str = include_str!("lexicons/org.example.clay.micro.manifest.json");
+pub const MANIFEST_LEXICON: &str = include_str!("lexicons/org.example.clay.micro.manifestV2.json");
 
 /// The Lexicon document of the collections the runtime defines for shells
 /// (`lexicons/org.example.clay.shell.json`): the [`SHELL_ROOTS`] token and its key and value defs.
@@ -328,7 +334,7 @@ open_vocabulary! {
 /// by name, and what it returns is admitted against this declaration.
 ///
 /// On the wire each member is an object tagged by its full Lexicon id, atproto style, the way
-/// the cartridge datums spell theirs: `org.example.clay.micro.manifest#methodEndpoint`,
+/// the cartridge datums spell theirs: `org.example.clay.micro.manifestV2#methodEndpoint`,
 /// `#callbackEndpoint` and `#viewEndpoint` ([`MANIFEST_NSID`] is the Lexicon). A member whose
 /// `$type` this build does not know is kept verbatim as [`Endpoint::Other`]: hosts carry it
 /// without serving it. A known `$type` with malformed members is an error, never `Other`.
@@ -337,20 +343,20 @@ open_vocabulary! {
 pub enum Endpoint {
     /// A request/response operation, registered under `nsid` and routed by it to its one
     /// provider (the same word as a nodule's methods).
-    #[serde(rename = "org.example.clay.micro.manifest#methodEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#methodEndpoint")]
     Method { nsid: Nsid },
     /// A request/response operation that is never registered: it is reachable only through a
     /// link or an endpoint reference a row carries. `implements` names the contract of its
     /// request and response Lexicons, and many micros may implement the same one (every
     /// toolbar action implements the toolbar's action contract). It is required: a served
     /// call is keyed by its contract, so an anonymous callback is unrepresentable.
-    #[serde(rename = "org.example.clay.micro.manifest#callbackEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#callbackEndpoint")]
     Callback { implements: Nsid },
     /// A mountable presentation. Every view has the one presentation-component contract, so
     /// `implements` only names the contract another micro requires it by (resolved to the
     /// sole view implementing it, the way a method is resolved by its NSID); a view nobody
     /// requires leaves it out.
-    #[serde(rename = "org.example.clay.micro.manifest#viewEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#viewEndpoint")]
     View {
         #[serde(skip_serializing_if = "Option::is_none")]
         implements: Option<Nsid>,
@@ -365,11 +371,11 @@ pub enum Endpoint {
 #[derive(Deserialize)]
 #[serde(tag = "$type")]
 enum KnownEndpoint {
-    #[serde(rename = "org.example.clay.micro.manifest#methodEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#methodEndpoint")]
     Method { nsid: Nsid },
-    #[serde(rename = "org.example.clay.micro.manifest#callbackEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#callbackEndpoint")]
     Callback { implements: Nsid },
-    #[serde(rename = "org.example.clay.micro.manifest#viewEndpoint")]
+    #[serde(rename = "org.example.clay.micro.manifestV2#viewEndpoint")]
     View { implements: Option<Nsid> },
     #[serde(other)]
     Unknown,

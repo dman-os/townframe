@@ -172,6 +172,38 @@ mod tests {
     }
 
     #[test]
+    fn authored_manifest_passes_cabinet_atproto_data_model_validation() {
+        let request = author(PUBLISHER, serde_json::from_value(stage()).unwrap()).unwrap();
+        let output = serde_json::to_value(request).unwrap();
+        let description = &output["envelope"]["micro"]["description"];
+        let lexicon: Value = serde_json::from_str(clay_mdk::MANIFEST_LEXICON).unwrap();
+        let defs = lexicon["defs"].as_object().unwrap();
+        let lexicons = std::collections::BTreeMap::from([(clay_mdk::MANIFEST_NSID, defs)]);
+        big_cabinet_core::datum::validate_object_value(
+            &lexicons,
+            clay_mdk::MANIFEST_NSID,
+            description,
+            "$",
+        )
+        .expect("Lab's manifestV2 description passes Cabinet's ATProto data-model validation");
+
+        let mut legacy = description.clone();
+        legacy["contributions"][0]["value"]["content"] = json!({ "$link": 0 });
+        let err = big_cabinet_core::datum::validate_object_value(
+            &lexicons,
+            clay_mdk::MANIFEST_NSID,
+            &legacy,
+            "$",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("ATProto data model"),
+            "legacy `$link` must be refused by Cabinet's data-model check: {err}"
+        );
+    }
+
+    #[test]
     fn refuses_other_packages_decorated_envelopes_and_non_registry_pins() {
         let pin = stage()["components"]["component"].clone();
         let reference = pin["ref"].as_str().unwrap();

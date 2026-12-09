@@ -16,15 +16,11 @@ cargo build --locked --config 'resolver.feature-unification="selected"' \
 
 Only the host author example needs `--features authoring`. Build or run `emit_manifest` without it for ordinary sidecar packaging.
 
-### Live result: staging works; publication is blocked
+### Current result: manifestV2 publishes; the legacy link form is rejected
 
-On a fresh private node the upload returned 62,574,870 bytes, and the authored request retained the exact `components` map from [the real stage response](examples/fixtures/lab-staged.json). Do not reuse the fixture for publication. The registry refused `publishCartridgeVersion` with HTTP 400 (`Storage`):
+On a fresh private node the upload returned 62,574,870 bytes, and the authored request retained the exact `components` map from [the real stage response](examples/fixtures/lab-staged.json). Do not reuse the fixture for publication. The current `org.example.clay.micro.manifestV2` description passes Cabinet's ATProto data-model validation and `publishCartridgeVersion`; its row link is the typed object `{"$type":"org.example.clay.micro.manifestV2#link","index":0}`.
 
-```text
-registry state failed: datum org.example.daybook.cartridge/1.0.0 value is invalid: at `$`: the submitted value violates JSON Schema at ``: value violates the ATProto data model
-```
-
-The error reports the datum root, not the nested field. The submitted request contains the integer `0` at JSON Pointer `/envelope/micro/description/contributions/0/value/content/$link`: [Clay uses that integer as an index into the row's links](../clay_mdk/link.rs). [Cabinet's data-model validator](../big_cabinet_core/datum/value.rs) reserves `$link` for a CID string, even inside the micro description. Removing or renaming the field here would change Lab's manifest. The walkthrough therefore stops at publish on this version; the resolve command and comparisons below are the acceptance checks once that wire incompatibility is settled. No installation or grant is part of this walkthrough.
+The earlier manifest used `{"$link":0}` at JSON Pointer `/envelope/micro/description/contributions/0/value/content/$link`. [Cabinet's data-model validator](../big_cabinet_core/datum/value.rs) reserves `$link` for a CID string and rejects that integer with HTTP 400 (`Storage`). ManifestV2 keeps the runtime CBOR tag `43000` while using `$type` plus `index` in JSON, so the published description no longer conflicts with ATProto. The resolve command and comparisons below remain the publication acceptance checks. No installation or grant is part of this walkthrough.
 
 ### Rehearse on an isolated node (Linux, Bash)
 

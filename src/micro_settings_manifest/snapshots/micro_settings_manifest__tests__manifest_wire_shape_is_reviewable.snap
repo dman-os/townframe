@@ -11,9 +11,9 @@ entrypoints:
   installer: ~
 endpoints:
   list:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
   section:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires:
   - binding: opened
     contract: org.example.dayframe.shell.opened
@@ -50,9 +50,11 @@ contributions:
     key: dayframe.settings
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       details:
-        $link: 1
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 1
       sockets:
         - list
       title: Settings

@@ -435,6 +435,7 @@ pub use manifest::Endpoint;
 pub use manifest::Entrypoints;
 pub use manifest::FacetAccess;
 pub use manifest::InterfaceRef;
+pub use manifest::LINK_TYPE;
 pub use manifest::LOCAL_NAMESPACE;
 pub use manifest::LexRef;
 pub use manifest::LinkDeclaration;

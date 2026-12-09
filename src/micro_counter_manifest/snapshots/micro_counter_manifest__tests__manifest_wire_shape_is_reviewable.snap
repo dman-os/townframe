@@ -11,15 +11,15 @@ entrypoints:
   installer: ~
 endpoints:
   badge:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
   count:
-    $type: "org.example.clay.micro.manifest#methodEndpoint"
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
     nsid: org.example.dayframe.counter.count
   increment:
-    $type: "org.example.clay.micro.manifest#callbackEndpoint"
+    $type: "org.example.clay.micro.manifestV2#callbackEndpoint"
     implements: org.example.dayframe.toolbar.action
   view:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires: []
 configuration_requests:
   - binding: counter
@@ -50,7 +50,8 @@ contributions:
     key: dayframe.counter
     value:
       detail:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Counter (Wasm)
     links:
       - index: 0
@@ -60,7 +61,8 @@ contributions:
     key: increment
     value:
       action:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       icon: plus
       label: Increment
     links:
@@ -71,7 +73,8 @@ contributions:
     key: dayframe.counter
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Counter (Wasm)
     links:
       - index: 0

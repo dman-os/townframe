@@ -43,6 +43,45 @@ impl Operator {
         self.0.call(RequestContext::root(), request).await.unwrap()
     }
 
+    /// Stage and attempt to publish a fixture, returning the registry response without unwrapping.
+    pub(super) async fn try_publish_micro(
+        &self,
+        fixture: FixtureCartridge,
+    ) -> Result<(), service_core_rs::ClientError<big_cartridges_core::protocol::CartridgesError>>
+    {
+        let put = self
+            .call(MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..BlobsScope::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            })
+            .await
+            .capability_id;
+        for bytes in fixture.blobs.values() {
+            self.0
+                .call_with_metadata(
+                    Envelope::new(RequestContext::root(), PutBlob { capability: put })
+                        .with_body(Body::Bytes(ByteBody::from_bytes(bytes.to_vec()))),
+                )
+                .await
+                .unwrap();
+        }
+        let staged = self.call(fixture.stage_request()).await;
+        self.0
+            .call(
+                RequestContext::root(),
+                PublishCartridgeVersion {
+                    envelope: fixture.publishable(staged),
+                },
+            )
+            .await
+            .map(|_| ())
+    }
+
     /// Stage and publish the signed fixture, then pin the published version at its actual heads.
     pub(super) async fn install_micro(&self, fixture: FixtureCartridge) -> CartridgeId {
         let id = fixture.resolved.cartridge.id.clone();
