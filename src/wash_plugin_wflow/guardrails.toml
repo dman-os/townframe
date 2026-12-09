@@ -8,3 +8,8 @@ allowed_dependencies = [
     "wflow_wdk",
 ]
 allow_external_api_types = false
+
+[builds.native]
+features = []
+required_features = []
+default_features = true

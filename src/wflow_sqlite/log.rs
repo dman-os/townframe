@@ -107,8 +107,8 @@ pub async fn append_in<W: Executor>(
     expected_lsn: Lsn,
     entry_bytes: Vec<u8>,
 ) -> Result<Lsn, LogError> {
-    let partition_i64 = u64_to_i64(partition_incarnation, "partition_incarnation")
-        .map_err(not_committed)?;
+    let partition_i64 =
+        u64_to_i64(partition_incarnation, "partition_incarnation").map_err(not_committed)?;
     let mut meta = load_meta(tx, partition_i64).await?;
     if meta.authority_epoch != authority_epoch {
         return Err(LogError::Fenced {
@@ -134,8 +134,8 @@ pub async fn append_in<W: Executor>(
 
 impl<D: SqliteDb> LogStore for SqliteLogStore<D> {
     async fn open(&self, partition_incarnation: u64) -> Result<LogHeader, LogError> {
-        let partition_i64 = u64_to_i64(partition_incarnation, "partition_incarnation")
-            .map_err(not_committed)?;
+        let partition_i64 =
+            u64_to_i64(partition_incarnation, "partition_incarnation").map_err(not_committed)?;
         let tx = self.db.begin_write().await.map_err(not_committed)?;
         let result = async {
             let mut meta = load_meta(&tx, partition_i64).await?;
@@ -196,8 +196,8 @@ impl<D: SqliteDb> LogStore for SqliteLogStore<D> {
         from_lsn: Lsn,
         limit: usize,
     ) -> Result<LogPage, LogError> {
-        let partition_i64 = u64_to_i64(partition_incarnation, "partition_incarnation")
-            .map_err(not_committed)?;
+        let partition_i64 =
+            u64_to_i64(partition_incarnation, "partition_incarnation").map_err(not_committed)?;
         let read = self.db.begin_read().await.map_err(not_committed)?;
         let result = async {
             let meta = load_meta(&read, partition_i64).await?;
@@ -243,8 +243,8 @@ impl<D: SqliteDb> LogStore for SqliteLogStore<D> {
         archived_lsn: Lsn,
         page_size: usize,
     ) -> Result<TrimProgress, LogError> {
-        let partition_i64 = u64_to_i64(partition_incarnation, "partition_incarnation")
-            .map_err(not_committed)?;
+        let partition_i64 =
+            u64_to_i64(partition_incarnation, "partition_incarnation").map_err(not_committed)?;
         let tx = self.db.begin_write().await.map_err(not_committed)?;
         let result = async {
             let mut meta = load_meta(&tx, partition_i64).await?;

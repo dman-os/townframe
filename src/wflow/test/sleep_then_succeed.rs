@@ -1,54 +1,57 @@
-use crate::interlude::*;
+use color_eyre::eyre;
+use wflow_core::partition::JobOutcome;
+use wflow_core::partition::Transition;
+use wflow_core::partition::WaitResolution;
+use wflow_driver::driver::DriverExit;
 
 use crate::test::InitialWorkload;
 use crate::test::WflowTestContext;
 use crate::test::test_wflows_wasm_path;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_sleep_then_succeed() -> Res<()> {
+async fn test_sleep_then_succeed() -> eyre::Result<()> {
     utils_rs::testing::setup_tracing_once();
 
     let test_cx = WflowTestContext::builder()
         .initial_workloads(vec![InitialWorkload {
             wasm_path: test_wflows_wasm_path()?,
-            wflow_keys: vec!["sleep_then_succeed".to_string()],
+            wflow_keys: vec!["sleep_then_succeed".to_owned()],
         }])
         .build()
         .await?
         .start()
         .await?;
 
-    let job_id: Arc<str> = "test-sleep-then-succeed-1".into();
-    let args_json = serde_json::to_string(&serde_json::json!({
-        "millis": 200_u64
-    }))?;
+    let job_id = "test-sleep-then-succeed-1";
+    let args_json = serde_json::to_string(&serde_json::json!({ "millis": 150_u64 }))?;
     test_cx
-        .schedule_job(Arc::clone(&job_id), "sleep_then_succeed", args_json)
+        .submit(job_id, "sleep_then_succeed", args_json)
         .await?;
 
     test_cx
-        .wait_until_entry(0, 10, |_entry_id, entry| {
-            use wflow_core::partition::job_events::JobRunResult;
-            use wflow_core::partition::log::PartitionLogEntry;
-            matches!(
-                entry,
-                PartitionLogEntry::JobEffectResult(event)
-                    if event.job_id == job_id && matches!(event.result, JobRunResult::StepWait(_))
-            )
+        .wait_until_log_entry(|_, transition| {
+            matches!(transition, Transition::WaitRegistered { key, .. } if key == job_id)
         })
         .await?;
 
     test_cx
-        .wait_until_entry(0, 10, |_entry_id, entry| {
-            use wflow_core::partition::log::PartitionLogEntry;
+        .wait_until_log_entry(|_, transition| {
             matches!(
-                entry,
-                PartitionLogEntry::JobTimerFired(event) if event.job_id == job_id
+                transition,
+                Transition::WaitResolved {
+                    key,
+                    resolution: WaitResolution::Timer,
+                    ..
+                } if key == job_id
             )
         })
         .await?;
 
-    test_cx.wait_until_no_active_jobs(10).await?;
-    test_cx.stop().await?;
+    let receipt = test_cx.wait_until_settled(job_id).await?;
+    assert_eq!(receipt.outcome, JobOutcome::Completed("null".to_owned()));
+    assert_eq!(receipt.steps, 1);
+
+    let exit = test_cx.stop().await?;
+    assert!(matches!(exit, DriverExit::Stopped), "got {exit:?}");
     Ok(())
 }

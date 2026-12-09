@@ -1,6 +1,14 @@
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
+//! Native `wflow` runtime facade.
+//!
+//! Composes [`wflow_driver`] over [`wflow_sqlite`] (backed by [`sqlite_rs::Database`]) and
+//! [`wash_plugin_wflow`] (Wasmtime/wash execution host) or [`wflow_driver::host::NativeHost`].
+//! Every crate in the stack is re-exported so native embedders have one entry point.
+
+pub use wash_plugin_wflow;
+pub use wflow_core;
+pub use wflow_driver;
+pub use wflow_sqlite;
+pub use wflow_wdk;
 
 #[cfg(any(test, feature = "test-harness"))]
 pub mod test;
@@ -12,134 +20,104 @@ pub use test::WflowTestContext;
 #[cfg(any(test, feature = "test-harness"))]
 pub use test::WflowTestContextBuilder;
 
-pub mod ingress;
-pub mod kvstore;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
-pub use ingress::PartitionLogIngress;
-pub use ingress::WflowIngress;
-pub use kvstore::SqliteKvFactory;
-pub use kvstore::SqliteKvStore;
-pub use wash_plugin_wflow;
-pub use wflow_core;
-pub use wflow_tokio;
-
-use crate::interlude::*;
-
+use big_automata::kit::Clock;
+use big_automata::kit::Instant;
 use sqlite_rs::Database;
-use wash_runtime::*;
-use wflow_core::r#gen::types::PartitionId;
-use wflow_core::kvstore::KvStore;
+use wash_plugin_wflow::WflowPlugin;
+use wflow_core::activation::ActivationConfig;
+use wflow_core::compactor::CompactorConfig;
+use wflow_core::partition::InvocationRetryPolicy;
+use wflow_core::scheduler::SchedulerConfig;
+use wflow_driver::driver::DriverConfig;
+use wflow_driver::driver::DriverExit;
+use wflow_driver::driver::PartitionHandle;
+use wflow_driver::driver::WallClock;
+use wflow_sqlite::SqliteWflowStore;
 
-// pub struct Config {}
-
-#[derive(Clone)]
-pub struct Ctx {
-    pub metastore: Arc<dyn wflow_core::metastore::MetdataStore>,
-    pub logstore: Arc<dyn wflow_core::log::LogStore>,
-    pub snapstore: Arc<dyn wflow_core::snapstore::SnapStore<Snapshot = Arc<[u8]>>>,
-    pub factory: Option<SqliteKvFactory>,
+/// Real monotonic clock for native partitions.
+pub fn system_mono_clock() -> Clock {
+    Arc::new(Instant::now)
 }
 
-impl Ctx {
-    pub async fn init(db: Database) -> Res<Self> {
-        let factory = SqliteKvFactory::boot(db).await?;
-        let metastore_kv = Arc::new(factory.open_store("wflow_metastore").await?);
-        let logstore_kv = Arc::new(factory.open_store("wflow_logstore").await?);
-        let snapstore_kv = Arc::new(factory.open_store("wflow_snapstore").await?);
+/// Real wall clock (milliseconds since the Unix epoch) for native partitions.
+pub fn system_wall_clock() -> WallClock {
+    Arc::new(|| {
+        let dur = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
+    })
+}
 
-        // Create the stores
-        let metastore = Arc::new(
-            wflow_core::kvstore::metastore::KvStoreMetadtaStore::new(
-                metastore_kv as Arc<dyn KvStore + Send + Sync>,
-                wflow_core::r#gen::metastore::PartitionsMeta {
-                    version: "0".into(),
-                    partition_count: 1,
-                },
-            )
-            .await?,
+/// Sensible bounded defaults for a native partition driver.
+pub fn default_driver_config(partition_incarnation: u64) -> DriverConfig {
+    DriverConfig {
+        partition_incarnation,
+        default_policy: InvocationRetryPolicy::bounded_default(),
+        scheduler: SchedulerConfig::bounded_default(),
+        activation: ActivationConfig::bounded_default(),
+        log_page_size: 256,
+        compactor: CompactorConfig::bounded_default(),
+    }
+}
+
+/// A running native partition driver spawned on the current Tokio runtime.
+pub struct WflowPartition {
+    handle: PartitionHandle,
+    task: tokio::task::JoinHandle<DriverExit>,
+}
+
+impl WflowPartition {
+    /// Spawn a partition driver future produced by [`wflow_driver::driver::start`] on Tokio.
+    pub fn from_parts<F>(handle: PartitionHandle, driver_fut: F) -> Self
+    where
+        F: Future<Output = DriverExit> + Send + 'static,
+    {
+        let task = tokio::spawn(driver_fut);
+        Self { handle, task }
+    }
+
+    /// Start a partition driver over a migrated [`SqliteWflowStore<Database>`] and a Wasm
+    /// [`WflowPlugin`] using real system clocks.
+    pub fn start_sqlite_wasm(
+        store: &SqliteWflowStore<Database>,
+        plugin: Arc<WflowPlugin>,
+        config: DriverConfig,
+    ) -> Self {
+        let (handle, fut) = wflow_driver::driver::start(
+            store.log(),
+            store.snap(),
+            store.materialized(),
+            plugin,
+            system_mono_clock(),
+            system_wall_clock(),
+            config,
         );
-
-        let logstore =
-            wflow_core::kvstore::log::KvStoreLog::new(Arc::clone(&logstore_kv) as _).await?;
-        let logstore = Arc::new(logstore);
-        let snapstore = Arc::new(wflow_core::kvstore::snapstore::KvSnapStore::new(
-            snapstore_kv,
-        ));
-        Ok(Self {
-            metastore,
-            logstore,
-            snapstore,
-            factory: Some(factory),
-        })
+        Self::from_parts(handle, fut)
     }
-}
 
-pub async fn build_wash_host(
-    plugins: Vec<Arc<dyn plugin::HostPlugin>>,
-) -> Res<wash_runtime::host::Host> {
-    // Create a unique engine instance for each wash host to ensure complete isolation
-    // This prevents conflicts when tests run in parallel
-    let engine = engine::Engine::builder().build().to_eyre()?;
-
-    let mut host = host::HostBuilder::new().with_engine(engine);
-    for plugin in plugins {
-        host = host.with_plugin(plugin).to_eyre()?
+    /// The command handle for submitting jobs, signals, promises, pauses, resumes, and cancels.
+    pub fn handle(&self) -> &PartitionHandle {
+        &self.handle
     }
-    let host = host.build().to_eyre()?;
 
-    Ok(host)
-}
+    /// Drop the partition handle so the driver drains cleanly and takes its final snapshot,
+    /// returning its exit status.
+    pub async fn stop(self) -> DriverExit {
+        drop(self.handle);
+        self.task.await.expect("wflow driver task panicked")
+    }
 
-/// Start the partition worker for processing workflow jobs
-/// Returns both the worker handle and the working state for observation
-pub async fn start_partition_worker(
-    wcx: &Ctx,
-    wflow_plugin: Arc<wash_plugin_wflow::WflowPlugin>,
-    partition_id: PartitionId,
-) -> Res<(
-    wflow_tokio::partition::TokioPartitionWorkerHandle,
-    Arc<wflow_tokio::partition::state::PartitionWorkingState>,
-)> {
-    // Load state from snapshot if available
-    let (next_entry_id, initial_jobs_state, initial_effects) =
-        match wcx.snapstore.load_latest_snapshot(partition_id).await? {
-            Some((entry_id, snapshot)) => {
-                tracing::info!(partition_id, entry_id, "loaded state from snapshot");
-                (entry_id + 1, snapshot.jobs, snapshot.effects) // Resume from next entry after snapshot
-            }
-            None => {
-                tracing::info!(partition_id, "no snapshot found, starting from beginning");
-                (
-                    0,
-                    wflow_core::partition::state::PartitionJobsState::default(),
-                    default(),
-                )
-            }
-        };
-
-    let pcx = wflow_tokio::partition::PartitionCtx::new(
-        partition_id,
-        Arc::clone(&wcx.metastore),
-        Arc::clone(&wcx.logstore),
-        next_entry_id,
-        wflow_plugin,
-        Arc::new(wflow_tokio::local_native_host::LocalNativeHost {}),
-    );
-
-    let last_applied_entry_id = next_entry_id.saturating_sub(1);
-    let active_state = wflow_tokio::partition::state::PartitionWorkingState::new(
-        last_applied_entry_id,
-        initial_jobs_state,
-        initial_effects,
-    );
-    let active_state = Arc::new(active_state);
-
-    let worker = wflow_tokio::partition::start_tokio_worker(
-        pcx,
-        Arc::clone(&active_state),
-        Arc::clone(&wcx.snapstore),
-    )
-    .await;
-
-    Ok((worker, active_state))
+    /// Abort the driver task immediately without taking a final snapshot or trimming the log.
+    /// Useful in tests simulating an ungraceful process crash.
+    pub async fn abort(self) {
+        self.task.abort();
+        drop(self.handle);
+        drop(self.task.await);
+    }
 }

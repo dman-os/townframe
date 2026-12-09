@@ -4,12 +4,12 @@
 //! This module implements an in-memory keyvalue plugin for the wasmCloud runtime,
 //! providing the `wasi:keyvalue@0.2.0-draft` interfaces for development and testing scenarios.
 
-use crate::interlude::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 const WASI_KEYVALUE_ID: &str = "wasi-keyvalue";
-use tokio::sync::RwLock;
+use std::sync::RwLock;
 use wash_runtime::engine::workload::WorkloadItem;
 use wash_runtime::plugin::WitInterfaces;
 use wasmtime::component::HasSelf;
@@ -51,7 +51,10 @@ pub type BucketHandle = String;
 #[derive(Clone, Default)]
 pub struct WasiKeyvalue {
     /// Storage for all buckets, keyed by workload ID, then bucket name
-    #[expect(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "in-memory test plugin maps workload_id -> bucket -> data"
+    )]
     storage: Arc<RwLock<HashMap<Arc<str>, HashMap<String, BucketData>>>>,
 }
 
@@ -84,7 +87,7 @@ impl WasiKeyvalue {
         key: &str,
         value: Vec<u8>,
     ) -> anyhow::Result<()> {
-        let mut storage = self.storage.write().await;
+        let mut storage = self.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage.entry(workload_id.into()).or_default();
 
         // Create bucket if it doesn't exist
@@ -115,7 +118,7 @@ impl bindings::wasi::keyvalue::store::Host for SharedWashCtx {
     ) -> wasmtime::Result<Result<Resource<BucketHandle>, StoreError>> {
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -146,7 +149,7 @@ impl bindings::wasi::keyvalue::store::HostBucket for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let storage = plugin.storage.read().await;
+        let storage = plugin.storage.read().expect("keyvalue storage lock");
         let empty_map = HashMap::new();
         let workload_storage = storage
             .get(&self.active_ctx.workload_id)
@@ -173,7 +176,7 @@ impl bindings::wasi::keyvalue::store::HostBucket for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -198,7 +201,7 @@ impl bindings::wasi::keyvalue::store::HostBucket for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -223,7 +226,7 @@ impl bindings::wasi::keyvalue::store::HostBucket for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let storage = plugin.storage.read().await;
+        let storage = plugin.storage.read().expect("keyvalue storage lock");
         let empty_map = HashMap::new();
         let workload_storage = storage.get(&self.active_ctx.id[..]).unwrap_or(&empty_map);
 
@@ -244,7 +247,7 @@ impl bindings::wasi::keyvalue::store::HostBucket for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let storage = plugin.storage.read().await;
+        let storage = plugin.storage.read().expect("keyvalue storage lock");
         let empty_map = HashMap::new();
         let workload_storage = storage.get(&self.active_ctx.id[..]).unwrap_or(&empty_map);
 
@@ -302,7 +305,7 @@ impl bindings::wasi::keyvalue::atomics::Host for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -350,7 +353,7 @@ impl bindings::wasi::keyvalue::batch::Host for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let storage = plugin.storage.read().await;
+        let storage = plugin.storage.read().expect("keyvalue storage lock");
         let empty_map = HashMap::new();
         let workload_storage = storage
             .get(&self.active_ctx.workload_id[..])
@@ -385,7 +388,7 @@ impl bindings::wasi::keyvalue::batch::Host for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -412,7 +415,7 @@ impl bindings::wasi::keyvalue::batch::Host for SharedWashCtx {
 
         let plugin = self.active_ctx.get_plugin::<WasiKeyvalue>(WASI_KEYVALUE_ID);
 
-        let mut storage = plugin.storage.write().await;
+        let mut storage = plugin.storage.write().expect("keyvalue storage lock");
         let workload_storage = storage
             .entry(Arc::clone(&self.active_ctx.workload_id))
             .or_default();
@@ -490,8 +493,8 @@ impl HostPlugin for WasiKeyvalue {
         );
 
         // Initialize storage for this workload
-        let mut storage = self.storage.write().await;
-        storage.entry(Arc::clone(&id)).or_insert_with(HashMap::new);
+        let mut storage = self.storage.write().expect("keyvalue storage lock");
+        storage.entry(Arc::clone(&id)).or_default();
 
         tracing::debug!(%id,"WasiKeyvalue plugin bound to workload");
 
@@ -504,7 +507,7 @@ impl HostPlugin for WasiKeyvalue {
         _interfaces: WitInterfaces<'_>,
     ) -> anyhow::Result<()> {
         // Clean up storage for this workload
-        let mut storage = self.storage.write().await;
+        let mut storage = self.storage.write().expect("keyvalue storage lock");
         storage.remove(workload_id);
 
         tracing::debug!("WasiKeyvalue plugin unbound from workload '{workload_id}'");

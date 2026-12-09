@@ -16701,15 +16701,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm_utils_rs"
-version = "0.1.0"
-dependencies = [
- "serde",
- "utils_rs",
- "wit-bindgen 0.62.0",
-]
-
-[[package]]
 name = "wasmi"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17631,8 +17622,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "futures",
- "insta",
+ "big_automata",
+ "color-eyre",
+ "serde",
  "serde_json",
  "sqlite_rs",
  "tempfile",
@@ -17643,23 +17635,21 @@ dependencies = [
  "wash_plugin_wflow",
  "wasmtime",
  "wflow_core",
- "wflow_tokio",
+ "wflow_driver",
+ "wflow_sqlite",
+ "wflow_wdk",
 ]
 
 [[package]]
 name = "wflow_core"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "big_automata",
  "color-eyre",
  "futures",
- "loom",
  "proptest",
  "serde",
  "serde_json",
- "tracing",
- "utils_rs",
  "wflow_wdk",
 ]
 
@@ -17679,20 +17669,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wflow_sdk"
-version = "0.1.0"
-dependencies = [
- "color-eyre",
- "displaydoc",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "utils_rs",
- "wasm_utils_rs",
- "wit-bindgen 0.62.0",
-]
-
-[[package]]
 name = "wflow_sqlite"
 version = "0.1.0"
 dependencies = [
@@ -17705,20 +17681,6 @@ dependencies = [
  "wflow_core",
  "wflow_driver",
  "wflow_wdk",
-]
-
-[[package]]
-name = "wflow_tokio"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "async-trait",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "utils_rs",
- "wflow_core",
 ]
 
 [[package]]

@@ -130,7 +130,11 @@ async fn atomic_commit_persists_log_and_materialized_together_and_rolls_back_on_
     let store = SqliteWflowStore::open(db).await.expect("migrate");
     let p = 3;
     let hdr = store.log().open(p).await.expect("open log");
-    let mut machine = PartitionMachine::new(p, hdr.authority_epoch, InvocationRetryPolicy::bounded_default());
+    let mut machine = PartitionMachine::new(
+        p,
+        hdr.authority_epoch,
+        InvocationRetryPolicy::bounded_default(),
+    );
     let Decision::Commit(tr1) = machine.prepare(Command::Submit {
         key: "k1".into(),
         target: WflowTarget::unpinned("wf"),
@@ -151,14 +155,24 @@ async fn atomic_commit_persists_log_and_materialized_together_and_rolls_back_on_
     assert_eq!(lsn, 1);
     assert_eq!(rev, 1);
     assert_eq!(store.materialized().applied_lsn(p).await.unwrap(), 1);
-    assert!(store.materialized().get_job(p, "k1").await.unwrap().is_some());
+    assert!(
+        store
+            .materialized()
+            .get_job(p, "k1")
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     // Wrong epoch rolls back both log and materialized.
     let err = store
         .commit_transition_atomic(p, hdr.authority_epoch + 99, 2, &tr1)
         .await
         .expect_err("fenced epoch must fail");
-    assert!(matches!(err, AtomicCommitError::Log(LogError::Fenced { .. })));
+    assert!(matches!(
+        err,
+        AtomicCommitError::Log(LogError::Fenced { .. })
+    ));
     assert_eq!(store.materialized().applied_lsn(p).await.unwrap(), 1);
     let page = store.log().read_range(p, 1, 10).await.unwrap();
     assert_eq!(page.entries.len(), 1);
@@ -230,7 +244,11 @@ async fn faulty_db_crash_between_log_append_and_materialize_heals_on_rebuild() {
     let mat = store.materialized();
     let p = 9;
     let hdr = log.open(p).await.expect("open");
-    let machine = PartitionMachine::new(p, hdr.authority_epoch, InvocationRetryPolicy::bounded_default());
+    let machine = PartitionMachine::new(
+        p,
+        hdr.authority_epoch,
+        InvocationRetryPolicy::bounded_default(),
+    );
     let Decision::Commit(tr1) = machine.prepare(Command::Submit {
         key: "heal-me".into(),
         target: WflowTarget::unpinned("wf"),
@@ -293,9 +311,7 @@ async fn driver_recovers_from_faulty_db_crash_after_step_without_rerunning_step(
                             }
                         })
                         .await?;
-                    let second: usize = cx
-                        .run("step-2", || async move { Ok(first + 10) })
-                        .await?;
+                    let second: usize = cx.run("step-2", || async move { Ok(first + 10) }).await?;
                     Ok(second.to_string())
                 }) as BoxWflow
             })
@@ -366,7 +382,12 @@ async fn driver_recovers_from_faulty_db_crash_after_step_without_rerunning_step(
 
     let receipt = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(r) = store.materialized().get_receipt(p, "crash-job").await.unwrap() {
+            if let Some(r) = store
+                .materialized()
+                .get_receipt(p, "crash-job")
+                .await
+                .unwrap()
+            {
                 break r;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -400,9 +421,7 @@ async fn driver_persists_snapshots_trims_and_reopens_from_sqlite_file() {
         let host = NativeHost::new(Arc::clone(&mono), |key, mut cx: WflowCtx, args: Json| {
             (key == "signal_echo").then(move || {
                 Box::pin(async move {
-                    let prefix: String = cx
-                        .run("parse", move || async move { Ok(args) })
-                        .await?;
+                    let prefix: String = cx.run("parse", move || async move { Ok(args) }).await?;
                     let msg: String = cx.recv("inbox").await?;
                     Ok(format!("{prefix}:{msg}"))
                 }) as BoxWflow
@@ -452,7 +471,10 @@ async fn driver_persists_snapshots_trims_and_reopens_from_sqlite_file() {
         })
         .await
         .expect("settled");
-        assert_eq!(receipt.outcome, JobOutcome::Completed("\"hi\":world".into()));
+        assert_eq!(
+            receipt.outcome,
+            JobOutcome::Completed("\"hi\":world".into())
+        );
 
         drop(handle);
         assert!(matches!(task.await.unwrap(), DriverExit::Stopped));

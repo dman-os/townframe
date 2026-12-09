@@ -87,7 +87,7 @@ pub struct Plan {
     pub commands: Vec<Vec<String>>,
 }
 
-const PILOT_API_PACKAGES: &[&str] = &["big_sync_core", "wflow_sdk"];
+const PILOT_API_PACKAGES: &[&str] = &["big_sync_core"];
 
 fn infer_role(name: &str) -> LayerRole {
     match name {
@@ -95,7 +95,7 @@ fn infer_role(name: &str) -> LayerRole {
             LayerRole::Foundation
         }
         "big_sync_core" | "wflow_core" => LayerRole::Domain,
-        "wflow_sdk" => LayerRole::Interface,
+        "wflow_wdk" => LayerRole::Interface,
         "test_wflows" => LayerRole::Plugin,
         "btress_sysadmin" => LayerRole::Application,
         "xtask" => LayerRole::Tooling,

@@ -264,13 +264,34 @@ where
         .expect("commit snap");
     log.trim_through(p, epoch, 2, 10).await.expect("trim log");
 
-    // 2. Append post-snapshot transitions (LSNs 3..=9):
-    //    - Grant lease + RegisterWait (timer at 500ms) on j1
-    //    - Grant lease + CompleteJob on j2 (settled receipt expiring at 100 + 50 = 150ms)
-    //    - Submit + Grant lease + HandlerUnavailable on j3 (retry backoff at 500ms, testing
-    //      DurableDeadline::Retry and Timer-before-Retry tie-break ordering at fire_at_ms = 500)
+    // 2. Append post-snapshot transitions (LSNs 3..=9): timer wait on j1, settled receipt on j2,
+    //    and retry backoff at the same fire_at_ms = 500 on j3.
+    append_post_snapshot_transitions(p, epoch, &mut machine, &pin_a, log, live).await;
+
+    // Verify live materialized queries and rebuild parity from SnapStore + trimmed LogStore.
+    assert_live_and_rebuilt_parity(p, epoch, policy, &machine, &pin_a, log, snap, live, rebuilt)
+        .await;
+}
+
+async fn append_post_snapshot_transitions<L: LogStore, M: MaterializedStore>(
+    p: u64,
+    epoch: u64,
+    machine: &mut PartitionMachine,
+    pin_a: &WflowTarget,
+    log: &L,
+    live: &M,
+) {
+    let apply_cmd = |machine: &mut PartitionMachine, cmd: Command| match machine.prepare(cmd) {
+        Decision::Commit(tr) => {
+            let lsn = machine.last_lsn() + 1;
+            machine.apply(lsn, tr.clone());
+            (lsn, tr)
+        }
+        other => panic!("expected Commit, got {other:?}"),
+    };
+
     let (lsn3, tr3) = apply_cmd(
-        &mut machine,
+        machine,
         Command::GrantLease {
             key: "j1".into(),
             now_ms: 20,
@@ -278,7 +299,7 @@ where
     );
     let lease_j1 = machine.job("j1").unwrap().current_lease().unwrap();
     let (lsn4, tr4) = apply_cmd(
-        &mut machine,
+        machine,
         Command::RegisterWait {
             key: "j1".into(),
             lease: lease_j1,
@@ -292,7 +313,7 @@ where
         },
     );
     let (lsn5, tr5) = apply_cmd(
-        &mut machine,
+        machine,
         Command::GrantLease {
             key: "j2".into(),
             now_ms: 30,
@@ -300,7 +321,7 @@ where
     );
     let lease_j2 = machine.job("j2").unwrap().current_lease().unwrap();
     let (lsn6, tr6) = apply_cmd(
-        &mut machine,
+        machine,
         Command::AttemptFinished {
             key: "j2".into(),
             lease: lease_j2,
@@ -313,7 +334,7 @@ where
     j3_policy.initial_delay_ms = 400;
     j3_policy.max_delay_ms = 400;
     let (lsn7, tr7) = apply_cmd(
-        &mut machine,
+        machine,
         Command::Submit {
             key: "j3".into(),
             target: pin_a.clone(),
@@ -325,7 +346,7 @@ where
         },
     );
     let (lsn8, tr8) = apply_cmd(
-        &mut machine,
+        machine,
         Command::GrantLease {
             key: "j3".into(),
             now_ms: 100,
@@ -333,7 +354,7 @@ where
     );
     let lease_j3 = machine.job("j3").unwrap().current_lease().unwrap();
     let (lsn9, tr9) = apply_cmd(
-        &mut machine,
+        machine,
         Command::AttemptFailed {
             key: "j3".into(),
             lease: lease_j3,
@@ -356,10 +377,6 @@ where
         log.append(p, epoch, lsn, bytes).await.expect("log append");
         live.apply(p, lsn, tr).await.expect("mat apply");
     }
-
-    // Verify live materialized queries and rebuild parity from SnapStore + trimmed LogStore.
-    assert_live_and_rebuilt_parity(p, epoch, policy, &machine, &pin_a, log, snap, live, rebuilt)
-        .await;
 }
 
 #[expect(

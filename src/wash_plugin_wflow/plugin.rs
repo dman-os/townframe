@@ -32,6 +32,19 @@ use crate::binds_service::townframe::wflow::host;
 use crate::binds_service::townframe::wflow::types;
 use crate::wit_conv;
 
+/// Type-erased bound Wasm workload so downstream callers proving `WflowPlugin: Send + Sync`
+/// inside deep async driver futures do not have to recurse into `wash_runtime` / `wasmtime`
+/// internal types.
+trait BoundWorkload: Send + Sync {
+    fn wflow_keys(&self) -> &HashSet<Arc<str>>;
+    fn spawn_session(
+        self: Arc<Self>,
+        clock: Clock,
+        attempts: AttemptMap,
+        start: Start,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<WasmSession, SpawnError>> + Send>>;
+}
+
 struct WflowWorkload {
     wflow_keys: HashSet<Arc<str>>,
     instance_pre: ServicePre<SharedWashCtx>,
@@ -39,12 +52,117 @@ struct WflowWorkload {
     component_id: Arc<str>,
 }
 
+impl BoundWorkload for WflowWorkload {
+    fn wflow_keys(&self) -> &HashSet<Arc<str>> {
+        &self.wflow_keys
+    }
+
+    fn spawn_session(
+        self: Arc<Self>,
+        clock: Clock,
+        attempts: AttemptMap,
+        start: Start,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<WasmSession, SpawnError>> + Send>>
+    {
+        Box::pin(async move {
+            let mut store = self
+                .resolved_handle
+                .new_store(&self.component_id)
+                .await
+                .map_err(|err| SpawnError::Unavailable {
+                    message: format!("error creating component store: {err}"),
+                })?;
+            let instance = self
+                .instance_pre
+                .instantiate_async(&mut store)
+                .await
+                .map_err(|err| SpawnError::Unavailable {
+                    message: format!("error instantiating wflow component: {err}"),
+                })?;
+
+            let ctx_id = Arc::clone(&store.data().active_ctx.id);
+            let (yield_tx, yield_rx) = mpsc::unbounded_channel();
+            let (resume_tx, resume_rx) = mpsc::unbounded_channel();
+            let cancel_token = CancellationToken::new();
+
+            let machine = ReplayMachine::new(clock(), start.journal, start.retry_info);
+            let attempt = Arc::new(ActiveAttempt::new(
+                start.job_id.clone(),
+                clock,
+                machine,
+                yield_tx,
+                resume_rx,
+                cancel_token.clone(),
+            ));
+
+            let prev = attempts
+                .write()
+                .expect("active_attempts lock")
+                .insert(Arc::clone(&ctx_id), Arc::clone(&attempt));
+            assert!(prev.is_none(), "duplicate wash ctx id {ctx_id:?}");
+
+            let run_args = bundle::RunArgs {
+                job_id: start.job_id,
+                wflow_key: start.wflow_key,
+                args_json: start.args_json,
+            };
+
+            let task_attempts = Arc::clone(&attempts);
+            let task_ctx_id = Arc::clone(&ctx_id);
+            let task_cancel = cancel_token.clone();
+            let join_handle = tokio::spawn(async move {
+                let outcome = task_cancel
+                    .run_until_cancelled(async move {
+                        store
+                            .run_concurrent(async move |accessor| {
+                                instance
+                                    .townframe_wflow_bundle()
+                                    .call_run(accessor, run_args)
+                                    .await
+                            })
+                            .await
+                            .and_then(|res| res)
+                    })
+                    .await;
+
+                if let Some(call_result) = outcome {
+                    match call_result {
+                        Ok(Ok(value_json)) => attempt.on_returned(Ok(value_json)),
+                        Ok(Err(types::WflowError::Terminal(err))) => {
+                            attempt.on_returned(Err(TerminalError::new(err.message)));
+                        }
+                        Ok(Err(types::WflowError::Transient(msg))) => {
+                            attempt.on_failed(msg);
+                        }
+                        Err(trap) => {
+                            attempt.on_panicked(format!("{trap:#}"));
+                        }
+                    }
+                }
+                task_attempts
+                    .write()
+                    .expect("active_attempts lock")
+                    .remove(&task_ctx_id);
+            });
+
+            Ok(WasmSession::new(
+                attempts,
+                ctx_id,
+                yield_rx,
+                resume_tx,
+                cancel_token,
+                join_handle,
+            ))
+        })
+    }
+}
+
 /// `wash-runtime` plugin that binds `townframe:wflow` workloads and executes attempts as a
 /// [`wflow_driver::host::Host`].
 pub struct WflowPlugin {
     clock: Clock,
     pending_workloads: RwLock<HashMap<Arc<str>, HashSet<Arc<str>>>>,
-    active_workloads: RwLock<HashMap<Arc<str>, Arc<WflowWorkload>>>,
+    active_workloads: RwLock<HashMap<Arc<str>, Arc<dyn BoundWorkload>>>,
     active_keys: RwLock<HashMap<Arc<str>, Arc<str>>>,
     active_attempts: AttemptMap,
 }
@@ -86,7 +204,7 @@ impl WflowPlugin {
             .cloned()
     }
 
-    fn lookup_workload(&self, wflow_key: &str) -> Option<Arc<WflowWorkload>> {
+    fn lookup_workload(&self, wflow_key: &str) -> Option<Arc<dyn BoundWorkload>> {
         let workload_id = self
             .active_keys
             .read()
@@ -107,104 +225,29 @@ impl WflowPlugin {
                 message: format!("no wasm workload serves wflow key {:?}", start.wflow_key),
             });
         };
-
-        let mut store = workload
-            .resolved_handle
-            .new_store(&workload.component_id)
+        workload
+            .spawn_session(
+                Clock::clone(&self.clock),
+                Arc::clone(&self.active_attempts),
+                start,
+            )
             .await
-            .map_err(|err| SpawnError::Unavailable {
-                message: format!("error creating component store: {err}"),
-            })?;
-        let instance = workload
-            .instance_pre
-            .instantiate_async(&mut store)
-            .await
-            .map_err(|err| SpawnError::Unavailable {
-                message: format!("error instantiating wflow component: {err}"),
-            })?;
-
-        let ctx_id = Arc::clone(&store.data().active_ctx.id);
-        let (yield_tx, yield_rx) = mpsc::unbounded_channel();
-        let (resume_tx, resume_rx) = mpsc::unbounded_channel();
-        let cancel_token = CancellationToken::new();
-
-        let machine = ReplayMachine::new((self.clock)(), start.journal, start.retry_info);
-        let attempt = Arc::new(ActiveAttempt::new(
-            start.job_id.clone(),
-            Clock::clone(&self.clock),
-            machine,
-            yield_tx,
-            resume_rx,
-            cancel_token.clone(),
-        ));
-
-        let prev = self
-            .active_attempts
-            .write()
-            .expect("active_attempts lock")
-            .insert(Arc::clone(&ctx_id), Arc::clone(&attempt));
-        assert!(prev.is_none(), "duplicate wash ctx id {ctx_id:?}");
-
-        let run_args = bundle::RunArgs {
-            job_id: start.job_id,
-            wflow_key: start.wflow_key,
-            args_json: start.args_json,
-        };
-
-        let task_attempts = Arc::clone(&self.active_attempts);
-        let task_ctx_id = Arc::clone(&ctx_id);
-        let task_cancel = cancel_token.clone();
-        let join_handle = tokio::spawn(async move {
-            let outcome = task_cancel
-                .run_until_cancelled(async move {
-                    store
-                        .run_concurrent(async move |accessor| {
-                            instance
-                                .townframe_wflow_bundle()
-                                .call_run(accessor, run_args)
-                                .await
-                        })
-                        .await
-                        .and_then(|res| res)
-                })
-                .await;
-
-            if let Some(call_result) = outcome {
-                match call_result {
-                    Ok(Ok(value_json)) => attempt.on_returned(Ok(value_json)),
-                    Ok(Err(types::WflowError::Terminal(err))) => {
-                        attempt.on_returned(Err(TerminalError::new(err.message)));
-                    }
-                    Ok(Err(types::WflowError::Transient(msg))) => {
-                        attempt.on_failed(msg);
-                    }
-                    Err(trap) => {
-                        attempt.on_panicked(format!("{trap:#}"));
-                    }
-                }
-            }
-            task_attempts
-                .write()
-                .expect("active_attempts lock")
-                .remove(&task_ctx_id);
-        });
-
-        Ok(WasmSession::new(
-            Arc::clone(&self.active_attempts),
-            ctx_id,
-            yield_rx,
-            resume_tx,
-            cancel_token,
-            join_handle,
-        ))
     }
 }
 
 impl Host for WflowPlugin {
     type Session = WasmSession;
 
-    async fn spawn(&self, start: Start) -> Result<Self::Session, SpawnError> {
-        WflowPlugin::spawn_attempt(self, start).await
+    fn spawn(
+        &self,
+        start: Start,
+    ) -> impl std::future::Future<Output = Result<Self::Session, SpawnError>> {
+        // Erase Wasmtime/wash_runtime's deep future type behind `dyn Future + Send` so the
+        // portable driver's future state machine stays small and rustc proves `Send` in O(1).
+        let fut: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Self::Session, SpawnError>> + Send + '_>,
+        > = Box::pin(WflowPlugin::spawn_attempt(self, start));
+        fut
     }
 }
 
@@ -347,10 +390,13 @@ impl HostPlugin for WflowPlugin {
             .map_err(|err| anyhow::anyhow!("error pre-instantiating service component: {err}"))?;
 
         let workload_id: Arc<str> = Arc::from(resolved.id());
-        let mut workloads = self.active_workloads.write().expect("active_workloads lock");
+        let mut workloads = self
+            .active_workloads
+            .write()
+            .expect("active_workloads lock");
         let mut keys = self.active_keys.write().expect("active_keys lock");
         if let Some(prev) = workloads.remove(&workload_id) {
-            for key in &prev.wflow_keys {
+            for key in prev.wflow_keys() {
                 keys.remove(key);
             }
         }
@@ -383,10 +429,13 @@ impl HostPlugin for WflowPlugin {
         workload_id: &str,
         _interfaces: WitInterfaces<'_>,
     ) -> anyhow::Result<()> {
-        let mut workloads = self.active_workloads.write().expect("active_workloads lock");
+        let mut workloads = self
+            .active_workloads
+            .write()
+            .expect("active_workloads lock");
         if let Some(workload) = workloads.remove(workload_id) {
             let mut keys = self.active_keys.write().expect("active_keys lock");
-            for key in &workload.wflow_keys {
+            for key in workload.wflow_keys() {
                 keys.remove(key);
             }
         }

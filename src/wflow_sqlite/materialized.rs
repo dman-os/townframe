@@ -483,8 +483,8 @@ impl<D: SqliteDb> MaterializedStore for SqliteMaterializedStore<D> {
             .map_err(storage_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
-                let retained = i64_to_u64(row.retained_until_ms, "retained_until_ms")
-                    .map_err(storage_err)?;
+                let retained =
+                    i64_to_u64(row.retained_until_ms, "retained_until_ms").map_err(storage_err)?;
                 out.push((retained, row.job_key));
             }
             Ok(out)

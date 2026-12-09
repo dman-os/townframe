@@ -318,13 +318,15 @@ impl WasmSession {
 }
 
 impl HostSession for WasmSession {
-    async fn next_yield(&mut self) -> Yield {
-        match self.yield_rx.recv().await {
-            Some(yielded) => yielded,
-            None => Yield::Faulted(Fault::Panicked {
-                message: "wasm guest task exited without reporting a terminal yield".into(),
-            }),
-        }
+    fn next_yield(&mut self) -> impl std::future::Future<Output = Yield> {
+        std::future::poll_fn(|cx| {
+            self.yield_rx.poll_recv(cx).map(|opt| match opt {
+                Some(yielded) => yielded,
+                None => Yield::Faulted(Fault::Panicked {
+                    message: "wasm guest task exited without reporting a terminal yield".into(),
+                }),
+            })
+        })
     }
 
     fn resume(&mut self, resume: Resume) {

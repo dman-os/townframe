@@ -1157,6 +1157,88 @@ async fn a_cancel_of_a_paused_job_settles_immediately() {
     assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
 }
 
+async fn gated_then_recv_and_promise(
+    gate: Arc<tokio::sync::Notify>,
+    entered: Arc<tokio::sync::Notify>,
+    mut cx: WflowCtx,
+    _args: Json,
+) -> Result<Json, WflowError> {
+    let _: u32 = cx
+        .run("gate", || async move {
+            entered.notify_one();
+            gate.notified().await;
+            Ok(1u32)
+        })
+        .await?;
+    let sig: String = cx.recv("go").await?;
+    let prom: String = cx.promise("approval").await?;
+    Ok(format!("{sig}+{prom}"))
+}
+
+#[tokio::test]
+async fn pre_queued_signal_and_pre_resolved_promise_resume_immediately_on_wait() {
+    use wflow_core::partition::PromiseOutcome;
+
+    let log = MemoryLogStore::new();
+    let snap = MemorySnapStore::new();
+    let mat = MemoryMaterializedStore::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let host_gate = Arc::clone(&gate);
+    let host_entered = Arc::clone(&entered);
+    let host = NativeHost::new(mono(), move |key, cx, args| {
+        (key == "buffered").then(|| {
+            gated_then_recv_and_promise(Arc::clone(&host_gate), Arc::clone(&host_entered), cx, args)
+        })
+    });
+    let (handle, run) = start(
+        log.clone(),
+        snap,
+        mat.clone(),
+        host,
+        mono(),
+        wall(),
+        config(),
+    );
+    let driver = tokio::spawn(run);
+    handle
+        .submit(
+            "j1",
+            WflowTarget::unpinned("buffered"),
+            "null".into(),
+            0,
+            None,
+            500,
+        )
+        .await;
+
+    // Hold the attempt inside its first step so both the signal and promise land in the log
+    // before the attempt reaches `recv` and `promise`.
+    entered.notified().await;
+    assert_eq!(
+        handle.signal("j1", "go", "m1", "\"hello\"".into()).await,
+        SignalAck::Queued
+    );
+    assert_eq!(
+        handle
+            .resolve_promise("j1", "approval", PromiseOutcome::Resolved("\"ok\"".into()),)
+            .await,
+        PromiseAck::Recorded
+    );
+    gate.notify_one();
+
+    let receipt = loop {
+        if let Some(receipt) = mat.get_receipt(1, "j1").await.unwrap() {
+            break receipt;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(receipt.outcome, JobOutcome::Completed("hello+ok".into()));
+
+    drop(handle);
+    assert!(matches!(driver.await.unwrap(), DriverExit::Stopped));
+}
+
 #[tokio::test]
 async fn an_inactive_parked_session_gives_up_its_lease_and_the_wait_still_resolves() {
     use wflow_core::partition::JobPhase;

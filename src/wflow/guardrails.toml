@@ -1,92 +1,19 @@
 version = 1
 role = "runtime"
-dependency_reason = "initial guardrail baseline"
+dependency_reason = "native wflow facade wiring wflow_driver, wflow_sqlite, and wash_plugin_wflow; dev-tests use utils_rs for tracing setup"
 allowed_dependencies = [
+    "big_automata",
     "sqlite_rs",
     "utils_rs",
     "wash_plugin_wflow",
     "wflow_core",
-    "wflow_tokio",
+    "wflow_driver",
+    "wflow_sqlite",
+    "wflow_wdk",
 ]
 allow_external_api_types = false
 
-[[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/wflow/lib.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_LINT_REASON"
-path = "src/wflow/kvstore.rs"
-symbol = "module"
-ceiling = 2
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: give the lint expectation a nonempty reason"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_LINT_REASON"
-path = "src/wflow/test.rs"
-symbol = "module::keyvalue_plugin"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: give the lint expectation a nonempty reason"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_LINT_REASON"
-path = "src/wflow/test.rs"
-symbol = "module::new_in_memory_kv_store"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: give the lint expectation a nonempty reason"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_LINT_REASON"
-path = "src/wflow/test/keyvalue_plugin.rs"
-symbol = "module"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: give the lint expectation a nonempty reason"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/wflow/test.rs"
-symbol = "module::new_in_memory_kv_store"
-ceiling = 2
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/wflow/test/keyvalue_plugin.rs"
-symbol = "module"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_DEPENDENCY_GROUP"
-path = "src/wflow/Cargo.toml"
-symbol = "dependency-groups"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "internal crates are not yet grouped under a `#` / `# internal` comment header: move them into one group at the top of each dependency table"
-reference = "docs/scratch/nodule-runtime-ledger.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/wflow/kvstore.rs"
-symbol = "module::tests::failed_writes_roll_back_changes_and_release_transaction"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
+[builds.native]
+features = ["test-harness"]
+required_features = []
+default_features = true

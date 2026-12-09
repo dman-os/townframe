@@ -196,14 +196,10 @@ impl<D: SqliteDb> SnapStore for SqliteSnapStore<D> {
                 }
                 None => (keep_from_lsn, None),
             };
-            let res = queries::snap_gc_delete(
-                &tx,
-                partition_i64,
-                clamp_u64_to_i64(cutoff),
-                active_ref,
-            )
-            .await
-            .map_err(storage_err)?;
+            let res =
+                queries::snap_gc_delete(&tx, partition_i64, clamp_u64_to_i64(cutoff), active_ref)
+                    .await
+                    .map_err(storage_err)?;
             Ok(usize::try_from(res.rows_affected).unwrap_or(usize::MAX))
         }
         .await;
