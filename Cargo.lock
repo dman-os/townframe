@@ -16466,14 +16466,16 @@ name = "wash_plugin_wflow"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "serde",
+ "async-trait",
+ "big_automata",
+ "tokio",
  "tokio-util",
  "tracing",
- "utils_rs",
  "wash-runtime",
  "wasmtime",
  "wflow_core",
- "wflow_tokio",
+ "wflow_driver",
+ "wflow_wdk",
 ]
 
 [[package]]

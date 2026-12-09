@@ -1,10 +1,3 @@
-#[expect(unused)]
-mod interlude {
-    pub use utils_rs::prelude::*;
-
-    pub use std::str::FromStr;
-}
-
 mod wit {
     wit_bindgen::generate!({
         world: "bundle",
@@ -22,37 +15,41 @@ mod wit {
 
             "townframe:api-utils/utils": wasm_utils_rs::wit::utils,
 
-            "townframe:wflow/types": wflow_sdk::wit::townframe::wflow::types,
-            "townframe:wflow/host": wflow_sdk::wit::townframe::wflow::host,
+            "townframe:wflow/types": wflow_wdk::wit::types,
+            "townframe:wflow/host": wflow_wdk::wit::host,
             "townframe:wflow/bundle": generate,
         }
     });
 }
 
-use crate::interlude::*;
-
-use crate::wit::exports::townframe::wflow::bundle::JobResult;
 use std::time::Duration;
-use wflow_sdk::JobErrorX;
-use wflow_sdk::Json;
-use wflow_sdk::WflowCtx;
+
+use color_eyre::eyre;
+use serde::Deserialize;
+use serde::Serialize;
+use wflow_wdk::WflowCtx;
+use wflow_wdk::WflowError;
 
 wit::export!(Component with_types_in wit);
 
 struct Component;
 
+struct TestBundle;
+
+wflow_wdk::bundle!(TestBundle => {
+    "fails_once" => fails_once,
+    "fails_until_told" => fails_until_told,
+    "effect_chain" => effect_chain,
+    "sleep_then_succeed" => sleep_then_succeed,
+    "recv_message" => recv_message,
+    "recv_message_then_effect" => recv_message_then_effect,
+    "sleep_then_effect" => sleep_then_effect,
+    "promise_then_effect" => promise_then_effect,
+});
+
 impl wit::exports::townframe::wflow::bundle::Guest for Component {
-    async fn run(args: wit::exports::townframe::wflow::bundle::RunArgs) -> JobResult {
-        wflow_sdk::route_wflows!(args, {
-            "fails_once" => |cx, args: FailsOnceArgs| fails_once(cx, args),
-            "fails_until_told" => |cx, args: FailsUntilToldArgs| fails_until_told(cx, args),
-            "effect_chain" => |cx, args: EffectChainArgs| effect_chain(cx, args),
-            "sleep_then_succeed" => |cx, args: SleepThenSucceedArgs| sleep_then_succeed(cx, args),
-            "recv_message" => |cx, args: RecvMessageArgs| recv_message(cx, args),
-            "recv_message_then_effect" => |cx, args: RecvMessageThenEffectArgs| recv_message_then_effect(cx, args),
-            "sleep_then_effect" => |cx, args: SleepThenEffectArgs| sleep_then_effect(cx, args),
-        })
-        .await
+    async fn run(args: wflow_wdk::wit::types::RunArgs) -> wflow_wdk::wit::types::WflowResult {
+        wflow_wdk::wit::run_bundle(&TestBundle, args).await
     }
 }
 
@@ -61,39 +58,35 @@ struct FailsOnceArgs {
     key: String,
 }
 
-async fn fails_once(cx: &mut WflowCtx, args: FailsOnceArgs) -> Result<(), JobErrorX> {
+async fn fails_once(mut cx: WflowCtx, args: FailsOnceArgs) -> Result<(), WflowError> {
     use wasm_utils_rs::wit::wasi::keyvalue::store;
 
-    // Get the current value from keyvalue store
-    cx.effect(async || {
+    cx.run("check_or_set", || async {
         let bucket = store::open("default")
-            .map_err(|err| JobErrorX::Terminal(ferr!("error opening bucket: {:?}", err)))?;
+            .map_err(|err| WflowError::terminal(format!("error opening bucket: {err:?}")))?;
         let key = &args.key;
         const VALUE: u64 = 42;
         match bucket.get(key) {
-            Err(err) => Err(JobErrorX::Terminal(ferr!(
-                "error getting keyvalue: {:?}",
-                err
+            Err(err) => Err(WflowError::terminal(format!(
+                "error getting keyvalue: {err:?}"
             ))),
             Ok(None) => match bucket.set(key, &VALUE.to_le_bytes()) {
-                Ok(()) => Err(ferr!("first run, woohoo!").into()),
-                Err(err) => Err(JobErrorX::Terminal(ferr!(
-                    "error setting keyvalue: {:?}",
-                    err
+                Ok(()) => Err(WflowError::Transient(eyre::eyre!("first run, woohoo!"))),
+                Err(err) => Err(WflowError::terminal(format!(
+                    "error setting keyvalue: {err:?}"
                 ))),
             },
             Ok(Some(bytes)) => {
-                // Parse as u64 (little-endian, 8 bytes)
                 if bytes.len() != 8 {
-                    return Err(ferr!("not u64").into());
+                    return Err(WflowError::Transient(eyre::eyre!("not u64")));
                 }
                 let mut buf = [0u8; 8];
                 buf.copy_from_slice(&bytes);
                 let number = u64::from_le_bytes(buf);
                 if number != VALUE {
-                    Err(JobErrorX::Terminal(ferr!("unexpected value: {number}")))
+                    Err(WflowError::terminal(format!("unexpected value: {number}")))
                 } else {
-                    Ok(Json(()))
+                    Ok(())
                 }
             }
         }
@@ -108,31 +101,25 @@ struct FailsUntilToldArgs {
     key: String,
 }
 
-async fn fails_until_told(cx: &mut WflowCtx, args: FailsUntilToldArgs) -> Result<(), JobErrorX> {
+async fn fails_until_told(mut cx: WflowCtx, args: FailsUntilToldArgs) -> Result<(), WflowError> {
     use wasm_utils_rs::wit::wasi::keyvalue::store;
 
-    // Check if we should succeed by reading from keyvalue store
-    cx.effect(async || {
+    cx.run("check_flag", || async {
         let bucket = store::open("default")
-            .map_err(|err| JobErrorX::Terminal(ferr!("error opening bucket: {:?}", err)))?;
+            .map_err(|err| WflowError::terminal(format!("error opening bucket: {err:?}")))?;
         let key = &args.key;
         match bucket.get(key) {
-            Err(err) => Err(JobErrorX::Terminal(ferr!(
-                "error getting keyvalue: {:?}",
-                err
+            Err(err) => Err(WflowError::terminal(format!(
+                "error getting keyvalue: {err:?}"
             ))),
-            Ok(None) => {
-                // Key doesn't exist, fail transiently
-                Err(ferr!("waiting for flag to be set").into())
-            }
+            Ok(None) => Err(WflowError::Transient(eyre::eyre!(
+                "waiting for flag to be set"
+            ))),
             Ok(Some(bytes)) => {
-                // Check if the value is true (1 byte with value 1)
                 if bytes.len() == 1 && bytes[0] == 1 {
-                    // Flag is set, succeed
-                    Ok(Json(()))
+                    Ok(())
                 } else {
-                    // Flag is not set or wrong value, fail transiently
-                    Err(ferr!("flag not set yet").into())
+                    Err(WflowError::Transient(eyre::eyre!("flag not set yet")))
                 }
             }
         }
@@ -147,11 +134,14 @@ struct EffectChainArgs {
     steps: u64,
 }
 
-async fn effect_chain(cx: &mut WflowCtx, args: EffectChainArgs) -> Result<(), JobErrorX> {
+async fn effect_chain(mut cx: WflowCtx, args: EffectChainArgs) -> Result<u64, WflowError> {
+    let mut sum = 0u64;
     for ii in 0..args.steps {
-        cx.effect(async || Ok(Json(ii))).await?;
+        let step_name = format!("step-{ii}");
+        let val: u64 = cx.run(step_name, || async move { Ok(ii) }).await?;
+        sum = sum.saturating_add(val);
     }
-    Ok(())
+    Ok(sum)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,32 +150,48 @@ struct SleepThenSucceedArgs {
 }
 
 async fn sleep_then_succeed(
-    cx: &mut WflowCtx,
+    mut cx: WflowCtx,
     args: SleepThenSucceedArgs,
-) -> Result<(), JobErrorX> {
-    cx.sleep(Duration::from_millis(args.millis)).await?;
+) -> Result<(), WflowError> {
+    cx.sleep(Duration::from_millis(args.millis)).await;
     Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct RecvMessageArgs {}
+struct RecvMessageArgs {
+    #[serde(default = "default_signal_name")]
+    signal: String,
+}
 
-async fn recv_message(cx: &mut WflowCtx, _args: RecvMessageArgs) -> Result<(), JobErrorX> {
-    let Json(_) = cx.recv::<Json<serde_json::Value>>().await?;
-    Ok(())
+fn default_signal_name() -> String {
+    "default".to_owned()
+}
+
+async fn recv_message(
+    mut cx: WflowCtx,
+    args: RecvMessageArgs,
+) -> Result<serde_json::Value, WflowError> {
+    let value: serde_json::Value = cx.recv(&args.signal).await?;
+    Ok(value)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct RecvMessageThenEffectArgs {}
+struct RecvMessageThenEffectArgs {
+    #[serde(default = "default_signal_name")]
+    signal: String,
+}
 
 async fn recv_message_then_effect(
-    cx: &mut WflowCtx,
-    _args: RecvMessageThenEffectArgs,
-) -> Result<(), JobErrorX> {
-    let Json(_value) = cx.recv::<Json<serde_json::Value>>().await?;
-    cx.effect(async || Ok(Json(serde_json::json!({"ok": true}))))
+    mut cx: WflowCtx,
+    args: RecvMessageThenEffectArgs,
+) -> Result<serde_json::Value, WflowError> {
+    let value: serde_json::Value = cx.recv(&args.signal).await?;
+    let out: serde_json::Value = cx
+        .run("after_recv", || async {
+            Ok(serde_json::json!({ "ok": true, "received": value }))
+        })
         .await?;
-    Ok(())
+    Ok(out)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -193,9 +199,33 @@ struct SleepThenEffectArgs {
     millis: u64,
 }
 
-async fn sleep_then_effect(cx: &mut WflowCtx, args: SleepThenEffectArgs) -> Result<(), JobErrorX> {
-    cx.sleep(Duration::from_millis(args.millis)).await?;
-    cx.effect(async || Ok(Json(serde_json::json!({"slept": true}))))
+async fn sleep_then_effect(
+    mut cx: WflowCtx,
+    args: SleepThenEffectArgs,
+) -> Result<serde_json::Value, WflowError> {
+    cx.sleep(Duration::from_millis(args.millis)).await;
+    let out: serde_json::Value = cx
+        .run("after_sleep", || async {
+            Ok(serde_json::json!({ "slept": true }))
+        })
         .await?;
-    Ok(())
+    Ok(out)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PromiseThenEffectArgs {
+    promise: String,
+}
+
+async fn promise_then_effect(
+    mut cx: WflowCtx,
+    args: PromiseThenEffectArgs,
+) -> Result<serde_json::Value, WflowError> {
+    let value: serde_json::Value = cx.promise(&args.promise).await?;
+    let out: serde_json::Value = cx
+        .run("after_promise", || async {
+            Ok(serde_json::json!({ "promised": value }))
+        })
+        .await?;
+    Ok(out)
 }

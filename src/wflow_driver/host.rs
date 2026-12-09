@@ -44,6 +44,14 @@ pub trait Host {
     fn spawn(&self, start: Start) -> impl Future<Output = Result<Self::Session, SpawnError>>;
 }
 
+impl<H: Host + ?Sized> Host for std::sync::Arc<H> {
+    type Session = H::Session;
+
+    fn spawn(&self, start: Start) -> impl Future<Output = Result<Self::Session, SpawnError>> {
+        (**self).spawn(start)
+    }
+}
+
 impl<F> HostSession for Session<F>
 where
     F: Future<Output = Result<Json, WflowError>>,
