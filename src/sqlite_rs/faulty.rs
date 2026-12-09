@@ -236,11 +236,7 @@ impl<D: SqliteDb> FaultyDb<D> {
         if self.crashed() {
             never().await
         }
-        let head = sql.split_whitespace().next().unwrap_or("");
-        if !["INSERT", "UPDATE", "DELETE", "REPLACE"]
-            .iter()
-            .any(|verb| head.eq_ignore_ascii_case(verb))
-        {
+        if !is_write_sql(sql) {
             return Ok(());
         }
         let hit = {
@@ -333,11 +329,7 @@ impl<D: SqliteDb> QueryExecutor for FaultyWrite<D> {
         params: impl IntoParams,
     ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
         // `INSERT .. RETURNING` writes through a query
-        let head = sql.split_whitespace().next().unwrap_or("");
-        if ["INSERT", "UPDATE", "DELETE", "REPLACE"]
-            .iter()
-            .any(|write| head.eq_ignore_ascii_case(write))
-        {
+        if is_write_sql(sql) {
             self.sqls
                 .lock()
                 .expect("the statement log")
@@ -460,6 +452,32 @@ impl<D: SqliteDb> SqliteDb for FaultyDb<D> {
     fn supports_concurrent_readers(&self) -> bool {
         self.inner.supports_concurrent_readers()
     }
+}
+
+/// Returns true when `sql`'s first non-comment keyword is a write verb (`INSERT`, `UPDATE`,
+/// `DELETE`, or `REPLACE`). Leading `--` line comments (such as `cargo x sql` query headers) and
+/// `/* ... */` block comments are skipped.
+fn is_write_sql(mut sql: &str) -> bool {
+    loop {
+        sql = sql.trim_start();
+        if let Some(rest) = sql.strip_prefix("--") {
+            sql = match rest.find('\n') {
+                Some(idx) => &rest[idx + 1..],
+                None => "",
+            };
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            sql = match rest.find("*/") {
+                Some(idx) => &rest[idx + 2..],
+                None => "",
+            };
+        } else {
+            break;
+        }
+    }
+    let head = sql.split_whitespace().next().unwrap_or("");
+    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+        .iter()
+        .any(|verb| head.eq_ignore_ascii_case(verb))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -641,5 +659,12 @@ mod tests {
         assert!(stalls(insert(&db, 1)).await);
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 2);
         db.recover();
+    }
+
+    #[test]
+    fn write_sql_detection_skips_leading_comments() {
+        assert!(is_write_sql("-- name: q :exec\n-- param: x i64\nINSERT INTO t VALUES (1)"));
+        assert!(is_write_sql("/* hdr */ \n  update t set a = 1"));
+        assert!(!is_write_sql("-- name: q :one\nSELECT * FROM t"));
     }
 }

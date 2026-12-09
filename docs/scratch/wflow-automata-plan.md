@@ -1,8 +1,8 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: PR 1 (`stack/wflow-01-wdk-replay`) and PR 2 (`stack/wflow-02-core-machines`) complete. PR 2 lands the four partition/host sans-IO machines, domain stores and laws, and the bounded TLC and Rust conformance checks recorded in §9.
+Status: PR 1 (`stack/wflow-01-wdk-replay`), PR 2 (`stack/wflow-02-core-machines`), and PR 3 (`stack/wflow-03-driver-dst`) complete; PR 4 (`stack/wflow-04-sqlite-wasm-facade`) in progress.
 Owner: operator + wflow track
-Updated: 2026-12-08
+Updated: 2026-12-09
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
 
 ---
@@ -390,3 +390,31 @@ mothership-alpha (`cargo nextest run -p wflow_driver`, clippy `-D warnings`).
 | 5 waits/retries/cancel | `e737556ec`, `47af055ae`, `fbb5396a3`, `b263be536`, `13f89343e`, `142f62865` | durable timer fires a parked wflow; transient failure retries and replays recorded steps; signal/promise resolve a parked wait (queued + deduped); pause drains the session, resume regrants; cooperative cancel settles a `Cancelled` receipt (running, parked, paused); an inactive parked session gives up its lease without burning a retry and the wait still resolves; an abort timeout settles a cancel whose session has not reported. Every way a session ends goes through one place that closes the activation slot and settles a cancelling job or hands the lease back |
 | 6 compactor + prunes | `c6d85e9e8`, `e3ec1800a` | restart takes back the lease a dead process held, and re-arms a pending timer, retry and receipt prune; a snapshot is taken at the threshold and the log trimmed behind it, and a fresh read model rebuilds from it; a clean stop takes a final snapshot |
 | 7 DST + mutants + matrix | `344819d42` | kit law 9: an inline apply queued behind two pooled effects is served only because the loop drives its pool; the monotonic clock is read through the injected clock, so a clock ahead of the process's own still ages a dirty log into a snapshot (the simulation caught `Instant::elapsed` reading zero against a paused clock, spinning the loop forever); a partition under seeded trouble over 8 seeds (failing, slow and hung steps, late signals, processes dying mid-run, cancels, a clean stop), each seed replaying to the same trace, and the seeds together exercising retries, cancels, lapsed leases, crashes and parked waits. Planted mutants, each failing a named test: `Pool::drive` dropped from the apply, the materialize skipped, the lease revoke dropped from `session_stopped`, `RecoverStaleLease` dropped from `recover`, the clock read with `elapsed`. `check-matrix` native and `wasm32-unknown-unknown` pass; the API contract is blessed |
+
+---
+
+## 11. PR 4 Implementation Plan: `wflow_sqlite` + `wash_plugin_wflow` + `wflow` Facade
+
+Branch `stack/wflow-04-sqlite-wasm-facade` on top of PR 3 (`863d9ba5e`). One concern per commit; tests first, heavy runs on mothership-alpha.
+
+### Design settled here
+
+- **New crate `src/wflow_sqlite`**: generic over `sqlite_rs::SqliteDb` (so native `Database`, browser `WebDb` in-memory/OPFS, Wasm `WitDb`, and `FaultyDb` all run unchanged). Schema & queries managed by `cargo x sql` (`sqlite/migrations/001_init.sql`, `sqlite/queries/*.sql`, generated `sqlite/gen.rs`), exporting `MIGRATIONS` and `MIGRATION_TABLE`. Targets: `native`, `wasm32-unknown-unknown`, `wasm32-wasip3`.
+  - Three independent store handles (`SqliteLogStore<D>`, `SqliteSnapStore<D>`, `SqliteMaterializedStore<D>`) plus `SqliteWflowStore<D>` convenience bundle and `append_in` / `apply_in` transaction composers for atomic same-DB writes.
+  - `SqliteMaterializedStore::apply` loads only the single touched `job_key` row and delegates transition reduction to a 1-key `PartitionMachine::from_snapshot` (O(1) SQL per transition, zero duplicated reducer logic). Indexed tables for `due_deadlines`, `expired_receipts`, `live_pins`, and `watch_since`.
+  - `SqliteLogStore` maps pre-commit SQL failures to `LogError::NotCommitted` and `D::commit` failures to `LogError::Ambiguous`, verified with `sqlite_rs::faulty` (`FailBeforeCommit`, `FailAfterCommit`, `CrashBeforeCommit`, `CrashAfterCommit`, statement-level failures) and full `wflow_driver` crash/restart tests.
+- **`Fault::Panicked` + WIT step-port boundary**:
+  - Add `Fault::Panicked { message: String }` to `wflow_core::protocol::Fault`, `ReplayMachine::panicked`, and `ReplayMachine::active_step_kind` so `wash_plugin_wflow` validates guest import order without panicking the host.
+  - Update `townframe:wflow` WIT (`src/wash_plugin_wflow/wit/main.wit`) to mirror `wflow_wdk::port::StepPort`: synchronous `enter`, async `ran` / `run-failed` / `wait`, and `bundle::run`.
+  - Optional `wit` feature on `wflow_wdk` provides `WitStepPort` and `run_bundle::<B>`, keeping default `wflow_wdk` dependency-free.
+- **`wash_plugin_wflow`**: owns `ReplayMachine` per active attempt and implements `wflow_driver::host::Host` / `HostSession`. Translates Wasm traps and malformed guest import calls into `Fault::Panicked` / `Yield::Faulted` without panicking the host process.
+- **`test_wflows`**: ported from `wflow_sdk` to `wflow_wdk` (`features = ["wit"]`), keeping all test workflow behaviors (`fails_once`, `fails_until_told`, `sleep_then_succeed`, `sleep_then_effect`, `recv_message`, `recv_message_then_effect`, `cancel_job`, `effect_chain_perf`).
+- **`wflow` facade & retirement**: rebuild `src/wflow` over `wflow_driver` + `wflow_sqlite` + `wash_plugin_wflow` (with both native and Wasm host wiring + test harness); retire `src/wflow_tokio`, `src/wflow_sdk`, and legacy modules in `src/wflow_core` (`gen`, `kvstore`, `log`, `metastore`, `snapstore`, legacy `partition/{effects,job_events,log,reduce,state}`).
+
+### Tasks
+
+1. **`wflow_sqlite` crate + store laws + `FaultyDb` fault tests + driver SQLite integration + planted mutants.**
+2. **`Fault::Panicked` in `wflow_core` + updated `townframe:wflow` WIT + `wflow_wdk` `wit` feature (`WitStepPort` / `run_bundle`).**
+3. **`wash_plugin_wflow` rewrite over `ReplayMachine` + `wflow_driver::host::Host` + `test_wflows` migration (updating `src/wasm_utils_rs/Cargo.toml` + lockfiles).**
+4. **`wflow` facade rebuild + Wasm & native end-to-end tests + retire `wflow_tokio`, `wflow_sdk`, and legacy `wflow_core` modules.**
+5. **Full verification: `cargo nextest`, `cargo clippy -- -D warnings`, `cargo x sql check --all`, `cargo x guardrails` (`lint`, `api --bless`, `doctor`, `check-matrix`), mothership-alpha run + mirror push.**

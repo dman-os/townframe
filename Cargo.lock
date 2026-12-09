@@ -17691,6 +17691,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wflow_sqlite"
+version = "0.1.0"
+dependencies = [
+ "big_automata",
+ "futures",
+ "serde_json",
+ "sqlite_rs",
+ "tempfile",
+ "tokio",
+ "wflow_core",
+ "wflow_driver",
+ "wflow_wdk",
+]
+
+[[package]]
 name = "wflow_tokio"
 version = "0.1.0"
 dependencies = [

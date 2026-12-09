@@ -1,0 +1,29 @@
+version = 1
+role = "runtime"
+dependency_reason = "SQLite implementations of wflow_core's LogStore, SnapStore, and MaterializedStore over sqlite_rs::SqliteDb."
+allowed_dependencies = ["sqlite_rs", "wflow_core"]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+features = []
+required_features = []
+default_features = true
+
+[builds.wasm32-wasip3]
+features = []
+required_features = []
+default_features = true
+
+# Generic over `sqlite_rs::SqliteDb`, so it builds for the browser (in-memory and OPFS) unchanged.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
+
+[migrations]
+"src/wflow_sqlite/sqlite/migrations/001_init.sql" = "c91eb97b04b884f89c43320aa4f62c623f89e0cf124dc589f87178f67d45ac32"
