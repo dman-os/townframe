@@ -26,6 +26,15 @@ async-channel.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
-color-eyre.workspace = true
+#
+# internal
+big_automata = { workspace = true, features = ["test-support"] }
 sim_rs.workspace = true
+
+#
+# errors
+color-eyre.workspace = true
+
+#
+# async
 tokio = { workspace = true, features = ["rt", "macros", "sync"] }

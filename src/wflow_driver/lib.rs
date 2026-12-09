@@ -12,3 +12,8 @@
 
 pub mod driver;
 pub mod host;
+
+#[cfg(test)]
+mod e2e;
+#[cfg(test)]
+mod support;
