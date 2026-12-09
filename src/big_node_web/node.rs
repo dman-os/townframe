@@ -429,6 +429,26 @@ impl WebNode {
         });
         self.serving.push(abort);
     }
+
+    /// Serves this node's XRPC to a guest workload at the other end of `port`. Guest calls must
+    /// present their own capability, and the edge stamps them `Origin::Remote`: a message port does
+    /// not make a workload local to the node or let an anonymous call inherit the operator's root.
+    pub fn serve_guest_port(&mut self, port: web_sys::MessagePort) {
+        let router = big_dispatch::xrpc_router(
+            self.core.dispatch.client.clone(),
+            big_dispatch::Anonymous::Refused,
+            big_dispatch::Edge::Tcp,
+        )
+        .into_router();
+        let (sink, stream) = service_port_rs::web::node_end(port);
+        let (serve, abort) =
+            futures::future::abortable(service_port_host_rs::serve_port(sink, stream, router));
+        wasm_bindgen_futures::spawn_local(async move {
+            // aborted when the node stops
+            serve.await.ok();
+        });
+        self.serving.push(abort);
+    }
 }
 
 /// The datum type this test host registers so a page can write a document: a note with a string

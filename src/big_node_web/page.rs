@@ -14,11 +14,13 @@ use std::collections::BTreeSet;
 use big_blobs_core::BlobInfo;
 use big_blobs_core::BlobsProtocol;
 use big_blobs_core::BlobsScope;
+use big_blobs_core::ImportFile;
 use big_blobs_core::MintBlobsCapability;
 use big_blobs_core::PutBlob;
 use big_blobs_core::ReadBlob;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
+use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Nsid;
@@ -81,6 +83,9 @@ use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::SetCartridgeGrant;
 use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_pin;
+use big_dispatch_core::DispatchProtocol;
+use big_dispatch_core::DispatchScope;
+use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::Readiness;
 use big_node_core::GetNodeInfo;
 use big_node_core::NodeInfo;
@@ -153,6 +158,7 @@ struct PortClients {
     docs: Client<DocsProtocol>,
     drawers: Client<DrawersProtocol>,
     blobs: Client<BlobsProtocol>,
+    dispatch: Client<DispatchProtocol>,
     cartridges: Client<CartridgesProtocol>,
     nodules: Client<NodulesProtocol>,
 }
@@ -166,6 +172,7 @@ impl PortClients {
             docs: Client::new(Transport::remote(transport.clone())),
             drawers: Client::new(Transport::remote(transport.clone())),
             blobs: Client::new(Transport::remote(transport.clone())),
+            dispatch: Client::new(Transport::remote(transport.clone())),
             cartridges: Client::new(Transport::remote(transport.clone())),
             nodules: Client::new(Transport::remote(transport.clone())),
             transport,
@@ -205,6 +212,18 @@ impl PortClients {
             )));
         }
         serde_json::from_slice(&body).map_err(failure)
+    }
+
+    async fn xrpc_status(&self, request: XrpcRequest) -> Result<Value, JsError> {
+        let response = self.transport.send(request).await.map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure("status probe answered with a byte body"));
+        };
+        let body: Value = serde_json::from_slice(&body).map_err(failure)?;
+        Ok(json!({
+            "status": response.status.as_u16(),
+            "error": body.get("error").and_then(Value::as_str),
+        }))
     }
 
     async fn mint_doc(&self, scope: DocScope) -> Result<CapId, JsError> {
@@ -800,6 +819,91 @@ pub struct PageClient(PortClients);
 #[wasm_bindgen]
 pub fn open_page_client(port: web_sys::MessagePort) -> PageClient {
     PageClient(PortClients::open(port))
+}
+
+/// Opens the same typed page client over a guest port. Unlike the operator port, the serving edge
+/// admits no anonymous caller and stamps authorized calls remote.
+#[wasm_bindgen]
+pub fn open_guest_client(port: web_sys::MessagePort) -> PageClient {
+    open_page_client(port)
+}
+
+/// Exercises the guest edge through existing operations and returns only HTTP statuses and error
+/// names. The capabilities minted by the operator stay in this page scenario.
+#[wasm_bindgen]
+pub async fn guest_port_scenario(
+    operator_port: web_sys::MessagePort,
+    guest_port: web_sys::MessagePort,
+) -> Result<String, JsError> {
+    let operator = open_page_client(operator_port);
+    let guest = open_guest_client(guest_port);
+    let anonymous = guest
+        .0
+        .xrpc_status(
+            encode_request(
+                <GetNodeInfo as Method>::XRPC,
+                &RequestContext::root(),
+                &HttpMetadata::default(),
+                &GetNodeInfo {},
+            )
+            .map_err(failure)?,
+        )
+        .await?;
+    let blobs_capability = operator
+        .0
+        .blobs
+        .call(
+            RequestContext::root(),
+            MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .map_err(failure)?
+        .capability_id;
+    let dispatch_capability = operator
+        .0
+        .dispatch
+        .call(
+            RequestContext::root(),
+            MintDispatchCapability {
+                capability: None,
+                scope: DispatchScope {
+                    operations: BTreeSet::from([<ImportFile as Method>::XRPC.nsid.to_owned()]),
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .map_err(failure)?
+        .capability_id;
+    let authorized = guest
+        .0
+        .xrpc_status(
+            encode_request(
+                <ImportFile as Method>::XRPC,
+                &RequestContext::root(),
+                &Authorization::identity(dispatch_capability).metadata(),
+                &ImportFile {
+                    capability: blobs_capability,
+                },
+            )
+            .map_err(failure)?,
+        )
+        .await?;
+    Ok(json!({
+        "anonymous": anonymous,
+        "authorized": authorized,
+    })
+    .to_string())
 }
 
 #[wasm_bindgen]

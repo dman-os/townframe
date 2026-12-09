@@ -128,7 +128,13 @@ try {
   ]);
   const node = await boot(ephemeral, coreComponent, relayUrl);
   post({ step: ephemeral ? "the node booted (ephemeral)" : "the node booted" });
-  if (params.has("peer")) {
+  if (params.has("guest")) {
+    const { port, guestPort } = await next();
+    node.serve_port(port);
+    node.serve_guest_port(guestPort);
+    post({ step: "the node serves the operator and guest ports", ready: true });
+    await next();
+  } else if (params.has("peer")) {
     const { port } = await next();
     node.serve_port(port);
     post({ step: "the node serves the page's port", ready: true });
@@ -200,12 +206,13 @@ try {
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init, { open_page_client, page_scenario } from "./big_node_web.js";
+      import init, { guest_port_scenario, open_page_client, page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
       const params = new URLSearchParams(location.search);
       const hasPort = params.has("port");
       const isPeer = params.has("peer");
+      const isGuest = params.has("guest");
       const step = (text) => {
         const item = document.createElement("li");
         item.textContent = text;
@@ -213,7 +220,8 @@ try {
       };
       const fail = (reason) => { status.textContent = "failed: " + reason; };
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
-      const channel = hasPort || isPeer ? new MessageChannel() : null;
+      const channel = hasPort || isPeer || isGuest ? new MessageChannel() : null;
+      const guestChannel = isGuest ? new MessageChannel() : null;
       const testGuestPromise = hasPort
         ? fetch("./test_nodule_guest.wasm").then(async (response) => {
             if (!response.ok) {
@@ -222,7 +230,14 @@ try {
             return new Uint8Array(await response.arrayBuffer());
           })
         : null;
-      if (channel) worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      if (channel && guestChannel) {
+        worker.postMessage(
+          { port: channel.port2, guestPort: guestChannel.port2 },
+          [channel.port2, guestChannel.port2],
+        );
+      } else if (channel) {
+        worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      }
       let nextId = 1;
       const pending = new Map();
       const askWorker = (request) =>
@@ -247,7 +262,17 @@ try {
         }
         if (message.step) {
           step(message.step);
-          if (isPeer && message.ready) {
+          if (isGuest && message.ready) {
+            try {
+              await init();
+              window.lastGuestEgress = JSON.parse(
+                await guest_port_scenario(channel.port1, guestChannel.port1),
+              );
+              worker.postMessage({ stop: true });
+            } catch (error) {
+              fail(String(error?.message ?? error));
+            }
+          } else if (isPeer && message.ready) {
             try {
               await init();
               const client = open_page_client(channel.port1);

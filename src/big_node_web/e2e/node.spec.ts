@@ -81,6 +81,37 @@ test("a page holds a client of the node over a MessagePort: docs, blobs, core mi
   expect(failures).toEqual([]);
 });
 
+test("a guest MessagePort refuses anonymous calls and stamps authorized calls remote", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  await page.goto("/?ephemeral&guest");
+  await waitForStatus(page);
+
+  const result = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          lastGuestEgress: {
+            anonymous: { status: number; error: string | null };
+            authorized: { status: number; error: string | null };
+          };
+        }
+      ).lastGuestEgress,
+  );
+  expect(result).toEqual({
+    anonymous: { status: 401, error: "AuthenticationRequired" },
+    authorized: { status: 403, error: "LocalOnly" },
+  });
+  await expect(page.getByRole("listitem")).toHaveText([
+    "the worker holds the leader lock",
+    "the node booted (ephemeral)",
+    "the node serves the operator and guest ports",
+    "the node stopped",
+  ]);
+  expect(failures).toEqual([]);
+});
+
 test("a relay-backed node seals its endpoint key in the WebCrypto secret store and keeps the same endpoint and ticket across a reload", async ({
   page,
 }) => {
