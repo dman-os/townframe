@@ -202,6 +202,13 @@ pub struct Write {
     pub changes: Option<(EncryptedBatch, Box<Extras>)>,
     pub frontier: Option<FrontierRow>,
     pub if_epoch: Option<Epoch>,
+    /// The live document's heads with this write's changes in them: the heads the document has
+    /// applied, which keyhive records as a revocation's content watermark. A write that applies
+    /// no content (a checkpoint) leaves it `None`, and the register keeps what the last content
+    /// write or publication put there. A frontier-only publication carries the heads it
+    /// publishes, because a hydration applies the tree's content without a commit of its own and
+    /// the publication is then the first place those heads are named.
+    pub applied: Option<Vec<ChangeHash>>,
 }
 
 /// The signer of an individual of ours: how a [`Translator`] signs a write as the individual that
@@ -227,8 +234,8 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
     }
 
     /// The executor's rows for `writes`: one [`DocCommit`] per write, in order, the merged
-    /// keyhive rows of each individual that wrote one, and the content heads the frontiers
-    /// publish (one copy every individual shares, so no individual's rows).
+    /// keyhive rows of each individual that wrote one, and the content heads the writes record
+    /// (one copy every individual shares, so no individual's rows).
     pub async fn plan(&self, writes: Vec<Write>) -> Planned {
         let mut docs = Vec::with_capacity(writes.len());
         let mut keyhive: BTreeMap<IndividualId, KeyhiveRows<Ref>> = BTreeMap::new();
@@ -299,11 +306,13 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
                 absorb(keyhive.entry(by).or_default(), rows);
             }
             // The heads the document has applied are the content heads keyhive records in a
-            // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
-            // the frontier that publishes them, in the same transaction, and a change's hash is
-            // its content reference.
-            if let Some(row) = &write.frontier {
-                content_heads.push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
+            // revocation's watermark (see `keyhive_driver`'s revocation), and a change's hash is
+            // its content reference. They are written with the commit that applies them, in the
+            // same transaction, not with the frontier that publishes them: a document under
+            // churn applies content while `Behind` and publishes nothing, and a watermark that
+            // waited for publication would freeze at the last frontier.
+            if let Some(heads) = &write.applied {
+                content_heads.push((names.keyhive, heads.iter().map(|head| head.0).collect()));
             }
             let frontier = write.frontier.map(|row| FrontierWrite {
                 obj: names.frontier,
@@ -527,11 +536,12 @@ impl Genesis {
             doc,
             changes: Some(extras(prepared, by, self.items)),
             frontier: Some(FrontierRow {
-                heads: self.heads,
+                heads: self.heads.clone(),
                 if_prior_rev: 0,
                 epoch,
             }),
             if_epoch: None,
+            applied: Some(self.heads),
         }
     }
 }
@@ -548,6 +558,8 @@ pub struct Unsealed {
     pub(crate) plains: Vec<Plain>,
     items: Vec<Item>,
     frontier: Option<FrontierRow>,
+    /// The live document's heads with these changes in them, as the Document prepared them.
+    heads: Vec<ChangeHash>,
 }
 
 impl Unsealed {
@@ -558,6 +570,7 @@ impl Unsealed {
         by: IndividualId,
         drafts: Vec<Draft>,
         frontier: Option<FrontierRow>,
+        heads: Vec<ChangeHash>,
     ) -> Option<Self> {
         let (plains, items) = plain_batch(drafts)?;
         Some(Self {
@@ -566,6 +579,7 @@ impl Unsealed {
             plains,
             items,
             frontier,
+            heads,
         })
     }
 
@@ -579,6 +593,7 @@ impl Unsealed {
             changes: Some(extras(prepared, self.by, self.items)),
             frontier: self.frontier,
             if_epoch: None,
+            applied: Some(self.heads),
         }
     }
 }

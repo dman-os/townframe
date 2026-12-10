@@ -24,8 +24,10 @@
 //!   **The watermark.** An author that held `Edit` and holds it no more (positive power of at
 //!   least `Edit`, effective power below it) is *revoked*, and only the changes it made before
 //!   the revocation count. Keyline's `retain` watermark says which: each revocation records, for
-//!   the document, the content heads its signer had applied (the heads each Document publishes
-//!   are handed to keyhive before it signs one), and a revoked author's change applies only if
+//!   the document, the content heads its signer had applied (the heads the executor records with
+//!   every commit that applies content, or with the publication that first names a hydration's
+//!   heads, are handed to keyhive before it signs one), and a revoked
+//!   author's change applies only if
 //!   it is an ancestor of (or equal to) those heads. A change that is not came after the
 //!   revocation as far as the revoker could see, whether it truly did or was backdated or only
 //!   arrived late: keyhive cannot tell them apart (`threat_model.md`, T5), so **the whiteout is
