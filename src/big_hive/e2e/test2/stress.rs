@@ -2506,7 +2506,13 @@ async fn long_test_stress_offline_transfer_converges() {
     cluster.note("A is gone; B connects through C");
     cluster.hang_up(a, c).await;
     cluster.connect(b, c).await;
-    cluster.settle(&[b, c, d], Shape::Keep).await;
+    // A comes back to C alone and never to B, so the only way B can hold what A wrote while away
+    // is through C. The owner has to be in the settle for the law to be judged at all: a component
+    // without its document's owner has no expected content (`judge_doc`), so `[b, c, d]` alone
+    // asserted nothing and the final full mesh would have passed even if C carried nothing.
+    cluster.note("A is back, still cut from B; B has only C");
+    cluster.connect(a, c).await;
+    cluster.settle(&[a, b, c, d], Shape::Keep).await;
     cluster.note("everybody is back");
     let everyone = cluster.editors();
     cluster.reshape(&everyone, Shape::Full).await;
