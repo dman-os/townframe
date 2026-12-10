@@ -709,6 +709,88 @@ async fn an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrive
     b.shutdown().await;
 }
 
+/// The downgrade need not cut the editor off: the owner takes away the `Edit` that a group carried
+/// and leaves a direct `Read` in place. ADR 070 decision 5 calls the author revoked all the same,
+/// so a write it made offline before the removal (and that the owner had not seen) is withheld by
+/// the owner and, once its keyhive learns of the removal, by the editor's own replica.
+///
+/// This is the route the four-editor stress run exercised, and it read differently from
+/// [`an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrives_after_it`] in a way
+/// that matters: the editor still holds a power, so "revoked" cannot be `agent_access_on(..) ==
+/// None`. The stress model only withheld a writer that had lost *all* its power, and without this
+/// test its opinion of the group route was the only one on record.
+#[tokio::test]
+async fn an_offline_write_under_a_groups_edit_is_withheld_when_the_group_drops_the_editor_to_read()
+{
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    let mut wire = Wire::open(&a, &b).await;
+    let group = a
+        .create_group_with_parents(vec![])
+        .await
+        .expect("the owner founds a group");
+    let doc = a
+        .create_doc_with_parents(vec![group.into()])
+        .await
+        .expect("a document the group governs");
+    let b_id = b.local_peer_id();
+    a.add_member_to_group(b_id, group, Power::Edit)
+        .await
+        .expect("the editor joins the group as an editor");
+    a.grant_doc_access(doc, b_id, Power::Read)
+        .await
+        .expect("a direct read that survives the editor leaving the group");
+    until_power(&b, b_id, doc, Some(Power::Edit)).await;
+    write(&a, doc, "title", "group-downgrade").await;
+    write(&b, doc, "valid", "pre-downgrade").await;
+    assert_eq!(
+        read(&a, &doc, "valid").await.as_deref(),
+        Some("pre-downgrade"),
+        "the write is inside the watermark the removal will carry"
+    );
+
+    wire.cut().await;
+    write(&b, doc, "stale", "offline-write").await;
+    a.remove_member_from_group(b_id, group)
+        .await
+        .expect("the editor leaves the group, keeping the direct read");
+    wire.heal().await;
+    until_power(&b, b_id, doc, Some(Power::Read)).await;
+    assert!(
+        b.agent_access_on(b_id, Identifier::from(doc))
+            .await
+            .is_some(),
+        "still a reader: this is a downgrade, not a cut-off"
+    );
+
+    a.node()
+        .sync_keyhive_with_peer(b_id)
+        .await
+        .expect("a reconciles keyhive with b");
+    assert_eq!(
+        a.node()
+            .sync_doc_with_peer(doc, b_id)
+            .await
+            .expect("a pulls from b"),
+        SyncDocReceipt::Applied
+    );
+    assert_eq!(
+        peek(&a, doc, "stale").await,
+        None,
+        "the write is outside the removal's watermark"
+    );
+    assert_eq!(
+        peek(&a, doc, "valid").await.as_deref(),
+        Some("pre-downgrade")
+    );
+    until("the editor's own replica withholds it too", async || {
+        peek(&b, doc, "stale").await.is_none()
+    })
+    .await;
+    until_converged(&[&a, &b], doc).await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// old `tier6_downgrade_edit_to_read`: "post-downgrade write must not propagate to the owner".
 /// The editor writes after it has learned of its downgrade, **with its node's local refusal
 /// lifted** (old `big_repo` refused it there, `has_doc_write_access` in
