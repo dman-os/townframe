@@ -219,8 +219,8 @@ async fn open_law_store(name: String) -> SqliteWflowStore<WebDb> {
 
 fn law_run_id() -> String {
     // A UUID prevents a quick reload from reusing law fixtures even within one clock millisecond.
-    let crypto = js_sys::Reflect::get(&scope().navigator(), &"crypto".into())
-        .expect("a worker navigator has crypto");
+    let crypto = js_sys::Reflect::get(&scope(), &"crypto".into())
+        .expect("a worker global has crypto");
     let random_uuid: js_sys::Function = js_sys::Reflect::get(&crypto, &"randomUUID".into())
         .expect("worker crypto has randomUUID")
         .unchecked_into();
