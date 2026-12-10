@@ -309,3 +309,84 @@ Follows `src/big_automata/kit/calls.rs` laws 1–9:
 | `CompactorMachine` advances `archived_lsn` on upload before pointer commit | `law_6`, `compactor::tests::conformance` |
 | `MemoryLogStore::open` does not increment `authority_epoch` | `memory_log_store_obeys_all_laws`, `not_send_store_impl_works_without_shims` |
 | `MemorySnapStore::gc_older_than` deletes active committed snapshot | `memory_snap_store_obeys_all_laws` |
+
+---
+
+## 10. PR 3 Implementation Plan: `wflow_driver` + `sim_rs` DST
+
+Branch `stack/wflow-03-driver-dst` on top of PR 2. One concern per commit; tests first (watch them
+fail), heavy runs on mothership-alpha (`ssh dman-os@mothership-alpha`, worktree under
+`/home/dman-os/build/worktrees/`, plain `nix develop`, mbx). The laptop edits; alpha verifies.
+
+### Design settled here
+
+- **New crate `src/wflow_driver`** (plan §7 granularity call: separate crate, like
+  `big_automata_sqlite`). Deps: `wflow_core`, `wflow_wdk`, `big_automata`, `async-channel`,
+  `futures`, `serde_json`. Targets: native + `wasm32-unknown-unknown` in `guardrails.toml`.
+- **Host seam lives in the driver** (`host.rs`), not core: `trait Host { type Session: HostSession;
+  fn spawn(&self, start: Start) -> impl Future<Output = Result<Self::Session, SpawnError>>; }` and
+  `trait HostSession { fn next_yield(&mut self) -> impl Future<Output = Yield>; fn resume(&mut self,
+  Resume); }`. No `Send` bounds. `NativeHost<R, F>` adapts PR 1's route closure
+  (`Fn(&str, WflowCtx, Json) -> Option<F>`) to `Host`; `Session<F>` implements `HostSession`
+  directly. `None` from the route is `SpawnError::Rejected`. PR 4's Wasm host implements the same
+  trait.
+- **Two clocks**: `big_automata::kit::Clock` (monotonic `Instant`, drives `Pool::wait` timers and
+  the machines' `mono_ms`) plus `WallClock = Arc<dyn Fn() -> u64 + Send + Sync>` (ms since epoch,
+  the machines' `now_ms`). `start(log, snap, materialized, host, mono, wall, config)` — the plan
+  §4.5 signature with the wall clock made explicit; sim tests build both from `VirtualClock`.
+- **Durability before visibility, one pipeline**: every `Decision::Commit(t)` is serialized
+  (`serde_json`, the encoding `rebuild_from_stores` already reads) → `LogStore::append` at
+  `last_lsn + 1` → `PartitionMachine::apply` → `MaterializedStore::apply` → only then side effects
+  (scheduler/activation feeds, session resumes, caller acks). The append+apply pair is an inline
+  await run through `Pool::drive` (law 9). `LogError::Fenced`/`Ambiguous` halt the loop with a
+  typed `DriverExit::Halted`; other store errors are outcomes the machines retry.
+- **Boot**: `LogStore::open` bumps the epoch; `rebuild_from_stores` replays snapshot + log suffix
+  into machine *and* materialized (it already applies to both), which is exactly the
+  crash-between-append-and-materialize recovery. Fast path when `applied_lsn == frontier_lsn`:
+  load active jobs + deadlines from the materialized store, skip replay.
+- **Calls**: one `enum Call` (Spawn, SessionYield, SnapshotUpload, PointerCommit, SnapshotGc,
+  LogTrim) executed by one `run_call` async fn; session yields tracked in `Aborts<(key, lease)>`,
+  cancelled calls report `Done::SessionCancelled`. Pool outcomes feed the machines after the next
+  flush (outbox pattern).
+- **Handle**: `PartitionHandle` wraps `async_channel::Sender<Input>`; each command carries a
+  oneshot reply the loop answers after the transition is durable + materialized (or with the
+  noop/reject). Receipt observation stays on `MaterializedStore::watch_since` / `get_receipt`.
+
+### Tasks (each: failing test first, then minimal code, then commit)
+
+1. **Crate + host seam.** `Cargo.toml`, `guardrails.toml`, `lib.rs` laws, `host.rs` traits +
+   `NativeHost`. Test: routes a known key to a `Session` that yields `Completed`; unknown key is
+   `Rejected`; a `!Send` wflow future compiles through the seam.
+2. **Boot + submit.** `driver.rs` `start`, `DriverConfig`, `DriverExit`, `PartitionHandle::submit`.
+   Test: ack arrives only after append + materialize; duplicate key acks `AlreadyExists`; log
+   entry decodes to `Transition::Admitted`; fenced open halts.
+3. **Vertical slice.** Grant → spawn → poll → `RecordStep` → resume → `Finished` → `Settled` →
+   receipt, leases released, scheduler cap respected. Test: one-run wflow settles; closure ran
+   exactly once; receipt outcome matches; `applied_lsn == frontier_lsn`.
+4. **Crash recovery + stale completions.** `sim_rs` crash after append before materialize; restart
+   reconstructs the receipt without rerunning the recorded step. A yield from a revoked lease is
+   rejected and its session dropped.
+5. **Waits, timers, retries, cancel.** `RegisterWait`/`FireDeadline`/`WaitResolved`, signals and
+   promises, `AttemptFailed`/`FireRetry`, pause/resume, cooperative cancel + drain,
+   inactivity/abort timeouts. One named test per law touched.
+6. **Compactor + prunes.** Upload → pointer CAS → GC + bounded trim wired to store calls; prune
+   deadlines; final snapshot on clean stop.
+7. **DST suite + mutants + matrix.** Seeded `sim_rs` scenarios (latency, crashes, hung steps,
+   unavailable spikes, duplicate yields) with `assert_replays`; `turn::OneTurn` law 9 fixture;
+   quiet-drain liveness; planted Rust mutants caught and reverted; clippy, `check-matrix`
+   (native + `wasm32-unknown-unknown`), `guardrails api --bless`, lint/doctor.
+
+### Progress (PR 3)
+
+Each task lands as its own commit on `stack/wflow-03-driver-dst`, verified locally and on
+mothership-alpha (`cargo nextest run -p wflow_driver`, clippy `-D warnings`).
+
+| Task | Commit(s) | Pinning tests |
+| --- | --- | --- |
+| 1 host seam | `a15a2f2a4` | routes a known key; unknown key `Rejected`; a `!Send` wflow future through the seam |
+| 2 boot + submit | `a15a2f2a4` | ack only after append + materialize; duplicate key `AlreadyExists` |
+| 3 vertical slice | `d3f1c2b87` | one-run wflow settles; closure ran once; `applied_lsn == frontier_lsn` |
+| 4 crash + stale | `ed6d67d2c`, `cd1837f35` | crash between append and materialize recovers the receipt without rerunning the step; a yield under a revoked lease is dropped, not applied |
+| 5 waits/retries/cancel | `e737556ec`, `47af055ae`, `fbb5396a3`, `b263be536`, `13f89343e`, `142f62865` | durable timer fires a parked wflow; transient failure retries and replays recorded steps; signal/promise resolve a parked wait (queued + deduped); pause drains the session, resume regrants; cooperative cancel settles a `Cancelled` receipt (running, parked, paused); an inactive parked session gives up its lease without burning a retry and the wait still resolves; an abort timeout settles a cancel whose session has not reported. Every way a session ends goes through one place that closes the activation slot and settles a cancelling job or hands the lease back |
+| 6 compactor + prunes | `c6d85e9e8`, `e3ec1800a` | restart takes back the lease a dead process held, and re-arms a pending timer, retry and receipt prune; a snapshot is taken at the threshold and the log trimmed behind it, and a fresh read model rebuilds from it; a clean stop takes a final snapshot |
+| 7 DST + mutants + matrix | `344819d42` | kit law 9: an inline apply queued behind two pooled effects is served only because the loop drives its pool; the monotonic clock is read through the injected clock, so a clock ahead of the process's own still ages a dirty log into a snapshot (the simulation caught `Instant::elapsed` reading zero against a paused clock, spinning the loop forever); a partition under seeded trouble over 8 seeds (failing, slow and hung steps, late signals, processes dying mid-run, cancels, a clean stop), each seed replaying to the same trace, and the seeds together exercising retries, cancels, lapsed leases, crashes and parked waits. Planted mutants, each failing a named test: `Pool::drive` dropped from the apply, the materialize skipped, the lease revoke dropped from `session_stopped`, `RecoverStaleLease` dropped from `recover`, the clock read with `elapsed`. `check-matrix` native and `wasm32-unknown-unknown` pass; the API contract is blessed |

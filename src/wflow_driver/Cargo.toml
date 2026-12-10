@@ -1,0 +1,40 @@
+[package]
+name = "wflow_driver"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_automata.workspace = true
+wflow_core.workspace = true
+wflow_wdk.workspace = true
+
+#
+# encoding
+serde_json.workspace = true
+
+#
+# async
+async-channel.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+#
+# internal
+big_automata = { workspace = true, features = ["test-support"] }
+sim_rs.workspace = true
+
+#
+# errors
+color-eyre.workspace = true
+
+#
+# async
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
