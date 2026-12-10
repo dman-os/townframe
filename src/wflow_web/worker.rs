@@ -402,7 +402,9 @@ async fn settled_reload(store: &SqliteWflowStore<WebDb>, before: Receipt, calls:
 pub async fn serve() {
     lead().await;
     passed("the worker holds the wflow-web Web Lock");
-    sqlite_rs::install_opfs_pool("wflow-web-test-pool", 8)
+    // Unique law databases from each reload accumulate in the persistent OPFS pool; capacity covers
+    // all three scenario incarnations and their rollback journals.
+    sqlite_rs::install_opfs_pool("wflow-web-test-pool", 32)
         .await
         .expect("the OPFS pool installs");
     run_store_laws().await;
