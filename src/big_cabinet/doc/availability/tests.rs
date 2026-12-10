@@ -55,7 +55,9 @@ impl DocAccess for ScopeAccess {
         &'a self,
         context: &'a RequestContext,
         drawers: &'a BTreeMap<DocId, big_cabinet_core::drawer::DrawerAccess>,
+        _drawer_steward: bool,
         documents: Option<&'a BTreeSet<DocId>>,
+        _needed: big_cabinet_core::drawer::DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, big_cabinet_core::drawer::DrawerAccess>> {
         Box::pin(async move {
             context.validate().unwrap();

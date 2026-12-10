@@ -403,7 +403,7 @@ pub struct big_cabinet_core::doc::DatumPage  { events: Vec < DatumEvent >, throu
 pub struct big_cabinet_core::doc::DatumPatch  { set: BTreeMap < DatumKey , Json >, remove: BTreeSet < DatumKey > }
 pub struct big_cabinet_core::doc::DatumVersion  { heads: Vec < ChangeHash >, clock: u64 }
 pub struct big_cabinet_core::doc::DatumsRead  { heads: Vec < ChangeHash >, datums: BTreeMap < DatumKey , DatumRead > }
-pub struct big_cabinet_core::doc::DocScope  { read: BTreeMap < DocId , DatumKinds >, write: BTreeMap < DocId , DatumKinds >, create: BTreeSet < String >, drawers: BTreeMap < DocId , DrawerReach > }
+pub struct big_cabinet_core::doc::DocScope  { read: BTreeMap < DocId , DatumKinds >, write: BTreeMap < DocId , DatumKinds >, create: BTreeSet < String >, drawers: BTreeMap < DocId , DrawerReach >, drawer_steward: bool }
 pub struct big_cabinet_core::doc::DrawerReach  { access: DrawerAccess, read: DatumKinds, write: DatumKinds }
 pub struct big_cabinet_core::doc::ListDatums  { capability: CapId, doc_id: DocId, at: At, with_authors: bool }
 pub struct big_cabinet_core::doc::MergeDoc  { capability: CapId, command: Option < CommandId >, drawer: DrawerId, source_id: DocId, at: At, target_id: DocId }
@@ -447,7 +447,7 @@ pub struct big_cabinet_core::drawer::service::DefaultDrawer  { capability: Optio
 pub struct big_cabinet_core::drawer::service::DescribeDrawer  { capability: Option < CapId >, drawer: DrawerRef }
 pub struct big_cabinet_core::drawer::service::DismissDrawer  { capability: CapId, drawer: DrawerId }
 pub struct big_cabinet_core::drawer::service::DrawerViews  { drawers: Vec < DrawerView > }
-pub struct big_cabinet_core::drawer::service::HostScope  { drawers: BTreeMap < DrawerId , DrawerAccess >, create: bool }
+pub struct big_cabinet_core::drawer::service::HostScope  { drawers: BTreeMap < DrawerId , DrawerAccess >, create: bool, drawer_steward: bool }
 pub struct big_cabinet_core::drawer::service::ListDrawers  { capability: Option < CapId > }
 pub struct big_cabinet_core::drawer::service::MintHostCapability  { capability: Option < CapId >, scope: HostScope, rights: Rights, subject: Option < Uuid7 > }
 pub struct big_cabinet_core::drawer::service::PrepareAdmission  { capability: Option < CapId >, drawer: DrawerRef }

@@ -137,7 +137,7 @@ impl DocAccess for KeylineAccess {
                     return Err(AccessError::Refused("insufficient document access".into()));
                 }
             }
-            if !scope.create.is_empty() || !scope.drawers.is_empty() {
+            if scope.drawer_steward || !scope.create.is_empty() || !scope.drawers.is_empty() {
                 self.catch_up().await?;
             }
             for placement in &scope.create {
@@ -283,7 +283,9 @@ impl DocAccess for KeylineAccess {
         &'a self,
         _context: &'a RequestContext,
         drawers: &'a BTreeMap<DocId, DrawerAccess>,
+        drawer_steward: bool,
         documents: Option<&'a BTreeSet<DocId>>,
+        needed: DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
         Box::pin(async move {
             // A poll page that filters its events by this answer drops what the listing has not caught
@@ -293,6 +295,20 @@ impl DocAccess for KeylineAccess {
                 .catch_up()
                 .await
                 .map_err(unavailable)?;
+            let every_drawer;
+            let drawers = if drawer_steward {
+                every_drawer = self
+                    .drawers
+                    .list_drawers()
+                    .await
+                    .map_err(unavailable)?
+                    .into_iter()
+                    .map(|view| (DocId::new(view.drawer.drawer.node().0), DrawerAccess::Admin))
+                    .collect::<BTreeMap<_, _>>();
+                &every_drawer
+            } else {
+                drawers
+            };
             let mut docs: BTreeMap<DocId, DrawerAccess> = BTreeMap::new();
             for (drawer_id, asked) in drawers {
                 let drawer = drawer_of(drawer_id)?;
@@ -300,6 +316,15 @@ impl DocAccess for KeylineAccess {
                     continue;
                 };
                 let level = held.min(*asked);
+                let root = DocId::new(drawer.node().0);
+                if needed == DrawerAccess::Read
+                    && level >= DrawerAccess::Read
+                    && documents.is_none_or(|only| only.contains(&root))
+                {
+                    // A root is not a listing member. Include it only when the drawer is real and
+                    // readable, and never on a write reach.
+                    docs.insert(root, level);
+                }
                 for entry in self
                     .drawers
                     .listing()
@@ -327,6 +352,93 @@ mod tests {
     use crate::keyline_drawers::test_hive::NODE;
     use crate::keyline_drawers::test_hive::node;
     use big_hive::NewDoc;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drawer_steward_scoped_docs_enumerate_drawers_and_read_only_real_roots() {
+        let test = node(1).await;
+        let (hive, db) = (test.hive, test.db);
+        let drawers = Arc::new(
+            KeylineDrawers::open(
+                &hive,
+                db.clone(),
+                crate::keyline_drawers::test_hive::index(&db).await,
+                test.secrets,
+                NODE,
+                Arc::new(crate::keyline_drawers::invites::NoopInviteNetwork),
+            )
+            .await
+            .unwrap(),
+        );
+        let first = drawers
+            .create(big_cabinet_core::drawer::node::DocKind::everything(), false)
+            .await
+            .unwrap();
+        let second = drawers
+            .create(big_cabinet_core::drawer::node::DocKind::everything(), false)
+            .await
+            .unwrap();
+        let device = drawers.realm(first.drawer).await.unwrap().device;
+        let access = KeylineAccess::new(
+            Arc::clone(&hive),
+            Acting::node(device),
+            Arc::clone(&drawers),
+        );
+        let created = hive.create_doc(device, NewDoc::default()).await.unwrap();
+        let member = crate::hive::doc_id(created);
+        drawers
+            .get(first.clone())
+            .await
+            .unwrap()
+            .supply(created, device)
+            .await
+            .unwrap();
+        access.catch_up().await.unwrap();
+        let first_root = DocId::new(first.drawer.node().0);
+        let second_root = DocId::new(second.drawer.node().0);
+        let stranger = DocId::new([250; 32]);
+        let candidates = BTreeSet::from([
+            member.clone(),
+            first_root.clone(),
+            second_root.clone(),
+            stranger,
+        ]);
+        let context = RequestContext::root();
+
+        assert_eq!(
+            access
+                .scoped_docs(
+                    &context,
+                    &BTreeMap::new(),
+                    true,
+                    Some(&candidates),
+                    DrawerAccess::Read,
+                )
+                .await
+                .unwrap(),
+            BTreeMap::from([
+                (member.clone(), DrawerAccess::Admin),
+                (first_root, DrawerAccess::Admin),
+                (second_root, DrawerAccess::Admin),
+            ])
+        );
+        assert_eq!(
+            access
+                .scoped_docs(
+                    &context,
+                    &BTreeMap::new(),
+                    true,
+                    Some(&candidates),
+                    DrawerAccess::Write,
+                )
+                .await
+                .unwrap(),
+            BTreeMap::from([(member, DrawerAccess::Admin)]),
+            "drawer roots remain read-only"
+        );
+
+        drop((access, drawers));
+        hive.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn standing_in_the_graph_decides_access_and_placement_supplies_into_the_drawer() {

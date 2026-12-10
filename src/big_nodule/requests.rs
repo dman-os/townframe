@@ -284,7 +284,7 @@ impl GrantRequests {
                     },
                 )
             }
-            Permbind::Datum(_) | Permbind::Unknown(_) => {
+            Permbind::Datum(_) | Permbind::UnstableDrawerSteward(_) | Permbind::Unknown(_) => {
                 return Err(NodulesError::Rejected(format!(
                     "permbind `{permbind}` is not requestable: only a method, a drawers or a net \
                      permbind has an answer of its own"

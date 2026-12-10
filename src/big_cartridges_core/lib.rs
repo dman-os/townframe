@@ -51,6 +51,7 @@ pub use manifest::PermbindDatum;
 pub use manifest::PermbindDrawers;
 pub use manifest::PermbindMethod;
 pub use manifest::PermbindNet;
+pub use manifest::PermbindUnstableDrawerSteward;
 pub use manifest::RevisionedStore;
 pub use manifest::Routine;
 pub use manifest::RoutineImpl;
@@ -295,7 +296,10 @@ impl Cartridge {
                 (usage.create, value.create.as_ref()),
                 (usage.delete, value.delete.as_ref()),
             ],
-            Permbind::Method(_) | Permbind::Net(_) | Permbind::Unknown(_) => [
+            Permbind::Method(_)
+            | Permbind::Net(_)
+            | Permbind::UnstableDrawerSteward(_)
+            | Permbind::Unknown(_) => [
                 (usage.read, None),
                 (usage.write, None),
                 (usage.create, None),

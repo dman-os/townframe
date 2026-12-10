@@ -208,7 +208,9 @@ struct Caller {
 impl Caller {
     fn names(&self, drawer: DrawerId, needs: DrawerAccess) -> Result<(), DrawersError> {
         match &self.authority {
-            DomainAuthority::Scoped(scope) if scope.drawers.get(&drawer) < Some(&needs) => {
+            DomainAuthority::Scoped(scope)
+                if !scope.drawer_steward && scope.drawers.get(&drawer) < Some(&needs) =>
+            {
                 Err(DrawersError::Denied)
             }
             _ => Ok(()),
@@ -217,7 +219,9 @@ impl Caller {
 
     fn may_create(&self) -> Result<(), DrawersError> {
         match &self.authority {
-            DomainAuthority::Scoped(scope) if !scope.create => Err(DrawersError::Denied),
+            DomainAuthority::Scoped(scope) if !scope.create && !scope.drawer_steward => {
+                Err(DrawersError::Denied)
+            }
             _ => Ok(()),
         }
     }
@@ -317,7 +321,9 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, None))?;
         if let DomainAuthority::Scoped(scope) = &caller.authority {
-            drawers.retain(|view| scope.drawers.contains_key(&view.drawer.drawer));
+            drawers.retain(|view| {
+                scope.drawer_steward || scope.drawers.contains_key(&view.drawer.drawer)
+            });
         }
         Ok(DrawerViews { drawers })
     }

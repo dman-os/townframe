@@ -77,12 +77,17 @@ impl DocsService {
             let DomainAuthority::Scoped(scope) = &caller.authority else {
                 return Err(DocsError::Denied);
             };
-            let reach = scope
-                .drawers
-                .get(drawer_id)
-                .filter(|held| held.access >= DrawerAccess::Read)
-                .ok_or(DocsError::Denied)?;
-            Some(BTreeMap::from([(drawer_id.clone(), reach.clone())]))
+            let reach = if scope.drawer_steward {
+                big_cabinet_core::doc::DrawerReach::all_kinds(DrawerAccess::Admin)
+            } else {
+                scope
+                    .drawers
+                    .get(drawer_id)
+                    .filter(|held| held.access >= DrawerAccess::Read)
+                    .cloned()
+                    .ok_or(DocsError::Denied)?
+            };
+            Some(BTreeMap::from([(drawer_id.clone(), reach)]))
         } else {
             None
         };
@@ -93,6 +98,7 @@ impl DocsService {
                 self.access.as_ref(),
                 context,
                 drawers,
+                false,
                 &BTreeSet::from([selector_doc.clone()]),
                 DrawerAccess::Read,
             )
@@ -136,6 +142,7 @@ impl DocsService {
                         self.access.as_ref(),
                         context,
                         drawers,
+                        false,
                         &candidates,
                         DrawerAccess::Read,
                     )

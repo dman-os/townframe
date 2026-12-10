@@ -123,6 +123,7 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
         .call(MintHostCapability {
             capability: None,
             scope: HostScope {
+                drawer_steward: false,
                 drawers: [(drawer_id, DrawerAccess::Read)].into(),
                 create: false,
             },

@@ -271,6 +271,9 @@ fn grant_sentence(grant: &GrantKey, body: &GrantBody) -> String {
         GrantKey::Method(nsid) => format!("may use the operation `{nsid}`"),
         GrantKey::Authority(prefix) if prefix == "*" => "may use any operation".to_owned(),
         GrantKey::Authority(prefix) => format!("may use the operations under `{prefix}`"),
+        GrantKey::UnstableDrawerSteward => {
+            "may manage every drawer your node stands in, with admin reach (unstable)".to_owned()
+        }
     }
 }
 

@@ -63,15 +63,21 @@ pub struct HostScope {
     pub drawers: BTreeMap<DrawerId, DrawerAccess>,
     /// Whether it may create drawers and resolve the default drawer (which creates on first use).
     pub create: bool,
+    /// UNSTABLE: whether this capability names every current and future drawer at Admin-equivalent
+    /// reach, including drawer creation, invite opening and bidding. This only removes capability
+    /// narrowing; Keyline still decides the acting individual's standing in each drawer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer_steward: bool,
 }
 
 impl HostScope {
     /// Whether every drawer and the creation right of `self` is within `wider`.
     pub fn is_within(&self, wider: &HostScope) -> bool {
-        self.drawers
-            .iter()
-            .all(|(drawer, level)| wider.drawers.get(drawer).is_some_and(|held| level <= held))
-            && (!self.create || wider.create)
+        (!self.drawer_steward || wider.drawer_steward)
+            && self.drawers.iter().all(|(drawer, level)| {
+                wider.drawer_steward || wider.drawers.get(drawer).is_some_and(|held| level <= held)
+            })
+            && (!self.create || wider.create || wider.drawer_steward)
     }
 }
 

@@ -93,6 +93,129 @@ async fn boot_test_host() -> TestHost {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let call = RequestContext::root;
+    let first = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            CreateDrawer {
+                capability: None,
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap();
+    let second = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            CreateDrawer {
+                capability: None,
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap();
+    let steward = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope {
+                    drawer_steward: true,
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let as_steward = Authorization::identity(steward);
+    let listed = client
+        .call_with(
+            call(),
+            as_steward.metadata(),
+            ListDrawers {
+                capability: Some(steward),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .drawers
+            .iter()
+            .map(|view| view.drawer.drawer)
+            .collect::<std::collections::BTreeSet<_>>(),
+        [first.drawer, second.drawer].into()
+    );
+
+    let third = client
+        .call_with(
+            call(),
+            as_steward.metadata(),
+            CreateDrawer {
+                capability: Some(steward),
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap();
+    let bob = people[0].invitee(&hive, second.drawer).await;
+    client
+        .call_with(
+            call(),
+            as_steward.metadata(),
+            ChangeMembers {
+                capability: steward,
+                drawer: second.clone(),
+                change: MemberChange::AddMember {
+                    who: bob.group,
+                    level: MemberLevel::Edit,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .call_with(
+                call(),
+                as_steward.metadata(),
+                ListDrawers {
+                    capability: Some(steward),
+                },
+            )
+            .await
+            .unwrap()
+            .drawers
+            .len(),
+        3
+    );
+    assert_ne!(third.drawer, first.drawer);
+    assert_ne!(third.drawer, second.drawer);
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow() {
     let TestHost {
         hive,
@@ -118,6 +241,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                             .map(|drawer| (drawer, DrawerAccess::Admin))
                             .collect(),
                         create,
+                        drawer_steward: false,
                     },
                     rights: Rights::USE | Rights::NARROW,
                     subject: None,
@@ -270,6 +394,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                 scope: HostScope {
                     drawers: Default::default(),
                     create: true,
+                    drawer_steward: false,
                 },
                 rights: Rights::USE,
                 subject: None,
@@ -287,6 +412,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                 scope: HostScope {
                     drawers: [(default.drawer, DrawerAccess::Read)].into(),
                     create: false,
+                    drawer_steward: false,
                 },
                 rights: Rights::USE,
                 subject: None,

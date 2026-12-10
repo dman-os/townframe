@@ -283,6 +283,60 @@ fn net_permbinds_name_a_host_and_verbs_and_a_use_asks_for_nothing_more() {
 }
 
 #[test]
+fn unstable_drawer_steward_is_presence_only_and_its_grant_lives_at_main() {
+    use crate::config::GrantKey;
+    use crate::config::UnstableDrawerStewardGrant;
+    use big_cabinet_core::DatumKey;
+
+    let mut cartridge = cartridge();
+    cartridge.permbinds.insert(
+        "steward".into(),
+        Permbind::UnstableDrawerSteward(PermbindUnstableDrawerSteward {
+            description: "Manage every drawer".into(),
+            extra: Default::default(),
+        }),
+    );
+    cartridge.nodule = Some(Nodule {
+        routines: BTreeMap::from([(
+            "steward".into(),
+            routine(BTreeMap::from([("steward".into(), RoutineUse::default())])),
+        )]),
+        ..Default::default()
+    });
+    cartridge.validate().unwrap();
+    let wire = serde_json::to_value(&cartridge).unwrap();
+    assert_eq!(
+        wire["permbinds"]["steward"]["$type"],
+        "org.example.daybook.cartridge.unstableDrawerSteward"
+    );
+    assert_eq!(
+        serde_json::from_value::<Cartridge>(wire).unwrap(),
+        cartridge
+    );
+
+    cartridge
+        .nodule
+        .as_mut()
+        .unwrap()
+        .routines
+        .get_mut("steward")
+        .unwrap()
+        .uses
+        .get_mut("steward")
+        .unwrap()
+        .read = true;
+    assert!(cartridge.validate().is_err());
+
+    let key = GrantKey::UnstableDrawerSteward;
+    assert_eq!(
+        key.datum_key(),
+        DatumKey::from_text(UnstableDrawerStewardGrant::ID, "main").unwrap()
+    );
+    assert_eq!(key.to_string(), "unstableDrawerSteward:main");
+    assert_eq!(GrantKey::from_datum_key(&key.datum_key()), Some(key));
+}
+
+#[test]
 fn micro_uses_are_admitted_by_the_routine_rule() {
     let mut cartridge = manifest_cartridge();
     cartridge

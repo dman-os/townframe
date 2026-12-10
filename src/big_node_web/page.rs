@@ -1030,6 +1030,7 @@ impl PageClient {
                 MintHostCapability {
                     capability: None,
                     scope: HostScope {
+                        drawer_steward: false,
                         drawers: BTreeMap::from([(drawer.drawer, DrawerAccess::Admin)]),
                         create: false,
                     },

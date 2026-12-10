@@ -158,6 +158,7 @@ impl InstalledNodule {
     pub fn routine_scopes(
         &self,
         desired_grants: &BTreeMap<DrawerId, DrawerAccess>,
+        drawer_steward: bool,
         effective_operations: &DispatchScope,
         builtin_handle_need: impl Fn(&str) -> Option<HandleNeed>,
     ) -> BTreeMap<String, RoutineScopes> {
@@ -172,6 +173,7 @@ impl InstalledNodule {
                         &self.config_doc,
                         &routine.uses,
                         desired_grants,
+                        drawer_steward,
                         effective_operations,
                         &builtin_handle_need,
                     ),
@@ -191,6 +193,7 @@ impl RoutineScopes {
         config_doc: &DocId,
         uses: &BTreeMap<String, RoutineUse>,
         desired_grants: &BTreeMap<DrawerId, DrawerAccess>,
+        drawer_steward: bool,
         effective_operations: &DispatchScope,
         builtin_handle_need: &impl Fn(&str) -> Option<HandleNeed>,
     ) -> Self {
@@ -204,6 +207,7 @@ impl RoutineScopes {
         let mut datum_write = BTreeSet::new();
         let mut drawers = BTreeMap::new();
         let mut create_drawer = false;
+        let mut steward_used = false;
         // The operation-level flags of the blobs handle the routine's operations need, stated
         // beside each operation's definition (ADR 049 §6.2).
         let mut blobs_flags = serde_json::Map::new();
@@ -287,6 +291,11 @@ impl RoutineScopes {
                     }
                     create_drawer |= usage.create && drawer.create.is_some();
                 }
+                Permbind::UnstableDrawerSteward(_) => {
+                    // Both sides are required: the cartridge's grant does not confer stewardship
+                    // on a component that did not use it, and a use without the grant gets nothing.
+                    steward_used |= drawer_steward;
+                }
                 // Network access is checked where the request leaves (`egress::authorize_net`),
                 // not by a handle: there is no scope to mint.
                 Permbind::Net(_) | Permbind::Unknown(_) => {}
@@ -307,6 +316,7 @@ impl RoutineScopes {
         let docs = routine_docs_scope(
             config_doc,
             &drawers,
+            steward_used,
             [read, write],
             [datum_read, datum_write],
             &mut operations,
@@ -329,10 +339,12 @@ impl RoutineScopes {
                 ))
             })
             .collect();
-        let drawers = (!host_drawers.is_empty() || create_drawer).then_some(HostScope {
-            drawers: host_drawers,
-            create: create_drawer,
-        });
+        let drawers =
+            (!host_drawers.is_empty() || create_drawer || steward_used).then_some(HostScope {
+                drawers: host_drawers,
+                create: create_drawer,
+                drawer_steward: steward_used,
+            });
         let dispatch = (!operations.is_empty()).then(|| DispatchScope {
             operations,
             authorities: effective_operations.authorities.clone(),
@@ -478,6 +490,7 @@ pub struct RoutineScopes {
 fn routine_docs_scope(
     config_doc: &DocId,
     drawers: &BTreeMap<DrawerId, DrawerAccess>,
+    drawer_steward: bool,
     [read, write]: [BTreeSet<DatumTag>; 2],
     [datum_read, datum_write]: [BTreeSet<DatumTag>; 2],
     operations: &mut BTreeSet<String>,
@@ -515,31 +528,34 @@ fn routine_docs_scope(
             ))
         })
         .collect();
-    (!read.is_empty() || !write.is_empty() || !drawer_reach.is_empty()).then(|| {
-        let by_doc = |kinds: BTreeSet<DatumTag>| {
-            if kinds.is_empty() {
-                BTreeMap::new()
-            } else {
-                BTreeMap::from([(config_doc.clone(), DatumKinds::Only(kinds))])
+    (!read.is_empty() || !write.is_empty() || !drawer_reach.is_empty() || drawer_steward).then(
+        || {
+            let by_doc = |kinds: BTreeSet<DatumTag>| {
+                if kinds.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    BTreeMap::from([(config_doc.clone(), DatumKinds::Only(kinds))])
+                }
+            };
+            // The nodule reaches the docs service through dispatch, so the handle that
+            // names the document kinds is useless without the operations that carry it.
+            if !read.is_empty() || !drawer_reach.is_empty() {
+                operations.insert("org.example.daybook.docs.readDatums".to_owned());
             }
-        };
-        // The nodule reaches the docs service through dispatch, so the handle that
-        // names the document kinds is useless without the operations that carry it.
-        if !read.is_empty() || !drawer_reach.is_empty() {
-            operations.insert("org.example.daybook.docs.readDatums".to_owned());
-        }
-        if !write.is_empty()
-            || drawer_reach
-                .values()
-                .any(|reach| reach.access >= DrawerAccess::Write)
-        {
-            operations.insert("org.example.daybook.docs.writeDatums".to_owned());
-        }
-        DocScope {
-            read: by_doc(read),
-            write: by_doc(write),
-            drawers: drawer_reach,
-            ..Default::default()
-        }
-    })
+            if !write.is_empty()
+                || drawer_reach
+                    .values()
+                    .any(|reach| reach.access >= DrawerAccess::Write)
+            {
+                operations.insert("org.example.daybook.docs.writeDatums".to_owned());
+            }
+            DocScope {
+                read: by_doc(read),
+                write: by_doc(write),
+                drawers: drawer_reach,
+                drawer_steward,
+                ..Default::default()
+            }
+        },
+    )
 }

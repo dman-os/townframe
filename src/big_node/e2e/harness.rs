@@ -421,6 +421,7 @@ impl Cluster {
                 &RequestContext::root(),
                 operator(node),
                 HostScope {
+                    drawer_steward: false,
                     drawers: BTreeMap::from([(drawer, access)]),
                     create: false,
                 },

@@ -422,10 +422,11 @@ impl DocsService {
                 ),
                 AccessRequest::Create { placement } => Ok(scope.create.contains(placement)
                     || crate::drawer::parse_placement(placement).is_some_and(|drawer| {
-                        scope.drawers.get(&drawer).is_some_and(|reach| {
-                            reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
-                                && !reach.write.admits_nothing()
-                        })
+                        scope.drawer_steward
+                            || scope.drawers.get(&drawer).is_some_and(|reach| {
+                                reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
+                                    && !reach.write.admits_nothing()
+                            })
                     })),
                 AccessRequest::Read(doc) => Ok(Self::reach(
                     access_policy,
@@ -447,7 +448,9 @@ impl DocsService {
         let DomainAuthority::Scoped(scope) = authority else {
             return DatumKinds::All;
         };
-        if scope.create.contains(placement) {
+        if scope.create.contains(placement)
+            || (scope.drawer_steward && crate::drawer::parse_placement(placement).is_some())
+        {
             return DatumKinds::All;
         }
         crate::drawer::parse_placement(placement)
@@ -483,6 +486,12 @@ impl DocsService {
             match direct {
                 Some(kinds) => {
                     reached.insert(doc.clone(), kinds.clone());
+                    // The steward wildcard is whole-node reach, so a document named directly in
+                    // the same scope adds a second grant rather than narrowing it. Resolve it
+                    // through drawers too and let the wider kinds win below.
+                    if scope.drawer_steward {
+                        candidates.insert(doc.clone());
+                    }
                 }
                 None => {
                     candidates.insert(doc.clone());
@@ -490,13 +499,20 @@ impl DocsService {
             }
         }
         if !candidates.is_empty() {
-            let mut through_drawers =
-                Self::reach_drawers(access_policy, context, &scope.drawers, &candidates, needed)
-                    .await?;
+            let mut through_drawers = Self::reach_drawers(
+                access_policy,
+                context,
+                &scope.drawers,
+                scope.drawer_steward,
+                &candidates,
+                needed,
+            )
+            .await?;
             // A drawer's own document is its public root (ADR 019): the descriptor and roster its
             // Read participants receive. It is not a member of its own drawer, so membership
             // never covers it; a reach that reads the drawer reads it too, at the reach's
-            // readable kinds. Writing it is not reached this way.
+            // readable kinds. Writing it is not reached this way. For the wildcard, the policy's
+            // batched answer includes only real, currently readable roots; no id is assumed to be one.
             if needed == DrawerAccess::Read {
                 for doc in &candidates {
                     let Some(reach) = scope.drawers.get(doc).filter(|reach| {
@@ -511,7 +527,16 @@ impl DocsService {
                     through_drawers.insert(doc.clone(), kinds);
                 }
             }
-            reached.extend(through_drawers);
+            // A document reached both directly and through the steward wildcard keeps the union:
+            // the wildcard never narrows a grant named beside it.
+            for (doc, kinds) in through_drawers {
+                match reached.get_mut(&doc) {
+                    Some(held) => *held = held.clone().union(kinds),
+                    None => {
+                        reached.insert(doc, kinds);
+                    }
+                }
+            }
         }
         Ok(reached)
     }
@@ -521,6 +546,7 @@ impl DocsService {
         access_policy: &dyn DocAccess,
         context: &RequestContext,
         drawers: &BTreeMap<DocId, big_cabinet_core::doc::DrawerReach>,
+        drawer_steward: bool,
         candidates: &BTreeSet<DocId>,
         needed: big_cabinet_core::drawer::DrawerAccess,
     ) -> Result<BTreeMap<DocId, DatumKinds>, DocsError> {
@@ -549,9 +575,22 @@ impl DocsService {
             }
         }
         let mut reached: BTreeMap<DocId, DatumKinds> = BTreeMap::new();
+        if drawer_steward {
+            // The empty map is intentional: the policy enumerates every drawer it knows and
+            // attenuates each to the actor's current standing. All kinds are explicit here.
+            for (doc, held) in access_policy
+                .scoped_docs(context, &BTreeMap::new(), true, Some(candidates), needed)
+                .await
+                .map_err(access_error)?
+            {
+                if held >= needed {
+                    reached.insert(doc, DatumKinds::All);
+                }
+            }
+        }
         for (kinds, group) in groups {
             for (doc, held) in access_policy
-                .scoped_docs(context, &group, Some(candidates))
+                .scoped_docs(context, &group, false, Some(candidates), needed)
                 .await
                 .map_err(access_error)?
             {
