@@ -1969,11 +1969,26 @@ impl Cluster {
                 }
                 for (&doc, tokens) in held {
                     let id = self.ledgers[doc].id;
+                    // What it could read before its restart, the model may have revoked since (a
+                    // group it left while apart, a grant it lost): then nothing is owed, and
+                    // waiting for its Keyline to report a power the model no longer grants would
+                    // never end. A restart snapshots what the node could read, not what it may
+                    // still read.
+                    if !self.acl.may_read(doc, *node) {
+                        continue;
+                    }
                     let told = self
                         .who(*node)
                         .agent_access_on(self.id(*node), Identifier::from(id))
                         .await;
                     if !told.is_some_and(Power::is_reader) {
+                        // Still a reader in the model, so its Keyline must learn that again; a
+                        // check that skipped it here would discharge the obligation without ever
+                        // testing it.
+                        pending.push(format!(
+                            "d{doc}: node {node} was owed {:?} across its restart, but its Keyline does not say it may read yet ({told:?})",
+                            tokens
+                        ));
                         continue;
                     }
                     // A restart rebuilds the document from the tree, which applies the verdicts the
@@ -1996,7 +2011,9 @@ impl Cluster {
                                 .collect::<Vec<_>>(),
                             obs.chain
                         )),
-                        Err(Unready::Unreadable) => {}
+                        Err(Unready::Unreadable) => pending.push(format!(
+                            "d{doc}: node {node} cannot read what it read before its restart: the document is unreadable"
+                        )),
                         Err(why) => {
                             let diag = self.stuck_diag(*node, doc).await;
                             pending.push(format!(
