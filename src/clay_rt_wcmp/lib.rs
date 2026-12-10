@@ -119,6 +119,25 @@ pub struct WcmpStoreState {
     /// How many call handlers are in the store, including those whose caller gave up.
     calls_in_flight: InFlightCalls,
     pub presentation: clay_guest_session::PresentationHost,
+    http: wasi::http::HttpState,
+}
+
+/// Cap on an outgoing or incoming HTTP body buffered by [`wcmp_wasi::http`]: matches the 4 MiB
+/// message limit of `big_nodule_exec::egress::MAX_MESSAGE_OCTETS`.
+const MAX_HTTP_BODY_OCTETS: usize = 4 * 1024 * 1024;
+
+struct DeniedEgress;
+
+impl wasi::http::Egress for DeniedEgress {
+    fn send(&self, _request: http::Request<bytes::Bytes>) -> wasi::http::EgressFuture {
+        Box::pin(async { Err(wasi::http::SendError::Denied) })
+    }
+}
+
+impl wasi::http::HasHttp for WcmpStoreState {
+    fn http(&mut self) -> &mut wasi::http::HttpState {
+        &mut self.http
+    }
 }
 
 #[cfg(feature = "test-utils")]
@@ -182,6 +201,7 @@ impl WcmpStoreState {
                 calls,
                 calls_in_flight: InFlightCalls::default(),
                 presentation: clay_guest_session::PresentationHost::new(host, instance),
+                http: wasi::http::HttpState::new(Box::new(DeniedEgress), MAX_HTTP_BODY_OCTETS),
             },
             incoming,
         ))
@@ -479,7 +499,8 @@ impl WcmpPackage {
             |state| state,
         )
         .map_err(|error| error.to_string())?;
-        wasi::define(&mut linker, &component, "claytxt").map_err(|error| error.to_string())?;
+        wasi::define(&mut linker, "claytxt").map_err(|error| error.to_string())?;
+        wasi::http::define(&mut linker, &component).map_err(|error| error.to_string())?;
         Ok(Self {
             engine,
             component,

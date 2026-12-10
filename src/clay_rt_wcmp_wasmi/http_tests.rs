@@ -43,7 +43,7 @@ impl SurfaceSink<ComponentRef> for TextSink {
 /// activation's calls and the view's call alike, must come back as `HttpRequestDenied`.
 #[tokio::test]
 async fn every_outgoing_http_request_is_refused_as_denied() {
-    let package = WcmpPackage::from_env("dispatch")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "dispatch")
         .await
         .expect("the prepared dispatch component links");
     let host = Host::new();

@@ -29,7 +29,11 @@ service_core_rs.workspace = true
 #
 # misc
 async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
 http.workspace = true
+http-body = "1.0"
+http-body-util = "0.1"
 serde_json.workspace = true
 # `Notify` for the re-ensure wakeup; no runtime, so it builds for a browser.
 tokio = { workspace = true, features = ["sync"] }

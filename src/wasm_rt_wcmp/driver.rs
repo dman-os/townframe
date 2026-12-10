@@ -42,7 +42,12 @@ struct Adapter(Arc<dyn Egress>);
 impl wcmp_wasi::http::Egress for Adapter {
     fn send(&self, request: http::Request<Bytes>) -> EgressFuture {
         let egress = Arc::clone(&self.0);
-        Box::pin(async move { egress.send(request).await })
+        Box::pin(async move {
+            egress
+                .send(request)
+                .await
+                .map_err(wcmp_wasi::http::SendError::Internal)
+        })
     }
 }
 
