@@ -4,6 +4,7 @@
 //! suites cover it.
 
 use super::*;
+use big_node_core::peers::DialTarget;
 use big_node_core::peers::PeersConfig;
 use big_node_core::peers::PeersEvent;
 
@@ -19,10 +20,42 @@ async fn node(
     BigNode::boot(cfg).await.unwrap()
 }
 
+async fn disk_node(
+    seed: u8,
+    secrets: Arc<SecretStore>,
+    runtime: &Arc<SqliteRuntime>,
+    home: &Path,
+    peers: PeersConfig,
+) -> (BigNode, StopToken) {
+    std::fs::create_dir_all(home).unwrap();
+    let sql = runtime.database(&home.join("node.sqlite"), &[], "_sqlite_rs_migrations");
+    let mut cfg = disk_config(&secrets, &sql, home).await;
+    cfg.identity_seed = [seed; 32];
+    cfg.peers = Some(peers);
+    BigNode::boot(cfg).await.unwrap()
+}
+
 fn loopback() -> PeersConfig {
     PeersConfig {
         loopback_only: true,
         ..Default::default()
+    }
+}
+
+async fn wait_for_individuals(
+    node: &BigNode,
+    events: &mut tokio::sync::broadcast::Receiver<PeersEvent>,
+    expected: &[keyhive_crypto::identifier::Identifier],
+) {
+    let peers = node.core.peers.as_ref().unwrap();
+    loop {
+        let connected = peers.connected().await.unwrap();
+        if expected.iter().all(|peer| connected.contains(peer)) {
+            return;
+        }
+        match events.recv().await.unwrap() {
+            PeersEvent::Connected { .. } | PeersEvent::Disconnected { .. } => {}
+        }
     }
 }
 
@@ -170,7 +203,7 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
         secrets().await,
         &runtime,
         PeersConfig {
-            dial: vec![ticket],
+            dial: vec![ticket.into()],
             initial_backoff: std::time::Duration::from_millis(50),
             ..loopback()
         },
@@ -205,6 +238,152 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     let (peer, _) = connected(&mut events).await;
     assert_eq!(peer, dialed_peer);
     shutdown(again, again_stop).await;
+    shutdown(dialer, dialer_stop).await;
+}
+
+/// Configured individual sessions are dialed at boot and redialed after a disconnect. Two local
+/// individuals may keep independent sessions to the same remote individual and endpoint.
+#[tokio::test(flavor = "multi_thread")]
+async fn configured_individuals_are_boot_dialed_and_redialed_independently() {
+    utils_rs::testing::setup_tracing_once();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+    let remote_secrets = secrets().await;
+    let dialer_secrets = secrets().await;
+    let port = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let remote_config = || PeersConfig {
+        loopback_only: true,
+        listen_port: Some(port),
+        ..Default::default()
+    };
+    let remote_home = directory.path().join("remote");
+    let dialer_home = directory.path().join("dialer");
+    let (remote, remote_stop) = disk_node(
+        180,
+        Arc::clone(&remote_secrets),
+        &runtime,
+        &remote_home,
+        remote_config(),
+    )
+    .await;
+    let remote_drawer = remote
+        .core
+        .drawers
+        .node_default_drawer()
+        .await
+        .unwrap()
+        .drawer;
+    let remote_card = remote.core.realm_card(remote_drawer).await.unwrap();
+    let remote_addr = remote.core.peers.as_ref().unwrap().addr();
+    let (dialer, dialer_stop) = disk_node(
+        181,
+        Arc::clone(&dialer_secrets),
+        &runtime,
+        &dialer_home,
+        loopback(),
+    )
+    .await;
+    let first = dialer
+        .core
+        .drawers
+        .node_default_drawer()
+        .await
+        .unwrap()
+        .drawer;
+    let second = dialer
+        .core
+        .drawers
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator(&dialer).metadata(),
+            big_cabinet_core::drawer::service::CreateDrawer {
+                capability: None,
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap()
+        .drawer;
+    let mut local = Vec::new();
+    for drawer in [first, second] {
+        let device = dialer
+            .core
+            .drawers
+            .drawers
+            .realm(drawer)
+            .await
+            .unwrap()
+            .device;
+        let card = dialer.core.realm_card(drawer).await.unwrap();
+        remote
+            .core
+            .peers
+            .as_ref()
+            .unwrap()
+            .introduce_realm(card.clone())
+            .await
+            .unwrap();
+        local.push((device, card));
+    }
+    let dial = local
+        .iter()
+        .map(|(local, _)| DialTarget::Individual {
+            local: *local,
+            addr: remote_addr.clone(),
+            card: remote_card.clone(),
+        })
+        .collect::<Vec<_>>();
+    let expected = local
+        .iter()
+        .map(|(local, _)| keyhive_crypto::identifier::Identifier::from(*local))
+        .collect::<Vec<_>>();
+    shutdown(dialer, dialer_stop).await;
+
+    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
+    let (dialer, dialer_stop) = disk_node(
+        181,
+        Arc::clone(&dialer_secrets),
+        &runtime,
+        &dialer_home,
+        PeersConfig {
+            dial,
+            initial_backoff: std::time::Duration::from_millis(50),
+            ..loopback()
+        },
+    )
+    .await;
+    wait_for_individuals(&remote, &mut incoming, &expected).await;
+
+    let remote_peer = keyhive_crypto::identifier::Identifier::from(remote_card.id());
+    shutdown(remote, remote_stop).await;
+    dialer
+        .core
+        .peers
+        .as_ref()
+        .unwrap()
+        .wait_disconnected(&remote_peer)
+        .await;
+    let (remote, remote_stop) =
+        disk_node(180, remote_secrets, &runtime, &remote_home, remote_config()).await;
+    for (_, card) in &local {
+        remote
+            .core
+            .peers
+            .as_ref()
+            .unwrap()
+            .introduce_realm(card.clone())
+            .await
+            .unwrap();
+    }
+    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
+    wait_for_individuals(&remote, &mut incoming, &expected).await;
+
+    shutdown(remote, remote_stop).await;
     shutdown(dialer, dialer_stop).await;
 }
 

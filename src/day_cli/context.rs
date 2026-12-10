@@ -236,7 +236,10 @@ impl PeerSettings {
         let dial = self
             .bootstrap
             .iter()
-            .map(|ticket| big_node_core::peers::parse_ticket(ticket))
+            .map(|ticket| {
+                big_node_core::peers::parse_ticket(ticket)
+                    .map(big_node_core::peers::DialTarget::from)
+            })
             .collect::<Res<Vec<_>>>()?;
         Ok(big_node_core::peers::PeersConfig {
             loopback_only: self.loopback_only,

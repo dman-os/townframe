@@ -19,16 +19,18 @@
 //!
 //! ```text
 //!   (absent) --dial--> Dialing --connected--> Connected { conn } --conn.ended()--> (absent)
-//!      ^                  | failed: backoff doubles                     |
+//!      ^                  | failed configured target: backoff doubles      |
 //!      |                  v                                             | a configured target is
 //!      +---------- (absent), redial due ---------------------------------+ redialed after a backoff
 //! ```
 //!
 //! Keying `slots` by `(ours, peer)` allows distinct local individuals on one node (its identity,
 //! realm devices, throwaway invite drawers, ushers, transient invite readers, and unbound proxies)
-//! to hold independent Subduction sessions with peers without colliding. When an individual is
-//! unserved (`Command::Unserve`), every standing connection held as `ours` is closed through
-//! [`IrohHive::close`] *before* [`IrohHive::remove`] removes the individual from the endpoint.
+//! to hold independent Subduction sessions with peers without colliding. Only configured targets
+//! acquire redial state: a failed one-shot connect or invite dial leaves it untouched. When an
+//! individual is unserved (`Command::Unserve`), every standing connection held as `ours` is closed
+//! through [`IrohHive::close`] *before* [`IrohHive::remove`] removes the individual from the
+//! endpoint.
 
 use crate::blob_boot::BlobTransfer;
 use big_cabinet::hive::Hive;
@@ -68,8 +70,8 @@ pub struct PeersConfig {
     /// off by default; a browser node or a relay-backed node names its own). Ignored when
     /// [`Self::loopback_only`] is set.
     pub relays: Vec<iroh::RelayUrl>,
-    /// The nodes to keep a connection to: dialed at boot and redialed when the connection ends.
-    pub dial: Vec<NodeTicket>,
+    /// The sessions to keep connected: dialed at boot and redialed when a connection ends.
+    pub dial: Vec<DialTarget>,
     /// The first redial delay of a dial target; each consecutive failure doubles it.
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -151,6 +153,35 @@ enum Command {
 pub struct NodeTicket {
     pub addr: iroh::EndpointAddr,
     pub card: ContactCard,
+}
+
+/// A session the peers service keeps connected.
+#[derive(Debug, Clone)]
+pub enum DialTarget {
+    /// The node identity individual named by a node ticket.
+    Node(NodeTicket),
+    /// The individual named by `card` at `addr`, dialed as this node's individual `local`.
+    Individual {
+        local: IndividualId,
+        addr: iroh::EndpointAddr,
+        card: ContactCard,
+    },
+}
+
+impl From<NodeTicket> for DialTarget {
+    fn from(ticket: NodeTicket) -> Self {
+        Self::Node(ticket)
+    }
+}
+
+impl DialTarget {
+    fn key(&self, individual: IndividualId) -> (Identifier, Identifier) {
+        let (local, card) = match self {
+            Self::Node(ticket) => (individual, &ticket.card),
+            Self::Individual { local, card, .. } => (*local, card),
+        };
+        (Identifier::from(local), Identifier::from(card.id()))
+    }
 }
 
 pub(crate) fn encode_contact_card(card: &ContactCard) -> String {
@@ -519,7 +550,6 @@ pub(crate) async fn boot(
     let actor = Actor {
         hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
-        local,
         endpoint,
         blob,
         individual: node.serving.individual(),
@@ -589,7 +619,6 @@ struct Actor {
     endpoint: iroh::Endpoint,
     /// The blob transfer, told of each peer that connects and leaves.
     blob: BlobTransfer,
-    local: Identifier,
     individual: IndividualId,
     events: broadcast::Sender<PeersEvent>,
     internal_tx: mpsc::UnboundedSender<Internal>,
@@ -598,16 +627,11 @@ struct Actor {
     served: HashSet<Identifier>,
     /// Active or in-flight sessions keyed by `(ours, peer)`.
     slots: HashMap<(Identifier, Identifier), Slot>,
-    /// The backoff state of each configured target that is not connected.
-    redial: HashMap<Identifier, Redial>,
-    targets: Vec<NodeTicket>,
+    /// The backoff state of each configured session that is not connected.
+    redial: HashMap<(Identifier, Identifier), Redial>,
+    targets: Vec<DialTarget>,
     /// Initial and cap of the redial delay.
     backoff: (Duration, Duration),
-}
-
-/// The individual a ticket names: its card's.
-fn peer_of(ticket: &NodeTicket) -> Identifier {
-    Identifier::from(ticket.card.id())
 }
 
 impl Actor {
@@ -692,17 +716,17 @@ impl Actor {
     fn sweep(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
-        for ticket in self.targets.clone() {
-            let peer = peer_of(&ticket);
-            if peer == self.local || self.slots.contains_key(&(self.local, peer)) {
+        for target in self.targets.clone() {
+            let key = target.key(self.individual);
+            if key.0 == key.1 || self.slots.contains_key(&key) {
                 continue;
             }
-            let state = self.redial.entry(peer).or_insert(Redial {
+            let state = self.redial.entry(key).or_insert(Redial {
                 failures: 0,
                 due: now,
             });
             if state.due <= now {
-                self.dial(ticket, None);
+                self.dial_target(target, None);
             } else {
                 next = Some(next.map_or(state.due, |earliest| earliest.min(state.due)));
             }
@@ -804,10 +828,18 @@ impl Actor {
     /// Reserves the peer's slot and opens the connection off the actor, so a dial that takes
     /// its time never holds up the other peers.
     fn dial(&mut self, ticket: NodeTicket, resp: Option<oneshot::Sender<Res<Identifier>>>) {
-        self.dial_as(ticket.addr, ticket.card, self.individual, resp);
+        self.dial_target(ticket.into(), resp);
     }
 
-    /// [`Self::dial`] of the individual named by `card` at `addr`, as `local`.
+    fn dial_target(&mut self, target: DialTarget, resp: Option<oneshot::Sender<Res<Identifier>>>) {
+        let (local, addr, card) = match target {
+            DialTarget::Node(ticket) => (self.individual, ticket.addr, ticket.card),
+            DialTarget::Individual { local, addr, card } => (local, addr, card),
+        };
+        self.dial_as(addr, card, local, resp);
+    }
+
+    /// [`Self::dial_target`] of the individual named by `card` at `addr`, as `local`.
     fn dial_as(
         &mut self,
         addr: iroh::EndpointAddr,
@@ -871,6 +903,31 @@ impl Actor {
         }
     }
 
+    fn record_failed_dial(
+        redial: &mut HashMap<(Identifier, Identifier), Redial>,
+        targets: &[DialTarget],
+        individual: IndividualId,
+        key: (Identifier, Identifier),
+        backoff: (Duration, Duration),
+    ) {
+        if !targets
+            .iter()
+            .any(|target| target.key(individual) == key)
+        {
+            return;
+        }
+        let (initial, max) = backoff;
+        let state = redial.entry(key).or_insert(Redial {
+            failures: 0,
+            due: Instant::now(),
+        });
+        state.failures += 1;
+        let delay = initial
+            .saturating_mul(2u32.saturating_pow(state.failures - 1))
+            .min(max);
+        state.due = Instant::now() + delay;
+    }
+
     async fn internal(&mut self, message: Internal) {
         match message {
             Internal::Dialed {
@@ -888,29 +945,23 @@ impl Actor {
                     }
                     return;
                 }
+                let key = (ours, peer);
                 let answer = match result {
                     Ok(conn) => {
-                        if ours == self.local {
-                            self.redial.remove(&peer);
-                        }
+                        self.redial.remove(&key);
                         self.connected(conn, Direction::Outgoing).await;
                         Ok(peer)
                     }
                     Err(error) => {
                         tracing::warn!(?error, "dialing the peer failed");
-                        self.slots.remove(&(ours, peer));
-                        if ours == self.local {
-                            let (initial, max) = self.backoff;
-                            let state = self.redial.entry(peer).or_insert(Redial {
-                                failures: 0,
-                                due: Instant::now(),
-                            });
-                            state.failures += 1;
-                            let delay = initial
-                                .saturating_mul(2u32.saturating_pow(state.failures - 1))
-                                .min(max);
-                            state.due = Instant::now() + delay;
-                        }
+                        self.slots.remove(&key);
+                        Self::record_failed_dial(
+                            &mut self.redial,
+                            &self.targets,
+                            self.individual,
+                            key,
+                            self.backoff,
+                        );
                         Err(eyre::Report::new(error))
                     }
                 };
@@ -933,9 +984,13 @@ impl Actor {
                 }
                 tracing::info!(%reason, "connection ended");
                 self.slots.remove(&key);
-                if ours == self.local && self.targets.iter().any(|target| peer_of(target) == peer) {
+                if self
+                    .targets
+                    .iter()
+                    .any(|target| target.key(self.individual) == key)
+                {
                     self.redial.insert(
-                        peer,
+                        key,
                         Redial {
                             failures: 0,
                             due: Instant::now() + self.backoff.0,
@@ -982,5 +1037,27 @@ impl Actor {
             "a running actor's token accepts tasks"
         );
         self.emit(PeersEvent::Connected { peer, direction });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_one_shot_dial_does_not_create_redial_state() {
+        let ours = Identifier::from(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]));
+        let peer = Identifier::from(&ed25519_dalek::SigningKey::from_bytes(&[2; 32]));
+        let mut redial = HashMap::new();
+
+        Actor::record_failed_dial(
+            &mut redial,
+            &[],
+            IndividualId::from(ours),
+            (ours, peer),
+            (Duration::from_millis(50), Duration::from_secs(1)),
+        );
+
+        assert!(redial.is_empty());
     }
 }

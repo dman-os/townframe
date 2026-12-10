@@ -4,6 +4,7 @@
 # exposed_external_crates: [iroh, keyhive_core]
 
 impl Default for big_node_core::peers::PeersConfig
+impl From < NodeTicket > for big_node_core::peers::DialTarget
 impl ProtocolHandler for big_node_core::peers::ServeBlobs
 impl std :: fmt :: Display for big_node_core::peers::NodeTicket
 impl std :: str :: FromStr for big_node_core::peers::NodeTicket
@@ -15,6 +16,7 @@ pub big_node_core::peers::async fn endpoint_key (secrets : & secret_utils_rs :: 
 pub big_node_core::peers::fn parse_relay_url (url : & str) -> Res < iroh :: RelayUrl >
 pub big_node_core::peers::fn parse_ticket (ticket : & str) -> Res < NodeTicket >
 pub const big_node_core::core_cartridge::VERSION: & str
+pub enum big_node_core::peers::DialTarget { # [doc = " The node identity individual named by a node ticket."] Node (NodeTicket), # [doc = " The individual named by `card` at `addr`, dialed as this node's individual `local`."] Individual { local : IndividualId , addr : iroh :: EndpointAddr , card : ContactCard , } }
 pub enum big_node_core::peers::Direction { Incoming, Outgoing }
 pub enum big_node_core::peers::PeersEvent { Connected { peer : Identifier , direction : Direction , }, Disconnected { peer : Identifier , reason : String , } }
 pub impl big_node_core::CoreNode::async fn boot (config : Config , mut composition : impl NodeComposition ,) -> Res < (Self , StopToken) >
@@ -49,7 +51,7 @@ pub struct big_node_core::IdentityKeyring< 'a >  { 0: & 'a SecretStore }
 pub struct big_node_core::StopToken  {  }
 pub struct big_node_core::peers::NodeTicket  { addr: iroh :: EndpointAddr, card: ContactCard }
 pub struct big_node_core::peers::Peers  {  }
-pub struct big_node_core::peers::PeersConfig  { loopback_only: bool, listen_port: Option < u16 >, relays: Vec < iroh :: RelayUrl >, dial: Vec < NodeTicket >, initial_backoff: Duration, max_backoff: Duration }
+pub struct big_node_core::peers::PeersConfig  { loopback_only: bool, listen_port: Option < u16 >, relays: Vec < iroh :: RelayUrl >, dial: Vec < DialTarget >, initial_backoff: Duration, max_backoff: Duration }
 pub trait big_node_core::NodeComposition { async fn boot_blobs (& mut self) -> Res < BlobsBackend >; async fn executor (& mut self , deps : ExecutorDeps) -> Res < HostedExecutor > }
 pub type big_node_core::HostedExecutor = (Arc < dyn NoduleExecutor > , service_utils_rs :: StopToken)
 pub use big_node_core::info :: GET_NODE_INFO
