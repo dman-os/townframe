@@ -1255,14 +1255,16 @@ impl Cluster {
         blind
     }
 
-    /// What `node`'s copy of `doc` holds, which is the ancestry of what it writes next. A copy that
-    /// cannot be read now (the probe gave up) is taken to hold nothing, which only ever makes the
-    /// model expect more, never less.
-    async fn ancestry(&self, node: usize, doc: usize) -> BTreeSet<String> {
+    /// What `node`'s copy of `doc` holds, which is the ancestry of what it writes next; `None`
+    /// when the copy cannot be read now (the probe gave up). An unknown ancestry must not be
+    /// recorded as an empty one: the model withholds a write when anything its writer's copy held
+    /// was withheld, so an empty ancestry would let a withheld descendant look admissible and make
+    /// a healthy cluster wait for a write the hive correctly withholds.
+    async fn ancestry(&self, node: usize, doc: usize) -> Option<BTreeSet<String>> {
         observe(&self.who(node), self.ledgers[doc].id, true)
             .await
+            .ok()
             .map(|obs| obs.tokens)
-            .unwrap_or_default()
     }
 
     /// The writes `tokens` of `node` to `doc` were acknowledged: the readers are owed them, and
@@ -1308,8 +1310,13 @@ impl Cluster {
             _ => WriteKind::Burst,
         };
         let blind = self.blind_readers(node, doc).await;
+        let Some(pre) = self.ancestry(node, doc).await else {
+            self.note(format!(
+                "node {node} d{doc}: its copy could not be read, so the write is skipped"
+            ));
+            return;
+        };
         self.note(format!("node {node} is writing d{doc} ({kind:?})"));
-        let pre = self.ancestry(node, doc).await;
         let tokens = match kind {
             WriteKind::Burst => {
                 let count = self.rng.gen_range(2..6);
@@ -1508,9 +1515,12 @@ impl Cluster {
             let (node, doc) = writable[self.rng.gen_range(0..writable.len())];
             // a write past a revoked reader's access is poison for it and a revoked author's
             // changes are withheld by design, which would make a partly withheld burst look half
-            // applied: the script only crashes a burst that has neither question
-            if self.blind_readers(node, doc).await.is_empty() && !self.acl.lost(doc, node) {
-                let pre = self.ancestry(node, doc).await;
+            // applied: the script only crashes a burst that has neither question, and only one
+            // whose ancestry it knows (an unknown one would under-withhold its descendants)
+            if self.blind_readers(node, doc).await.is_empty()
+                && !self.acl.lost(doc, node)
+                && let Some(pre) = self.ancestry(node, doc).await
+            {
                 let count = self.rng.gen_range(2..6);
                 let (handle, changes, tokens) = self.burst_changes(node, doc, count).await;
                 let task = tokio::spawn(async move { handle.ingest(changes).await.map(drop) });
