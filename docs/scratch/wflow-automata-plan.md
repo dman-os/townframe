@@ -480,18 +480,18 @@ web-time, Web Locks, Deno, Playwright/Chromium.
 **Files:** create `src/wflow/test/host_parity.rs`; modify `src/wflow/test.rs` and
 `src/wflow/test/fails_once.rs`; modify this section with the behavior matrix.
 
-- [ ] Move `NativeParityBundle` and `test_native_vs_wasm_parity` out of `fails_once.rs` into a focused
+- [x] Move `NativeParityBundle` and `test_native_vs_wasm_parity` out of `fails_once.rs` into a focused
   `host_parity.rs`, preserving the existing effect-chain and promise-then-effect assertions.
-- [ ] Add native equivalents of `sleep_then_succeed` and `recv_message_then_effect` to the same bundle;
+- [x] Add native equivalents of `sleep_then_succeed` and `recv_message_then_effect` to the same bundle;
   extend the parity test to compare receipt outcome and step count for effects, promises, durable timers
   and named signals on both hosts over real SQLite.
-- [ ] Record every legacy behavior (`fails_once`, `fails_until_told`, cancellation, log-only recovery,
+- [x] Record every legacy behavior (`fails_once`, `fails_until_told`, cancellation, log-only recovery,
   buffered/parked receives, promises, sleeps, effect chain and keyvalue) in a table naming its native,
   Wasm, SQLite, crash/restart and browser coverage; mark host-specific keyvalue coverage explicitly rather
   than claiming false parity.
-- [ ] On mothership-alpha run `cargo nextest run -p wflow host_parity` and
+- [x] On mothership-alpha run `cargo nextest run -p wflow host_parity` and
   `cargo clippy --all-targets --all-features -p wflow -- -D warnings`; expect all parity cases to pass.
-- [ ] Commit as `test(wflow): cover native and wasm host parity`.
+- [x] Commit as `test(wflow): cover native and wasm host parity`.
 
 #### Behavior coverage ledger
 
@@ -523,24 +523,24 @@ rows into browser parity claims.
 `SqliteWflowStore::open`, `assert_log_store_laws`, `assert_snap_store_laws` and
 `assert_materialized_and_rebuild_laws`; the page reads `#status` and `#steps`.
 
-- [ ] Add the root workspace member and a wasm-only binary crate with an empty native `main`; declare only
+- [x] Add the root workspace member and a wasm-only binary crate with an empty native `main`; declare only
   the browser build contract and internal dependencies on `big_automata`, `sqlite_rs`, `wflow_core`,
   `wflow_driver`, `wflow_sqlite` and `wflow_wdk`.
-- [ ] Implement the page/worker split after `iroh_blobs_opfs_web`: JSON step messages, panic/error
+- [x] Implement the page/worker split after `iroh_blobs_opfs_web`: JSON step messages, panic/error
   reporting, a lifetime `wflow-web` Web Lock, `install_opfs_pool`, and `WebDb::open_opfs("wflow.sqlite")`.
-- [ ] Run all three shared store law functions against OPFS-backed stores with per-run unique law database
+- [x] Run all three shared store law functions against OPFS-backed stores with per-run unique law database
   names. Use `web_time::Instant::now` for `Clock` and `js_sys::Date::now` for `WallClock`.
-- [ ] Implement one `browser_recovery` WDK handler: a counted `run("durable_effect")`, a named `recv`, then
+- [x] Implement one `browser_recovery` WDK handler: a counted `run("durable_effect")`, a named `recv`, then
   `run("after_signal")`. First boot submits `browser-opfs`, waits until parked, asserts one effect call,
   stops cleanly, reopens on the same store and asserts the replay adds no effect call, then stops and posts
   `ready-to-reload`.
-- [ ] On the next worker incarnation, duplicate submit returns `AlreadyExists`, the same wait is restored,
+- [x] On the next worker incarnation, duplicate submit returns `AlreadyExists`, the same wait is restored,
   the new process's effect counter stays zero, a signal settles the expected receipt, and `done` is posted.
   An already-settled receipt on a later reload is verified without another signal.
-- [ ] Add `x/wflow-web.ts --build` using the locked wasm-bindgen CLI check and isolated feature resolver.
+- [x] Add `x/wflow-web.ts --build` using the locked wasm-bindgen CLI check and isolated feature resolver.
   On mothership-alpha run it plus `cargo clippy --config 'resolver.feature-unification="selected"'
   --locked -p wflow_web --target wasm32-unknown-unknown --profile wasm-release -- -D warnings`.
-- [ ] Commit as `feat(wflow_web): run durable workflows on browser OPFS`.
+- [x] Commit as `feat(wflow_web): run durable workflows on browser OPFS`.
 
 #### Browser recovery page contract
 
@@ -559,20 +559,40 @@ the complete serialized receipt so the browser test can compare it exactly acros
 **Files:** create `src/wflow_web/{package.json,playwright.config.ts,e2e/recovery.spec.ts}`; modify
 `pnpm-workspace.yaml`, `pnpm-lock.yaml` and this ledger.
 
-- [ ] Add `@townframe/wflow_web` with `@playwright/test` 1.64.1, and a serial Chromium config whose web
+- [x] Add `@townframe/wflow_web` with `@playwright/test` 1.64.1, and a serial Chromium config whose web
   server is `deno run --allow-all ../../x/wflow-web.ts` on `127.0.0.1`.
-- [ ] Write `recovery.spec.ts`: fail on page/console/worker errors; load to `ready-to-reload` and assert the
+- [x] Write `recovery.spec.ts`: fail on page/console/worker errors; load to `ready-to-reload` and assert the
   law, park, close and reopen steps; reload and assert `ok`, zero replayed durable-effect calls, the
   duplicate-submit outcome and exact receipt; reload once more and assert the settled receipt survives.
-- [ ] On mothership-alpha run `pnpm --dir src/wflow_web e2e`; expect the recovery spec to pass with no
+- [x] On mothership-alpha run `pnpm --dir src/wflow_web e2e`; expect the recovery spec to pass with no
   browser errors. Run `deno fmt --check x/wflow-web.ts src/wflow_web` and the pinned Biome checks.
-- [ ] Commit as `test(wflow_web): prove OPFS recovery across reloads`.
+- [x] Commit as `test(wflow_web): prove OPFS recovery across reloads`.
+
+#### Tasks 1–3 implementation results
+
+- **Task 1 (`91c292358`):** `cargo nextest run -p wflow host_parity` ran
+  `wflow test::host_parity::test_native_vs_wasm_parity` and passed **1/1** (11 other `wflow` tests
+  skipped by the filter). The four scenarios are six-effect chain (result `15`, six steps), promise plus
+  effect (two steps), durable timer (one step), and named signal plus effect (two steps), comparing native
+  and Wasm outcomes and step counts over real SQLite. `cargo clippy --all-targets --all-features -p wflow
+  -- -D warnings` passed.
+- **Task 2 (`e4916d0c6`, page-failure fix `e39ca1fa3`):** `deno run --allow-all x/wflow-web.ts --build`,
+  the required `wflow_web` wasm-release clippy command, and `cargo x guardrails lint` passed. The page
+  preserves and displays the first page, worker, bootstrap, or asynchronous failure instead of leaving a
+  false `running` status.
+- **Task 3 (`0ee90343e`, fixes `fc5aa85e2`, `66ffd0502`, and `6edc8359a`):** the real Chromium spec
+  `e2e/recovery.spec.ts` / `OPFS reloads do not replay durable effects` passed **1/1** through three
+  page/worker incarnations, with no page, console, or worker errors. Frozen pnpm install, wasm-release
+  clippy, `deno fmt --check x/wflow-web.ts src/wflow_web`, `biome check src/wflow_web`, and
+  `pnpm exec tsc --project src/wflow_web/tsconfig.json --noEmit` passed. The RED fixes moved Web Crypto
+  lookup to the worker global, sized the persistent OPFS pool for all per-incarnation law databases and
+  journals, and compared the nested receipt result as parsed JSON rather than by object key order.
 
 ### Task 4: Architecture ADR and final verification
 
 **Files:** create `docs/adrs/078-wflow-runtime-architecture.md`; modify `CONTRIBUTING.md` and this ledger.
 
-- [ ] Write ADR 078 in ADR 000's shape: context, the three approaches above, numbered decisions for the
+- [x] Write ADR 078 in ADR 000's shape: context, the three approaches above, numbered decisions for the
   store split, sans-IO machines, durability pipeline, host replay ownership, native/Wasm/browser targets,
   and compaction; consequences and deferred JS/component-host work. Status is Proposed for operator review.
 - [ ] Update the repo guide and PR 5 ledger with actual test names, commands and counts; mark PR 5 complete
