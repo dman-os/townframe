@@ -60,6 +60,10 @@ pub(super) struct Acl {
     /// Every (document, node) that ever held a reader's power. A node in this set with no power
     /// now has lost its access, and is never regranted: that keeps "after its revocation" exact.
     pub(super) ever: BTreeSet<(usize, usize)>,
+    /// Every (document, node) that ever held `Edit` or more. A node in this set that holds less
+    /// than `Edit` now is a *revoked author* for ADR 070 decision 5, which is wider than
+    /// [`lost`](Self::lost): a downgrade to `Read` keeps the reads and takes the unseen writes.
+    pub(super) ever_editors: BTreeSet<(usize, usize)>,
 }
 
 impl Acl {
@@ -91,6 +95,16 @@ impl Acl {
 
     pub(super) fn lost(&self, doc: usize, node: usize) -> bool {
         self.ever.contains(&(doc, node)) && self.effective(doc, node).is_none()
+    }
+
+    /// Whether `node` is an author `doc` has revoked, in ADR 070 decision 5's sense: it held
+    /// `Edit` or more over the document and holds less than `Edit` now. Wider than
+    /// [`lost`](Self::lost), which is about reading: the revoker may downgrade an author to
+    /// `Read` rather than cut it off, and the watermark withholds that author's unseen writes all
+    /// the same (the whiteout). A write made while the group or grant that carried `Edit` was
+    /// in force, and not seen by its revoker, is not owed to anyone.
+    pub(super) fn revoked_author(&self, doc: usize, node: usize) -> bool {
+        self.ever_editors.contains(&(doc, node)) && !self.may_edit(doc, node)
     }
 
     pub(super) fn lost_pairs(&self) -> Vec<(usize, usize)> {
@@ -154,14 +168,18 @@ impl Acl {
                 self.groups[group].members.remove(&node);
             }
         }
-        self.note_readers();
+        self.note_ever_held();
     }
 
-    pub(super) fn note_readers(&mut self) {
+    pub(super) fn note_ever_held(&mut self) {
         for doc in 0..self.docs.len() {
             for node in 0..self.nodes {
-                if self.may_read(doc, node) {
+                let power = self.effective(doc, node);
+                if power.is_some_and(Power::is_reader) {
                     self.ever.insert((doc, node));
+                }
+                if power.is_some_and(Power::is_editor) {
+                    self.ever_editors.insert((doc, node));
                 }
             }
         }
@@ -225,5 +243,138 @@ impl Ledger {
             }
         }
         withheld
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyhive_crypto::identifier::Identifier;
+
+    fn doc_id() -> DocumentId {
+        DocumentId::from(Identifier::from(&ed25519_dalek::SigningKey::from_bytes(
+            &[9; 32],
+        )))
+    }
+
+    fn ledger(
+        tokens: &[(&str, usize)],
+        retained: &[(&str, &[&str])],
+        pre: &[(&str, &[&str])],
+    ) -> Ledger {
+        Ledger {
+            id: doc_id(),
+            tokens: tokens
+                .iter()
+                .map(|(token, writer)| (token.to_string(), *writer))
+                .collect(),
+            poison: BTreeMap::new(),
+            pre: pre
+                .iter()
+                .map(|(token, ancestors)| {
+                    (
+                        token.to_string(),
+                        ancestors.iter().map(|a| a.to_string()).collect(),
+                    )
+                })
+                .collect(),
+            retained: retained
+                .iter()
+                .map(|(node, seen)| {
+                    (
+                        node.parse::<usize>().expect("a node number"),
+                        seen.iter().map(|t| t.to_string()).collect(),
+                    )
+                })
+                .collect(),
+            unknown: Vec::new(),
+        }
+    }
+
+    /// A downgrade to `Read` keeps the reads and takes the unseen writes: the author is still
+    /// revoked for ADR 070 decision 5 even though it holds a power, and the write its revoker saw
+    /// (the watermark) still applies. `lost` alone misses this whole class, which is exactly what
+    /// the four-editor stress run hit: node 1 wrote while a group carried its `Edit`, the owner
+    /// removed it from the group while offline from it, and node 1 kept a direct `Read`.
+    #[test]
+    fn a_downgraded_author_that_keeps_read_is_still_revoked_for_its_unseen_writes() {
+        let mut acl = Acl {
+            nodes: 2,
+            docs: vec![DocAcl {
+                owner: 0,
+                group: Some(0),
+                direct: BTreeMap::new(),
+            }],
+            groups: vec![GroupAcl {
+                owner: 0,
+                members: BTreeMap::new(),
+            }],
+            ..Acl::default()
+        };
+        // `GroupAdd` `Edit`, then a direct `Read` (which the group overrides), then the group
+        // removal: the order the stress script made them in, and node 1 keeps the direct `Read`.
+        acl.apply(AclOp::GroupAdd {
+            group: 0,
+            node: 1,
+            power: Power::Edit,
+        });
+        acl.apply(AclOp::Grant {
+            doc: 0,
+            node: 1,
+            power: Power::Read,
+        });
+        acl.apply(AclOp::GroupRemove { group: 0, node: 1 });
+        assert_eq!(acl.effective(0, 1), Some(Power::Read));
+        assert!(
+            !acl.lost(0, 1),
+            "node 1 still reads the document, so `lost` is false for a revoked author"
+        );
+        assert!(acl.revoked_author(0, 1));
+
+        // w1 was seen by the revoker (in its watermark), w2 was not; w3 is an honest descendant
+        // of w2 and stalls with it (ADR 070 decision 5).
+        let ledger = ledger(
+            &[("w1", 1), ("w2", 1), ("w3", 0)],
+            &[("1", &["w1"])],
+            &[("w3", &["w2"])],
+        );
+        assert_eq!(
+            ledger.withheld(|node| acl.revoked_author(0, node)),
+            BTreeSet::from(["w2".to_string(), "w3".to_string()])
+        );
+        // the old, narrower predicate would have expected everything, including the whiteout
+        assert_eq!(ledger.withheld(|node| acl.lost(0, node)), BTreeSet::new());
+    }
+
+    /// A grant back to `Edit` re-admits everything the author wrote, watermark or not ("a re-grant
+    /// re-admits", ADR 070 decision 5), so the same ledger is owed in full again.
+    #[test]
+    fn a_regrant_readmits_a_downgraded_authors_withheld_writes() {
+        let mut acl = Acl {
+            nodes: 2,
+            docs: vec![DocAcl {
+                owner: 0,
+                group: Some(0),
+                direct: BTreeMap::new(),
+            }],
+            groups: vec![GroupAcl {
+                owner: 0,
+                members: BTreeMap::from([(1, Power::Edit)]),
+            }],
+            ..Acl::default()
+        };
+        acl.note_ever_held();
+        acl.apply(AclOp::GroupRemove { group: 0, node: 1 });
+        acl.apply(AclOp::Grant {
+            doc: 0,
+            node: 1,
+            power: Power::Edit,
+        });
+        assert!(!acl.revoked_author(0, 1));
+        let ledger = ledger(&[("w1", 1), ("w2", 1)], &[], &[]);
+        assert_eq!(
+            ledger.withheld(|node| acl.revoked_author(0, node)),
+            BTreeSet::new()
+        );
     }
 }
