@@ -493,6 +493,27 @@ web-time, Web Locks, Deno, Playwright/Chromium.
   `cargo clippy --all-targets --all-features -p wflow -- -D warnings`; expect all parity cases to pass.
 - [ ] Commit as `test(wflow): cover native and wasm host parity`.
 
+#### Behavior coverage ledger
+
+This table records host-level integration coverage in `src/wflow/test`; `—` means that layer is not
+covered there, not that lower-level machine or store tests are absent.
+
+| Legacy behavior | Native host | Wasm host | SQLite | Crash/restart | Browser |
+| --- | --- | --- | --- | --- | --- |
+| `fails_once` | — | `fails_once` | Real `Database` | — | — |
+| `fails_until_told` | — | `fails_until_told` | Real `Database` | Clean stop/start over the same store | — |
+| Cancellation | — | `cancel_job` | Real `Database` | — | — |
+| Log-only recovery | — | `recover_from_log` | SQLite log; fresh snapshot/materialized stores are in memory | Ungraceful `crash()` followed by log-only rebuild | — |
+| Buffered/parked receives and named signals | `host_parity`: named signal + effect only; no buffered-receive parity claim | `recv_message`, `recv_message_then_effect`, `host_parity` | Real `Database` | — | — |
+| Promises | `host_parity`: promise + effect | `recv_message_then_effect`, `host_parity` | Real `Database` | — | — |
+| Sleeps / durable timers | `host_parity`: `sleep_then_succeed` | `sleep_then_succeed`, `sleep_then_effect`, `host_parity` | Real `Database` | — | — |
+| Effect chain | `host_parity` | `effect_chain_perf`, `host_parity` | Real `Database` | — | — |
+| Keyvalue | Not applicable: WASI keyvalue is a Wasm-host capability; no native parity claim | `fails_until_told` and `cancel_job` through the WASI keyvalue plugin | Wflow state uses SQLite; keyvalue storage itself is in memory | Clean restart with shared in-memory keyvalue in `fails_until_told` | — |
+
+No browser coverage exists at Task 1. Tasks 2–3 add the deliberately narrower `browser_recovery`
+scenario (effect → named signal → effect) with OPFS close/reopen/reload; they do not turn the other
+rows into browser parity claims.
+
 ### Task 2: `wflow_web` OPFS worker and durable scenario
 
 **Files:** create `src/wflow_web/{Cargo.toml,guardrails.toml,main.rs,host.rs,worker.rs}` and
