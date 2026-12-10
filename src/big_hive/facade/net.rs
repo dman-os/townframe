@@ -1877,12 +1877,10 @@ impl<D: SqliteDb> BigHive<D> {
         let sessions = self.slot.sessions.sibling();
         let access = Access::new(self.keyhive.clone(), sessions.clone(), me).on_card({
             let hub = self.hub.clone();
-            let us = PeerId::new(Identifier::from(me).to_bytes());
-            move |peer| {
-                let peer = PeerId::new(peer);
-                hub.keyhive_changed(peer, us);
-                hub.card_received(peer);
-            }
+            // Every full SyncRequest carries the sender's card, even between known peers.
+            // Wake rounds blocked on that card; treating receipt as a change would make each
+            // request start another full round in the opposite direction.
+            move |peer| hub.card_received(PeerId::new(peer))
         });
         let (peers, rounds, tasks, commands) = Peers::start(
             signer,
