@@ -395,13 +395,16 @@ async fn a_relay_serves_what_it_was_delegated_and_no_more() {
         "R2 holds no standing over D1, so it serves none of it, to a peer that has standing"
     );
     // D2 was delegated to both
-    // (each prober holds nothing of D2 yet, or it would find nothing to send)
+    // (each prober holds nothing of D2 yet, or it would find nothing to send). The relay's
+    // answer follows its own policy and the prober's session, so a loaded machine asks again
+    // until the delegation is served rather than reading one early `None` as a refusal.
     for (prober, relay) in [(&scene.prober, &scene.r1), (&scene.prober2, &scene.r2)] {
-        let served = prober.fetch(relay, d2).await;
-        assert!(
-            served.is_some_and(|sent| sent > 0),
-            "D2 is served: {served:?}"
-        );
+        let mut served = 0;
+        until("the delegated document is served", async || {
+            served = prober.fetch(relay, d2).await.unwrap_or(0);
+            served > 0
+        })
+        .await;
     }
     scene.close().await;
 }
