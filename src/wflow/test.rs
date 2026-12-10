@@ -6,6 +6,8 @@ mod effect_chain_perf;
 mod fails_once;
 #[cfg(test)]
 mod fails_until_told;
+#[cfg(test)]
+mod host_parity;
 #[cfg(any(test, feature = "test-harness"))]
 #[expect(
     unused,

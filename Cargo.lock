@@ -17695,6 +17695,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wflow_web"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "big_automata",
+ "console_error_panic_hook",
+ "js-sys",
+ "n0-future",
+ "serde_json",
+ "sqlite_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wflow_core",
+ "wflow_driver",
+ "wflow_sqlite",
+ "wflow_wdk",
+]
+
+[[package]]
 name = "wgpu"
 version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

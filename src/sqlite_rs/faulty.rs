@@ -122,6 +122,8 @@ pub enum Statement {
 pub struct FaultyDb<D: SqliteDb> {
     inner: D,
     state: Arc<Mutex<State>>,
+    /// Whether a statement's leading comments are skipped before its first keyword is read.
+    commented_sql: bool,
 }
 
 impl<D: SqliteDb> Clone for FaultyDb<D> {
@@ -129,16 +131,42 @@ impl<D: SqliteDb> Clone for FaultyDb<D> {
         Self {
             inner: self.inner.clone(),
             state: Arc::clone(&self.state),
+            commented_sql: self.commented_sql,
         }
     }
 }
 
 impl<D: SqliteDb> FaultyDb<D> {
-    /// `inner`, with nothing armed: it behaves as `inner` does.
+    /// `inner`, with nothing armed: it behaves as `inner` does. A write statement is one whose
+    /// first keyword is `INSERT`, `UPDATE`, `DELETE` or `REPLACE`; a statement that opens with a
+    /// comment is not one.
     pub fn new(inner: D) -> Self {
         Self {
             inner,
             state: Arc::default(),
+            commented_sql: false,
+        }
+    }
+
+    /// `inner` for a store whose statements carry leading comments: the `-- name: …` headers
+    /// `cargo x sql` writes at the top of every query file. A write statement is then one whose
+    /// first keyword *after* those comments is `INSERT`, `UPDATE`, `DELETE` or `REPLACE`, so a
+    /// statement-level arm can reach the store's own queries. [`new`](Self::new) keeps the plain
+    /// first-keyword rule, which is what the fault calibrations of stores that hand-write their
+    /// SQL count; switching a database to this constructor shifts those counts.
+    pub fn over_commented_sql(inner: D) -> Self {
+        Self {
+            commented_sql: true,
+            ..Self::new(inner)
+        }
+    }
+
+    /// Whether `sql` is a write statement under this database's rule.
+    fn is_write(&self, sql: &str) -> bool {
+        if self.commented_sql {
+            is_write_sql(sql)
+        } else {
+            starts_with_write_verb(sql)
         }
     }
 
@@ -196,8 +224,10 @@ impl<D: SqliteDb> FaultyDb<D> {
     /// Break the write statement numbered `at` (from 0), counted from now over every
     /// transaction of this database, whichever store issues it. A write statement is one that
     /// starts with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`, whether it runs as an execute or as
-    /// a query (`INSERT .. RETURNING`). This is the statement-level arm: it cuts a plan between
-    /// its rows, where [`arm`](Self::arm) acts on a whole commit.
+    /// a query (`INSERT .. RETURNING`); on a [`over_commented_sql`](Self::over_commented_sql)
+    /// database the keyword is read after the statement's leading comments. This is the
+    /// statement-level arm: it cuts a plan between its rows, where [`arm`](Self::arm) acts on a
+    /// whole commit.
     pub fn arm_statement(&self, at: usize, how: Statement) {
         let mut state = self.state.lock().expect("the fault state");
         state.writes = 0;
@@ -236,7 +266,7 @@ impl<D: SqliteDb> FaultyDb<D> {
         if self.crashed() {
             never().await
         }
-        if !is_write_sql(sql) {
+        if !self.is_write(sql) {
             return Ok(());
         }
         let hit = {
@@ -329,7 +359,7 @@ impl<D: SqliteDb> QueryExecutor for FaultyWrite<D> {
         params: impl IntoParams,
     ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
         // `INSERT .. RETURNING` writes through a query
-        if is_write_sql(sql) {
+        if self.db.is_write(sql) {
             self.sqls
                 .lock()
                 .expect("the statement log")
@@ -456,7 +486,8 @@ impl<D: SqliteDb> SqliteDb for FaultyDb<D> {
 
 /// Returns true when `sql`'s first non-comment keyword is a write verb (`INSERT`, `UPDATE`,
 /// `DELETE`, or `REPLACE`). Leading `--` line comments (such as `cargo x sql` query headers) and
-/// `/* ... */` block comments are skipped.
+/// `/* ... */` block comments are skipped. This is the rule of
+/// [`FaultyDb::over_commented_sql`].
 fn is_write_sql(mut sql: &str) -> bool {
     loop {
         sql = sql.trim_start();
@@ -474,6 +505,12 @@ fn is_write_sql(mut sql: &str) -> bool {
             break;
         }
     }
+    starts_with_write_verb(sql)
+}
+
+/// Returns true when `sql`'s first keyword is a write verb, so a statement that opens with a
+/// comment is not a write. This is the rule of [`FaultyDb::new`].
+fn starts_with_write_verb(sql: &str) -> bool {
     let head = sql.split_whitespace().next().unwrap_or("");
     ["INSERT", "UPDATE", "DELETE", "REPLACE"]
         .iter()
@@ -668,5 +705,13 @@ mod tests {
         ));
         assert!(is_write_sql("/* hdr */ \n  update t set a = 1"));
         assert!(!is_write_sql("-- name: q :one\nSELECT * FROM t"));
+    }
+
+    #[test]
+    fn the_plain_rule_does_not_look_past_a_leading_comment() {
+        assert!(starts_with_write_verb("INSERT INTO t VALUES (1)"));
+        assert!(!starts_with_write_verb(
+            "-- name: q :exec\nINSERT INTO t VALUES (1)"
+        ));
     }
 }

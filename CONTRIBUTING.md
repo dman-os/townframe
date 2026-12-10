@@ -203,8 +203,44 @@ checking remains a tracked follow-up.
   - `./src/wflow_core/`: Sans-IO state machines (`PartitionMachine`, `ReplayMachine`, `SchedulerMachine`, `ActivationMachine`, `CompactorMachine`), native `Session`, and portable store traits/laws.
   - `./src/wflow_driver/`: Portable partition driver loop and `Host` / `NativeHost` execution seam.
   - `./src/wflow_sqlite/`: Portable `sqlite_rs::SqliteDb` implementations of `LogStore`, `SnapStore`, and `MaterializedStore`.
+  - `./src/wflow_web/`: Test-only browser page and dedicated worker running `wflow_driver` and `NativeHost` over OPFS, with shared store-law and durable reload scenarios.
   - `./src/wash_plugin_wflow/`: `wash-runtime` execution host plugin bridging Wasm components to `ReplayMachine` and `wflow_driver::host::Host`.
   - `./src/test_wflows/`: Wasm guest workflows used for end-to-end tests in `wflow`.
+
+  The portable runtime boundaries are recorded in
+  [ADR 078](docs/adrs/078-wflow-runtime-architecture.md) (proposed for operator review). PR 5's
+  behavior matrix and exact verification evidence are in
+  [the wflow plan](docs/scratch/wflow-automata-plan.md) §12. The focused lane builds the Wasm
+  fixture before native tests and checks both browser and native targets:
+
+  ```sh
+  cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --release --target wasm32-wasip3 -p test_wflows
+  cargo nextest run -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver -p wflow_sqlite -p wash_plugin_wflow -p wflow
+  cargo clippy --all-targets --all-features -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver -p wflow_sqlite -p wash_plugin_wflow -p wflow -p wflow_web -- -D warnings
+  cargo clippy --config 'resolver.feature-unification="selected"' --locked -p wflow_web --target wasm32-unknown-unknown --profile wasm-release -- -D warnings
+  cargo x sql check --all
+  cargo x guardrails doctor
+  cargo x guardrails lint
+  cargo x guardrails api --all --check
+  cargo x guardrails check-matrix --target native
+  cargo x guardrails check-matrix --target wasm32-unknown-unknown
+  cargo x guardrails check-matrix --target wasm32-wasip3
+  pnpm install --frozen-lockfile --filter @townframe/wflow_web
+  pnpm --dir src/wflow_web e2e
+  deno fmt --check x/wflow-web.ts src/wflow_web
+  biome check src/wflow_web
+  pnpm exec tsc --project src/wflow_web/tsconfig.json --noEmit
+  ```
+
+  The public-API host-parity test is
+  `wflow test::host_parity::test_native_vs_wasm_parity`; the browser test is
+  `e2e/recovery.spec.ts` / `OPFS reloads do not replay durable effects`. The PR 5 focused lane passed
+  **239/239 native tests** (`sqlite_rs` 104, `wflow_wdk` 1, `wflow_core` 83, `wflow_driver` 29,
+  `wflow_sqlite` 8, `wash_plugin_wflow` 2, `wflow` 12) and **1/1 Chromium recovery tests**. The matrix was
+  verified as three `--target` passes (149 + 98 + 56 = 303 commands, the whole selection) because one
+  unfiltered run does not fit the build volume. Run Cargo from
+  the dev shell with `CARGO_TARGET_DIR` unset. Do not substitute a full unrelated workspace test run for
+  this focused lane.
 - `./src/mltools/`: ML abstractions.
 - `./src/pauperfuse/`: Worktrees and FUSE.
 - `./src/big_sync/`: Set reconcilliation algorithms.
