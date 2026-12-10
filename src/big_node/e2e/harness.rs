@@ -26,11 +26,13 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_crypto::identifier::Identifier;
@@ -430,6 +432,68 @@ impl Cluster {
             .await
             .unwrap()
             .capability_id
+    }
+
+    /// `owner` removes `who` from the drawer: the member loses its standing, which its own node
+    /// sees as a lapsed drawer to dismiss.
+    pub(super) async fn revoke(&self, owner: usize, drawer: &SharedDrawer, who: GroupKey) {
+        let capability = self
+            .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
+            .await;
+        let node = self.node(owner);
+        node.core
+            .drawers
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator(node).metadata(),
+                ChangeMembers {
+                    capability,
+                    drawer: drawer.reference.clone(),
+                    change: MemberChange::RemoveMember { who },
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Whether node `index` sees `drawer` as lapsed: the member lost its standing but has not
+    /// dismissed the drawer yet, so it is kept with the reason.
+    pub(super) async fn lapsed(&self, index: usize, drawer: &SharedDrawer) -> bool {
+        self.node(index)
+            .core
+            .drawers
+            .drawers
+            .list_drawers()
+            .await
+            .unwrap()
+            .into_iter()
+            .any(|view| {
+                view.drawer.drawer == drawer.id()
+                    && matches!(view.standing, Standing::Lapsed { .. })
+            })
+    }
+
+    /// Node `index` stops showing a drawer it lost standing in: the listing entry goes and the
+    /// realm is given up, which is the user's answer to a lapsed drawer.
+    pub(super) async fn dismiss(&self, index: usize, drawer: &SharedDrawer) {
+        let capability = self
+            .drawer_capability(index, drawer.id(), DrawerAccess::Write)
+            .await;
+        let node = self.node(index);
+        node.core
+            .drawers
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator(node).metadata(),
+                DismissDrawer {
+                    capability,
+                    drawer: drawer.id(),
+                },
+            )
+            .await
+            .unwrap();
     }
 
     /// `owner` creates a drawer and admits `members` to it at the edit level. Safe to call before

@@ -8,7 +8,11 @@ mod hive;
 mod info;
 mod invite_net;
 pub mod peers;
+mod realm_dials;
 mod realm_serving;
+
+/// The generator's name for the sqlite facade, so `sqlite/gen.rs` compiles unchanged here.
+pub(crate) use sqlite_rs as sqlite_rs_alias;
 
 use big_blobs::BlobService;
 use big_cabinet::Authority;
@@ -242,6 +246,8 @@ pub struct CoreNode {
     /// [`node_id`] of the config's identity seed.
     pub node_id: String,
     pub hive: Arc<big_cabinet::hive::Hive>,
+    /// The node's own database: authority, blobs, cabinet, indexes, cartridges and nodules.
+    pub sql: Database,
     /// Which individual of `hive` acts on a document.
     pub acting: big_cabinet::hive::Acting,
     pub authority: Authority,
@@ -448,6 +454,9 @@ impl CoreNode {
             );
             let node_id = node_id(&config.identity_seed);
             let core_component = Arc::clone(&config.core_component);
+            // Kept on the node so an attachment that outlives boot (the peers service's recorded
+            // realm dials) can hold the same database the services were opened over.
+            let sql = config.sql.clone();
             tracing::debug!("boot: authority");
             let authority = boot_authority(&config, &node_id, &mut stop).await?;
             tracing::debug!("boot: actors");
@@ -497,6 +506,7 @@ impl CoreNode {
                 hive: cabinet.hive,
                 acting: cabinet.acting,
                 default_drawer,
+                sql,
                 authority,
                 docs_actor: actors.docs,
                 docs_namespace: actors.docs_ns,
@@ -1062,6 +1072,7 @@ async fn attach_peers(
         peers::Node {
             hive: &node.hive,
             serving,
+            sql: &node.sql,
             realms,
             blobs: &node.blobs,
             blob_workers: &node.blob_workers,

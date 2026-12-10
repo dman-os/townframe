@@ -420,7 +420,17 @@ impl DrawersService {
             MemberChange::InviteProvisionally { who, level } => {
                 open.invite_provisionally(individual_key(who)?, level).await
             }
-            MemberChange::RemoveMember { who } => open.remove_member(individual_key(who)?).await,
+            MemberChange::RemoveMember { who } => {
+                let who = individual_key(who)?;
+                let realm = *open.acting();
+                let outcome = open.remove_member(who).await;
+                if outcome.is_ok() {
+                    // The removed member's standing is gone; a session this node kept with it on
+                    // this realm's behalf must not be dialed again after a restart.
+                    self.drawers.revoked(&realm, who).await;
+                }
+                outcome
+            }
             MemberChange::SetLevel { who, level } => {
                 open.set_level(individual_key(who)?, level).await
             }

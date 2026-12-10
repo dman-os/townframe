@@ -1141,7 +1141,7 @@ impl<D: SqliteDb> BigHive<D> {
         #[cfg(test)]
         let ungated = catalog.ungate();
         let (hub, hub_loop) = HubHandle::start(
-            Self::hub_config(config.hub, config.actor_base, &directory),
+            directory::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
             rng.clone(),
             Arc::clone(&backend),
@@ -1262,29 +1262,6 @@ impl<D: SqliteDb> BigHive<D> {
             trap,
         ));
         (trees, backend)
-    }
-
-    /// The Hub's config, with the actor base the embedder chose for a document (if it did) as the
-    /// Hub's.
-    fn hub_config(
-        mut hub_config: crate::hub::driver::Config,
-        actor_base: Option<ActorBase>,
-        directory: &DocDirectory<D>,
-    ) -> crate::hub::driver::Config {
-        if let Some(ActorBase(base)) = actor_base {
-            assert!(
-                hub_config.hub.actor_base.is_none(),
-                "the hive's actor base is the facade's: the Hub's is set from it"
-            );
-            let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
-                let keyhive = directory
-                    .keyhive_of(doc)
-                    .expect("a document the Hub starts is registered");
-                base(by, keyhive)
-            }));
-        }
-        hub_config
     }
 
     /// Change which group parts' documents the hive materializes and publishes heads for
@@ -1595,6 +1572,19 @@ impl<D: SqliteDb> BigHive<D> {
             self.hub.readers_moved();
         }
         Ok(())
+    }
+
+    /// Forget that this hive holds `who`: its registration row and the in-memory set drop it, so
+    /// a hive opened on this database again does not act as it ([`individuals`](Self::individuals)).
+    /// The embedder's key material is the caller's to erase, after this.
+    pub async fn unregister_individual(&self, who: IndividualId) {
+        self.registered
+            .lock()
+            .expect("never held across a panic")
+            .remove(&who);
+        SqliteKeyhiveStore::<Ref, D>::forget_individual(&self.db, who)
+            .await
+            .expect("ending an individual's registration is a store write that succeeds");
     }
 
     /// The individuals this hive holds, in id order: what survives a restart, and so what an

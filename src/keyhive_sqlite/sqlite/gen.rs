@@ -203,6 +203,11 @@ pub async fn garble_first_cgka_frame(db: &impl crate::sqlite_rs_alias::Executor)
     db.execute(GARBLE_FIRST_CGKA_FRAME_SQL, &[]).await
 }
 
+pub const INDIVIDUAL_DELETE_SQL: &str = include_str!("queries/individual_delete.sql");
+pub async fn individual_delete(db: &impl crate::sqlite_rs_alias::Executor, individual_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INDIVIDUAL_DELETE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await
+}
+
 pub const INDIVIDUAL_INSERT_SQL: &str = include_str!("queries/individual_insert.sql");
 pub async fn individual_insert(db: &impl crate::sqlite_rs_alias::Executor, individual_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INDIVIDUAL_INSERT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await

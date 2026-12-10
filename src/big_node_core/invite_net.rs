@@ -73,7 +73,22 @@ impl InviteNetwork for PeersInviteNetwork {
                             .connect_realm(parsed.endpoint_addr().clone(), local, card.clone())
                             .await
                         {
-                            Ok(_) => return Ok(()),
+                            Ok(_) => {
+                                // The session the invite needed is the session the realm keeps:
+                                // recording it here is what lets a restart reopen it without the
+                                // invite, and a lost standing forgets it (RealmServing::forgotten).
+                                peers
+                                    .remember_realm_dial(
+                                        parsed.endpoint_addr().clone(),
+                                        local,
+                                        card,
+                                    )
+                                    .await
+                                    .map_err(|error| {
+                                        format!("recording the realm dial failed: {error:#}")
+                                    })?;
+                                return Ok(());
+                            }
                             Err(error) => {
                                 last_error = Some(format!("iroh dial failed: {error:#}"));
                             }

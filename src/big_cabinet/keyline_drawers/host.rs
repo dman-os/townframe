@@ -82,6 +82,18 @@ pub trait RealmObserver: Send + Sync {
     /// The realm was given up; its keys are gone.
     fn forgotten<'a>(&'a self, realm: &'a Realm) -> futures::future::BoxFuture<'a, ()>;
 
+    /// The realm's drawer removed `peer`: a session this node keeps with it on the realm's behalf
+    /// is done, and a restart must not dial it again. The default keeps the session, for an
+    /// observer that keeps no durable sessions.
+    fn revoked<'a>(
+        &'a self,
+        _realm: &'a Realm,
+        _peer: &'a Identifier,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        use futures::FutureExt;
+        async move {}.boxed()
+    }
+
     /// Serve a standalone or unbound individual (`D''`, `D_io`, `U_ind`, `D_ir`, or transient `R`)
     /// on the node's endpoint.
     fn serve_individual<'a>(
@@ -301,6 +313,26 @@ impl KeylineDrawers {
     pub(super) async fn unserve_individual(&self, individual: IndividualId) {
         if let Some(observer) = self.observer.get() {
             observer.unserve_individual(individual).await;
+        }
+    }
+
+    /// Tell the observer that `who` was removed from `realm`'s drawer. `who` can be a group, whose
+    /// member individuals hold the realm's sessions, so every member is told too; a direct member
+    /// is `who` itself.
+    pub(super) async fn revoked(&self, realm: &Realm, who: Identifier) {
+        let Some(observer) = self.observer.get() else {
+            return;
+        };
+        let mut peers = std::collections::BTreeSet::from([who]);
+        let members = self
+            .hive
+            .members_of(&[who], big_hive::Reach::Flattened)
+            .await;
+        if let Some(found) = members.get(&who) {
+            peers.extend(found.keys().copied());
+        }
+        for peer in peers {
+            observer.revoked(realm, &peer).await;
         }
     }
 
@@ -601,6 +633,11 @@ impl KeylineDrawers {
             if let Some(observer) = self.observer.get() {
                 observer.forgotten(&entry.realm).await;
             }
+            // The realm's key material is about to be erased, so its individuals must stop being
+            // this hive's: a hive reopened on this database would otherwise try to act as one of
+            // them (and a hydrate as an individual with no keys is a refusal, not a read).
+            self.hive.unregister_individual(entry.realm.steward).await;
+            self.hive.unregister_individual(entry.realm.device).await;
             self.realms.forget(drawer).await?;
             self.pending
                 .lock()

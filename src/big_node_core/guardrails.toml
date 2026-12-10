@@ -47,3 +47,6 @@ default_features = true
 features = []
 required_features = []
 default_features = true
+
+[migrations]
+"src/big_node_core/realm_dials/sqlite/migrations/001_realm_dials.sql" = "791421d31d71489ab92b8d25469b97c3d8e9c10896749f98a8c58dc29869d7f3"

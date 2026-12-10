@@ -33,6 +33,7 @@
 //! endpoint.
 
 use crate::blob_boot::BlobTransfer;
+use crate::realm_dials;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
@@ -142,6 +143,21 @@ enum Command {
     Unserve {
         individual: IndividualId,
         resp: oneshot::Sender<()>,
+    },
+    /// Record `local`'s dial of the individual named by `card` at `addr`, and keep it dialed from
+    /// now on: the durable half of a successful invite or admission dial.
+    RememberDial {
+        addr: iroh::EndpointAddr,
+        local: IndividualId,
+        card: ContactCard,
+        resp: oneshot::Sender<Res<()>>,
+    },
+    /// Forget every recorded dial of `local`, or only its dial to `peer`. Configured targets are
+    /// not recorded, so this never removes one of those.
+    ForgetDial {
+        local: IndividualId,
+        peer: Option<Identifier>,
+        resp: oneshot::Sender<Res<()>>,
     },
 }
 
@@ -323,6 +339,51 @@ impl Peers {
             .map_err(|_| eyre::eyre!("the peers service stopped while introducing"))?
     }
 
+    /// Records one of this node's realm devices dialing `card`'s individual at `addr`, and keeps
+    /// that session dialed across disconnects and restarts: the durable half of a successful
+    /// invite or admission dial. Recording the same `(local, peer)` again refreshes its address.
+    pub async fn remember_realm_dial(
+        &self,
+        addr: iroh::EndpointAddr,
+        local: IndividualId,
+        card: ContactCard,
+    ) -> Res<()> {
+        let (resp, answer) = oneshot::channel();
+        self.commands
+            .send(Command::RememberDial {
+                addr,
+                local,
+                card,
+                resp,
+            })
+            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
+        answer
+            .await
+            .map_err(|_| eyre::eyre!("the peers service stopped while recording a dial"))?
+    }
+
+    /// Forgets every dial recorded for `local`, which is what losing its realm's standing means.
+    /// The session, if one stands, is closed by [`Peers::unserve`]; this stops it returning.
+    pub async fn forget_realm_dial(&self, local: IndividualId) -> Res<()> {
+        self.forget_dial(local, None).await
+    }
+
+    /// Forgets `local`'s recorded dial to `peer` alone: the member left the realm, while the
+    /// realm's sessions with the members that remain still stand.
+    pub async fn forget_realm_session(&self, local: IndividualId, peer: Identifier) -> Res<()> {
+        self.forget_dial(local, Some(peer)).await
+    }
+
+    async fn forget_dial(&self, local: IndividualId, peer: Option<Identifier>) -> Res<()> {
+        let (resp, answer) = oneshot::channel();
+        self.commands
+            .send(Command::ForgetDial { local, peer, resp })
+            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
+        answer
+            .await
+            .map_err(|_| eyre::eyre!("the peers service stopped while forgetting a dial"))?
+    }
+
     /// Serve an individual on the endpoint.
     pub(crate) async fn serve(&self, serving: Arc<ServingNode<Database>>) {
         let (resp, answer) = oneshot::channel();
@@ -422,6 +483,8 @@ impl PeersStop {
 pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
     pub serving: &'a Arc<ServingNode<Database>>,
+    /// The node's database, where recorded realm dials live.
+    pub sql: &'a Database,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
     /// The node's realm devices and served invite individuals, each served on the endpoint.
@@ -503,8 +566,30 @@ pub(crate) async fn boot(
     config: PeersConfig,
     seed: [u8; 32],
 ) -> Res<(Peers, PeersStop)> {
+    // The recorded dials are merged before the actor starts, so the first sweep already knows
+    // every session a previous boot had. Configuration wins on a shared key: it is the operator's
+    // explicit choice, and the recorded row is only there to survive a restart.
+    realm_dials::initialize(node.sql).await?;
     let lookup = iroh::address_lookup::MemoryLookup::new();
     let endpoint = bind_endpoint(&config, seed, &lookup).await?;
+    let mut targets = config.dial;
+    let mut recorded = HashSet::new();
+    for dial in realm_dials::load(node.sql).await? {
+        let target = DialTarget::Individual {
+            local: dial.local,
+            addr: dial.addr,
+            card: dial.card,
+        };
+        let key = target.key(node.serving.individual());
+        if targets
+            .iter()
+            .any(|held| held.key(node.serving.individual()) == key)
+        {
+            continue;
+        }
+        recorded.insert(key);
+        targets.push(target);
+    }
     let (incoming_tx, incoming_rx) = mpsc::unbounded_channel();
     let iroh = IrohHive::new(
         endpoint.clone(),
@@ -551,6 +636,7 @@ pub(crate) async fn boot(
         hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
         endpoint,
+        sql: node.sql.clone(),
         blob,
         individual: node.serving.individual(),
         events,
@@ -559,7 +645,8 @@ pub(crate) async fn boot(
         served,
         slots: HashMap::new(),
         redial: HashMap::new(),
-        targets: config.dial,
+        targets,
+        recorded,
         backoff: (config.initial_backoff, config.max_backoff),
     };
     tasks
@@ -617,6 +704,8 @@ struct Actor {
     hive: Arc<Hive>,
     iroh: Arc<IrohHive<Database>>,
     endpoint: iroh::Endpoint,
+    /// The node's database, which holds the recorded realm dials across restarts.
+    sql: Database,
     /// The blob transfer, told of each peer that connects and leaves.
     blob: BlobTransfer,
     individual: IndividualId,
@@ -630,6 +719,9 @@ struct Actor {
     /// The backoff state of each configured session that is not connected.
     redial: HashMap<(Identifier, Identifier), Redial>,
     targets: Vec<DialTarget>,
+    /// The keys of `targets` that came from the dial table rather than configuration. Only these
+    /// are removed when their realm is forgotten; configuration is the operator's.
+    recorded: HashSet<(Identifier, Identifier)>,
     /// Initial and cap of the redial delay.
     backoff: (Duration, Duration),
 }
@@ -689,7 +781,12 @@ impl Actor {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
-                Some(command) = commands.recv() => self.command(command).await,
+                Some(command) = commands.recv() => {
+                    self.command(command).await;
+                    // A command can add or remove a configured session, so the next due date and
+                    // any immediately dialable target are recomputed.
+                    next_due = self.sweep();
+                }
                 Some(connection) = incoming.recv() => self.connected(connection, Direction::Incoming).await,
                 Some(message) = internal.recv() => {
                     self.internal(message).await;
@@ -810,6 +907,58 @@ impl Actor {
                     "a running actor's token accepts tasks"
                 );
             }
+            Command::RememberDial {
+                addr,
+                local,
+                card,
+                resp,
+            } => {
+                // Persist first: a target that a restart cannot see is not a persistent session,
+                // and the in-memory list must never be wider than the table.
+                let result = realm_dials::remember(&self.sql, local, &addr, &card).await;
+                if result.is_ok() {
+                    let target = DialTarget::Individual { local, addr, card };
+                    let key = target.key(self.individual);
+                    let configured = self
+                        .targets
+                        .iter()
+                        .any(|held| held.key(self.individual) == key);
+                    // A configured target already keeps this session; the record only has to
+                    // survive a reboot. Marking it recorded would let losing the realm tear the
+                    // operator's configuration down with it.
+                    if !configured {
+                        self.recorded.insert(key);
+                        self.targets.push(target);
+                        self.redial.insert(
+                            key,
+                            Redial {
+                                failures: 0,
+                                due: Instant::now(),
+                            },
+                        );
+                    }
+                }
+                drop(resp.send(result));
+            }
+            Command::ForgetDial { local, peer, resp } => {
+                let result = realm_dials::forget(&self.sql, local, peer).await;
+                if result.is_ok() {
+                    let ours = Identifier::from(local);
+                    let keys: Vec<_> = self
+                        .recorded
+                        .iter()
+                        .filter(|(held, to)| *held == ours && peer.is_none_or(|peer| *to == peer))
+                        .copied()
+                        .collect();
+                    for key in keys {
+                        self.recorded.remove(&key);
+                        self.targets
+                            .retain(|target| target.key(self.individual) != key);
+                        self.redial.remove(&key);
+                    }
+                }
+                drop(resp.send(result));
+            }
             Command::Connected { resp } => {
                 let mut connected: Vec<Identifier> = self
                     .slots
@@ -910,10 +1059,7 @@ impl Actor {
         key: (Identifier, Identifier),
         backoff: (Duration, Duration),
     ) {
-        if !targets
-            .iter()
-            .any(|target| target.key(individual) == key)
-        {
+        if !targets.iter().any(|target| target.key(individual) == key) {
             return;
         }
         let (initial, max) = backoff;
