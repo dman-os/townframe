@@ -525,6 +525,8 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                 // was to it, or to a node it is a member of.
                 let mut covered = false;
                 let mut unnamed = false;
+                let mut reaching = 0;
+                let mut silent = 0;
                 for (_, revocation) in &revocations {
                     let Some(delegation) = delegations.get(&revocation.revoke) else {
                         continue;
@@ -546,6 +548,7 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                         continue;
                     }
                     covered = true;
+                    reaching += 1;
                     match revocation.retain.get(&document) {
                         Some(heads) => cuts.push(
                             heads
@@ -555,18 +558,30 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                                 .map(CommitId::new)
                                 .collect::<Vec<_>>(),
                         ),
-                        None => unnamed = true,
+                        None => {
+                            unnamed = true;
+                            silent += 1;
+                        }
                     }
                 }
-                standings.insert(
-                    author,
-                    // A cascade (no revocation of its own) fails closed like an unnamed one.
-                    if !covered || unnamed {
-                        Standing::Unnamed
-                    } else {
-                        Standing::Cut(cuts)
-                    },
+                // A cascade (no revocation of its own) fails closed like an unnamed one.
+                let standing = if !covered || unnamed {
+                    Standing::Unnamed
+                } else {
+                    Standing::Cut(cuts)
+                };
+                // The verdict is invisible otherwise: a withheld item is a count (`Read::withheld`),
+                // and one revocation that names no heads for the document makes the author
+                // `Unnamed`, which withholds everything it wrote here, applied or not.
+                tracing::debug!(
+                    document = ?document,
+                    author = ?id,
+                    reaching,
+                    silent,
+                    standing = ?standing,
+                    "the watermark judges a revoked author"
                 );
+                standings.insert(author, standing);
             }
             D::end_read(tx).await.expect("a read ends");
         }

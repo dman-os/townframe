@@ -2377,6 +2377,12 @@ where
                 .load_content_heads(doc)
                 .await
                 .map_err(fault)?;
+            if heads.is_none() {
+                tracing::debug!(
+                    document = ?doc,
+                    "no frontier of this document was ever published: a revocation leaves it out of its watermark"
+                );
+            }
             published.extend(heads.map(|heads| (doc, heads)));
         }
         reader.end().await.map_err(fault)?;
@@ -2388,7 +2394,11 @@ where
             // leaves it out, as it does a document that never published a frontier.
             inst.keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
             match inst.keyhive.set_content_heads(doc, heads).await {
-                Ok(()) | Err(NotFound::Unknown(_)) => {}
+                Ok(()) => {}
+                Err(NotFound::Unknown(_)) => tracing::debug!(
+                    document = ?doc,
+                    "this individual's keyhive never joined the document: the revocation leaves it out of its watermark"
+                ),
                 Err(not_loaded @ NotFound::NotLoaded(_)) => {
                     unreachable!("hydrated just above: {not_loaded:?}")
                 }
