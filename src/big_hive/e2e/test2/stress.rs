@@ -1149,10 +1149,10 @@ impl Cluster {
                 AclOp::Grant { .. } | AclOp::GroupAdd { .. } => Vec::new(),
             };
             for doc in affected {
-                let seen = observe(&self.who(owner), self.ledgers[doc].id, true)
-                    .await
-                    .map(|obs| obs.tokens)
-                    .unwrap_or_default();
+                let observed = observe(&self.who(owner), self.ledgers[doc].id, true).await;
+                tracing::debug!(target: "canary_history", owner, doc, node, ?op,
+                    observed = ?observed.as_ref().map(|obs| (&obs.heads, &obs.tokens)), "before revoke");
+                let seen = observed.map(|obs| obs.tokens).unwrap_or_default();
                 self.ledgers[doc].retained.entry(node).or_insert(seen);
             }
             let whom = self.id(node);
@@ -2276,6 +2276,8 @@ impl Cluster {
                         // owe (the hive may withhold it) or one the hive withholds though the
                         // revocation the model names as covering it had seen it. `retained` says
                         // whether this model believes the revoker held the write when it revoked.
+                        tracing::debug!(target: "canary_history", doc, node, ?id, ?lacking,
+                            applied = ?obs.tokens, heads = ?obs.heads, "missing at settle");
                         let verdicts: Vec<String> = lacking
                             .iter()
                             .map(|token| {

@@ -548,6 +548,9 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                         continue;
                     }
                     covered = true;
+                    tracing::debug!(target: "canary_history", ?document, author = ?id,
+                        subject = ?delegation.subject, delegation = ?revocation.revoke,
+                        heads = ?revocation.retain.get(&document), "signed cut");
                     match revocation.retain.get(&document) {
                         Some(heads) => cuts.push(
                             heads
@@ -854,11 +857,9 @@ where
             admission.resolve(&skeleton);
         }
         let total = items.len();
-        // INSTR: a committed item that is stored but not served, and how the Keyline judges its
-        // author. This is the only way a write whose caller was told it is durable can stay
-        // invisible to its own writer: the standing says whether the Keyline is withholding it
-        // (a revocation watermark does not reach it) or does not know its author at all.
-        if items
+        // INSTR: a direct rejection. A served change can also be absent from Automerge
+        // because a dependency was not served; correlate these heads with the draft graph.
+        if tracing::enabled!(target: "canary_history", tracing::Level::DEBUG) && items
             .iter()
             .any(|(author, sealed)| !admission.admits(author, sealed.head))
         {
@@ -871,8 +872,9 @@ where
                         .map(|byte| format!("{byte:02x}"))
                         .collect();
                     format!(
-                        "{key} {:?} {:?} {}",
+                        "{key} {} {:?} {:?} {}",
                         sealed.head,
+                        sealed.kind,
                         admission.standings.get(author),
                         if admission.admits(author, sealed.head) {
                             "served"
@@ -882,9 +884,7 @@ where
                     )
                 })
                 .collect();
-            tracing::info!(
-                doc = ?doc,
-                rev = ?unseen.rev,
+            tracing::debug!(target: "canary_history", ?doc, document = ?names.keyhive, rev = ?unseen.rev,
                 "INSTR stored items a reader is not served: {verdicts:?}"
             );
         }
