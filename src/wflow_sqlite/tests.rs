@@ -181,7 +181,9 @@ async fn atomic_commit_persists_log_and_materialized_together_and_rolls_back_on_
 #[tokio::test]
 async fn faulty_db_classifies_statement_failure_vs_commit_ambiguity() {
     let (_dir, raw_db) = open_temp_db("faulty_log");
-    let db = FaultyDb::new(raw_db);
+    // Every query of this store comes from a `cargo x sql` file and opens with its `-- name: …`
+    // header, so the fault database has to read the keyword past those comments to count a write.
+    let db = FaultyDb::over_commented_sql(raw_db);
     let store = SqliteWflowStore::open(db.clone()).await.expect("migrate");
     let log = store.log();
     let p = 5;
@@ -237,7 +239,7 @@ async fn faulty_db_classifies_statement_failure_vs_commit_ambiguity() {
 #[tokio::test]
 async fn faulty_db_crash_between_log_append_and_materialize_heals_on_rebuild() {
     let (_dir, raw_db) = open_temp_db("faulty_mat");
-    let db = FaultyDb::new(raw_db);
+    let db = FaultyDb::over_commented_sql(raw_db);
     let store = SqliteWflowStore::open(db.clone()).await.expect("migrate");
     let log = store.log();
     let snap = store.snap();
@@ -292,7 +294,7 @@ async fn faulty_db_crash_between_log_append_and_materialize_heals_on_rebuild() {
 #[tokio::test]
 async fn driver_recovers_from_faulty_db_crash_after_step_without_rerunning_step() {
     let (_dir, raw_db) = open_temp_db("driver_crash");
-    let db = FaultyDb::new(raw_db);
+    let db = FaultyDb::over_commented_sql(raw_db);
     let store = SqliteWflowStore::open(db.clone()).await.expect("migrate");
     let step_runs = Arc::new(AtomicUsize::new(0));
     let p = 12;

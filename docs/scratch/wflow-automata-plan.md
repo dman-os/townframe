@@ -717,3 +717,29 @@ Two checks could not be rerun there, both for environment reasons and neither ca
 Left for the operator, not fixed here: no CI job runs the `wflow_web` Playwright spec; the OPFS pool capacity
 of 32 covers exactly the three scenario incarnations; and `host_parity.rs` compares the signal outcome as a
 JSON string where the browser spec compares parsed JSON.
+
+#### CI finding: the shared fault double's write rule
+
+The tip's first CI run failed `tests (automata and hive)`: 1803 tests, 1801 passed, 2 failed after all four
+tries — `big_hive group_parts::tests::a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute`
+(`called Result::unwrap() on an Err value: injected fault at write 0`, `src/big_hive/group_parts/tests.rs:121`)
+and `big_hive keyhive_driver::tests::locked::a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing`
+(`assertion failed: cause.is_some_and(|cause| cause.to_string().contains("injected fault"))`,
+`src/big_hive/keyhive_driver/tests/locked.rs:239`).
+
+Cause: PR 4 changed `src/sqlite_rs/faulty.rs` to classify a statement as a write by its first keyword *after*
+leading comments, so that `wflow_sqlite`'s own queries — which open with the `-- name: …` header `cargo x sql`
+writes — could be faulted at all. That is a shared behaviour change: `big_hive` issues the same header-carrying
+SQL, its statement counts shifted, and two of its fault calibrations broke. Reproduced on mothership-alpha: both
+tests pass at the stack's base `81b50cd8b` and fail at the tip.
+
+Fix: `FaultyDb::new` keeps the plain first-keyword rule, and the new `FaultyDb::over_commented_sql` reads past
+leading comments; `wflow_sqlite`'s fault tests use it. Verified at the fixed tip on mothership-alpha:
+`cargo nextest run -p sqlite_rs -p wflow_sqlite` **113/113**; both `big_hive` tests pass; native clippy with
+`-D warnings`; `cargo x guardrails api --all --check` and `cargo x guardrails lint` clean; matrix cells for
+`sqlite_rs` (native, `wasm32-wasip3`, `wasm32-unknown-unknown`) and `wflow_sqlite` (native,
+`wasm32-unknown-unknown`) all exit 0.
+
+Left for the `big_hive` owner: under the plain rule a statement that opens with a comment is never counted as a
+write, so a store whose queries come from `cargo x sql` files is invisible to a statement-level arm unless it
+asks for the commented rule.
