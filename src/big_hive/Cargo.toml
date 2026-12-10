@@ -98,6 +98,9 @@ sim_rs.workspace = true
 #
 # misc
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
+# The e2e harness installs a subscriber so the drivers' INSTR lines and other tracing events are
+# visible under `RUST_LOG_TEST`; a test process had none, so they were always silent.
+tracing-subscriber.workspace = true
 async-trait.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
