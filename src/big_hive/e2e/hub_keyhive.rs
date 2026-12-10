@@ -76,6 +76,7 @@ pub(super) struct Env {
 
 impl Env {
     fn real() -> Self {
+        subscribe_once();
         Self {
             clock: Arc::new(web_time::Instant::now),
             wall: crate::WallClock::system(),
@@ -83,10 +84,82 @@ impl Env {
                 use rand_chacha::rand_core::SeedableRng as _;
                 rand_chacha::ChaCha20Rng::from_rng(rand08::rngs::OsRng).expect("the OS has entropy")
             }),
-            observer: crate::Observer::default(),
+            observer: trace_file_observer(),
         }
     }
 }
+
+/// Install a `tracing` subscriber once per process, so the drivers' `INSTR` lines and every other
+/// event the hive emits can be seen. Nothing in this crate installed one, so
+/// `RUST_LOG_TEST=info,instr=info` printed nothing for an e2e run, which is precisely where the
+/// flakes are.
+///
+/// Deliberately not `utils_rs::testing::setup_tracing_once`: that also installs a panic hook which
+/// ends the process, and e2e tests assert that a planted fault is caught (`catch_unwind`).
+fn subscribe_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // `instr` is off unless the caller names it, as the rest of the test suite does
+        // (`instr=off,` first, and a later `instr=info` in `RUST_LOG_TEST` overrides it).
+        let filter = format!(
+            "instr=off,{}",
+            std::env::var("RUST_LOG_TEST").unwrap_or_else(|_| {
+                "info,keyhive_core=warn,keyhive_crypto=warn,beekem=warn,subduction_core=warn,subduction_keyhive=warn".into()
+            })
+        );
+        use tracing_subscriber::prelude::*;
+        let registry = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(filter))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_test_writer()
+                    .with_timer(tracing_subscriber::fmt::time::uptime()),
+            );
+        // The `Once` runs this at most once, so a failure here means something else in the
+        // process already installed a global subscriber: leaving theirs in place is right.
+        if let Err(already_set) = registry.try_init() {
+            tracing::debug!(error = %already_set, "the e2e harness kept an existing subscriber");
+        }
+    });
+}
+
+/// A [`crate::Observe`] that writes every report to `BIG_HIVE_TRACE_FILE`, one line each, so the
+/// semantic trace of a failed run survives the process. The simulation installs a tap of its own;
+/// without one the real-transport harness observed nothing at all. Unset the variable and the
+/// observer stays a no-op that formats nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct TraceFile(std::sync::Mutex<std::fs::File>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::Observe for TraceFile {
+    fn observe(&self, site: &'static str, event: &dyn std::fmt::Debug) {
+        use std::io::Write as _;
+        // A report that cannot be written is the trace's own failure: there is nothing to fall
+        // back to, and hiding it would make a missing trace look like a run with no events.
+        let mut file = self.0.lock().expect("the trace file is not poisoned");
+        writeln!(file, "{site} {event:?}").expect("the trace file is writable");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn trace_file_observer() -> crate::Observer {
+    let Some(path) = std::env::var_os("BIG_HIVE_TRACE_FILE") else {
+        return crate::Observer::default();
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap_or_else(|error| panic!("the trace file {path:?}: {error}"));
+    crate::Observer::new(TraceFile(std::sync::Mutex::new(file)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn trace_file_observer() -> crate::Observer {
+    crate::Observer::default()
+}
+
 
 /// A node's storage and secrets: one database that outlives the hives opened on it, and the seeds
 /// of the individuals its tests make (which a real embedder keeps in a keyring).
