@@ -2271,8 +2271,32 @@ impl Cluster {
                             .agent_access_on(self.id(*node), Identifier::from(id))
                             .await;
                         let diag = self.stuck_diag(*node, doc).await;
+                        // INSTR: the model's verdict for each missing write, beside the Keyline's.
+                        // A durable write that is not served is either one the model is wrong to
+                        // owe (the hive may withhold it) or one the hive withholds though the
+                        // revocation the model names as covering it had seen it. `retained` says
+                        // whether this model believes the revoker held the write when it revoked.
+                        let verdicts: Vec<String> = lacking
+                            .iter()
+                            .map(|token| {
+                                let writer = *ledger
+                                    .tokens
+                                    .get(**token)
+                                    .expect("a token has a writer");
+                                let retained = ledger
+                                    .retained
+                                    .get(&writer)
+                                    .is_some_and(|seen| seen.contains(**token));
+                                format!(
+                                    "{token} by {writer}: may_edit={} held_before={} lost={} retained={retained}",
+                                    self.acl.may_edit(doc, writer),
+                                    self.acl.ever.contains(&(doc, writer)),
+                                    self.acl.lost(doc, writer)
+                                )
+                            })
+                            .collect();
                         pending.push(format!(
-                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
+                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?}; model {verdicts:?})",
                             self.who(owner).doc_head_state(&id).await
                         ));
                     }
