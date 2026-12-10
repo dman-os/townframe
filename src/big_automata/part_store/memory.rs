@@ -11,12 +11,16 @@
 
 use tokio::sync::watch;
 
+use crate::Clock;
 use crate::interlude::*;
+use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::LeafEntry;
+use crate::part_store::Generation;
+use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
+use crate::part_store::LogInterest;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::LogSelector;
@@ -43,17 +47,21 @@ mod objects;
 strike! {
     /// The state behind the lock. The log is the truth for membership and access; `members`
     /// and `buckets` are indexes over it, written by the same functions that write the log.
-    #[derive(Default)]
+    #[derive(Default, Clone)]
     struct State {
+        /// The store's [`Generation`]; every summary carries it.
+        generation: Generation,
         /// `Member` and `Access` rows, stamped with the global cursor.
         log: OkvTable<LogKey, LogEntry>,
-        objs: BTreeMap<ObjKey, struct ObjRow {
+        objs: BTreeMap<ObjKey,
+            #[derive(Clone)]
+            struct ObjRow {
             payload: ObjPayload,
             /// Computed when the payload was written.
             digest: PayloadDigest,
         }>,
         parts: BTreeMap<PartKey,
-            #[derive(Default)]
+            #[derive(Default, Clone)]
             struct PartRow {
                 /// The rev of the part's latest member row; 0 for none. Access rows do not move
                 /// it (see `PartSummary::latest_cursor`).
@@ -62,19 +70,15 @@ strike! {
         >,
         /// Every object with a member row in a part, live or removed, keyed by the part and
         /// the object's deepest bucket index so a bucket's members are one range.
-        members: BTreeMap<(PartKey, u16, ObjKey), struct MemberRow {
-            /// When the membership first went live; a re-add does not reset it. Kept when it
-            /// is removed: the log's tombstone carries no value, and a route read needs it to
-            /// skip the removal for a reader that never saw the membership ([`LogSelector`]).
-            first_added_at: Rev,
-        }>,
+        members: BTreeSet<(PartKey, u16, ObjKey)>,
         /// Memberships added before the object had a payload: no log row, no bucket entry.
         pending: BTreeSet<(ObjKey, PartKey)>,
         /// Each part's bucket summaries, every level, maintained per transition.
         buckets: BTreeMap<(PartKey, BuckId), BucketSummaryState>,
-        peer_cursors: BTreeMap<(PeerKey, PartKey), Rev>,
         /// Scratch for an object's parts while its rows are rewritten.
         part_buf: Vec<PartKey>,
+        /// The log rows the commit in progress has stamped, for the long-poll hub.
+        stamped: Vec<LogKey>,
     }
 }
 
@@ -84,15 +88,20 @@ pub struct MemoryPartStore {
     state: Arc<surelock::mutex::Mutex<State>>,
     /// The log's watch: moved after each stamping commit, outside the lock.
     wakeups: watch::Sender<Rev>,
+    /// Where generations come from. `None` mints random ones, as every real store must: no two
+    /// stores may share a generation. `Some` counts up from a counter the caller owns, so a
+    /// simulation replays the same generations from the same seed; the counter is shared by the
+    /// store's snapshots, so a restored store never mints a generation an earlier one did.
+    mints: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The long-poll hub: told after each stamping commit, outside the lock.
+    polls: LongPollHub<LogInterest>,
 }
 
 impl Default for MemoryPartStore {
+    /// A new, empty store with a freshly minted generation, whose long-polls run on the wall
+    /// clock.
     fn default() -> Self {
-        let (wakeups, _) = watch::channel(0);
-        Self {
-            state: Arc::new(surelock::mutex::Mutex::new(default())),
-            wakeups,
-        }
+        Self::build(None, Arc::new(crate::kit::scheduler::Instant::now))
     }
 }
 
@@ -104,6 +113,7 @@ enum Staged {
     SetPayloads(Vec<(ObjKey, ObjPayload, PayloadDigest)>),
     AddMembers(Vec<(ObjKey, PartKey)>),
     RemoveMembers(Vec<(ObjKey, PartKey)>),
+    DropPayloads(Vec<ObjKey>),
     GrantAccess(Vec<(PartKey, PeerKey, AccessLevel)>),
     RevokeAccess(Vec<(PartKey, PeerKey)>),
 }
@@ -116,11 +126,65 @@ pub struct MemoryPartTx {
 }
 
 impl MemoryPartStore {
+    /// A new, empty store whose long-poll hub reads `clock`: for tests that own time.
+    pub fn with_clock(clock: Clock) -> Self {
+        Self::build(None, clock)
+    }
+
+    /// A new, empty store whose generations are `1`, `2`, ... drawn from `mints`, which every
+    /// store of one simulated peer shares. For deterministic simulations; a real store mints
+    /// random generations ([`Default`]).
+    pub fn deterministic(mints: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self::build(Some(mints), Arc::new(crate::kit::scheduler::Instant::now))
+    }
+
+    fn build(mints: Option<Arc<std::sync::atomic::AtomicU64>>, clock: Clock) -> Self {
+        let (wakeups, _) = watch::channel(0);
+        let state = State {
+            generation: Self::mint_from(mints.as_deref()),
+            ..default()
+        };
+        Self {
+            state: Arc::new(surelock::mutex::Mutex::new(state)),
+            wakeups,
+            mints,
+            polls: LongPollHub::new(clock),
+        }
+    }
+
+    fn mint(&self) -> Generation {
+        Self::mint_from(self.mints.as_deref())
+    }
+
+    fn mint_from(mints: Option<&std::sync::atomic::AtomicU64>) -> Generation {
+        match mints {
+            None => Generation::mint(),
+            Some(mints) => Generation(Uuid::from_u128(u128::from(
+                mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            ))),
+        }
+    }
+
     /// Start a transaction. It takes no lock.
     pub fn begin(&self) -> MemoryPartTx {
         MemoryPartTx {
             store: self.clone(),
             staged: default(),
+        }
+    }
+
+    /// A copy of the store that shares nothing with it, the generation included: the files of a
+    /// backup. Restoring one is replacing the store with it; call
+    /// [`mint_generation`](PartStoreWrite::mint_generation) on the restored store to tell its
+    /// peers that the log went back.
+    pub fn snapshot(&self) -> Self {
+        let state = self.with_state(State::clone);
+        let (wakeups, _) = watch::channel(state.log.rev());
+        Self {
+            state: Arc::new(surelock::mutex::Mutex::new(state)),
+            wakeups,
+            mints: self.mints.clone(),
+            polls: LongPollHub::new(self.polls.clock()),
         }
     }
 
@@ -152,16 +216,28 @@ impl MemoryPartTx {
             for batch in staged {
                 stamped |= state.apply(rev, batch);
             }
-            if stamped {
-                state.log.publish(rev);
+            if !stamped {
+                assert!(state.stamped.is_empty(), "rows were stamped by no batch");
+                return None;
             }
-            stamped.then_some(rev)
+            state.log.publish(rev);
+            Some((rev, std::mem::take(&mut state.stamped)))
         });
         // After the lock is released: a woken reader must find the commit in place.
-        if let Some(rev) = stamped {
-            store.wakeups.send_replace(rev);
+        let (rev, rows) = stamped?;
+        store.wakeups.send_replace(rev);
+        // A transaction can stamp one key twice (an add then a remove): the log keeps one row.
+        let mut rows = rows;
+        rows.sort_unstable();
+        rows.dedup();
+        let mut changes = BTreeMap::<LogInterest, u64>::new();
+        for key in &rows {
+            for interest in key.interests() {
+                *changes.entry(interest).or_default() += 1;
+            }
         }
-        stamped
+        store.polls.committed(rev, changes);
+        Some(rev)
     }
 }
 
@@ -178,6 +254,10 @@ impl State {
             Staged::SetPayloads(payloads) => self.set_payloads(rev, payloads),
             Staged::AddMembers(members) => self.add_members(rev, &members),
             Staged::RemoveMembers(members) => self.remove_members(rev, &members),
+            Staged::DropPayloads(objs) => {
+                self.drop_payloads(&objs);
+                false
+            }
             Staged::GrantAccess(grants) => self.grant_access(rev, &grants),
             Staged::RevokeAccess(revokes) => self.revoke_access(rev, &revokes),
         }
@@ -197,24 +277,8 @@ impl State {
         if is_member {
             row.latest_cursor = rev;
         }
+        self.stamped.push(key.clone());
         self.log.write(rev, key, value);
-    }
-}
-
-impl State {
-    /// For a removed membership's row, when it had gone live: what the route rule needs.
-    fn removed_added_at(&self, key: &LogKey, value: Option<&LogEntry>) -> Option<Rev> {
-        match (key, value) {
-            (LogKey::Member { obj, part }, None) => {
-                let index = BuckId::deepest_from_obj_key(obj).index();
-                let row = self
-                    .members
-                    .get(&(part.clone(), index, obj.clone()))
-                    .expect("a removed member row without its member");
-                Some(row.first_added_at)
-            }
-            (LogKey::Member { .. }, Some(_)) | (LogKey::Access { .. }, _) => None,
-        }
     }
 }
 
@@ -265,6 +329,24 @@ impl PartStoreWrite for MemoryPartStore {
         std::future::ready(Ok(()))
     }
 
+    fn drop_payloads(
+        &self,
+        tx: &mut MemoryPartTx,
+        objs: &[ObjKey],
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.stage(tx, Staged::DropPayloads(objs.to_vec()));
+        std::future::ready(Ok(()))
+    }
+
+    fn mint_generation(&self) -> impl Future<Output = Res<Generation>> + Send {
+        let minted = self.mint();
+        surelock::key::lock_scope(|key| {
+            let (mut state, _key) = key.lock(&self.state);
+            state.generation = minted;
+        });
+        std::future::ready(Ok(minted))
+    }
+
     fn grant_access(
         &self,
         tx: &mut MemoryPartTx,
@@ -308,39 +390,14 @@ impl PartStoreRead for MemoryPartStore {
         std::future::ready(Ok(self.with_state(|state| state.member_count(part))))
     }
 
-    fn peer_part_cursors(
+    fn partless_objects(
         &self,
-        peer: &PeerKey,
-        parts: &[PartKey],
-    ) -> impl Future<Output = Res<Vec<Option<Rev>>>> + Send {
-        std::future::ready(Ok(self.with_state(|state| {
-            parts
-                .iter()
-                .map(|part| {
-                    state
-                        .peer_cursors
-                        .get(&(peer.clone(), part.clone()))
-                        .copied()
-                })
-                .collect()
-        })))
-    }
-
-    fn set_peer_part_cursors(
-        &self,
-        cursors: &[(PeerKey, PartKey, Rev)],
-    ) -> impl Future<Output = Res<()>> + Send {
-        surelock::key::lock_scope(|key| {
-            let (mut state, _key) = key.lock(&self.state);
-            for (peer, part, cursor) in cursors {
-                let stored = state
-                    .peer_cursors
-                    .entry((peer.clone(), part.clone()))
-                    .or_default();
-                *stored = (*stored).max(*cursor);
-            }
-        });
-        std::future::ready(Ok(()))
+        limit: usize,
+        after: Option<&ObjKey>,
+    ) -> impl Future<Output = Res<Vec<ObjKey>>> + Send {
+        std::future::ready(Ok(
+            self.with_state(|state| state.partless_objects(limit, after))
+        ))
     }
 }
 
@@ -368,12 +425,7 @@ impl RevSource for MemoryPartStore {
     ) -> impl Future<Output = Res<()>> + Send {
         self.with_state(|state| {
             state.log.read_into(
-                |key, rev, value| match selector {
-                    LogSelector::All => true,
-                    LogSelector::Routes(_) => {
-                        selector.selects(key, rev, after, state.removed_added_at(key, value))
-                    }
-                },
+                |key, rev, _value| selector.selects(key, rev),
                 log_row_bytes,
                 after,
                 until,
@@ -397,6 +449,14 @@ impl PartStoreServe for MemoryPartStore {
     /// The log's own watch: the one [`RevSource::watch`] hands out.
     fn watch(&self) -> RevWatch {
         RevWatch::new(self.wakeups.subscribe())
+    }
+
+    fn long_poll(&self) -> LongPollHub<LogInterest> {
+        self.polls.clone()
+    }
+
+    fn generation(&self) -> impl Future<Output = Res<Generation>> + Send {
+        std::future::ready(Ok(self.with_state(|state| state.generation)))
     }
 
     /// Decides every route and copies the rows and their payloads out in one critical section,
@@ -469,13 +529,14 @@ impl PartStoreServe for MemoryPartStore {
         bucks: &[(BuckId, Option<ObjKey>)],
         since: Rev,
         limit: usize,
-    ) -> impl Future<Output = Res<Option<Vec<Vec<LeafEntry>>>>> + Send {
+        byte_budget: usize,
+    ) -> impl Future<Output = Res<Option<Vec<LeafPage>>>> + Send {
         std::future::ready(Ok(self.with_state(|state| {
             state.permits(principal, part).then(|| {
                 bucks
                     .iter()
                     .map(|(buck, after)| {
-                        state.bucket_leaves(part, *buck, after.as_ref(), since, limit)
+                        state.bucket_leaves(part, *buck, after.as_ref(), since, limit, byte_budget)
                     })
                     .collect()
             })
