@@ -160,10 +160,9 @@ struct Inputs {
 struct Lookups {
     issuers: BTreeSet<Identifier>,
     revoked: BTreeSet<Digest<Delegation>>,
-    /// The subjects of the batch's delegations that the reach, extended by the batch, does not
-    /// hold. One of them can still be a member group of something the reach holds (it has standing
-    /// under it), and then its own delegations are the member chain that proves what its members
-    /// do there: the caller reads each one's stored reach and keeps those that meet [`Self::reach`].
+    /// Subjects outside the extended reach: from the batch's delegations, supplemented at ingest
+    /// by stored delegations its revocations name. A candidate is a member group only when its
+    /// own stored reach meets [`Self::reach`]; the candidate itself never extends that reach.
     foreign: BTreeSet<Identifier>,
     /// The individual's reach extended by the batch ([`extend`]).
     reach: BTreeSet<Identifier>,
@@ -462,19 +461,8 @@ where
         .positive_reach_of(by)
         .await
         .map_err(fault)?;
-    let looked = lookups(&events, by, reach);
+    let mut looked = lookups(&events, by, reach);
     let (issuers, targets) = (&looked.issuers, &looked.revoked);
-    let mut members = BTreeSet::new();
-    for group in &looked.foreign {
-        let theirs = hive
-            .routed_keyline
-            .positive_reach_of(*group)
-            .await
-            .map_err(fault)?;
-        if !theirs.is_disjoint(&looked.reach) {
-            members.insert(*group);
-        }
-    }
     let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
     let held = inst
         .store
@@ -497,7 +485,23 @@ where
             let (_, delegation): (Identifier, Delegation) =
                 decode_stored::<_, std::convert::Infallible>(&delegation)
                     .expect("the set holds delegations it can decode");
+            // A delta need not repeat a delegation we hold. Its revocation concerns the
+            // same subject, including when that subject is a member group, not in our reach.
+            if !looked.reach.contains(&delegation.subject) {
+                looked.foreign.insert(delegation.subject);
+            }
             revoked.insert(target, delegation.subject);
+        }
+    }
+    let mut members = BTreeSet::new();
+    for group in looked.foreign {
+        let theirs = hive
+            .routed_keyline
+            .positive_reach_of(group)
+            .await
+            .map_err(fault)?;
+        if !theirs.is_disjoint(&looked.reach) {
+            members.insert(group);
         }
     }
     Ok(keep(
