@@ -542,6 +542,18 @@ rows into browser parity claims.
   --locked -p wflow_web --target wasm32-unknown-unknown --profile wasm-release -- -D warnings`.
 - [ ] Commit as `feat(wflow_web): run durable workflows on browser OPFS`.
 
+#### Browser recovery page contract
+
+The page keeps `#status` at `running` until the worker posts either `ready-to-reload` after the
+first boot's clean reopen, `ok` after a parked or settled reload, or `failed: ...`. Every successful
+assertion appends one item to `#steps`; failures are never converted into successful steps.
+
+The scenario uses signal `browser-signal`, message id `browser-signal-1`, and payload
+`{"message":"hello from reload"}`. Its expected receipt has incarnation 1, target
+`browser_recovery`, three steps, and a completed result containing the recorded `durable_effect`
+and the `after_signal` value with that received payload. The parked and settled reload steps carry
+the complete serialized receipt so the browser test can compare it exactly across incarnations.
+
 ### Task 3: Playwright OPFS reload test
 
 **Files:** create `src/wflow_web/{package.json,playwright.config.ts,e2e/recovery.spec.ts}`; modify

@@ -203,6 +203,7 @@ checking remains a tracked follow-up.
   - `./src/wflow_core/`: Sans-IO state machines (`PartitionMachine`, `ReplayMachine`, `SchedulerMachine`, `ActivationMachine`, `CompactorMachine`), native `Session`, and portable store traits/laws.
   - `./src/wflow_driver/`: Portable partition driver loop and `Host` / `NativeHost` execution seam.
   - `./src/wflow_sqlite/`: Portable `sqlite_rs::SqliteDb` implementations of `LogStore`, `SnapStore`, and `MaterializedStore`.
+  - `./src/wflow_web/`: Test-only browser page and dedicated worker running `wflow_driver` and `NativeHost` over OPFS, with shared store-law and durable reload scenarios.
   - `./src/wash_plugin_wflow/`: `wash-runtime` execution host plugin bridging Wasm components to `ReplayMachine` and `wflow_driver::host::Host`.
   - `./src/test_wflows/`: Wasm guest workflows used for end-to-end tests in `wflow`.
 - `./src/mltools/`: ML abstractions.

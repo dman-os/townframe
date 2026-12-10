@@ -62,6 +62,7 @@ members = [
   "./src/wflow_core/",
   "./src/wflow_driver/",
   "./src/wflow_sqlite/",
+  "./src/wflow_web/",
   "./src/wflow_wdk/",
   "./src/xtask",
   "./src/wire_surfaces",

@@ -1,0 +1,15 @@
+version = 1
+role = "application"
+dependency_reason = "The browser host of wflow: runs wflow_driver and NativeHost over wflow_sqlite's three stores on sqlite_rs OPFS databases, checks wflow_core's shared store laws, and reports durable workflow recovery across close, reopen, and page reloads."
+allowed_dependencies = [
+    "big_automata",
+    "sqlite_rs",
+    "wflow_core",
+    "wflow_driver",
+    "wflow_sqlite",
+    "wflow_wdk",
+]
+allow_external_api_types = true
+
+# The page and worker only have behaviour in a browser; the native binary is empty.
+[builds.wasm32-unknown-unknown]
