@@ -191,7 +191,7 @@ async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
     let stranger = world.unshared().await;
     let third = peer().await;
     let stranger_events = history(&stranger.founder).await;
-    let chain = member_chain(&world).await;
+    let chain = member_chain(&world, Power::Read).await;
     // a batch from the stranger's session that also carries the prekey operations of a third
     // party no kept event names
     let smuggled: Vec<_> = stranger_events
@@ -350,6 +350,7 @@ async fn pending_events_outside_the_closure_are_dropped_at_open() {
 /// group who wrote to the document: what the owner says to us, what the member holds, and the
 /// member's write sealed as a commit of the document.
 struct MemberChain {
+    group: keyhive_core::principal::group::id::GroupId,
     scene: Scene,
     member: super::world::Peer,
     from_owner: Vec<StaticEvent<Ref>>,
@@ -361,7 +362,7 @@ struct MemberChain {
 /// The owner founds a group with a member and a document with the group as a member, and grants
 /// us the document directly (we are in no group). The member learns the document through the
 /// group and writes to it.
-async fn member_chain(world: &World<Database>) -> MemberChain {
+async fn member_chain(world: &World<Database>, our_power: Power) -> MemberChain {
     let scene = world.unshared().await;
     let (owner, doc) = (&scene.founder, scene.doc);
     let member = peer().await;
@@ -381,7 +382,7 @@ async fn member_chain(world: &World<Database>) -> MemberChain {
         .add_member(Identifier::from(group), doc, Power::Edit)
         .await
         .unwrap();
-    world.grant(&scene, Power::Read).await;
+    world.grant(&scene, our_power).await;
     sync(owner, &member).await;
     let change = Author::new().change("the member wrote this");
     let encrypted = member
@@ -395,6 +396,7 @@ async fn member_chain(world: &World<Database>) -> MemberChain {
         blob: encrypted.encrypted_content().encode().into_bytes(),
     };
     MemberChain {
+        group,
         from_owner: world.events_for_us(&scene).await,
         from_member: history(&member).await,
         scene,
@@ -418,7 +420,7 @@ async fn the_member_chain_of_a_document_we_hold_is_kept() {
         change,
         sealed,
         ..
-    } = member_chain(&world).await;
+    } = member_chain(&world, Power::Read).await;
     driven(&world, quick(), async |handle, _| {
         handle.ingest(SOURCE, &from_owner).await.unwrap();
         handle.ingest(SOURCE, &from_member).await.unwrap();
@@ -443,6 +445,57 @@ async fn the_member_chain_of_a_document_we_hold_is_kept() {
     .await;
 }
 
+/// The relay stands on the document, not its member group. Once the relay has the grant, a
+/// later round sends only the difference. Removing an editor from that group must reach it
+/// without having to resend the delegation that identifies the group.
+#[tokio::test]
+async fn a_relay_learns_a_group_revocation_after_it_already_holds_the_grant() {
+    let world = World::on(fresh_db().await).await;
+    let chain = member_chain(&world, Power::Relay).await;
+    let editor = Identifier::from(chain.member.id());
+    let before: BTreeSet<_> = chain.from_owner.iter().map(StaticEvent::digest).collect();
+    chain
+        .scene
+        .founder
+        .revoke_member(editor, false, MemberedId::GroupId(chain.group))
+        .await
+        .unwrap();
+    let delta: Vec<_> = world
+        .events_for_us(&chain.scene)
+        .await
+        .into_iter()
+        .filter(|event| !before.contains(&event.digest()))
+        .collect();
+    assert!(
+        delta
+            .iter()
+            .any(|event| matches!(event, StaticEvent::Revoked(_))),
+        "the owner offers the relay the removal"
+    );
+    assert!(
+        !delta
+            .iter()
+            .any(|event| matches!(event, StaticEvent::Delegated(_))),
+        "no grant has to be repeated"
+    );
+    let power = async || {
+        keyline_sqlite::effective_power(&world.db, chain.scene.doc.into(), editor)
+            .await
+            .unwrap()
+    };
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &chain.from_owner).await.unwrap();
+        assert_eq!(power().await, Some(Power::Edit));
+        handle.ingest(SOURCE, &delta).await.unwrap();
+        assert_eq!(
+            power().await,
+            None,
+            "the relay still counts the removed editor"
+        );
+    })
+    .await;
+}
+
 /// The member chain is the groups under what we reach, and no more: a group the same member
 /// belongs to for a document of someone else's is connected to nothing we reach, and is not kept
 /// though the member holds it and hands it to us.
@@ -451,7 +504,7 @@ async fn a_members_other_groups_are_not_our_member_chain() {
     let world = World::on(fresh_db().await).await;
     let MemberChain {
         from_owner, member, ..
-    } = member_chain(&world).await;
+    } = member_chain(&world, Power::Read).await;
     let other = peer().await;
     other
         .ingest_unsorted_static_events(introduction(&member).await)
