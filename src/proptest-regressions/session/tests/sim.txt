@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc edc941f555587cf306e4ff199c7cf8da81fdeda88baddc9df06832a56bc109b6 # shrinks to script = Script { steps: [Run { name: "a", fails: Never, ends: Value(0), retry: None, takes_ms: 0 }], ending: Value }, at = Index(0)
+cc 0a0f0fbbe6dc259981cd23ef3ecfd664287672e0f93b27cb07040d89b2343786 # shrinks to script = Script { steps: [Run { name: "a", fails: Never, ends: Value(0), retry: None, takes_ms: 0 }, Run { name: "a", fails: Times(1), ends: Value(0), retry: None, takes_ms: 0 }, Run { name: "a", fails: Times(1), ends: Value(0), retry: Some(RunRetryPolicy { initial_delay: 10ms, factor: 2.0, max_delay: 80ms, max_attempts: Some(2), max_duration: None }), takes_ms: 0 }], ending: Value }, mut crashes = [false, false, false, false]
+cc 9a3c4ac77af7a5fa293a97bd09a42ed0cf28e85bf0674e997a9dd077ef2f8f9a # shrinks to script = Script { steps: [Run { name: "a", fails: Never, ends: Value(0), retry: None, takes_ms: 14 }, Run { name: "a", fails: Times(1), ends: Value(0), retry: Some(RunRetryPolicy { initial_delay: 10ms, factor: 2.0, max_delay: 80ms, max_attempts: None, max_duration: Some(37ms) }), takes_ms: 23 }], ending: Value }, mut crashes = [false, false]
+cc 8432f273a6361a1f575e7a6ed83f9659904922117366e367b5fa93d2381d8c3b # shrinks to script = Script { steps: [Wait { kind: Signal, name: "a", timeout_ms: Some(1), resolution: TimedOut }], ending: Value }, mut crashes = []

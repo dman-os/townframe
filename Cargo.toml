@@ -62,6 +62,7 @@ members = [
   "./src/wflow_core/",
   "./src/wflow_sdk",
   "./src/wflow_tokio/",
+  "./src/wflow_wdk/",
   "./src/xtask",
   "./src/wire_surfaces",
   "./src/clay_surface",
@@ -170,6 +171,7 @@ wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
 wflow_tokio = { path = "./src/wflow_tokio", default-features = false }
 wflow_sdk = { path = "./src/wflow_sdk", default-features = false }
+wflow_wdk = { path = "./src/wflow_wdk", default-features = false }
 wash_plugin_sqlite = { path = "./src/wash_plugin_sqlite", default-features = false }
 wash_plugin_wflow = { path = "./src/wash_plugin_wflow", default-features = false }
 big_sync_core = { path = "./src/big_sync_core/", default-features = false }

@@ -20,7 +20,9 @@ path = "lib.rs"
 [dependencies]
 #
 # internal
+big_automata.workspace = true
 utils_rs.workspace = true
+wflow_wdk.workspace = true
 
 #
 # encoding
@@ -37,4 +39,6 @@ async-trait.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+color-eyre.workspace = true
 loom.workspace = true
+proptest.workspace = true

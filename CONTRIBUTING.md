@@ -202,6 +202,7 @@ checking remains a tracked follow-up.
   - `./src/wflow_core/`: Core types and logic.
   - `./src/wflow_tokio/`: Tokio implementation for the wflow engine.
   - `./src/wflow_sdk/`: Sdk for writing wflows.
+  - `./src/wflow_wdk/`: The authoring kit and per-step port for native and Wasm handlers. `wflow_core` implements the port in its native `Session` and owns the replay machine and partition ↔ host protocol. See `docs/scratch/wflow-automata-plan.md` for the Wasm host migration.
   - `./src/test_wflows/`: Wflows used for tests in `wflow`.
 - `./src/mltools/`: ML abstractions.
 - `./src/pauperfuse/`: Worktrees and FUSE.

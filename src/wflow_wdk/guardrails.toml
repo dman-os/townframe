@@ -1,0 +1,19 @@
+version = 1
+role = "interface"
+dependency_reason = "Handlers depend only on the authoring context, step port and vocabulary; journal replay and the partition protocol belong to the execution host."
+allowed_dependencies = []
+allow_external_api_types = true
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+
+[builds.wasm32-wasip3]
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
