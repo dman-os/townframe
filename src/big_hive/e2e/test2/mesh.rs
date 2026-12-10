@@ -308,6 +308,57 @@ async fn a_late_peer_learns_its_grant_when_the_partition_heals() {
     reader.shutdown().await;
 }
 
+/// A grant made while the two are apart reaches the peer **on its own** when they connect again:
+/// nothing asks for a round and nothing pulls the document by hand, which is the automatic half of
+/// [`a_late_peer_learns_its_grant_when_the_partition_heals`] (that one drove the keyhive round and
+/// the content pull itself, to prove which call delivered what). The grant is the only thing that
+/// changed while the two were apart, so only the new connection's own work can carry it: the
+/// reader's Keyline must learn the standing and the document that standing opens must be demanded
+/// and read without either side being told to.
+#[tokio::test]
+async fn a_grant_made_while_apart_reaches_the_peer_and_its_document_on_its_own() {
+    let (owner, reader) = (Node::open(1).await, Node::open(2).await);
+    let mut wire = Wire::open(&owner, &reader).await;
+    wire.cut().await;
+    let doc = owner.create_doc().await.unwrap();
+    write(&owner, doc, "title", "while-apart").await;
+    owner
+        .grant_doc_access(doc, reader.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .agent_access_on(reader.local_peer_id(), doc.into())
+            .await,
+        None,
+        "apart: the reader knows nothing of the document"
+    );
+
+    wire.heal().await;
+    until(
+        "the reader's own keyhive learns the grant without being asked",
+        async || {
+            reader
+                .agent_access_on(reader.local_peer_id(), doc.into())
+                .await
+                == Some(Power::Read)
+        },
+    )
+    .await;
+    until(
+        "the reader reads the document the grant opened",
+        async || peek(&reader, doc, "title").await.as_deref() == Some("while-apart"),
+    )
+    .await;
+    assert_eq!(
+        heads(&owner, doc).await,
+        heads(&reader, doc).await,
+        "the reader caught the tree up too"
+    );
+    owner.shutdown().await;
+    reader.shutdown().await;
+}
+
 /// In a line A-B-C the reader (C) asks the middle node for a document whose payload B holds, and
 /// whose membership C has not been given: the ask is **refused**, by C's own policy (it has no
 /// standing it could pull on) and nothing is stored; then the owner grants C, the membership
