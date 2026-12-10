@@ -714,7 +714,16 @@ impl Cluster {
             .expect("the connection is held");
         wires.iter().for_each(Wire::cut);
         let (ida, idb) = (self.id(a), self.id(b));
+        let began = Instant::now();
         while self.who(a).node().has_session(idb) || self.who(b).node().has_session(ida) {
+            // A hang-up is a settle responsibility like any other wait: a session that never ends
+            // must name itself here, not burn the runner's budget in silence.
+            if began.elapsed() > Duration::from_secs(20) {
+                self.fail(format!(
+                    "the session {a}-{b} did not end after a hang-up, still after {:?}",
+                    began.elapsed()
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         self.note(format!("disconnect {a}-{b}"));
@@ -1906,20 +1915,27 @@ impl Cluster {
         let mut stable: Option<(String, Instant)> = None;
         let mut reported = Instant::now();
         let mut untold_since: Option<Instant> = None;
+        // A settle never makes a write, so a pass that leaves every document's heads, every
+        // reader's held tokens and every stored tree where they were has made no progress: the
+        // cluster is stuck, not slow. This is the real transports' bound (the 60s absolute below
+        // is the simulation's deterministic backstop): without it a stall is only ever the test
+        // runner's kill, minutes later, with nothing said.
+        let mut progressed: Option<(String, Instant)> = None;
         loop {
             self.step += 1;
             let mut pending = self.check_model_matches_keyhive().await;
             // The law is judged against its own, shorter deadline: a hive that was not told is
             // told within a few rounds, and when it is not, the run is busy retrying what the
-            // untold hive cannot do, which costs wall time per virtual second, so the settle's
-            // 60s bound is reached only after the test runner's own timeout has killed the run
-            // with nothing said (seed 1 without the sibling notification hung so, 240s wall).
+            // untold hive cannot do, which costs wall time per virtual second. The bound holds on
+            // every transport: a hive that was not told within 20s is a defect, not a slow link,
+            // and on a real one the settle's own 60s bound is reached only after the test runner
+            // has killed the run with nothing said (seed 1 without the sibling notification hung
+            // so, 240s wall).
             let untold = self.check_hive_tells_its_peers(members).await;
             if untold.is_empty() {
                 untold_since = None;
             } else if untold_since.get_or_insert_with(Instant::now).elapsed()
                 > Duration::from_secs(20)
-                && self.sim.is_some()
             {
                 self.fail(format!(
                     "a hive was not told what it learned, still after {:?}:\n  {}",
@@ -1938,7 +1954,11 @@ impl Cluster {
                     pending.push(format!("the connection {a}-{b} is up and has no session"));
                 }
             }
-            let mut fingerprint = String::new();
+            // Everything a pending can be waiting on, as far as it can be named: the pending text
+            // itself (a head, a held token, a stored tree, a Keyline answer, a session — whatever
+            // the message states) plus the progress numbers `judge_doc` adds below. Any change is
+            // progress; a minute of identical text is a stuck cluster and not a slow one.
+            let mut fingerprint = format!("{pending:?};");
             for doc in 0..self.ledgers.len() {
                 self.judge_doc(doc, members, &mut pending, &mut fingerprint)
                     .await;
@@ -1984,6 +2004,28 @@ impl Cluster {
                             ))
                         }
                     }
+                }
+            }
+            // no progress for a minute with something still pending is a stuck cluster on every
+            // transport: the fingerprint moves whenever any pending names something new, when a
+            // document's heads, a reader's held tokens or a stored tree moves, and a settle makes
+            // no writes of its own. This does not fail a slow settle that is still moving.
+            if pending.is_empty() {
+                progressed = None;
+            } else {
+                let unchanged = progressed
+                    .as_ref()
+                    .is_some_and(|(last, _)| *last == fingerprint);
+                if !unchanged {
+                    progressed = Some((fingerprint.clone(), Instant::now()));
+                } else if let Some((_, since)) = &progressed
+                    && since.elapsed() > Duration::from_secs(60)
+                {
+                    self.fail(format!(
+                        "no progress for {:?}, still pending:\n  {}",
+                        since.elapsed(),
+                        pending.join("\n  ")
+                    ));
                 }
             }
             // virtual time is free, so a generous bound is a deterministic failure and not a hang
@@ -2280,6 +2322,11 @@ impl Cluster {
                 }
                 *fingerprint += &format!("d{doc}:{:?};", reference.heads);
             }
+            // held tokens per reader: a pull that is progressing moves this, and a settle that is
+            // not moves nothing (see `progressed`)
+            for (node, obs) in &seen {
+                *fingerprint += &format!("d{doc}:{node}:{};", obs.tokens.len());
+            }
             // A burst whose writer was killed before its answer is owed to no one, but it is one
             // write: with this document's readers in agreement and caught up (nothing of it pending
             // above), each holds all of its tokens or none.
@@ -2323,7 +2370,7 @@ impl Cluster {
                         ));
                     }
                 }
-                *fingerprint += &format!("tree d{doc}:{reference:?};");
+                *fingerprint += &format!("tree d{doc}:{trees:?};");
             }
         }
         for relay in self.relays() {
