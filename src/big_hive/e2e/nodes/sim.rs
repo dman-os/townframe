@@ -596,6 +596,51 @@ mod tests {
     }
 
     #[test]
+    fn redundant_contact_cards_do_not_start_more_rounds() {
+        sim_rs::run(7, |world| async move {
+            let sim = Sim::with(world, Hostility::Calm);
+            let pair = Pair::open_sim(&sim).await;
+            let trace = &sim.world.trace;
+            let before = trace.snapshot().0.len();
+            pair.connect_over(&sim).await;
+
+            // Both initial full rounds carry cards the other side already holds.
+            until("both initial Keyhive rounds are answered", async || {
+                let events = trace.snapshot();
+                ["a", "b"].into_iter().all(|node| {
+                    events.0[before..].iter().any(|event| {
+                        event.node.as_ref() == node
+                            && event.site == "hub.done"
+                            && event.detail.starts_with("Round {")
+                            && event.detail.contains("outcome: Done(")
+                    })
+                })
+            })
+            .await;
+            // A card queues its input before the reply to its sender. Fence both Hub inboxes
+            // after the replies so any demand latched during the initial rounds has been flushed.
+            for node in [&pair.a, &pair.b] {
+                node.availability(node.me, &crate::Subject::GroupPart(node.local_peer_id()))
+                    .await;
+            }
+
+            let events = trace.snapshot();
+            for node in ["a", "b"] {
+                let starts = events.0[before..]
+                    .iter()
+                    .filter(|event| {
+                        event.node.as_ref() == node
+                            && event.site == "hub.command"
+                            && event.detail.starts_with("StartRound {")
+                    })
+                    .count();
+                assert_eq!(starts, 1, "{node} only starts its initial Keyhive round");
+            }
+            pair.close().await;
+        });
+    }
+
+    #[test]
     fn a_round_before_the_acceptors_registration_is_answered_on_the_simulated_network() {
         sim_rs::run(
             7,
