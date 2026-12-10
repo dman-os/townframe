@@ -3,6 +3,7 @@
 # configuration: {"target":"x86_64-unknown-linux-gnu","default_features":true,"features":[]}
 # exposed_external_crates: []
 
+impl StepPort for wflow_wdk::wit::WitStepPort
 impl std :: error :: Error for wflow_wdk::port::TerminalError
 impl std :: fmt :: Display for wflow_wdk::port::TerminalError
 pub enum wflow_wdk::port::Entered { # [doc = " The step is recorded: this is its outcome, and the wflow goes on."] Replayed (StepOutcome), # [doc = " The step is new: the wflow does its work and reports it."] Fresh, # [doc = " The attempt is over: the wflow must not go on."] Ended }
@@ -12,10 +13,13 @@ pub enum wflow_wdk::port::StepOutcome { # [doc = " A run's result, a signal's or
 pub enum wflow_wdk::port::Wait { # [doc = " Resolved with `null` once `duration_ms` has passed since the partition recorded the wait."] Timer { duration_ms : u64 }, # [doc = " Resolved with the next value sent to the signal, or [`StepOutcome::TimedOut`] if"] # [doc = " `timeout_ms` passes first."] Signal { timeout_ms : Option < u64 > }, # [doc = " Resolved when the promise is: with its value, its rejection as a"] # [doc = " [`StepOutcome::TerminalErr`], or [`StepOutcome::TimedOut`] if `timeout_ms` passes first."] Promise { timeout_ms : Option < u64 > } }
 pub impl wflow_wdk::port::TerminalError::fn new (message : impl Into < String >) -> Self
 pub impl wflow_wdk::port::Wait::fn kind (& self) -> StepKind
+pub impl wflow_wdk::wit::WitStepPort::fn new (job_id : String) -> Self
 pub macro wflow_wdk::bundle! { ($ bundle : ty => { $ ($ key : literal => $ wflow : expr) ,* $ (,) ? }) }
 pub mod wflow_wdk::port
+pub mod wflow_wdk::wit
 pub struct wflow_wdk::port::StepMeta  { kind: StepKind, name: Option < String > }
 pub struct wflow_wdk::port::TerminalError  { message: String }
+pub struct wflow_wdk::wit::WitStepPort  {  }
 pub trait wflow_wdk::port::StepPort { fn enter (& self , meta : StepMeta) -> Entered; fn ran (& self , outcome : StepOutcome); fn run_failed (& self , error : String , policy : Option < RunRetryPolicy >); fn wait (& self , wait : Wait); fn poll_settled (& self , task : & mut Context < '_ >) -> Poll < Settled > }
 pub type wflow_wdk::Json = String
 pub type wflow_wdk::port::StepHandle = dyn StepPort
@@ -27,3 +31,6 @@ pub use wflow_wdk::cx :: WflowCtx
 pub use wflow_wdk::cx :: WflowError
 pub use wflow_wdk::port :: TerminalError
 pub use wflow_wdk::retry :: RunRetryPolicy
+pub use wflow_wdk::wit::townframe :: wflow :: host
+pub use wflow_wdk::wit::townframe :: wflow :: types
+pub wflow_wdk::wit::async fn run_bundle < B : Bundle > (bundle : & B , args : types :: RunArgs) -> types :: WflowResult

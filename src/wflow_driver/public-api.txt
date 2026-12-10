@@ -4,6 +4,7 @@
 # exposed_external_crates: []
 
 impl Host for wflow_driver::host::NativeHost < R , F >
+impl Host for wflow_driver::host::std :: sync :: Arc < H >
 impl HostSession for wflow_driver::host::Session < F >
 pub enum wflow_driver::driver::CancelAck { # [doc = " The job had no session left to stop (none, or one parked with no call in flight): it"] # [doc = " settled to `Cancelled` before this reply."] Cancelled, # [doc = " A session was running; it is being stopped and the job settles to `Cancelled` once it is."] Cancelling, # [doc = " The job was already settled."] AlreadySettled, # [doc = " The job is unknown."] Rejected (RejectReason) }
 pub enum wflow_driver::driver::DriverExit { # [doc = " Every handle dropped and the loop drained cleanly."] Stopped, # [doc = " Another writer holds a higher authority epoch; this driver must not write again."] Fenced { expected_epoch : u64 , actual_epoch : u64 , }, # [doc = " A commit's outcome is unknown; ground truth must be re-read before writing again."] Ambiguous { message : String }, # [doc = " Boot could not rebuild ground truth."] Boot (RebuildError) }

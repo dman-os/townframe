@@ -268,4 +268,15 @@ impl Oracle {
             retry_after_ms: None,
         });
     }
+
+    #[expect(
+        dead_code,
+        reason = "mirrors ReplayMachine::panicked for law/oracle parity"
+    )]
+    pub(super) fn panicked(&mut self, message: String) {
+        if self.is_ended() {
+            return;
+        }
+        self.end(Yield::Faulted(Fault::Panicked { message }));
+    }
 }

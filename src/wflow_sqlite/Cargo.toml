@@ -1,0 +1,34 @@
+[package]
+name = "wflow_sqlite"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+sqlite_rs.workspace = true
+wflow_core.workspace = true
+
+#
+# misc
+serde_json.workspace = true
+
+[dev-dependencies]
+#
+# internal
+big_automata.workspace = true
+wflow_core = { workspace = true, features = ["test-harness"] }
+wflow_driver.workspace = true
+wflow_wdk.workspace = true
+
+#
+# misc
+futures.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

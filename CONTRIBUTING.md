@@ -198,12 +198,13 @@ checking remains a tracked follow-up.
   - `./src/am_utils_rs/`: Automerge utilities.
   - `./src/sqlite_rs/`: Shared SQLite runtime, typed queries, and embedded
     migrations.
-- `./src/wflow/`: Top level crate for wflow, a durable workflows impl.
-  - `./src/wflow_core/`: Core types and logic.
-  - `./src/wflow_tokio/`: Tokio implementation for the wflow engine.
-  - `./src/wflow_sdk/`: Sdk for writing wflows.
-  - `./src/wflow_wdk/`: The authoring kit and per-step port for native and Wasm handlers. `wflow_core` implements the port in its native `Session` and owns the replay machine and partition ↔ host protocol. See `docs/scratch/wflow-automata-plan.md` for the Wasm host migration.
-  - `./src/test_wflows/`: Wflows used for tests in `wflow`.
+- `./src/wflow/`: Native facade for wflow, a durable workflows runtime.
+  - `./src/wflow_wdk/`: Authoring kit and per-step port for native and Wasm handlers (`wit` feature provides the `townframe:wflow/host` guest adapter).
+  - `./src/wflow_core/`: Sans-IO state machines (`PartitionMachine`, `ReplayMachine`, `SchedulerMachine`, `ActivationMachine`, `CompactorMachine`), native `Session`, and portable store traits/laws.
+  - `./src/wflow_driver/`: Portable partition driver loop and `Host` / `NativeHost` execution seam.
+  - `./src/wflow_sqlite/`: Portable `sqlite_rs::SqliteDb` implementations of `LogStore`, `SnapStore`, and `MaterializedStore`.
+  - `./src/wash_plugin_wflow/`: `wash-runtime` execution host plugin bridging Wasm components to `ReplayMachine` and `wflow_driver::host::Host`.
+  - `./src/test_wflows/`: Wasm guest workflows used for end-to-end tests in `wflow`.
 - `./src/mltools/`: ML abstractions.
 - `./src/pauperfuse/`: Worktrees and FUSE.
 - `./src/big_sync/`: Set reconcilliation algorithms.

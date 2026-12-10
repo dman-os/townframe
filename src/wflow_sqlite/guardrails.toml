@@ -1,0 +1,30 @@
+version = 1
+role = "runtime"
+dependency_reason = "SQLite implementations of wflow_core's LogStore, SnapStore, and MaterializedStore over sqlite_rs::SqliteDb; dev-tests drive end-to-end recovery via wflow_driver, wflow_wdk, and big_automata."
+allowed_dependencies = [
+    "big_automata",
+    "sqlite_rs",
+    "wflow_core",
+    "wflow_driver",
+    "wflow_wdk",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+features = []
+required_features = []
+default_features = true
+
+# Generic over `sqlite_rs::SqliteDb`, so it builds for the browser (in-memory and OPFS) unchanged.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
+
+[migrations]
+"src/wflow_sqlite/sqlite/migrations/001_init.sql" = "405ec361bcf6875f6fc2c25b60a76f31397127e29db77629d9e4b33c7f765a14"

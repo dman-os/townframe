@@ -120,6 +120,10 @@ impl PartitionMachine {
         self.last_lsn
     }
 
+    pub fn next_incarnation(&self) -> u64 {
+        self.next_incarnation
+    }
+
     pub fn job(&self, key: &str) -> Option<&Job> {
         self.jobs.get(key)
     }

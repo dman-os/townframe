@@ -6,6 +6,10 @@ edition.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+wit = ["dep:wit-bindgen"]
+
 [lib]
 path = "lib.rs"
 
@@ -18,6 +22,10 @@ color-eyre.workspace = true
 # encoding
 serde.workspace = true
 serde_json.workspace = true
+
+#
+# wit (optional guest adapter)
+wit-bindgen = { workspace = true, features = ["async", "macros", "realloc"], optional = true }
 
 [dev-dependencies]
 futures.workspace = true

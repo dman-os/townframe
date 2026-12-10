@@ -4034,9 +4034,9 @@ version = "0.1.0"
 dependencies = [
  "color-eyre",
  "serde",
- "utils_rs",
+ "serde_json",
  "wasm_utils_rs",
- "wflow_sdk",
+ "wflow_wdk",
  "wit-bindgen 0.62.0",
 ]
 
@@ -4914,16 +4914,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "wflow_sdk"
+name = "wflow_wdk"
 version = "0.1.0"
 dependencies = [
  "color-eyre",
- "displaydoc",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "utils_rs",
- "wasm_utils_rs",
  "wit-bindgen 0.62.0",
 ]
 

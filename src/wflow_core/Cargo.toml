@@ -3,9 +3,6 @@ name = "wflow_core"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["async-trait"]
-
 [lints]
 workspace = true
 
@@ -21,7 +18,6 @@ path = "lib.rs"
 #
 # internal
 big_automata.workspace = true
-utils_rs.workspace = true
 wflow_wdk.workspace = true
 
 #
@@ -29,16 +25,7 @@ wflow_wdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-#
-# async
-futures.workspace = true
-async-trait.workspace = true
-
-#
-# log
-tracing.workspace = true
-
 [dev-dependencies]
 color-eyre.workspace = true
-loom.workspace = true
+futures.workspace = true
 proptest.workspace = true

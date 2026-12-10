@@ -26,6 +26,8 @@ mod bundle;
 mod cx;
 pub mod port;
 mod retry;
+#[cfg(feature = "wit")]
+pub mod wit;
 
 pub use bundle::Bundle;
 pub use bundle::invoke;

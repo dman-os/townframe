@@ -1,5 +1,3 @@
-use crate::interlude::*;
-
 #[cfg(test)]
 mod cancel_job;
 #[cfg(test)]
@@ -9,8 +7,11 @@ mod fails_once;
 #[cfg(test)]
 mod fails_until_told;
 #[cfg(any(test, feature = "test-harness"))]
-#[expect(unused)]
-mod keyvalue_plugin;
+#[expect(
+    unused,
+    reason = "re-exported test plugin for external integration suites"
+)]
+pub mod keyvalue_plugin;
 #[cfg(test)]
 mod recover_from_log;
 #[cfg(test)]
@@ -22,22 +23,84 @@ mod sleep_then_effect;
 #[cfg(test)]
 mod sleep_then_succeed;
 
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use color_eyre::eyre;
+use color_eyre::eyre::WrapErr;
+use sqlite_rs::Database;
+use sqlite_rs::RuntimeConfig;
+use sqlite_rs::SqliteRuntime;
+use wash_plugin_wflow::WflowPlugin;
+use wash_runtime::engine;
+use wash_runtime::host;
 use wash_runtime::host::HostApi;
 use wash_runtime::plugin;
 use wash_runtime::types;
 use wash_runtime::wit::WitInterface;
-use wflow_core::kvstore::log::KvStoreLog;
-use wflow_core::kvstore::metastore::KvStoreMetadtaStore;
-use wflow_core::kvstore::snapstore::KvSnapStore;
-use wflow_core::metastore;
-use wflow_core::snapstore::SnapStore;
+use wflow_core::partition::Lsn;
+use wflow_core::partition::PromiseOutcome;
+use wflow_core::partition::Receipt;
+use wflow_core::partition::Transition;
+use wflow_core::partition::WflowTarget;
+use wflow_core::store::LogStore;
+use wflow_core::store::MaterializedStore;
+use wflow_driver::driver::CancelAck;
+use wflow_driver::driver::DriverConfig;
+use wflow_driver::driver::DriverExit;
+use wflow_driver::driver::PauseAck;
+use wflow_driver::driver::PromiseAck;
+use wflow_driver::driver::ResumeAck;
+use wflow_driver::driver::SignalAck;
+use wflow_driver::driver::SubmitAck;
+use wflow_sqlite::MIGRATION_TABLE;
+use wflow_sqlite::MIGRATIONS;
+use wflow_sqlite::SqliteWflowStore;
+use wflow_wdk::Json;
 
-/// Builder used to configure [`WflowTestContext`]
+use crate::WflowPartition;
+use crate::default_driver_config;
+use crate::system_mono_clock;
+
+const DEFAULT_WORKLOAD_ID: &str = "workload_123";
+const DEFAULT_RETENTION_MS: u64 = 60_000;
+
+static SQLITE_RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
+    SqliteRuntime::new(RuntimeConfig {
+        workers: 2,
+        ..RuntimeConfig::default()
+    })
+});
+
+/// Build an isolated wash runtime host with the provided plugins.
+pub async fn build_wash_host(
+    plugins: Vec<Arc<dyn plugin::HostPlugin>>,
+) -> eyre::Result<wash_runtime::host::Host> {
+    let engine = engine::Engine::builder()
+        .build()
+        .map_err(|err| eyre::eyre!("{err:#}"))?;
+    let mut host = host::HostBuilder::new().with_engine(engine);
+    for plugin in plugins {
+        host = host
+            .with_plugin(plugin)
+            .map_err(|err| eyre::eyre!("{err:#}"))?;
+    }
+    host.build().map_err(|err| eyre::eyre!("{err:#}"))
+}
+
+/// Workload to register on the wash host before starting the partition driver.
+pub struct InitialWorkload {
+    pub wasm_path: String,
+    pub wflow_keys: Vec<String>,
+}
+
+/// Builder used to configure [`WflowTestContext`].
 pub struct WflowTestContextBuilder {
     temp_dir: tempfile::TempDir,
-    metastore: Option<Arc<dyn metastore::MetdataStore>>,
-    logstore: Option<Arc<dyn wflow_core::log::LogStore>>,
-    snap_store: Option<Arc<dyn SnapStore<Snapshot = Arc<[u8]>>>>,
+    store: Option<SqliteWflowStore<Database>>,
+    driver_config: DriverConfig,
     keyvalue_plugin: Option<Arc<keyvalue_plugin::WasiKeyvalue>>,
     initial_workloads: Vec<InitialWorkload>,
     plugins: Vec<Arc<dyn plugin::HostPlugin>>,
@@ -52,29 +115,22 @@ impl Default for WflowTestContextBuilder {
 impl WflowTestContextBuilder {
     pub fn new() -> Self {
         Self {
-            temp_dir: tokio::task::block_in_place(tempfile::tempdir)
-                .expect("failed to create temp dir"),
-            metastore: None,
-            logstore: None,
-            snap_store: None,
+            temp_dir: tempfile::tempdir().expect("create tempdir"),
+            store: None,
+            driver_config: default_driver_config(1),
             keyvalue_plugin: None,
             initial_workloads: Vec::new(),
             plugins: Vec::new(),
         }
     }
 
-    pub fn with_metastore(mut self, metastore: Arc<dyn metastore::MetdataStore>) -> Self {
-        self.metastore = Some(metastore);
+    pub fn with_store(mut self, store: SqliteWflowStore<Database>) -> Self {
+        self.store = Some(store);
         self
     }
 
-    pub fn with_logstore(mut self, logstore: Arc<dyn wflow_core::log::LogStore>) -> Self {
-        self.logstore = Some(logstore);
-        self
-    }
-
-    pub fn with_snapstore(mut self, snap_store: Arc<dyn SnapStore<Snapshot = Arc<[u8]>>>) -> Self {
-        self.snap_store = Some(snap_store);
+    pub fn with_driver_config(mut self, config: DriverConfig) -> Self {
+        self.driver_config = config;
         self
     }
 
@@ -104,45 +160,23 @@ impl WflowTestContextBuilder {
         self
     }
 
-    pub async fn build(mut self) -> Res<WflowTestContext> {
-        let temp_dir = self.temp_dir;
-
-        let metastore = match self.metastore {
+    pub async fn build(mut self) -> eyre::Result<WflowTestContext> {
+        let store = match self.store {
             Some(store) => store,
             None => {
-                let meta = KvStoreMetadtaStore::new(
-                    new_in_memory_kv_store(),
-                    wflow_core::r#gen::metastore::PartitionsMeta {
-                        version: "0".into(),
-                        partition_count: 1,
-                    },
-                )
-                .await?;
-                Arc::new(meta)
+                let db_path = self.temp_dir.path().join("wflow_test.sqlite");
+                let db = SQLITE_RUNTIME.database(&db_path, MIGRATIONS, MIGRATION_TABLE);
+                SqliteWflowStore::open(db)
+                    .await
+                    .map_err(|err| eyre::eyre!("open sqlite wflow store: {err}"))?
             }
-        };
-
-        let logstore = match self.logstore {
-            Some(store) => store,
-            None => Arc::new(KvStoreLog::new(new_in_memory_kv_store()).await?),
-        };
-
-        let partition_log = wflow_tokio::partition::PartitionLogRef::new(Arc::clone(&logstore));
-        let ingress = Arc::new(crate::ingress::PartitionLogIngress::new(
-            partition_log.clone(),
-            Arc::clone(&metastore),
-        ));
-
-        let snapstore = match self.snap_store {
-            Some(store) => store,
-            None => Arc::new(KvSnapStore::new(new_in_memory_kv_store())),
         };
 
         let keyvalue_plugin = self
             .keyvalue_plugin
             .unwrap_or_else(|| Arc::new(keyvalue_plugin::WasiKeyvalue::new()));
 
-        let wflow_plugin = Arc::new(wash_plugin_wflow::WflowPlugin::new(Arc::clone(&metastore)));
+        let wflow_plugin = Arc::new(WflowPlugin::new(system_mono_clock()));
         let runtime_config_plugin = plugin::wasi_config::DynamicConfig::default();
 
         self.plugins.extend_from_slice(&[
@@ -151,90 +185,60 @@ impl WflowTestContextBuilder {
             Arc::clone(&keyvalue_plugin) as _,
         ]);
 
-        let host = crate::build_wash_host(self.plugins).await?;
+        let host = build_wash_host(self.plugins).await?;
         Ok(WflowTestContext {
-            temp_dir,
-            metastore,
-            logstore,
-            snapstore,
-            partition_log,
-            ingress,
+            temp_dir: self.temp_dir,
+            store,
+            driver_config: self.driver_config,
             keyvalue_plugin,
             initial_workloads: self.initial_workloads,
             pending_host: Some(host),
             host: None,
             wflow_plugin,
-            worker_handle: None,
-            working_state: None,
+            partition: None,
         })
     }
 }
-/// Test context for wflow tests
+
+/// Test context for Wasm + SQLite wflow integration tests.
 pub struct WflowTestContext {
     pub temp_dir: tempfile::TempDir,
-    pub metastore: Arc<dyn metastore::MetdataStore>,
-    pub logstore: Arc<dyn wflow_core::log::LogStore>,
-    pub snapstore: Arc<dyn SnapStore<Snapshot = Arc<[u8]>>>,
-    pub partition_log: wflow_tokio::partition::PartitionLogRef,
-    pub ingress: Arc<crate::ingress::PartitionLogIngress>,
+    pub store: SqliteWflowStore<Database>,
+    pub driver_config: DriverConfig,
     pub keyvalue_plugin: Arc<keyvalue_plugin::WasiKeyvalue>,
+    pub wflow_plugin: Arc<WflowPlugin>,
     initial_workloads: Vec<InitialWorkload>,
     pending_host: Option<wash_runtime::host::Host>,
     host: Option<Arc<wash_runtime::host::Host>>,
-    wflow_plugin: Arc<wash_plugin_wflow::WflowPlugin>,
-    worker_handle: Option<wflow_tokio::partition::TokioPartitionWorkerHandle>,
-    working_state: Option<Arc<wflow_tokio::partition::state::PartitionWorkingState>>,
-}
-
-/// Workload to register before starting the worker
-pub struct InitialWorkload {
-    pub wasm_path: String,
-    pub wflow_keys: Vec<String>,
+    partition: Option<WflowPartition>,
 }
 
 impl WflowTestContext {
-    /// Returns true if the wash host and partition worker have been started.
+    pub fn builder() -> WflowTestContextBuilder {
+        WflowTestContextBuilder::new()
+    }
+
     pub fn is_started(&self) -> bool {
         self.host.is_some()
     }
 
-    /// Start the wash host and partition worker using the configured stores.
-    /// Safe to call multiple times; subsequent calls are no-ops.
-    pub async fn start(mut self) -> Res<Self> {
+    /// Start the wash host, register any initial workloads, and spawn the partition driver.
+    pub async fn start(mut self) -> eyre::Result<Self> {
         if self.is_started() {
             return Ok(self);
         }
 
-        let wcx = crate::Ctx {
-            metastore: Arc::clone(&self.metastore),
-            logstore: Arc::clone(&self.logstore),
-            snapstore: Arc::clone(&self.snapstore),
-            factory: None,
-        };
+        let host = self
+            .pending_host
+            .take()
+            .expect("builder populates pending_host")
+            .start()
+            .await
+            .map_err(|err| eyre::eyre!("{err:#}"))?;
 
-        let host = self.pending_host.take().expect("bad builder");
-        let host = host.start().await.to_eyre()?;
-
-        // Register any initial workloads before starting the worker
-        let workload_id = "workload_123";
         for workload in &self.initial_workloads {
-            for key in &workload.wflow_keys {
-                self.metastore
-                    .set_wflow(
-                        key,
-                        &metastore::WflowMeta {
-                            key: key.clone(),
-                            service: metastore::WflowServiceMeta::Wasmcloud(
-                                metastore::WasmcloudWflowServiceMeta {
-                                    workload_id: workload_id.into(),
-                                },
-                            ),
-                        },
-                    )
-                    .await?;
-            }
             register_workload_on_host(
-                workload_id.into(),
+                DEFAULT_WORKLOAD_ID.to_owned(),
                 &host,
                 workload.wasm_path.as_str(),
                 workload.wflow_keys.clone(),
@@ -243,301 +247,200 @@ impl WflowTestContext {
         }
 
         self.host = Some(host);
-
-        let (worker_handle, working_state) =
-            crate::start_partition_worker(&wcx, Arc::clone(&self.wflow_plugin), 0).await?;
-
-        self.worker_handle = Some(worker_handle);
-        self.working_state = Some(working_state);
-
+        let partition = WflowPartition::start_sqlite_wasm(
+            &self.store,
+            Arc::clone(&self.wflow_plugin),
+            self.driver_config.clone(),
+        );
+        self.partition = Some(partition);
         Ok(self)
     }
 
-    fn host(&self) -> Res<&Arc<wash_runtime::host::Host>> {
+    fn host(&self) -> eyre::Result<&Arc<wash_runtime::host::Host>> {
         self.host
             .as_ref()
-            .ok_or_else(|| ferr!("wflow test context not started. call start().await?"))
+            .ok_or_else(|| eyre::eyre!("wflow test context not started. call start().await?"))
     }
 
-    fn working_state(&self) -> Res<&Arc<wflow_tokio::partition::state::PartitionWorkingState>> {
-        self.working_state
+    fn partition(&self) -> eyre::Result<&WflowPartition> {
+        self.partition
             .as_ref()
-            .ok_or_else(|| ferr!("wflow test context not started. call start().await?"))
+            .ok_or_else(|| eyre::eyre!("wflow test context not started. call start().await?"))
     }
 
-    /// Create a new builder for [`WflowTestContext`]
-    pub fn builder() -> WflowTestContextBuilder {
-        WflowTestContextBuilder::new()
-    }
-
-    /// Register a workload from a WASM file
-    pub async fn register_workload(&self, wasm_path: &str, wflow_keys: Vec<String>) -> Res<()> {
+    /// Register a workload from a `.wasm` component file.
+    pub async fn register_workload(
+        &self,
+        wasm_path: &str,
+        wflow_keys: Vec<String>,
+    ) -> eyre::Result<()> {
         let host = self.host()?;
-        let workload_id = "workload_123";
-        for key in &wflow_keys {
-            self.metastore
-                .set_wflow(
-                    key,
-                    &metastore::WflowMeta {
-                        key: key.clone(),
-                        service: metastore::WflowServiceMeta::Wasmcloud(
-                            metastore::WasmcloudWflowServiceMeta {
-                                workload_id: workload_id.into(),
-                            },
-                        ),
-                    },
-                )
-                .await?;
-        }
-        register_workload_on_host(workload_id.into(), host.as_ref(), wasm_path, wflow_keys).await
+        register_workload_on_host(
+            DEFAULT_WORKLOAD_ID.to_owned(),
+            host.as_ref(),
+            wasm_path,
+            wflow_keys,
+        )
+        .await
     }
 
-    /// Schedule a workflow job
-    pub async fn schedule_job(
+    /// Submit a job under `key` running `wflow_key` with JSON arguments.
+    pub async fn submit(
         &self,
-        job_id: Arc<str>,
+        key: &str,
         wflow_key: &str,
-        args_json: String,
-    ) -> Res<u64> {
-        use crate::WflowIngress;
-        self.ingress
-            .add_job(job_id, wflow_key, args_json, None)
-            .await
+        args_json: Json,
+    ) -> eyre::Result<SubmitAck> {
+        Ok(self
+            .partition()?
+            .handle()
+            .submit(
+                key,
+                WflowTarget::unpinned(wflow_key),
+                args_json,
+                0,
+                None,
+                DEFAULT_RETENTION_MS,
+            )
+            .await)
     }
 
-    /// Request cancellation of a job
-    pub async fn cancel_job(&self, job_id: Arc<str>, reason: String) -> Res<u64> {
-        use crate::WflowIngress;
-        self.ingress.cancel_job(job_id, reason).await
-    }
-
-    /// Send a message to a workflow job
-    pub async fn send_job_message(
+    /// Send a named signal to a job.
+    pub async fn signal(
         &self,
-        job_id: Arc<str>,
-        message_id: Arc<str>,
-        payload_json: String,
-    ) -> Res<u64> {
-        use crate::WflowIngress;
-        self.ingress
-            .send_message(job_id, message_id, payload_json)
-            .await
+        key: &str,
+        signal: &str,
+        message_id: &str,
+        payload_json: Json,
+    ) -> eyre::Result<SignalAck> {
+        Ok(self
+            .partition()?
+            .handle()
+            .signal(key, signal, message_id, payload_json)
+            .await)
     }
 
-    /// Wait until there are no active jobs, with a timeout
-    pub async fn wait_until_no_active_jobs(&self, timeout_secs: u64) -> Res<()> {
-        use tokio::time::Duration;
-        use tokio::time::Instant;
-
-        let start = Instant::now();
-        let timeout_duration = Duration::from_secs(timeout_secs);
-        let working_state = self.working_state()?;
-        let mut change_rx = working_state.change_receiver();
-
-        // Get initial counts without holding a lock
-        let mut counts = *change_rx.borrow();
-        if counts.active == 0 && counts.archive > 0 {
-            // No active jobs, we're done
-            tracing::info!(
-                "done, {} active jobs, {} archived jobs",
-                counts.active,
-                counts.archive
-            );
-            return Ok(());
-        }
-
-        loop {
-            // Calculate remaining time
-            let elapsed = start.elapsed();
-            let remaining = timeout_duration.saturating_sub(elapsed);
-            if remaining.is_zero() {
-                return Err(ferr!(
-                    "timeout waiting for no active jobs after {} seconds (elapsed: {:?}, active jobs: {})",
-                    timeout_secs,
-                    elapsed,
-                    counts.active
-                ));
-            }
-
-            tracing::debug!(
-                "Waiting for count change or timeout (active jobs: {}, remaining: {:?})",
-                counts.active,
-                remaining
-            );
-
-            // Wait for the next count change or timeout
-            match tokio::time::timeout(remaining, change_rx.changed()).await {
-                Ok(Ok(())) => {
-                    // Counts changed, update our local copy
-                    counts = *change_rx.borrow();
-                    if counts.active == 0 && counts.archive > 0 {
-                        // No active jobs, we're done
-                        tracing::info!(
-                            "done, {} active jobs, {} archived jobs",
-                            counts.active,
-                            counts.archive
-                        );
-                        return Ok(());
-                    }
-                    // Continue waiting
-                    tracing::debug!("Counts changed, rechecking active jobs");
-                    continue;
-                }
-                Ok(Err(_)) => {
-                    // Channel closed, worker might be shutting down
-                    return Err(ferr!("worker state channel closed"));
-                }
-                Err(_) => {
-                    // Timeout reached
-                    let final_elapsed = start.elapsed();
-                    let final_counts = working_state.get_job_counts().await;
-                    return Err(ferr!(
-                        "timeout waiting for no active jobs after {} seconds (elapsed: {:?}, active jobs: {})",
-                        timeout_secs,
-                        final_elapsed,
-                        final_counts.active
-                    ));
-                }
-            }
-        }
-    }
-
-    /// Wait until a log entry matches the provided condition
-    /// The callback receives (entry_id, log_entry) and should return true when the condition is met
-    pub async fn wait_until_entry<F>(
+    /// Resolve or reject a named promise on a job.
+    pub async fn resolve_promise(
         &self,
-        start_entry_id: u64,
-        timeout_secs: u64,
-        mut condition: F,
-    ) -> Res<(u64, wflow_core::partition::log::PartitionLogEntry)>
-    where
-        F: FnMut(u64, &wflow_core::partition::log::PartitionLogEntry) -> bool,
-    {
-        use futures::StreamExt;
-        use tokio::time::Duration;
-        use tokio::time::Instant;
-
-        let start = Instant::now();
-        let timeout_duration = Duration::from_secs(timeout_secs);
-        let mut stream = self.partition_log.tail(start_entry_id);
-
-        loop {
-            // Calculate remaining time
-            let elapsed = start.elapsed();
-            let remaining = timeout_duration.saturating_sub(elapsed);
-            if remaining.is_zero() {
-                return Err(ferr!(
-                    "timeout waiting for log entry condition after {} seconds",
-                    timeout_secs
-                ));
-            }
-
-            // Wait for next entry with timeout
-            match tokio::time::timeout(remaining, stream.next()).await {
-                Ok(Some(Ok((idx, Some(entry))))) => {
-                    if condition(idx, &entry) {
-                        return Ok((idx, entry));
-                    }
-                    // Continue waiting
-                }
-                Ok(Some(Ok(_val))) => {
-                    // this is a hole, keep going
-                }
-                Ok(Some(Err(err))) => {
-                    return Err(err);
-                }
-                Ok(None) => {
-                    return Err(ferr!("unexpected partition log closure"));
-                }
-                Err(_) => {
-                    // Timeout reached
-                    return Err(ferr!(
-                        "timeout waiting for log entry condition after {} seconds",
-                        timeout_secs
-                    ));
-                }
-            }
-        }
+        key: &str,
+        name: &str,
+        outcome: PromiseOutcome,
+    ) -> eyre::Result<PromiseAck> {
+        Ok(self
+            .partition()?
+            .handle()
+            .resolve_promise(key, name, outcome)
+            .await)
     }
 
-    /// Get the full partition log for snapshot testing
-    pub async fn get_partition_log_snapshot(
-        &self,
-    ) -> Res<Vec<(u64, wflow_core::partition::log::PartitionLogEntry)>> {
-        use futures::StreamExt;
-        use tokio::time::Duration;
-
-        let mut entries = Vec::new();
-        let mut stream = self.partition_log.tail(0);
-
-        // Read entries with a timeout to avoid waiting forever
-        // If no entry comes for 100ms, we've read all available entries
-        loop {
-            match tokio::time::timeout(Duration::from_millis(100), stream.next()).await {
-                Ok(Some(Ok((idx, Some(entry))))) => {
-                    entries.push((idx, entry));
-                }
-                Ok(Some(Ok(_entry))) => {
-                    // this is an entry hole, continue
-                }
-                Ok(Some(Err(err))) => {
-                    return Err(err);
-                }
-                Ok(None) => {
-                    // Stream ended
-                    break;
-                }
-                Err(_) => {
-                    // Timeout reached, we've read all available entries
-                    break;
-                }
-            }
-        }
-
-        Ok(entries)
+    /// Pause a job.
+    pub async fn pause(&self, key: &str, reason: &str) -> eyre::Result<PauseAck> {
+        Ok(self.partition()?.handle().pause(key, reason).await)
     }
 
-    /// Assert a snapshot of the partition log with standard filters
-    pub async fn assert_partition_log_snapshot(&self, snapshot_name: &str) -> Res<()> {
-        let log_snapshot = self.get_partition_log_snapshot().await?;
-
-        insta::with_settings!({
-            filters => vec![
-                (r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", "[timestamp]"),
-                (r"\w*Location.*:\d+:\d+", "[location]"),
-                (r"tokio-fxw-p\d+-\d+", "[tokio-fxw]"),
-            ]
-        }, {
-            insta::assert_yaml_snapshot!(snapshot_name, log_snapshot);
-        });
-
-        Ok(())
+    /// Resume a paused job.
+    pub async fn resume(&self, key: &str, repin: Option<WflowTarget>) -> eyre::Result<ResumeAck> {
+        Ok(self.partition()?.handle().resume(key, repin).await)
     }
 
-    /// Set a value in the keyvalue store (for testing)
-    pub async fn set_keyvalue(&self, bucket: &str, key: &str, value: Vec<u8>) -> Res<()> {
-        // Use the hardcoded workload_id from register_workload
+    /// Request cooperative cancellation of a job.
+    pub async fn cancel(&self, key: &str, reason: &str) -> eyre::Result<CancelAck> {
+        Ok(self.partition()?.handle().cancel(key, reason).await)
+    }
+
+    /// Set a value directly in the in-memory keyvalue plugin storage.
+    pub async fn set_keyvalue(&self, bucket: &str, key: &str, value: Vec<u8>) -> eyre::Result<()> {
         self.keyvalue_plugin
-            .set_value("workload_123", bucket, key, value)
+            .set_value(DEFAULT_WORKLOAD_ID, bucket, key, value)
             .await
-            .to_eyre()?;
-        Ok(())
+            .map_err(|err| eyre::eyre!("{err:#}"))
     }
 
-    /// Cleanup: shutdown all workers
-    pub async fn stop(self) -> Res<()> {
-        if let Some(worker_handle) = self.worker_handle {
-            worker_handle.stop().await?;
+    /// Wait until `key` settles into a durable receipt in the materialized store.
+    pub async fn wait_until_settled(&self, key: &str) -> eyre::Result<Receipt> {
+        let mat = self.store.materialized();
+        let inc = self.driver_config.partition_incarnation;
+        loop {
+            if let Some(receipt) = mat
+                .get_receipt(inc, key)
+                .await
+                .map_err(|err| eyre::eyre!("get_receipt: {err:?}"))?
+            {
+                return Ok(receipt);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        Ok(())
     }
-}
 
-#[expect(clippy::type_complexity)]
-fn new_in_memory_kv_store() -> Arc<Arc<DHashMap<Arc<[u8]>, Arc<[u8]>>>> {
-    let kv: DHashMap<Arc<[u8]>, Arc<[u8]>> = default();
-    let kv = Arc::new(kv);
-    Arc::new(kv)
+    /// Scan all committed transitions currently in the partition log.
+    pub async fn scan_log(&self) -> eyre::Result<Vec<(Lsn, Transition)>> {
+        let log = self.store.log();
+        let inc = self.driver_config.partition_incarnation;
+        let mut cursor = 1u64;
+        let mut out = Vec::new();
+        loop {
+            let page = log
+                .read_range(inc, cursor, 128)
+                .await
+                .map_err(|err| eyre::eyre!("read_range: {err:?}"))?;
+            for entry in page.entries {
+                let transition: Transition =
+                    serde_json::from_slice(&entry.bytes).wrap_err("decode log transition")?;
+                out.push((entry.lsn, transition));
+            }
+            match page.next_lsn {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Wait until the partition log contains a transition matching `predicate`.
+    pub async fn wait_until_log_entry<F>(&self, mut predicate: F) -> eyre::Result<(Lsn, Transition)>
+    where
+        F: FnMut(Lsn, &Transition) -> bool,
+    {
+        let log = self.store.log();
+        let inc = self.driver_config.partition_incarnation;
+        let mut cursor = 1u64;
+        loop {
+            let page = log
+                .read_range(inc, cursor, 128)
+                .await
+                .map_err(|err| eyre::eyre!("read_range: {err:?}"))?;
+            for entry in page.entries {
+                cursor = entry.lsn.saturating_add(1);
+                let transition: Transition =
+                    serde_json::from_slice(&entry.bytes).wrap_err("decode log transition")?;
+                if predicate(entry.lsn, &transition) {
+                    return Ok((entry.lsn, transition));
+                }
+            }
+            if let Some(next) = page.next_lsn {
+                cursor = next;
+            } else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// Gracefully stop the partition driver (triggers final snapshot) and return its exit status.
+    pub async fn stop(mut self) -> eyre::Result<DriverExit> {
+        let exit = match self.partition.take() {
+            Some(partition) => partition.stop().await,
+            None => DriverExit::Stopped,
+        };
+        Ok(exit)
+    }
+
+    /// Abort the partition driver without graceful shutdown (no final snapshot or log trim).
+    pub async fn crash(mut self) {
+        if let Some(partition) = self.partition.take() {
+            partition.abort().await;
+        }
+    }
 }
 
 async fn register_workload_on_host(
@@ -545,30 +448,26 @@ async fn register_workload_on_host(
     host: &wash_runtime::host::Host,
     wasm_path: &str,
     wflow_keys: Vec<String>,
-) -> Res<()> {
-    let wasm_bytes = tokio::fs::read(wasm_path).await?;
+) -> eyre::Result<()> {
+    let wasm_bytes = tokio::fs::read(wasm_path)
+        .await
+        .wrap_err_with(|| format!("read wasm component {wasm_path}"))?;
 
     let req = types::WorkloadStartRequest {
         workload_id,
         workload: types::Workload {
-            namespace: "test".to_string(),
+            namespace: "test".to_owned(),
             name: format!("test-wflows-{}", wflow_keys.join("-")),
-            annotations: std::collections::HashMap::new(),
+            annotations: HashMap::new(),
             service: None,
             components: vec![types::Component {
                 bytes: wasm_bytes.into(),
-                ..default()
+                ..Default::default()
             }],
             host_interfaces: vec![
                 WitInterface {
                     config: [("wflow_keys".to_owned(), wflow_keys.join(","))].into(),
                     ..WitInterface::from("townframe:wflow/bundle")
-                },
-                WitInterface {
-                    ..WitInterface::from("townframe:daybook/drawer")
-                },
-                WitInterface {
-                    ..WitInterface::from("townframe:utils/llm-chat")
                 },
                 WitInterface {
                     ..WitInterface::from("wasi:keyvalue/store")
@@ -578,12 +477,14 @@ async fn register_workload_on_host(
         },
     };
 
-    host.workload_start(req).await.to_eyre()?;
+    host.workload_start(req)
+        .await
+        .map_err(|err| eyre::eyre!("{err:#}"))?;
     Ok(())
 }
 
 #[cfg(test)]
-fn test_wflows_wasm_path() -> Res<String> {
+pub(crate) fn test_wflows_wasm_path() -> eyre::Result<String> {
     use std::path::PathBuf;
 
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

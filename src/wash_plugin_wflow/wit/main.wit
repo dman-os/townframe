@@ -1,150 +1,114 @@
 package townframe:wflow;
 
-// types used across interfaces
+// Types shared between a Wasm wflow bundle and its local execution host.
+// Only individual step outcomes cross this boundary; the journal and partition protocol stay
+// in the host's ReplayMachine.
 interface types {
     type json = string;
-
     type job-id = string;
 
-
-    record job-ctx {
-        job-id: job-id,
+    enum step-kind {
+        run,
+        sleep,
+        signal,
+        promise,
     }
 
-    variant retry-policy {
-        immediate
-    }
-    
-    record transient-job-error {
-        error-json: json,
-        retry-policy: option<retry-policy>
+    record step-meta {
+        kind: step-kind,
+        name: option<string>,
     }
 
-    variant job-error {
-        terminal(json),
-        transient(transient-job-error)
+    record terminal-error {
+        message: string,
     }
 
-    type job-result = result<json, job-error>;
+    variant step-outcome {
+        value(json),
+        terminal-err(terminal-error),
+        timed-out,
+    }
+
+    variant entered {
+        fresh,
+        replayed(step-outcome),
+        ended,
+    }
+
+    record run-retry-policy {
+        initial-delay-ms: u64,
+        factor: f32,
+        max-delay-ms: u64,
+        max-attempts: option<u32>,
+        max-duration-ms: option<u64>,
+    }
+
+    variant wait-spec {
+        timer(u64),
+        signal(option<u64>),
+        promise(option<u64>),
+    }
+
+    variant settled {
+        committed,
+        resolved(step-outcome),
+        ended,
+    }
+
+    variant wflow-error {
+        terminal(terminal-error),
+        transient(string),
+    }
+
+    type wflow-result = result<json, wflow-error>;
 
     record run-args {
-        ctx: job-ctx,
-        // FIXME: find a better way of having a single component
-        // impl an interface N times
-        wflow-key: string,
-        args-json: json
-    }
-}
-
-// for a component that implements wflows
-interface bundle {
-    use types.{run-args, job-result};
-
-    run: async func(cx: run-args) -> job-result;
-}
-
-// for the host functionality for wflows
-interface host {
-    use types.{job-id, json};
-
-
-    type step-id = u64;
-
-    variant step-state {
-        active(active-step-state),
-        completed(completed-step-state)
-    }
-
-    record completed-step-state {
-        id: step-id,
-        value-json: json,
-    }
-
-    record active-step-state {
-        id: step-id,
-    }
-
-    next-step: func(job-id: job-id) -> result<step-state, string>;
-    persist-step: func(job-id: job-id, step-id: step-id, value-json: json) -> result<_, string>;
-    sleep: func(job-id: job-id, step-id: step-id, duration-ms: u64) -> result<_, string>;
-    recv-message: func(job-id: job-id, step-id: step-id) -> result<json, string>;
-}
-
-// for starting invocations
-interface ingress {
-    use types.{job-id, json};
-
-    record invoke-args {
+        job-id: job-id,
         wflow-key: string,
         args-json: json,
-        idem-key: option<string>,
     }
-
-    variant invoke-error {
-        wflow-not-found,
-    }
-
-    invoke: func(args: invoke-args) -> result<job-id, invoke-error>;
 }
 
-interface partition-host {
-    use types.{job-id};
-    use metastore.{wflow-meta};
-    use types.{json};
+// Per-step execution host imports. All four are synchronous from the guest's perspective;
+// the Wasmtime host runs them asynchronously and suspends the guest fiber while the partition
+// commits or resolves a step.
+interface host {
+    use types.{
+        job-id,
+        step-meta,
+        step-outcome,
+        entered,
+        run-retry-policy,
+        wait-spec,
+        settled,
+    };
 
-    type partition-id = u64;
-    
-    record add-job-args {
-        id: job-id,
-        wflow: wflow-meta,
-    }
-
-    add-job: func(partition-id: partition-id, args: add-job-args);
-    send-message: func(partition-id: partition-id, job-id: job-id, payload-json: json);
+    enter: func(job-id: job-id, meta: step-meta) -> entered;
+    ran: func(job-id: job-id, outcome: step-outcome) -> settled;
+    run-failed: func(job-id: job-id, error: string, policy: option<run-retry-policy>) -> settled;
+    wait: func(job-id: job-id, spec: wait-spec) -> settled;
 }
 
-interface metastore {
-    record wflow-meta {
-        key: string,
-        service: wflow-service-meta
-    }
+// Exported by a component that serves one or more wflows.
+interface bundle {
+    use types.{run-args, wflow-result};
 
-    variant wflow-service-meta {
-        wasmcloud(wasmcloud-wflow-service-meta),
-        local-native,
-    }
-
-    record wasmcloud-wflow-service-meta {
-        workload-id: string,
-    }
-
-    get-wflow: func(key:string) -> option<wflow-meta>;
-
-    record partitions-meta {
-        version: string,
-        partition-count: u64,
-    }
-
-    get-partitions: func() -> partitions-meta;
+    run: async func(args: run-args) -> wflow-result;
 }
 
-world rt-partition-host {
-    import partition-host;
-}
-
-world rt-host {
+// Guest SDK world importing only the host step port.
+world sdk {
+    import types;
     import host;
 }
 
-world rt-metastore {
-    import metastore;
-}
-
+// Host-side component world.
 world service {
     import host;
     export bundle;
 }
 
+// Retained for the in-memory wasi:keyvalue test plugin used by wflow integration tests.
 world keyvalue {
     import wasi:keyvalue/atomics@0.2.0-draft;
     import wasi:keyvalue/batch@0.2.0-draft;

@@ -264,11 +264,34 @@ where
         .expect("commit snap");
     log.trim_through(p, epoch, 2, 10).await.expect("trim log");
 
-    // 2. Append post-snapshot transitions (LSNs 3..=6):
-    //    - Grant lease + RegisterWait (timer at 500ms) on j1
-    //    - Grant lease + CompleteJob on j2 (settled receipt expiring at 100 + 50 = 150ms)
+    // 2. Append post-snapshot transitions (LSNs 3..=9): timer wait on j1, settled receipt on j2,
+    //    and retry backoff at the same fire_at_ms = 500 on j3.
+    append_post_snapshot_transitions(p, epoch, &mut machine, &pin_a, log, live).await;
+
+    // Verify live materialized queries and rebuild parity from SnapStore + trimmed LogStore.
+    assert_live_and_rebuilt_parity(p, epoch, policy, &machine, &pin_a, log, snap, live, rebuilt)
+        .await;
+}
+
+async fn append_post_snapshot_transitions<L: LogStore, M: MaterializedStore>(
+    p: u64,
+    epoch: u64,
+    machine: &mut PartitionMachine,
+    pin_a: &WflowTarget,
+    log: &L,
+    live: &M,
+) {
+    let apply_cmd = |machine: &mut PartitionMachine, cmd: Command| match machine.prepare(cmd) {
+        Decision::Commit(tr) => {
+            let lsn = machine.last_lsn() + 1;
+            machine.apply(lsn, tr.clone());
+            (lsn, tr)
+        }
+        other => panic!("expected Commit, got {other:?}"),
+    };
+
     let (lsn3, tr3) = apply_cmd(
-        &mut machine,
+        machine,
         Command::GrantLease {
             key: "j1".into(),
             now_ms: 20,
@@ -276,7 +299,7 @@ where
     );
     let lease_j1 = machine.job("j1").unwrap().current_lease().unwrap();
     let (lsn4, tr4) = apply_cmd(
-        &mut machine,
+        machine,
         Command::RegisterWait {
             key: "j1".into(),
             lease: lease_j1,
@@ -290,7 +313,7 @@ where
         },
     );
     let (lsn5, tr5) = apply_cmd(
-        &mut machine,
+        machine,
         Command::GrantLease {
             key: "j2".into(),
             now_ms: 30,
@@ -298,7 +321,7 @@ where
     );
     let lease_j2 = machine.job("j2").unwrap().current_lease().unwrap();
     let (lsn6, tr6) = apply_cmd(
-        &mut machine,
+        machine,
         Command::AttemptFinished {
             key: "j2".into(),
             lease: lease_j2,
@@ -307,16 +330,53 @@ where
             now_ms: 100,
         },
     );
+    let mut j3_policy = InvocationRetryPolicy::bounded_default();
+    j3_policy.initial_delay_ms = 400;
+    j3_policy.max_delay_ms = 400;
+    let (lsn7, tr7) = apply_cmd(
+        machine,
+        Command::Submit {
+            key: "j3".into(),
+            target: pin_a.clone(),
+            args_json: Json::from("null"),
+            priority: 0,
+            policy: Some(j3_policy),
+            retention_ms: 100,
+            now_ms: 100,
+        },
+    );
+    let (lsn8, tr8) = apply_cmd(
+        machine,
+        Command::GrantLease {
+            key: "j3".into(),
+            now_ms: 100,
+        },
+    );
+    let lease_j3 = machine.job("j3").unwrap().current_lease().unwrap();
+    let (lsn9, tr9) = apply_cmd(
+        machine,
+        Command::AttemptFailed {
+            key: "j3".into(),
+            lease: lease_j3,
+            error: "transient failure".into(),
+            retry_after_ms: Some(400),
+            now_ms: 100,
+        },
+    );
 
-    for (lsn, tr) in [(lsn3, &tr3), (lsn4, &tr4), (lsn5, &tr5), (lsn6, &tr6)] {
+    for (lsn, tr) in [
+        (lsn3, &tr3),
+        (lsn4, &tr4),
+        (lsn5, &tr5),
+        (lsn6, &tr6),
+        (lsn7, &tr7),
+        (lsn8, &tr8),
+        (lsn9, &tr9),
+    ] {
         let bytes = serde_json::to_vec(tr).expect("encode transition");
         log.append(p, epoch, lsn, bytes).await.expect("log append");
         live.apply(p, lsn, tr).await.expect("mat apply");
     }
-
-    // Verify live materialized queries and rebuild parity from SnapStore + trimmed LogStore.
-    assert_live_and_rebuilt_parity(p, epoch, policy, &machine, &pin_a, log, snap, live, rebuilt)
-        .await;
 }
 
 #[expect(
@@ -338,12 +398,13 @@ async fn assert_live_and_rebuilt_parity<L, S, M>(
     S: SnapStore,
     M: MaterializedStore,
 {
-    assert_eq!(live.applied_lsn(p).await.expect("applied"), 6);
+    assert_eq!(live.applied_lsn(p).await.expect("applied"), 9);
     assert!(live.get_job(p, "j1").await.expect("j1").is_some());
     assert!(live.get_job(p, "j2").await.expect("j2").is_none());
+    assert!(live.get_job(p, "j3").await.expect("j3").is_some());
     assert!(live.get_receipt(p, "j2").await.expect("r2").is_some());
 
-    let expected_pins = BTreeMap::from([(pin_a.clone(), 1usize)]);
+    let expected_pins = BTreeMap::from([(pin_a.clone(), 2usize)]);
     assert_eq!(live.live_pins(p).await.expect("pins"), expected_pins);
 
     assert!(
@@ -354,13 +415,16 @@ async fn assert_live_and_rebuilt_parity<L, S, M>(
     );
     assert_eq!(
         live.due_deadlines(p, 500, 10).await.expect("due at 500"),
-        vec![(
-            500,
-            DurableDeadline::Timer {
-                key: "j1".into(),
-                step: 0,
-            }
-        )]
+        vec![
+            (
+                500,
+                DurableDeadline::Timer {
+                    key: "j1".into(),
+                    step: 0,
+                }
+            ),
+            (500, DurableDeadline::Retry { key: "j3".into() }),
+        ]
     );
     assert!(
         live.expired_receipts(p, 149, 10)
@@ -374,20 +438,20 @@ async fn assert_live_and_rebuilt_parity<L, S, M>(
     );
 
     let watch = live.watch_since(p, 0, 100).await.expect("watch all");
-    assert_eq!(watch.rev, 6);
-    assert_eq!(watch.changes.len(), 6);
+    assert_eq!(watch.rev, 9);
+    assert_eq!(watch.changes.len(), 9);
     assert_eq!(watch.changes[5].kind, WatchChangeKind::ReceiptSettled);
     assert_eq!(watch.changes[5].key, "j2");
-    let tail = live.watch_since(p, 5, 100).await.expect("watch tail");
+    let tail = live.watch_since(p, 8, 100).await.expect("watch tail");
     assert_eq!(tail.changes.len(), 1);
-    assert_eq!(tail.changes[0].rev, 6);
+    assert_eq!(tail.changes[0].rev, 9);
 
     let rebuilt_machine = rebuild_from_stores(p, epoch, policy, log, snap, rebuilt, 2)
         .await
         .expect("rebuild");
 
     assert_eq!(rebuilt_machine, *machine);
-    assert_eq!(rebuilt.applied_lsn(p).await.expect("rebuilt lsn"), 6);
+    assert_eq!(rebuilt.applied_lsn(p).await.expect("rebuilt lsn"), 9);
     assert_eq!(
         rebuilt.load_active_jobs(p).await.expect("rebuilt jobs"),
         live.load_active_jobs(p).await.expect("live jobs")

@@ -9,25 +9,21 @@ ignored = ["tracing"]
 [lints]
 workspace = true
 
-[features]
-default = ["serde"]
-serde = []
-
 [lib]
 path = "lib.rs"
 
 [dependencies]
 #
 # internal
+big_automata.workspace = true
 wflow_core.workspace = true
-wflow_tokio.workspace = true
-utils_rs.workspace = true
+wflow_driver.workspace = true
+wflow_wdk.workspace = true
 
 #
-# encoding
-serde.workspace = true
-
-#
+# async
+async-trait.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
 tokio-util.workspace = true
 
 #
@@ -41,3 +37,6 @@ wash-runtime.workspace = true
 #
 # log
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

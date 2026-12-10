@@ -1317,8 +1317,21 @@ where
         match transition {
             Transition::StepRecorded { step, .. } => {
                 // The step is durable: answer the session and poll it onward.
-                if let Some((_, session)) = self.sessions.get_mut(&key) {
+                if let Some((held, session)) = self.sessions.get_mut(&key)
+                    && *held == lease
+                {
                     session.resume(Resume::Committed { step });
+                }
+                self.poll_session(&key, lease);
+                Ok(())
+            }
+            Transition::WaitResolved { step, outcome, .. } => {
+                // The wait resolved immediately on registration (e.g. a buffered signal or
+                // pre-resolved promise): deliver the outcome directly without parking.
+                if let Some((held, session)) = self.sessions.get_mut(&key)
+                    && *held == lease
+                {
+                    session.resume(Resume::Resolved { step, outcome });
                 }
                 self.poll_session(&key, lease);
                 Ok(())
