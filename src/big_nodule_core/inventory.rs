@@ -23,6 +23,7 @@ use big_cartridges_core::CartridgeError;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 use big_cartridges_core::Permbind;
+use big_cartridges_core::PermbindDrawers;
 use big_cartridges_core::ResolvedCartridge;
 use big_cartridges_core::Revision;
 use big_cartridges_core::RoutineUse;
@@ -183,6 +184,37 @@ impl InstalledNodule {
     }
 }
 
+/// What one `#drawers` permbind confers on a routine: the granted drawers at the level the routine
+/// uses it, and whether it may create one. `create` is not an access level: it sets only the
+/// scope's create flag, so a create-only routine can make drawers without any access to the ones
+/// that exist (grants never widen silently, ADR 028). Deleting has no access level of its own, so
+/// it needs Write.
+fn drawer_uses(
+    usage: &RoutineUse,
+    drawer: &PermbindDrawers,
+    desired_grants: &BTreeMap<DrawerId, DrawerAccess>,
+    drawers: &mut BTreeMap<DrawerId, DrawerAccess>,
+    create_drawer: &mut bool,
+) {
+    let access = [
+        (usage.read && drawer.read.is_some(), DrawerAccess::Read),
+        (usage.write && drawer.write.is_some(), DrawerAccess::Write),
+        (usage.delete && drawer.delete.is_some(), DrawerAccess::Write),
+    ]
+    .into_iter()
+    .filter_map(|(used, access)| used.then_some(access))
+    .max();
+    if let Some(access) = access {
+        drawers.extend(
+            desired_grants
+                .iter()
+                .filter(|(_, granted)| **granted >= access)
+                .map(|(id, _)| (id.clone(), access)),
+        );
+    }
+    *create_drawer |= usage.create && drawer.create.is_some();
+}
+
 impl RoutineScopes {
     /// The scopes of one `uses` map (a routine's, or a micro's) over `resolved`'s permbinds, which
     /// is the whole lowering of [`InstalledNodule::routine_scopes`] for one routine, so the nodule
@@ -266,31 +298,13 @@ impl RoutineScopes {
                         write.insert(tag);
                     }
                 }
-                Permbind::Drawers(drawer) => {
-                    // What the routine uses on existing drawers, as far as the permbind
-                    // declares it and a drawer was granted that far. `create` is not
-                    // among them: it sets only the scope's create flag below, so a
-                    // create-only routine can make drawers without any access to the
-                    // ones that exist (grants never widen silently, ADR 028). Deleting
-                    // has no access level of its own, so it needs Write.
-                    let access = [
-                        (usage.read && drawer.read.is_some(), DrawerAccess::Read),
-                        (usage.write && drawer.write.is_some(), DrawerAccess::Write),
-                        (usage.delete && drawer.delete.is_some(), DrawerAccess::Write),
-                    ]
-                    .into_iter()
-                    .filter_map(|(used, access)| used.then_some(access))
-                    .max();
-                    if let Some(access) = access {
-                        drawers.extend(
-                            desired_grants
-                                .iter()
-                                .filter(|(_, granted)| **granted >= access)
-                                .map(|(id, _)| (id.clone(), access)),
-                        );
-                    }
-                    create_drawer |= usage.create && drawer.create.is_some();
-                }
+                Permbind::Drawers(drawer) => drawer_uses(
+                    usage,
+                    drawer,
+                    desired_grants,
+                    &mut drawers,
+                    &mut create_drawer,
+                ),
                 Permbind::UnstableDrawerSteward(_) => {
                     // Both sides are required: the cartridge's grant does not confer stewardship
                     // on a component that did not use it, and a use without the grant gets nothing.
