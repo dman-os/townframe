@@ -160,7 +160,6 @@ fn trace_file_observer() -> crate::Observer {
     crate::Observer::default()
 }
 
-
 /// A node's storage and secrets: one database that outlives the hives opened on it, and the seeds
 /// of the individuals its tests make (which a real embedder keeps in a keyring).
 pub(super) struct TestEmbedder {

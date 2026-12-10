@@ -737,6 +737,9 @@ async fn cover<B: Backend, C: Cipher>(backend: &B, cipher: &C, doc: DocId) -> Ou
         if_epoch: Some(batch.epoch),
         changes: Some((batch, extras)),
         frontier: None,
+        // a checkpoint's plaintext is no change: it applies no content, so the content heads
+        // keep what the last content write or publication put there
+        applied: None,
     };
     let landed = matches!(
         backend.commit(vec![write], None).await,
@@ -1138,6 +1141,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         changes: Some((plan.batch, extras)),
                         frontier: plan.frontier,
                         if_epoch: plan.if_epoch,
+                        applied: Some(plan.heads),
                     };
                     issued.push(self.issue(call, Kind::Commit, Call::Commit { write }));
                 }
@@ -1153,11 +1157,16 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         // the heads are the document's at `rev`, so the row is only true while
                         // the tree is still there
                         frontier: Some(FrontierRow {
-                            heads,
+                            heads: heads.clone(),
                             if_prior_rev: rev,
                             epoch,
                         }),
                         if_epoch: None,
+                        // a publication moves no content of its own, but it is the first place
+                        // the heads a hydration applied are named: the watermark takes them
+                        // too, so a document that applies from the tree without a commit of its
+                        // own still records what it saw
+                        applied: Some(heads),
                     };
                     issued.push(self.issue(call, Kind::Publish, Call::Publish { write }));
                 }

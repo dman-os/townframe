@@ -293,6 +293,9 @@ pub struct DocRows {
     pub doc: DocId,
     pub batch: EncryptedBatch,
     pub frontier: Option<FrontierRow>,
+    /// The live document's heads with the plan's changes in them, as the Document prepared them:
+    /// the content heads the commit records as keyhive's revocation watermark.
+    pub heads: Vec<ChangeHash>,
     /// The store refuses the commit if this document's epoch is no longer this. Only the
     /// plan's own documents are checked.
     pub if_epoch: Option<Epoch>,
@@ -334,6 +337,8 @@ pub struct DocChanges {
     pub by: IndividualId,
     pub changes: Vec<Draft>,
     pub frontier: Option<FrontierRow>,
+    /// The live document's heads with the changes in them, as the Document prepared them.
+    pub heads: Vec<ChangeHash>,
 }
 
 #[derive(Debug)]
@@ -847,6 +852,7 @@ impl<O> Coordinator<O> {
                     by: running.writers[doc],
                     changes: prepared[doc].changes.clone(),
                     frontier: prepared[doc].frontier.clone(),
+                    heads: prepared[doc].heads.clone(),
                 })
                 .collect();
             let call = self.fresh_call();
@@ -917,6 +923,7 @@ impl<O> Coordinator<O> {
                     doc: *doc,
                     batch: encrypted.get(doc)?.clone(),
                     frontier: prepared[doc].frontier.clone(),
+                    heads: prepared[doc].heads.clone(),
                     if_epoch: Some(encrypted[doc].epoch),
                 })
             })
