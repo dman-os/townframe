@@ -3,7 +3,7 @@ packages:
   - ./src/big_hive_web/
   - ./src/btress_auth/
   - ./src/btress_sysadmin/
-  - ./src/dayframe_web/
+  - ./src/daytxt_web/
   - ./src/iroh_blobs_opfs_web/
   - ./src/big_node_web/
   - .

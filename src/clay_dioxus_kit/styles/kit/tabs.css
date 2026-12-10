@@ -1,0 +1,116 @@
+/*
+ * ct-tabs (headless/tabs.rs). Parts: list, tab, panel. States: data-state (active|inactive) on a
+ * tab and a panel, data-disabled on a tab; hover, pressed (:active) and focus-visible on an enabled tab. Axis: data-orientation on the root.
+ */
+.ct-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  width: 100%;
+}
+
+.ct-tabs[data-orientation="vertical"] {
+  flex-direction: row;
+  align-items: flex-start;
+}
+
+.ct-tabs [part~="tabs-list"] {
+  display: flex;
+  gap: var(--ct-dimension-spacing-1);
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--ct-dimension-spacing-1);
+  overflow-x: auto;
+  border-radius: var(--ct-tabs-radius);
+  background: var(--ct-color-surface-sunken);
+}
+
+.ct-tabs[data-orientation="vertical"] [part~="tabs-list"] {
+  flex-direction: column;
+  overflow-x: visible;
+}
+
+.ct-tabs [part~="tabs-tab"] {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding-inline: var(--ct-dimension-spacing-3);
+  border: 0;
+  /* The list's radius less its padding, so the tab nests concentrically in the list. */
+  border-radius: max(
+    0px,
+    calc(var(--ct-tabs-radius) - var(--ct-dimension-spacing-1))
+  );
+  background: transparent;
+  color: var(--ct-color-text-muted);
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  font-weight: var(--ct-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--ct-motion-duration-fade),
+    color var(--ct-motion-duration-fade);
+}
+
+@media (pointer: coarse) {
+  .ct-tabs [part~="tabs-tab"] {
+    min-height: var(--ct-dimension-target-coarse);
+  }
+}
+
+/* The list is the sunken well, so an unselected tab climbs the surface ladder from it: hover is
+   `surface`, pressed is `surface-raised`, each a step above the well in both schemes (hover used to
+   be `canvas`, which is the very colour of the well in the dark scheme, so it changed nothing
+   there). Hover and pressed lift only the unselected tabs: a hover rule at the same weight as the
+   selected rule used to win by coming first in the cascade of specificity, so hovering the selected
+   tab repainted it as an unselected one. The selected tab, a filled surface like a button's, takes
+   the button's brightness steps instead. */
+.ct-tabs [part~="tabs-tab"][data-state="inactive"]:hover:not(:disabled) {
+  background: var(--ct-color-surface);
+  color: var(--ct-color-text);
+}
+
+.ct-tabs [part~="tabs-tab"][data-state="inactive"]:active:not(:disabled) {
+  background: var(--ct-color-surface-raised);
+  color: var(--ct-color-text);
+}
+
+.ct-tabs [part~="tabs-tab"][data-state="active"] {
+  background: var(--ct-color-accent-container);
+  color: var(--ct-color-on-accent-container);
+}
+
+.ct-tabs [part~="tabs-tab"][data-state="active"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ct-tabs [part~="tabs-tab"][data-state="active"]:active:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.ct-tabs [part~="tabs-tab"]:focus-visible {
+  outline: var(--ct-dimension-border-width-thick) solid var(--ct-color-focus);
+  outline-offset: 1px;
+}
+
+.ct-tabs [part~="tabs-tab"][data-disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ct-tabs [part~="tabs-panel"] {
+  min-width: 0;
+  flex: 1;
+}
+
+.ct-tabs [part~="tabs-panel"][hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-tabs [part~="tabs-tab"] {
+    transition: none;
+  }
+}

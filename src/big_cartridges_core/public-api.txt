@@ -36,6 +36,7 @@ pub big_cartridges_core::test_support::fn cartridge_id (name : & str) -> Cartrid
 pub big_cartridges_core::test_support::fn sign_as_example (cartridge : Cartridge) -> Cartridge
 pub big_cartridges_core::test_support::fn sign_with_seed (mut cartridge : Cartridge , seed : & [u8 ; 32]) -> Cartridge
 pub const big_cartridges_core::AUTHORITY: & str
+pub const big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA: & str
 pub const big_cartridges_core::config::CONFIG_AUTHORITY: & str
 pub const big_cartridges_core::registry::ARTIFACT_SLOT_PREFIX: & str
 pub const big_cartridges_core::registry::COMPONENT_TAG: & str

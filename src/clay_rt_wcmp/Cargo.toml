@@ -26,6 +26,7 @@ wcmp_wasi.workspace = true
 #
 # misc
 futures.workspace = true
+getrandom = { workspace = true, features = ["wasm_js"] }
 wcmp.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

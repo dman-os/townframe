@@ -1,6 +1,6 @@
 //! Settings owns its section vocabulary; the shell owns navigation, layout and the back button
 //! (ADR 032 §8), and the host owns storage and authority. Settings contributes a list panel
-//! whose rows are its sections: opening a row asks the shell to show that section's attachment
+//! whose rows are its sections: opening a row asks the shell to show that section's link
 //! as the panel's details. Authored against the MDK only (ADR 015 §5): activation receives a
 //! [`Context`], never the registry, renderer, or host kernel.
 mod view;
@@ -29,8 +29,8 @@ pub struct ShellHandles {
     /// Which row of the Settings list the shell has open (`String` panel key in, `Option<String>`
     /// out). The section presentation takes no parameters, so it asks.
     pub opened: Capability,
-    /// The sidebar/back button presentation, mounted in the list's app bar.
-    pub nav_button: Capability,
+    /// The navigation rack presentation, mounted in the list's app bar.
+    pub navigation_rack: Capability,
 }
 
 /// What the Settings views read: the sections collection, its preferences, the shell, and the
@@ -88,7 +88,7 @@ pub async fn activate(context: Context) -> Result<(), Error> {
             .expect("manifest declares Settings configuration"),
         shell: ShellHandles {
             opened: required(contract::SHELL_OPENED),
-            nav_button: required(contract::SHELL_NAV_BUTTON),
+            navigation_rack: required(contract::SHELL_NAVIGATION_RACK),
         },
     };
     context.publish::<contract::SettingsListView>({
@@ -114,8 +114,10 @@ mod tests {
     use clay_host::ConfiguredMicro;
     use clay_host::Host;
     use clay_host::MicroId;
+    use clay_host::Necessity;
     use clay_host::Requirement;
     use clay_host::Supervisor;
+    use clay_mdk::LexRef;
     use clay_mdk::Nsid;
     use clay_mdk::host::BoundCollection;
     use clay_mdk::host::CapabilityPublication;
@@ -139,29 +141,25 @@ mod tests {
         assert!(config.rank("a") < config.rank("unlisted"));
     }
 
-    /// Stands in for the shell: the publications Settings requires, with the shell's real
+    /// Stands in for the shell: the endpoints Settings requires, with the shell's real
     /// contracts, answering "nothing is open".
     fn shell_stub(resources: Resources) -> ConfiguredMicro<CapabilityPublication> {
-        use clay_mdk::PublicationDeclaration;
-        use clay_mdk::PublicationKind;
-        let call = |name: &str, contract: &str| PublicationDeclaration {
-            name: name.into(),
-            kind: PublicationKind::Call,
-            contract: Some(Nsid::literal(contract)),
-        };
+        use clay_mdk::Endpoint;
         let manifest = clay_mdk::MicroManifest {
             entrypoints: clay_mdk::Entrypoints::micro_client(),
-            publications: vec![
-                PublicationDeclaration {
-                    name: micro_shell_manifest::NAV_BUTTON.into(),
-                    kind: PublicationKind::Presentation,
-                    contract: None,
-                },
-                call(
-                    micro_shell_manifest::OPENED,
-                    micro_shell_manifest::OPENED_CONTRACT,
+            endpoints: [
+                (
+                    micro_shell_manifest::NAVIGATION_RACK.into(),
+                    Endpoint::View { implements: None },
                 ),
-            ],
+                (
+                    micro_shell_manifest::OPENED.into(),
+                    Endpoint::Method {
+                        nsid: Nsid::literal(micro_shell_manifest::OPENED_CONTRACT),
+                    },
+                ),
+            ]
+            .into(),
             requires: vec![],
             configuration_requests: vec![],
             collection_contracts: vec![],
@@ -183,7 +181,7 @@ mod tests {
                 CollectionBindings::new([]),
                 |context| async move {
                     use dioxus::prelude::*;
-                    context.publish::<micro_shell_manifest::ShellNavButton>(|| {
+                    context.publish::<micro_shell_manifest::ShellNavigationRack>(|| {
                         rsx! { button { "back" } }
                     })?;
                     context.publish_call(micro_shell_manifest::OPENED, |_: String| async {
@@ -209,9 +207,9 @@ mod tests {
                     .collections
                     .declare(
                         CollectionContract {
-                            id: Nsid::literal(contract::SECTIONS),
-                            key_schema: Nsid::literal(contract::SECTION_KEY_SCHEMA),
-                            value_schema: Nsid::literal(contract::SECTION_VALUE_SCHEMA),
+                            id: LexRef::literal(contract::SECTIONS),
+                            key_schema: LexRef::literal(contract::SECTION_KEY_SCHEMA),
+                            value_schema: LexRef::literal(contract::SECTION_VALUE_SCHEMA),
                         },
                         bytes_registrations(NonZeroUsize::new(8).unwrap(), [0, 0]),
                     )
@@ -227,13 +225,14 @@ mod tests {
                     identity: MicroId::from(&clay_mdk::MicroId::local(contract::ID)),
                     eager: false,
                     enabled: true,
-                    requirements: [contract::SHELL_OPENED, contract::SHELL_NAV_BUTTON]
+                    requirements: [contract::SHELL_OPENED, contract::SHELL_NAVIGATION_RACK]
                         .map(|publication| {
                             (
                                 publication.to_owned(),
                                 Requirement {
-                                    provider: shell_id.clone(),
+                                    provider: Some(shell_id.clone()),
                                     publication: publication.to_owned(),
+                                    necessity: Necessity::Required,
                                 },
                             )
                         })
@@ -245,7 +244,9 @@ mod tests {
                         contract::manifest(),
                         CollectionBindings::new([(
                             contract::SECTIONS_BINDING.to_owned(),
-                            BoundCollection::read(Nsid::literal(contract::SECTIONS)),
+                            BoundCollection::read(clay_mdk::CollectionId::minted_for(
+                                &LexRef::literal(contract::SECTIONS),
+                            )),
                         )]),
                         activate,
                     ),

@@ -17,303 +17,127 @@ use dioxus_core::Event;
 use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_core::WriteMutations;
+use dioxus_html::AnimationData;
+use dioxus_html::BeforeInputData;
+use dioxus_html::CancelData;
+use dioxus_html::ClipboardData;
 use dioxus_html::Code;
+use dioxus_html::CompositionData;
+use dioxus_html::DragData;
 use dioxus_html::EventData;
+use dioxus_html::FocusData;
+use dioxus_html::FormData;
+use dioxus_html::HtmlEventConverter;
+use dioxus_html::ImageData;
 use dioxus_html::Key;
+use dioxus_html::KeyboardData;
 use dioxus_html::Location;
+use dioxus_html::MediaData;
 use dioxus_html::Modifiers;
+use dioxus_html::MountedData;
+use dioxus_html::MountedResult;
+use dioxus_html::MouseData;
+use dioxus_html::PlatformEventData;
+use dioxus_html::PointerData;
+use dioxus_html::RenderedElementBacking;
+use dioxus_html::ResizeData;
+use dioxus_html::ScrollData;
+use dioxus_html::SelectionData;
+use dioxus_html::SerializedHtmlEventConverter;
 use dioxus_html::SerializedKeyboardData;
 use dioxus_html::SerializedMouseData;
 use dioxus_html::SerializedPointInteraction;
 use dioxus_html::SerializedPointerData;
+use dioxus_html::ToggleData;
+use dioxus_html::TouchData;
+use dioxus_html::TransitionData;
+use dioxus_html::VisibleData;
+use dioxus_html::WheelData;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
-// The vocabulary a Wasm guest's tree may use, mirrored from `clay_surface::render` (the host
-// refuses a mutation batch naming anything else). The kit cannot depend on a `clay_*` crate, so
-// the harness re-states the lists and fails a test the moment a component steps outside them
-// (`KIT-053`). When `clay_surface` grows its vocabulary, grow these with it.
-const WIRE_TAGS: &[&str] = &[
-    "div",
-    "section",
-    "article",
-    "aside",
-    "header",
-    "footer",
-    "main",
-    "nav",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "p",
-    "span",
-    "pre",
-    "code",
-    "blockquote",
-    "strong",
-    "em",
-    "small",
-    "b",
-    "i",
-    "u",
-    "s",
-    "mark",
-    "kbd",
-    "sub",
-    "sup",
-    "br",
-    "hr",
-    "ul",
-    "ol",
-    "li",
-    "dl",
-    "dt",
-    "dd",
-    "table",
-    "thead",
-    "tbody",
-    "tfoot",
-    "tr",
-    "th",
-    "td",
-    "caption",
-    "form",
-    "label",
-    "input",
-    "textarea",
-    "button",
-    "select",
-    "option",
-    "optgroup",
-    "fieldset",
-    "legend",
-    "details",
-    "summary",
-    "dialog",
-    "a",
-    "img",
-    "figure",
-    "figcaption",
-    "progress",
-    "meter",
-    "output",
-    "time",
-    "data",
-];
-const WIRE_SVG_TAGS: &[&str] = &[
-    "svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "defs",
-];
-const WIRE_ATTRIBUTES: &[&str] = &[
-    "id",
-    "class",
-    "style",
-    "title",
-    "role",
-    "tabindex",
-    "hidden",
-    "lang",
-    "dir",
-    "accesskey",
-    "contenteditable",
-    "draggable",
-    "spellcheck",
-    "translate",
-    "value",
-    "checked",
-    "disabled",
-    "readonly",
-    "required",
-    "multiple",
-    "selected",
-    "name",
-    "type",
-    "placeholder",
-    "autocomplete",
-    "autofocus",
-    "inputmode",
-    "pattern",
-    "min",
-    "max",
-    "step",
-    "minlength",
-    "maxlength",
-    "size",
-    "rows",
-    "cols",
-    "wrap",
-    "for",
-    "form",
-    "action",
-    "method",
-    "enctype",
-    "novalidate",
-    "accept",
-    "accept-charset",
-    "href",
-    "target",
-    "rel",
-    "download",
-    "src",
-    "alt",
-    "width",
-    "height",
-    "loading",
-    "srcset",
-    "sizes",
-    "crossorigin",
-    "referrerpolicy",
-    "open",
-    "datetime",
-    "start",
-    "reversed",
-    "colspan",
-    "rowspan",
-    "scope",
-    "headers",
-    "label",
-    "low",
-    "high",
-    "optimum",
-    "data-testid",
-    "data-state",
-    "data-value",
-    "aria-label",
-    "aria-labelledby",
-    "aria-describedby",
-    "aria-hidden",
-    "aria-live",
-    "aria-atomic",
-    "aria-busy",
-    "aria-controls",
-    "aria-current",
-    "aria-disabled",
-    "aria-expanded",
-    "aria-haspopup",
-    "aria-invalid",
-    "aria-modal",
-    "aria-multiline",
-    "aria-multiselectable",
-    "aria-orientation",
-    "aria-pressed",
-    "aria-readonly",
-    "aria-required",
-    "aria-selected",
-    "aria-checked",
-    "aria-valuemin",
-    "aria-valuemax",
-    "aria-valuenow",
-    "aria-valuetext",
-    "aria-level",
-    "aria-posinset",
-    "aria-setsize",
-    "viewBox",
-    "preserveAspectRatio",
-    "d",
-    "fill",
-    "fill-rule",
-    "fill-opacity",
-    "stroke",
-    "stroke-width",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "stroke-dasharray",
-    "stroke-dashoffset",
-    "stroke-opacity",
-    "opacity",
-    "transform",
-    "cx",
-    "cy",
-    "r",
-    "rx",
-    "ry",
-    "x",
-    "y",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "points",
-    "xmlns",
-    "clip-path",
-];
-const WIRE_STYLE_PROPERTIES: &[&str] = &[
-    "display",
-    "position",
-    "top",
-    "right",
-    "bottom",
-    "left",
-    "inset",
-    "z-index",
-    "width",
-    "height",
-    "min-width",
-    "max-width",
-    "min-height",
-    "max-height",
-    "margin",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "gap",
-    "row-gap",
-    "column-gap",
-    "flex",
-    "flex-direction",
-    "flex-wrap",
-    "flex-grow",
-    "flex-shrink",
-    "flex-basis",
-    "align-items",
-    "align-self",
-    "justify-content",
-    "grid-template-columns",
-    "grid-template-rows",
-    "grid-column",
-    "grid-row",
-    "overflow",
-    "overflow-x",
-    "overflow-y",
-    "color",
-    "background",
-    "background-color",
-    "border",
-    "border-color",
-    "border-width",
-    "border-style",
-    "border-radius",
-    "font",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "line-height",
-    "text-align",
-    "text-decoration",
-    "text-overflow",
-    "white-space",
-    "word-break",
-    "cursor",
-    "pointer-events",
-    "user-select",
-    "opacity",
-    "visibility",
-    "box-sizing",
-    "box-shadow",
-    "transform",
-    "transform-origin",
-    "transition",
-    "object-fit",
-];
+/// The serialized converter, except that a mounted event carries the element backing the test
+/// supplies (the serialized one has none), so a test can observe what a handler asks of the
+/// element.
+struct HarnessConverter(SerializedHtmlEventConverter);
+
+/// What a test's `mounted` event carries: taken once, by the converter.
+type MountedPayload = Rc<Cell<Option<MountedData>>>;
+
+impl HtmlEventConverter for HarnessConverter {
+    fn convert_mounted_data(&self, event: &PlatformEventData) -> MountedData {
+        event
+            .downcast::<MountedPayload>()
+            .expect("a mounted event carries a MountedPayload")
+            .take()
+            .expect("a mounted event is converted once")
+    }
+    fn convert_animation_data(&self, event: &PlatformEventData) -> AnimationData {
+        self.0.convert_animation_data(event)
+    }
+    fn convert_before_input_data(&self, event: &PlatformEventData) -> BeforeInputData {
+        self.0.convert_before_input_data(event)
+    }
+    fn convert_cancel_data(&self, event: &PlatformEventData) -> CancelData {
+        self.0.convert_cancel_data(event)
+    }
+    fn convert_clipboard_data(&self, event: &PlatformEventData) -> ClipboardData {
+        self.0.convert_clipboard_data(event)
+    }
+    fn convert_composition_data(&self, event: &PlatformEventData) -> CompositionData {
+        self.0.convert_composition_data(event)
+    }
+    fn convert_drag_data(&self, event: &PlatformEventData) -> DragData {
+        self.0.convert_drag_data(event)
+    }
+    fn convert_focus_data(&self, event: &PlatformEventData) -> FocusData {
+        self.0.convert_focus_data(event)
+    }
+    fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+        self.0.convert_form_data(event)
+    }
+    fn convert_image_data(&self, event: &PlatformEventData) -> ImageData {
+        self.0.convert_image_data(event)
+    }
+    fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
+        self.0.convert_keyboard_data(event)
+    }
+    fn convert_media_data(&self, event: &PlatformEventData) -> MediaData {
+        self.0.convert_media_data(event)
+    }
+    fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
+        self.0.convert_mouse_data(event)
+    }
+    fn convert_pointer_data(&self, event: &PlatformEventData) -> PointerData {
+        self.0.convert_pointer_data(event)
+    }
+    fn convert_resize_data(&self, event: &PlatformEventData) -> ResizeData {
+        self.0.convert_resize_data(event)
+    }
+    fn convert_scroll_data(&self, event: &PlatformEventData) -> ScrollData {
+        self.0.convert_scroll_data(event)
+    }
+    fn convert_selection_data(&self, event: &PlatformEventData) -> SelectionData {
+        self.0.convert_selection_data(event)
+    }
+    fn convert_toggle_data(&self, event: &PlatformEventData) -> ToggleData {
+        self.0.convert_toggle_data(event)
+    }
+    fn convert_touch_data(&self, event: &PlatformEventData) -> TouchData {
+        self.0.convert_touch_data(event)
+    }
+    fn convert_transition_data(&self, event: &PlatformEventData) -> TransitionData {
+        self.0.convert_transition_data(event)
+    }
+    fn convert_visible_data(&self, event: &PlatformEventData) -> VisibleData {
+        self.0.convert_visible_data(event)
+    }
+    fn convert_wheel_data(&self, event: &PlatformEventData) -> WheelData {
+        self.0.convert_wheel_data(event)
+    }
+}
 
 /// A node of the retained DOM, by index into [`Dom::nodes`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -443,13 +267,8 @@ impl WriteMutations for Dom {
     }
 
     fn create_element(&mut self, tag: &str, ns: Option<&str>) {
-        let known = match ns {
-            None => WIRE_TAGS.contains(&tag),
-            Some("http://www.w3.org/2000/svg") => WIRE_SVG_TAGS.contains(&tag),
-            Some(_) => false,
-        };
         assert!(
-            known,
+            clay_surface::admits_element(tag, ns),
             "<{tag}> ({ns:?}) is outside the guest wire vocabulary"
         );
         let node = self.alloc(Kind::Element {
@@ -504,15 +323,34 @@ impl WriteMutations for Dom {
         let Kind::Element { attrs, .. } = &mut self.nodes[top].kind else {
             panic!("set_attribute on a non-element");
         };
+        // The vocabulary is `clay_surface`'s own admission (the host refuses a mutation batch
+        // naming anything else), so a component that steps outside it fails here (`KIT-053`) and
+        // the two can never disagree. The contract (`KIT-200`) narrows the raw `style` to custom
+        // properties below.
         let known = match ns {
-            None => WIRE_ATTRIBUTES.contains(&name),
-            Some("style") => WIRE_STYLE_PROPERTIES.contains(&name),
+            None => name == "style" || clay_surface::admits_attribute(name),
+            // A per-property `style:` attribute is never admitted: the contract (`KIT-200`) leaves
+            // layout and appearance to the stylesheet, and the only inline style is the raw
+            // `style` of custom properties below.
+            Some("style") => false,
             Some(_) => false,
         };
         assert!(
             known,
             "attribute {name:?} ({ns:?}) is outside the guest wire vocabulary"
         );
+        if let (None, "style", BorrowedAttributeValue::Text(text)) = (ns, name, &value) {
+            for declaration in text
+                .split(';')
+                .filter(|declaration| !declaration.trim().is_empty())
+            {
+                let property = declaration.split(':').next().unwrap_or_default().trim();
+                assert!(
+                    property.starts_with("--ct-"),
+                    "inline style {declaration:?}: only `--ct-*` custom properties may be inline (KIT-200)"
+                );
+            }
+        }
         let key = ns.map_or_else(|| name.to_owned(), |ns| format!("{ns}:{name}"));
         match value {
             BorrowedAttributeValue::None | BorrowedAttributeValue::Bool(false) => {
@@ -584,7 +422,7 @@ impl Page {
 
     fn from_vdom(mut vdom: VirtualDom) -> Self {
         // Event payloads are the serialized forms; without a converter `event.data()` panics.
-        dioxus_html::set_event_converter(Box::new(dioxus_html::SerializedHtmlEventConverter));
+        dioxus_html::set_event_converter(Box::new(HarnessConverter(SerializedHtmlEventConverter)));
         let mut dom = Dom::new();
         vdom.rebuild(&mut dom);
         Self { vdom, dom }
@@ -645,16 +483,6 @@ impl Page {
             Kind::Element { attrs, .. } => attrs.get(name).cloned(),
             _ => None,
         }
-    }
-
-    /// A property of the inline `style` attribute.
-    pub(crate) fn style(&self, node: Node, property: &str) -> Option<String> {
-        self.attr(node, "style")?
-            .split(';')
-            .find_map(|declaration| {
-                let (name, value) = declaration.split_once(':')?;
-                (name.trim() == property).then(|| value.trim().to_owned())
-            })
     }
 
     fn role_of(&self, node: Node) -> Option<String> {
@@ -760,9 +588,44 @@ impl Page {
     }
 
     fn pointer_holding(&mut self, node: Node, name: &str, page_x: f64, buttons: u16) {
+        self.pointer_at_holding(node, name, (page_x, 0.0), buttons);
+    }
+
+    /// A pointer event at client `(x, y)`, for a component that reads both axes (`ScrubStrip`).
+    /// Held buttons follow [`Self::pointer`].
+    pub(crate) fn pointer_at(&mut self, node: Node, name: &str, at: (f64, f64)) {
+        self.pointer_at_as(node, name, at, "mouse");
+    }
+
+    /// [`Self::pointer_at`] from a pointer of `pointer_type` (`"mouse"`, `"pen"`, `"touch"`).
+    pub(crate) fn pointer_at_as(
+        &mut self,
+        node: Node,
+        name: &str,
+        at: (f64, f64),
+        pointer_type: &str,
+    ) {
+        let held = matches!(name, "pointerdown" | "pointermove");
+        self.pointer_typed(node, name, at, u16::from(held), pointer_type);
+    }
+
+    fn pointer_at_holding(&mut self, node: Node, name: &str, at: (f64, f64), buttons: u16) {
+        self.pointer_typed(node, name, at, buttons, "mouse");
+    }
+
+    fn pointer_typed(
+        &mut self,
+        node: Node,
+        name: &str,
+        at: (f64, f64),
+        buttons: u16,
+        pointer_type: &str,
+    ) {
         let point = SerializedPointInteraction {
-            page_x,
-            client_x: page_x,
+            page_x: at.0,
+            client_x: at.0,
+            page_y: at.1,
+            client_y: at.1,
             buttons,
             ..Default::default()
         };
@@ -771,7 +634,7 @@ impl Page {
             serde_json::json!({
                 "pointer_id": 1, "width": 1.0, "height": 1.0, "pressure": 0.5,
                 "tangential_pressure": 0.0, "tilt_x": 0, "tilt_y": 0, "twist": 0,
-                "pointer_type": "mouse", "is_primary": true,
+                "pointer_type": pointer_type, "is_primary": true,
             })
             .as_object()
             .unwrap()
@@ -779,6 +642,82 @@ impl Page {
         );
         let data: SerializedPointerData = serde_json::from_value(json).expect("pointer data");
         self.dispatch(node, name, EventData::Pointer(data));
+    }
+
+    /// The renderer's `onmounted` for `node`, backed by an element that records the focus it is
+    /// asked for (`Some(true)` once focused). Spawned work is polled once, which finishes any task
+    /// whose futures are already ready, as the recording backing's are.
+    pub(crate) fn mount(&mut self, node: Node) -> Rc<Cell<Option<bool>>> {
+        self.mount_measured(node, dioxus_html::geometry::PixelsRect::default())
+    }
+
+    /// [`Self::mount`] for an element whose `get_client_rect` reads `rect`.
+    pub(crate) fn mount_measured(
+        &mut self,
+        node: Node,
+        rect: dioxus_html::geometry::PixelsRect,
+    ) -> Rc<Cell<Option<bool>>> {
+        struct Recorder(Rc<Cell<Option<bool>>>, dioxus_html::geometry::PixelsRect);
+        impl RenderedElementBacking for Recorder {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn get_client_rect(
+                &self,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = MountedResult<dioxus_html::geometry::PixelsRect>,
+                        >,
+                >,
+            > {
+                let rect = self.1;
+                Box::pin(async move { Ok(rect) })
+            }
+            fn set_focus(
+                &self,
+                focus: bool,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = MountedResult<()>>>>
+            {
+                self.0.set(Some(focus));
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let focused = Rc::new(Cell::new(None));
+        let data = MountedData::new(Recorder(Rc::clone(&focused), rect));
+        let element = self.element_id(node);
+        self.vdom.runtime().handle_event_for_target(
+            RenderTargetId::ROOT,
+            "mounted",
+            Event::new(
+                Rc::new(PlatformEventData::new(Box::new(MountedPayload::new(
+                    Cell::new(Some(data)),
+                )))),
+                false,
+            ),
+            element,
+        );
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        {
+            let mut work = std::pin::pin!(self.vdom.wait_for_work());
+            let _poll: std::task::Poll<()> = std::future::Future::poll(work.as_mut(), &mut context);
+        }
+        self.settle();
+        focused
+    }
+
+    /// A `wheel` of `delta_y` pixels (positive is down).
+    pub(crate) fn wheel(&mut self, node: Node, delta_y: f64) {
+        let data: dioxus_html::SerializedWheelData = serde_json::from_value(serde_json::json!({
+            "delta_mode": 0, "delta_x": 0.0, "delta_y": delta_y, "delta_z": 0.0,
+            "alt_key": false, "button": 0, "buttons": 0,
+            "client_x": 0.0, "client_y": 0.0, "ctrl_key": false,
+            "meta_key": false, "offset_x": 0.0, "offset_y": 0.0,
+            "page_x": 0.0, "page_y": 0.0, "screen_x": 0.0,
+            "screen_y": 0.0, "shift_key": false,
+        }))
+        .expect("wheel data");
+        self.dispatch(node, "wheel", EventData::Wheel(data));
     }
 
     /// A `keydown` of `key`.
@@ -796,6 +735,98 @@ impl Page {
 }
 
 impl Page {
+    /// The one element whose `class` names `class`: a contract component's root (`ct-button`),
+    /// which has no role to find it by. Several or none is a failure.
+    pub(crate) fn by_class(&self, class: &str) -> Node {
+        let mut all = vec![];
+        self.walk(0, false, &mut all);
+        let found: Vec<_> = all
+            .into_iter()
+            .filter(|node| {
+                self.attr(*node, "class")
+                    .is_some_and(|classes| classes.split_whitespace().any(|c| c == class))
+            })
+            .collect();
+        match found[..] {
+            [only] => only,
+            _ => panic!(
+                "expected exactly one .{class}, found {} in:\n{}",
+                found.len(),
+                self.outline()
+            ),
+        }
+    }
+
+    /// Every `data-*` axis on `node` is mirrored in its `part` as `<axis>-<value>`, and no axis
+    /// token appears without its attribute: `::part()` takes no attribute selectors, so an
+    /// outside stylesheet reaches an axis only through the token (ADR 059).
+    pub(crate) fn assert_axes_mirrored(&self, node: Node) {
+        const AXES: [&str; 9] = [
+            "kind",
+            "rack",
+            "state",
+            "variant",
+            "size",
+            "status",
+            "orientation",
+            "placement",
+            "width",
+        ];
+        let part = self.attr(node, "part").unwrap_or_default();
+        let tokens: Vec<&str> = part.split(' ').skip(1).collect();
+        let expected: Vec<String> = AXES
+            .iter()
+            .filter_map(|axis| {
+                self.attr(node, &format!("data-{axis}"))
+                    .map(|value| format!("{axis}-{value}"))
+            })
+            .collect();
+        let mut tokens_sorted = tokens.clone();
+        tokens_sorted.sort_unstable();
+        let mut expected_sorted: Vec<&str> = expected.iter().map(String::as_str).collect();
+        expected_sorted.sort_unstable();
+        assert_eq!(
+            tokens_sorted,
+            expected_sorted,
+            "{}: the part {part:?} must mirror exactly the node's data axes",
+            self.describe(node)
+        );
+    }
+
+    /// The part's own name: the first token of its `part`, before the axis tokens that mirror its
+    /// `data-*` axes (`tabs-tab` of `tabs-tab state-active`).
+    pub(crate) fn part_name(&self, node: Node) -> Option<String> {
+        if self.attr(node, "part").is_some() {
+            self.assert_axes_mirrored(node);
+        }
+        self.attr(node, "part")
+            .map(|part| part.split(' ').next().unwrap_or_default().to_owned())
+    }
+
+    /// The `part` name of each child element of `node`, in order; every child of a contract
+    /// component's root or part must be a part, so a child without one fails.
+    pub(crate) fn parts(&self, node: Node) -> Vec<String> {
+        self.children(node)
+            .into_iter()
+            .filter(|child| matches!(self.dom.nodes[child.0].kind, Kind::Element { .. }))
+            .map(|child| {
+                self.part_name(child).unwrap_or_else(|| {
+                    panic!("{} is a child without a part", self.describe(child))
+                })
+            })
+            .collect()
+    }
+
+    /// An inline custom property (`--ct-*`), the only inline style a contract component may set
+    /// (`KIT-200`).
+    pub(crate) fn custom_property(&self, node: Node, name: &str) -> Option<String> {
+        let style = self.attr(node, "style")?;
+        style.split(';').find_map(|declaration| {
+            let (property, value) = declaration.split_once(':')?;
+            (property.trim() == name).then(|| value.trim().to_owned())
+        })
+    }
+
     /// The child elements of `node`, in order (including ones hidden from assistive technology).
     pub(crate) fn children(&self, node: Node) -> Vec<Node> {
         self.dom.nodes[node.0]

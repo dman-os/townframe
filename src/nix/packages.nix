@@ -1,6 +1,6 @@
-# Packaged outputs: the pinned WIT dependency overlay and the vendored cargo
-# dependencies (patched for wash-runtime's build.rs); see src/nix/wit-deps.nix for how
-# gitignored WIT dependencies enter the sandbox.
+# Daytxt micro packages and web site, the pinned WIT dependency overlay, and
+# vendored cargo dependencies (patched for wash-runtime's build.rs). See
+# src/nix/wit-deps.nix for how gitignored WIT dependencies enter the sandbox.
 { inputs, ... }:
 {
   perSystem =
@@ -15,20 +15,25 @@
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain (_: tools.rustRust);
 
       # Sources the build actually needs: manifests, the workspace cargo config,
-      # and compilable/embedded inputs under src/. Kotlin and other languages are
-      # excluded by extension. wit/deps (gitignored fetch output) is subtracted so
+      # and compilable/embedded inputs under src/. Other languages are excluded by
+      # extension. wit/deps (gitignored fetch output) is subtracted so
       # a local fetch cannot change the derivation — the FOD overlay below is the
       # only source of those files. fileset.fileFilter predicates only see
       # name/type/hasExt, so the deps directories are removed with difference.
       srcDir = repoRoot + "/src";
-      srcExtensions =
+      srcFiles = lib.fileset.fileFilter (
         file:
-        file.hasExt "rs"
-        || file.hasExt "wit"
-        || file.hasExt "toml"
-        || file.hasExt "lock"
-        || file.hasExt "sql"
-        || file.hasExt "md";
+        lib.any file.hasExt [
+          "rs"
+          "wit"
+          "toml"
+          "lock"
+          "sql"
+          "md"
+          "json"
+          "css"
+        ]
+      ) srcDir;
       witDepsDirs = lib.filter builtins.pathExists (
         map (name: srcDir + "/${name}/wit/deps") (
           lib.filter (name: (builtins.readDir srcDir).${name} == "directory") (
@@ -36,25 +41,18 @@
           )
         )
       );
-      srcWithoutWitDeps =
-        let
-          base = lib.fileset.fileFilter srcExtensions srcDir;
-        in
-        if witDepsDirs == [ ] then base else lib.fileset.difference base (lib.fileset.unions witDepsDirs);
-      src = lib.fileset.toSource {
+      # Crane reads the workspace manifests while evaluating buildDepsOnly. Keep this a
+      # source path: layering witDeps here with a derivation would require building it
+      # during `nix eval`. Only the actual build needs the fetched WIT files (postPatch).
+      guestSrc = lib.fileset.toSource {
         root = repoRoot;
         fileset = lib.fileset.unions [
           (repoRoot + "/Cargo.toml")
           (repoRoot + "/Cargo.lock")
           (repoRoot + "/.cargo")
-          srcWithoutWitDeps
+          (lib.fileset.difference srcFiles (lib.fileset.unions witDepsDirs))
         ];
       };
-      srcWithWit = pkgs.runCommand "townframe-src-with-wit-deps" { } ''
-        cp -r ${src} $out
-        chmod -R u+w $out
-        cp -r ${witDeps}/. $out/
-      '';
 
       # Cargo.lock pins git dependencies by raw revision. Some of those
       # revisions are orphaned commits (reachable by SHA, contained in no ref),
@@ -64,24 +62,27 @@
       # by building each fetchgit call with lib.fakeHash and recording `got`.
       # Refresh: fakeHash one of these, rebuild, copy the new value back.
       # FIXME: consider extracting this from the cargo.toml file
+      git = repo: rev: "git+https://github.com/dman-os/${repo}?rev=${rev}#${rev}";
       outputHashes = {
-        "git+https://github.com/dman-os/autosurgeon?rev=6a1df66f667667f1d14bc2272c4d426815de66b8#6a1df66f667667f1d14bc2272c4d426815de66b8" =
-          "sha256-dIhUdjaf/dlWufOu6X7694DqP7MHRpvOBdzXx6HFOi4=";
-        "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" =
-          "sha256-LoNc7m7mRsK/lEOfibaji+ya+PXk5GOkZzSpFQ1GSho=";
-        "git+https://github.com/dman-os/iroh-blobs?rev=b3d641036c807b30d9fc62fd22a83801a38386d3#b3d641036c807b30d9fc62fd22a83801a38386d3" =
+        ${git "dioxus" "49e05de24022388ee0e36802edf59897dbe41db3"} =
+          "sha256-yiNdFaKGLzjZxvh9GqdQ9QlUy1Bb3bxvyDKDg2BfmvM=";
+        ${git "iroh-blobs" "b3d641036c807b30d9fc62fd22a83801a38386d3"} =
           "sha256-9S3fDD2eMHVECWvnX32I+RnPUNd2lRp3S6+TPZRBYGw=";
+        ${git "wasmtime" "a24366c874177c2beecd96c7dfae6754c847d361"} =
+          "sha256-T8q2cJyQXhaci4vadjjpC+IaoVkoPFO7W7WV3o8/h3k=";
+        ${git "blitz" "ffaf2bd0518a2cf7571c43f08327bd580b1871ca"} =
+          "sha256-RK6XcHOCVl4qmlMnWl7q1bB27ynukmPxwx0j+5+MZhc=";
+        ${git "wasmCloud" "f9c740425488ec045061c065636e4d4b8170d6eb"} =
+          "sha256-fBUi2HRQwFoUksHIYk246A/fOTRE2NIW/7jjcpHEixY=";
       };
-      # wash-runtime comes from our fork (dman-os/wasmCloud, branch
-      # townframe-changes); its pinned commit is on a branch, so it needs no
-      # outputHashes entry. wash-runtime's build.rs finds the wasmCloud repository root by walking
+      # wash-runtime's build.rs finds the wasmCloud repository root by walking
       # up from its own crate directory to the first Cargo.lock, then compiles
       # the protobuf definitions in <root>/proto. crane's git vendoring keeps
       # only the individual crates, so both repo-root inputs are restored: first
       # into the git checkout derivation (its install phase still has the full
       # checkout unpacked), then into the vendor copy below.
       craneVendorDir = craneLib.vendorCargoDeps {
-        src = srcWithWit;
+        cargoLock = repoRoot + "/Cargo.lock";
         inherit outputHashes;
         overrideVendorGitCheckout =
           ps: drv:
@@ -142,10 +143,172 @@
           exit 1
         fi
       '';
+
+      # Wasm guests. Guests resolve their features in isolation (CONTRIBUTING.md on
+      # `resolver.feature-unification`), as x/daytxt-packages.ts builds them.
+      isolated = "--config 'resolver.feature-unification=\"selected\"'";
+      microNames = [
+        "counter"
+        "layout"
+        "lab"
+        "theme_lab"
+      ];
+      # The package file name of a micro crate: `micro_theme_lab` ships as `theme-lab`.
+      microFile = lib.replaceStrings [ "_" ] [ "-" ];
+      # Build scripts and proc macros still run on the host, so the guests keep
+      # the host-side native tools the root workspace's build scripts expect.
+      guestNativeBuildInputs = [
+        pkgs.pkg-config
+        pkgs.cmake
+        pkgs.protobuf
+        pkgs.llvmPackages.libclang
+      ];
+      wasmArgs = {
+        version =
+          (builtins.fromTOML (builtins.readFile (repoRoot + "/Cargo.toml"))).workspace.package.version;
+        src = guestSrc;
+        postPatch = "cp -r ${witDeps}/. .";
+        inherit cargoVendorDir;
+        doCheck = false;
+        nativeBuildInputs = guestNativeBuildInputs;
+        LIBCLANG_PATH = "${lib.getLib pkgs.llvmPackages.libclang}/lib";
+      };
+
+      # The micro components, `wasm-release`, for wasm32-wasip3. rustc's target
+      # emits a component directly: no adapter step.
+      microsArgs = wasmArgs // {
+        pname = "daytxt-micros";
+        CARGO_BUILD_TARGET = "wasm32-wasip3";
+        CARGO_PROFILE = "wasm-release";
+        cargoExtraArgs = "--locked ${isolated} ${
+          lib.concatMapStringsSep " " (name: "-p micro_${name}") microNames
+        }";
+      };
+      daytxt-micros = craneLib.buildPackage (
+        microsArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly microsArgs;
+          doInstallCargoArtifacts = false;
+          installPhaseCommand = ''
+            mkdir -p $out
+            ${lib.concatMapStringsSep "\n" (
+              name:
+              "cp target/wasm32-wasip3/wasm-release/micro_${name}.wasm $out/${microFile name}.component.wasm"
+            ) microNames}
+          '';
+        }
+      );
+
+      # The manifest sidecars the desktop shell pairs with each component: each
+      # micro's manifest crate emits its own through a native example (host build).
+      manifestsArgs = wasmArgs // {
+        pname = "daytxt-manifests";
+        # Host binaries: clay_store links the system sqlite.
+        buildInputs = [ pkgs.sqlite ];
+        # Isolated features: workspace unification would build the desktop
+        # renderer's GTK stack (glib-sys) for a manifest emitter.
+        cargoExtraArgs = "--locked ${isolated} ${
+          lib.concatMapStringsSep " " (name: "-p micro_${name}_manifest") microNames
+        }";
+      };
+      daytxt-manifests = craneLib.buildPackage (
+        manifestsArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly manifestsArgs;
+          doInstallCargoArtifacts = false;
+          # The build phase runs the emitters, so there is no cargo build log.
+          doNotPostBuildInstallCargoBinaries = true;
+          buildPhaseCargoCommand = lib.concatMapStringsSep "\n" (name: ''
+            cargo run --release --locked ${isolated} -q -p micro_${name}_manifest --example emit_manifest -- $PWD/${microFile name}.manifest.json
+          '') microNames;
+          installPhaseCommand = ''
+            mkdir -p $out
+            cp *.manifest.json $out/
+          '';
+        }
+      );
+
+      # DAYTXT_PACKAGE_DIR contains only manifest/component pairs; the shell
+      # itself is linked into the host. Ship Lab, and include the demo micros
+      # in the dev set used by the web site and tests.
+      mkPackages =
+        name: names:
+        pkgs.runCommand name { } ''
+          mkdir -p $out
+          ${lib.concatMapStringsSep "\n" (n: ''
+            cp ${daytxt-micros}/${microFile n}.component.wasm ${daytxt-manifests}/${microFile n}.manifest.json $out/
+          '') names}
+        '';
+      daytxt-packages = mkPackages "daytxt-packages" [ "lab" ];
+      daytxt-packages-dev = mkPackages "daytxt-packages-dev" microNames;
+
+      # daytxt_web for the browser: the raw cargo wasm module, `wasm-release`,
+      # isolated features. wasm-bindgen and the site assembly are the next step.
+      webArgs = wasmArgs // {
+        pname = "daytxt-web-wasm";
+        CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
+        CARGO_PROFILE = "wasm-release";
+        cargoExtraArgs = "--locked ${isolated} -p daytxt_web --bin daytxt_web";
+      };
+      daytxt-web-wasm = craneLib.buildPackage (
+        webArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly webArgs;
+          doInstallCargoArtifacts = false;
+          installPhaseCommand = ''
+            mkdir -p $out
+            cp target/wasm32-unknown-unknown/wasm-release/daytxt_web.wasm $out/
+          '';
+        }
+      );
+
+      # The static site, assembled by x/daytxt-site.ts: the same script
+      # x/daytxt-web.ts runs in the dev loop. Only static output; serving it
+      # (and its Content-Security-Policy header) is not part of this package.
+      daytxt-web =
+        let
+          siteSrc = lib.fileset.toSource {
+            root = repoRoot;
+            fileset = lib.fileset.unions [
+              (repoRoot + "/Cargo.lock")
+              (repoRoot + "/x/daytxt-site.ts")
+              (repoRoot + "/src/clay_dioxus_kit/assets/tailwind.css")
+            ];
+          };
+        in
+        pkgs.runCommand "daytxt-web"
+          {
+            nativeBuildInputs = [
+              pkgs.deno
+              # Must match the single wasm-bindgen crate in Cargo.lock; the site
+              # script asserts it. Same pin as the dev shells.
+              pkgs.wasm-bindgen-cli_0_2_127
+              pkgs.b3sum
+              pkgs.gzip
+            ];
+          }
+          ''
+            export DENO_DIR=$TMPDIR/deno
+            deno run --no-config --no-remote --allow-read --allow-write --allow-run \
+              ${siteSrc}/x/daytxt-site.ts \
+              --wasm ${daytxt-web-wasm}/daytxt_web.wasm \
+              --packages ${daytxt-packages-dev} \
+              --tailwind ${siteSrc}/src/clay_dioxus_kit/assets/tailwind.css \
+              --cargo-lock ${siteSrc}/Cargo.lock \
+              --out $out
+          '';
     in
     {
       packages = {
         quint = formalTools;
+        inherit
+          daytxt-micros
+          daytxt-manifests
+          daytxt-packages
+          daytxt-packages-dev
+          daytxt-web-wasm
+          daytxt-web
+          ;
         wit-deps = witDeps;
         cargo-vendor-dir = cargoVendorDir;
       };

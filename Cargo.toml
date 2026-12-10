@@ -37,7 +37,11 @@ members = [
   "./src/big_node/",
   "./src/big_node_core/",
   "./src/day_cli",
+  "./src/day_node",
+  "./src/clay_node",
   "./src/macros",
+  "./src/pierre_diffs",
+  "./src/pierre_diffs_dioxus",
   "./src/pauperfuse/",
   "./src/native_utils_rs",
   "./src/secret_utils_rs",
@@ -68,6 +72,7 @@ members = [
   "./src/clay_host",
   "./src/clay_docs",
   "./src/clay_collection",
+  "./src/clay_cabinet",
   "./src/clay_store",
   "./src/clay_dioxus",
   "./src/clay_mdk",
@@ -93,15 +98,20 @@ members = [
   "./src/micro_counter",
   "./src/micro_collection_probe",
   "./src/micro_counter_manifest",
-  "./src/ui",
+  "./src/micro_lab_manifest",
+  "./src/micro_lab",
+  "./src/micro_theme_lab_manifest",
+  "./src/micro_theme_lab",
+  "./src/review_mock",
   "./src/clay_dioxus_kit",
+  "./src/clay_dioxus_specimens",
   "./src/dioxus_storm",
-  "./src/dayframe_composition",
-  "./src/dayframe_native",
-  "./src/dayframe_web",
-  "./src/dayframe_desktop",
-  "./src/dayframe_mobile",
-  "./src/dayframe_showcase",
+  "./src/daytxt_core",
+  "./src/daytxt_native",
+  "./src/daytxt_web",
+  "./src/daytxt_desktop",
+  "./src/daytxt_mobile",
+  "./src/claytxt_showcase",
 ]
 exclude = [
   "src/wasm_utils_rs",
@@ -165,12 +175,9 @@ keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
 keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 service_port_rs = { path = "./src/service_port_rs" }
 service_port_host_rs = { path = "./src/service_port_host_rs" }
-# daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
 wflow_tokio = { path = "./src/wflow_tokio", default-features = false }
-wflow_sdk = { path = "./src/wflow_sdk", default-features = false }
-wash_plugin_sqlite = { path = "./src/wash_plugin_sqlite", default-features = false }
 wash_plugin_wflow = { path = "./src/wash_plugin_wflow", default-features = false }
 big_sync_core = { path = "./src/big_sync_core/", default-features = false }
 datum_core = { path = "./src/datum_core", default-features = false }
@@ -200,13 +207,19 @@ micros_nodule = { path = "./src/micros_nodule/" }
 keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
 big_node = { path = "./src/big_node/" }
 big_node_core = { path = "./src/big_node_core/" }
+day_node = { path = "./src/day_node" }
+clay_node = { path = "./src/clay_node" }
 clay_collection = { path = "./src/clay_collection" }
+clay_cabinet = { path = "./src/clay_cabinet" }
 clay_store = { path = "./src/clay_store" }
 clay_host = { path = "./src/clay_host" }
 clay_docs = { path = "./src/clay_docs" }
 clay_surface = { path = "./src/clay_surface" }
 clay_dioxus = { path = "./src/clay_dioxus" }
+pierre_diffs = { path = "./src/pierre_diffs" }
 clay_dioxus_kit = { path = "./src/clay_dioxus_kit" }
+clay_dioxus_specimens = { path = "./src/clay_dioxus_specimens" }
+pierre_diffs_dioxus = { path = "./src/pierre_diffs_dioxus" }
 dioxus_storm = { path = "./src/dioxus_storm" }
 clay_rt_wasmtime = { path = "./src/clay_rt_wasmtime" }
 clay_rt_wcmp = { path = "./src/clay_rt_wcmp" }
@@ -216,7 +229,7 @@ wasm_rt_wcmp = { path = "./src/wasm_rt_wcmp" }
 wasm_rt_wasmtime = { path = "./src/wasm_rt_wasmtime" }
 clay_rt_wcmp_wasmi = { path = "./src/clay_rt_wcmp_wasmi" }
 # Lives in the `src/wasm_utils_rs` workspace (it is the only root-workspace consumer), but
-# `dayframe_web` links it as a plain path dependency.
+# `daytxt_web` links it as a plain path dependency.
 clay_rt_wcmp_web = { path = "./src/clay_rt_wcmp_web" }
 clay_guest_session = { path = "./src/clay_guest_session" }
 clay_mdk = { path = "./src/clay_mdk", default-features = false }
@@ -227,12 +240,14 @@ micro_shell = { path = "./src/micro_shell" }
 micro_toolbar_manifest = { path = "./src/micro_toolbar_manifest" }
 micro_toolbar = { path = "./src/micro_toolbar" }
 micro_layout_manifest = { path = "./src/micro_layout_manifest" }
+micro_lab_manifest = { path = "./src/micro_lab_manifest" }
+micro_theme_lab_manifest = { path = "./src/micro_theme_lab_manifest" }
+review_mock = { path = "./src/review_mock" }
 micro_sample = { path = "./src/micro_sample" }
 micro_counter = { path = "./src/micro_counter" }
 micro_counter_manifest = { path = "./src/micro_counter_manifest" }
-dayframe_composition = { path = "./src/dayframe_composition" }
-ui = { path = "./src/ui" }
-dayframe_native = { path = "./src/dayframe_native" }
+daytxt_core = { path = "./src/daytxt_core" }
+daytxt_native = { path = "./src/daytxt_native" }
 
 #
 # meta
@@ -258,7 +273,6 @@ once_cell = "1"
 parking_lot = "0.12"
 bytes = "1"
 url = { version = "2.5.7", features = ["serde"] }
-addr = "0.15.6"
 # scopeguard = "1.2.0"
 semver = { version = "1", features = ["serde"] }
 surelock = "0.1"
@@ -272,29 +286,25 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 ciborium = "0.2.2"
 postcard = { version = "1.1.3", features = ["alloc"] }
-serde_with = "3.16"
 multihash = "0.19.3"
 data-encoding = "2.10"
 bs58 = "0.5.1"
 blake3 = "1.8"
-zstd = "0.13"
-camino = { version = "1.2.2", features = ["serde1"] }
 atproto-dasl = "0.14.5"
 siphasher = "1.0.3"
 
 #
 # macros
 pastey = "0.1"
+cssparser = "0.38"
 displaydoc = "0.2"
 educe = "0.6"
-struct-patch = "0.10.4"
 structstruck = "0.5.1"
 
 #
 # errors
 thiserror = "2"
 anyhow = "1"
-garde = { version = "0.22", features = ["derive", "regex", "url", "email"] }
 
 #
 # logging
@@ -360,7 +370,6 @@ beekem = { version = "0.4.0", git = "https://github.com/dman-os/keyhive", rev = 
 ed25519-dalek = "2.2.0"
 async-channel = "2.5.0"
 nonempty = "0.12.0"
-qrcode = { version = "0.14.1", default-features = false }
 
 #
 # testing
@@ -373,11 +382,6 @@ loom = "0.7.2"
 #
 # db
 sqlite-vec = "0.1.6" # "0.2.4-alpha"
-
-#
-# ffi
-uniffi = { version = "0.31.0" }
-# uniffi = { path = "../uniffi-rs/uniffi/" }
 
 #
 # wasm
@@ -396,7 +400,7 @@ wasmtime-wasi-http = { version = "48.0.7", default-features = false }
 # async export task state in a libc `thread_local!`, which cannot be swapped per component-model
 # task. Without `std` it goes through the `wit_bindgen_0_62_0_{get,set}_task_context` hooks that
 # `clay_mdk` defines over context slot 0 (see `clay_mdk/lib.rs`). Each guest crate names the
-# features it needs; `x/check-dayframe.ts` fails if `std` comes back. The exact `=` pin is on
+# features it needs; `x/check-daytxt.ts` fails if `std` comes back. The exact `=` pin is on
 # purpose: `clay_mdk` defines `wit_bindgen_0_62_0_*` symbols, so a bump must be a visible edit there.
 wit-bindgen = { version = "=0.62.0", default-features = false }
 wstd = "0.6.8"
@@ -449,11 +453,14 @@ send_wrapper = "0.6"
 
 #
 # gui
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
-dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
-dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
-dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-core-template = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-ssr = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-desktop = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
 blitz-dom = "=0.3.0-beta.4"
 # xilem = { path = "../xilem/xilem/" }
 #
@@ -477,8 +484,8 @@ hyper = { git = "https://github.com/dman-os/hyper", rev = "388ad2634fe3a61d35069
 wasmtime = { git = "https://github.com/dman-os/wasmtime", rev = "a24366c874177c2beecd96c7dfae6754c847d361" }
 autosurgeon = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
 autosurgeon-derive = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3" }
 # blitz 0.3.0-beta.4 plus a fix: a form control added and dropped in one mutation batch stayed
 # queued and the mutator's flush indexed its freed node id. Every blitz crate comes from the same
 # rev, since blitz-dom reaches its siblings by path inside that workspace.
@@ -502,6 +509,9 @@ blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2c
 # gets its own slot, so in-process service hops (dispatch → drawers → docs → authority) piled
 # up frames of hundreds of KB: creating a drawer at boot peaked at 1.18 MB of a 2 MiB thread,
 # and 0.33 MB at opt-level 1.
+# Not day_cli: the binary crate is where edits land most, and at opt-level 1 a one-line edit
+# rebuilds it in about 55 s (LLVM passes and local ThinLTO) against about 20 s at opt-level 0.
+# The deep service hops whose frames needed slot reuse live in the crates below.
 [profile.dev.package.service_utils_rs]
 opt-level = 1
 [profile.dev.package.service_client_core_rs]

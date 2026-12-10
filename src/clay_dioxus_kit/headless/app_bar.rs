@@ -1,49 +1,36 @@
-//! AppBar: the strip across the top of a panel (FDR 006 "a micro controls its own app bar").
+//! AppBar (`ct-app-bar`): the strip across the top of a panel (FDR 006 "a micro controls its own
+//! app bar").
 //!
-//! A leading slot (conventionally the shell's sidebar/back button), the panel's title and
-//! trailing actions. The bar owns no behaviour beyond arranging them; it exists so panels stop
+//! Parts: `leading` (a button that belongs in the bar itself; the shell's navigation rack floats over the page instead, see `PanelPage`), `title` and `trailing`
+//! (actions); a slot that is absent renders nothing. State: `data-state` is `leading` when the bar
+//! has a leading slot and `bare` when it does not, so a stylesheet can inset a title that has no
+//! button before it. The bar owns no behaviour beyond arranging them; it exists so panels stop
 //! hand-rolling the same flex row around the button, and so every panel's title is the same
 //! heading level.
 //!
-//! The bar sits on [`Layer::AppBar`] so content scrolling beneath it passes under it, and is a
-//! stacking context of its own. `data-state` is `leading` when it has a leading slot and `bare`
-//! when it does not, so a skin can inset a title that has no button before it.
+//! The skin puts the bar on the `app-bar` layer (`--ct-layer-app-bar`), so content scrolling
+//! beneath it passes under it, and makes it a stacking context of its own.
 //!
 //! The title is an `h2`: a panel is a region of its own, and its app bar names it. A bar nested
 //! in details beside a list therefore reads as a second top-level section, which is what the
 //! arrangement is.
-use crate::Layer;
+use super::part;
 use dioxus::prelude::*;
 
-/// The classes a skin gives each part of [`AppBar`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AppBarSkin {
-    pub root: &'static str,
-    pub leading: &'static str,
-    pub title: &'static str,
-    pub trailing: &'static str,
-}
-
 #[component]
-pub fn AppBar(
-    title: String,
-    leading: Option<Element>,
-    trailing: Option<Element>,
-    #[props(default)] skin: AppBarSkin,
-) -> Element {
+pub fn AppBar(title: String, leading: Option<Element>, trailing: Option<Element>) -> Element {
     let state = if leading.is_some() { "leading" } else { "bare" };
-    let style = format!(
-        "display:flex;align-items:center;min-width:0;position:relative;z-index:{}",
-        Layer::AppBar.css()
-    );
     rsx! {
-        header { class: skin.root, "data-state": state, style,
+        header {
+            class: "ct-app-bar",
+            "part": part("app-bar", &[("state", Some(state))]),
+            "data-state": state,
             if let Some(leading) = leading {
-                div { class: skin.leading, style: "flex:none", {leading} }
+                div { "part": "app-bar-leading", {leading} }
             }
-            h2 { class: skin.title, style: "flex:1 1 0;min-width:0", "{title}" }
+            h2 { "part": "app-bar-title", "{title}" }
             if let Some(trailing) = trailing {
-                div { class: skin.trailing, style: "flex:none", {trailing} }
+                div { "part": "app-bar-trailing", {trailing} }
             }
         }
     }
@@ -77,16 +64,16 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_is_on_the_app_bar_layer_and_says_whether_it_has_a_leading_slot() {
-        for (with_slots, state) in [(true, "leading"), (false, "bare")] {
+    fn the_bar_names_its_parts_in_order_and_says_whether_it_has_a_leading_slot() {
+        for (with_slots, state, parts) in [
+            (true, "leading", vec!["app-bar-leading", "app-bar-title", "app-bar-trailing"]),
+            (false, "bare", vec!["app-bar-title"]),
+        ] {
             let page = Page::with_props(app, with_slots);
-            let heading = page.by_role("heading", "Settings");
-            let bar = page.parent(heading);
+            let bar = page.by_class("ct-app-bar");
             assert_eq!(page.attr(bar, "data-state").as_deref(), Some(state));
-            assert_eq!(
-                page.style(bar, "z-index").as_deref(),
-                Some(Layer::AppBar.css())
-            );
+            assert_eq!(page.parts(bar), parts);
+            assert_eq!(page.parent(page.by_role("heading", "Settings")), bar);
         }
     }
 

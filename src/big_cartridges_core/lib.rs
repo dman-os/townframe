@@ -360,6 +360,13 @@ impl ResolvedCartridge {
     }
 }
 
+/// The description schema of a micro contribution built from Clay's manifest. Following ADR 028
+/// (compatibility lives in the NSID), this NSID is the manifest format's identity: a breaking
+/// manifest change mints a new NSID rather than bumping a revision. Clay's older manifests also
+/// carry an integer `schema` member; it is not read, and stays in the description if present.
+/// A micro host loads a contribution only when its `schema` is this one.
+pub const CLAY_MICRO_MANIFEST_SCHEMA: &str = "org.example.clay.micro.manifest";
+
 /// `org.example.daybook.cartridge.micro`: the package's one GUI contribution. It has no key of its own:
 /// the micro's identity is the cartridge id it is installed as.
 ///

@@ -20,22 +20,3 @@ pub use ids::ByteKey;
 pub use ids::ObjKey;
 pub use ids::PartKey;
 pub use ids::PeerKey;
-
-#[cfg(feature = "uniffi")]
-uniffi::setup_scaffolding!();
-
-#[cfg(feature = "uniffi")]
-uniffi::custom_type!(ByteKey, String, {
-    remote,
-    lower: |id| format!("{id}"),
-    try_lift: |str| {
-        use std::str::FromStr;
-        ByteKey::from_str(&str).map_err(|err| uniffi::deps::anyhow::anyhow!("unable to parse ByteKey from {str:?}: {err:?}"))
-    }
-});
-#[cfg(feature = "uniffi")]
-uniffi::custom_newtype!(PeerKey, ByteKey);
-#[cfg(feature = "uniffi")]
-uniffi::custom_newtype!(PartKey, ByteKey);
-#[cfg(feature = "uniffi")]
-uniffi::custom_newtype!(ObjKey, ByteKey);

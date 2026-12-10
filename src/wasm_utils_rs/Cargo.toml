@@ -61,6 +61,8 @@ sqlite_rs = { path = "../sqlite_rs", default-features = false }
 #
 # misc
 futures = "0.3"
+wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
+wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
 automerge = "0.12.0"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

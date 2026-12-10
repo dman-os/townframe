@@ -10,6 +10,12 @@
 //! provider. A configured id with no row, or whose provider is unavailable, is a placeholder in
 //! its place; nothing here ever edits the configured list except the viewer's own toggles.
 use clay_dioxus_kit::AppBar;
+use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonVariant;
+use clay_dioxus_kit::Card;
+use clay_dioxus_kit::CardContent;
+use clay_dioxus_kit::PanelPage;
+use clay_dioxus_kit::use_pane_rack;
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::Context;
@@ -17,6 +23,7 @@ use clay_mdk::Error;
 use clay_mdk::Facet;
 use clay_mdk::FacetState;
 use clay_mdk::hooks::PresentationSlot;
+use clay_mdk::hooks::Stylesheet;
 use clay_mdk::hooks::use_facet;
 use clay_mdk::hooks::use_rows;
 use dioxus::prelude::*;
@@ -25,10 +32,10 @@ use micro_layout_manifest::LayoutConfig;
 use micro_layout_manifest::LayoutPanels;
 use micro_layout_manifest::LayoutView;
 use micro_layout_manifest::Panel;
-use micro_layout_manifest::SHELL_NAV_BUTTON;
+use micro_layout_manifest::SHELL_NAVIGATION_RACK;
 
 /// Bind the panels collection and the arrangement facet, and publish the view over them. The
-/// shell's sidebar/back button is required (the view mounts it in its app bar), so the layout can
+/// shell's navigation rack is required (the view mounts it in its app bar), so the layout can
 /// be left on a compact host.
 async fn activate(context: Context) -> Result<(), Error> {
     let panels: Collection<String, Panel> = context
@@ -37,45 +44,46 @@ async fn activate(context: Context) -> Result<(), Error> {
     let config = context
         .config::<LayoutArrangement>()?
         .expect("manifest declares the layout configuration");
-    let nav_button = context
-        .require(SHELL_NAV_BUTTON)
+    let navigation_rack = context
+        .require(SHELL_NAVIGATION_RACK)
         .expect("a required binding is always resolved")
         .clone();
     context
-        .publish::<LayoutView>(move || view(panels.clone(), config.clone(), nav_button.clone()))?;
+        .publish::<LayoutView>(move || view(panels.clone(), config.clone(), navigation_rack.clone()))?;
     Ok(())
 }
 
 clay_mdk::export_micro!(activate, micro_layout_manifest::manifest);
 
-/// The layout's model and view in one root-scope render. First the app bar, then the toggles, one
+/// The layout's own stylesheet: the layout of its parts, which the kit has no component for. It
+/// names no colour, so a theme restyles the layout through the kit's tokens and parts.
+const STYLES: &str = include_str!("styles.css");
+
+/// The layout's model and view in one render. First the app bar, then the toggles, one
 /// per installed panel (the viewer's way to edit the arrangement), then the arrangement itself.
 fn view(
     panels: Collection<String, Panel>,
     config: Facet<LayoutConfig>,
-    nav_button: Capability,
+    navigation_rack: Capability,
 ) -> Element {
+    use_pane_rack(rsx! { PresentationSlot { reference: navigation_rack } });
     let rows = use_rows(&panels);
     let snapshot = use_facet(&config);
     let mut failure = use_signal(|| None::<String>);
     // Every state is the body of one frame (see `framed`). `Loading` is also what a released or
     // revoked document watch reads as, so it must keep the frame's app bar (the shell's
-    // sidebar/back button): without it a compact host has no way out of the panel.
+    // navigation rack): without it a compact host has no way out of the panel.
     let arrangement = match snapshot.state {
         FacetState::Loading => {
-            return framed(
-                rsx! { PresentationSlot { reference: nav_button } },
-                rsx! { p { role: "status", "Loading layout…" } },
-            );
+            return framed(rsx! { p { role: "status", "Loading layout…" } });
         }
         // No document yet: nothing is shown (see `LayoutConfig`).
         FacetState::Absent => LayoutConfig::default(),
         FacetState::Present(arrangement) => arrangement,
     };
     framed(
-        rsx! { PresentationSlot { reference: nav_button } },
         rsx! {
-            div { class: "mx-4 flex flex-wrap gap-2", role: "toolbar", "aria-label": "Panels",
+            div { "part": "layout-toggles", role: "toolbar", "aria-label": "Panels",
                 for row in rows.iter() {
                     {
                         let shown = arrangement.visible.contains(&row.key);
@@ -88,12 +96,12 @@ fn view(
                         let arrangement = arrangement.clone();
                         let config = config.clone();
                         rsx! {
-                            button {
+                            Button {
                                 key: "toggle-{row.key}",
-                                class: "rounded-md border border-border px-4 py-2 focus-visible:outline",
-                                "aria-label": "{label}",
-                                "aria-pressed": "{shown}",
-                                onclick: move |_| {
+                                variant: ButtonVariant::Outline,
+                                label: label.clone(),
+                                pressed: Some(shown),
+                                onclick: move |()| {
                                     let mut next = arrangement.clone();
                                     if shown {
                                         next.visible.retain(|id| *id != key);
@@ -109,7 +117,7 @@ fn view(
                 }
             }
             if let Some(problem) = failure() {
-                p { class: "mx-4", role: "alert", "{problem}" }
+                p { "part": "layout-problem", role: "alert", "{problem}" }
             }
             for id in arrangement.visible.iter() {
                 {
@@ -118,17 +126,21 @@ fn view(
                     rsx! {
                         section {
                             key: "panel-{id}",
-                            class: "mx-4 rounded-md border border-border p-4",
+                            "part": "layout-slot",
                             "aria-label": "{title} panel",
-                            match row {
-                                Some(row) => rsx! {
-                                    PresentationSlot {
-                                        reference: row.attachments[row.value.content.index()].clone(),
+                            Card {
+                                CardContent {
+                                    match row {
+                                        Some(row) => rsx! {
+                                            PresentationSlot {
+                                                reference: row.links[row.value.content.index()].clone(),
+                                            }
+                                        },
+                                        None => rsx! {
+                                            p { role: "status", "Panel {id} is not installed." }
+                                        },
                                     }
-                                },
-                                None => rsx! {
-                                    p { role: "status", "Panel {id} is not installed." }
-                                },
+                                }
                             }
                         }
                     }
@@ -138,13 +150,16 @@ fn view(
     )
 }
 
-/// The layout's frame: the app bar with `leading` (the shell's sidebar/back button), then `body`.
-/// Every state of the view goes through it, so no state leaves the panel without a way out.
-fn framed(leading: Element, body: Element) -> Element {
+/// The layout's frame: the app bar, then `body`, under the shell's navigation rack that
+/// `use_pane_rack` places at the top-left. Every state of the view goes through it, so no state
+/// leaves the panel without a way out.
+fn framed(body: Element) -> Element {
     rsx! {
-        div { class: "flex flex-col gap-4",
-            AppBar { title: "Layout", leading }
-            {body}
+        PanelPage { app_bar: rsx! { AppBar { title: "Layout" } },
+            div { class: "ct-layout",
+                Stylesheet { css: STYLES }
+                {body}
+            }
         }
     }
 }
@@ -155,15 +170,13 @@ mod tests {
     use dioxus_core::Mutation;
     use dioxus_core::VirtualDom;
 
-    // The app bar's leading button is rendered beside the body whatever the body is, which is
-    // what keeps the `Loading layout…` state from being a dead end on a compact host.
+    // The pane's rack is rendered beside the body whatever the body is, which is what keeps the
+    // `Loading layout…` state from being a dead end on a compact host.
     #[test]
-    fn the_frame_keeps_the_leading_button_beside_a_loading_body() {
+    fn the_frame_keeps_the_rack_beside_a_loading_body() {
         fn app() -> Element {
-            framed(
-                rsx! { button { "aria-label": "Open sidebar" } },
-                rsx! { p { role: "status", "Loading layout…" } },
-            )
+            use_pane_rack(rsx! { button { "aria-label": "Open sidebar" } });
+            framed(rsx! { p { role: "status", "Loading layout…" } })
         }
         let mut dom = VirtualDom::new(app);
         let edits = dom.rebuild_to_vec().edits;
