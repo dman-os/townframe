@@ -81,15 +81,24 @@ async fn lead() {
     });
     // web-sys keeps the Web Locks API behind its unstable-API cfg, so it is called through js-sys.
     let locks = js_sys::Reflect::get(&scope().navigator(), &"locks".into())
-        .expect("a worker navigator has locks");
+        .expect("the navigator answers a property read");
+    assert!(
+        !locks.is_undefined() && !locks.is_null(),
+        "a worker navigator has the Web Locks API"
+    );
     let request: js_sys::Function = js_sys::Reflect::get(&locks, &"request".into())
         .expect("locks has request")
         .unchecked_into();
-    drop(
-        request
-            .call2(&locks, &LEADER_LOCK.into(), &hold)
-            .expect("the lock request is made"),
-    );
+    let asked: js_sys::Promise = request
+        .call2(&locks, &LEADER_LOCK.into(), &hold)
+        .expect("the lock request is made")
+        .unchecked_into();
+    // A rejected request never grants the lock, so the worker would wait here silently and the page
+    // would sit at `running` until the test times out. The panic hook tells the page why instead.
+    let rejected = Closure::once(move |reason: JsValue| {
+        panic!("the {LEADER_LOCK} lock request was rejected: {reason:?}");
+    });
+    drop(asked.catch(&rejected));
     turn.recv().await.expect("the lock is granted");
 }
 
@@ -338,12 +347,15 @@ async fn parked_reload(store: &SqliteWflowStore<WebDb>, calls: Rc<Cell<u32>>) {
         .expect("the reloaded job reads")
         .expect("the reloaded job survives");
     assert_expected_wait(&job);
+    // Recovery leaves a parked job parked: nothing runs in this new process until the signal arrives,
+    // so this proves no eager re-execution. That a *respawned* handler does not rerun the recorded
+    // effect is the assertion after settlement.
     assert_eq!(
         calls.get(),
         0,
         "a new process did not rerun the pre-wait effect"
     );
-    passed("reload: new process durable_effect calls = 0");
+    passed("reload: no effect call in the new process while parked");
     passed("reload: browser-opfs restored parked on browser-signal at step 1");
 
     let ack = driver

@@ -37,7 +37,7 @@ Running a `wasm32-wasip3` workflow component inside the browser would add a seco
 - `LogStore` is the append-only ground truth. Opening a partition advances its authority epoch; appends are sequence-checked and epoch-fenced; reads and trims are paged.
 - `SnapStore` owns snapshot blobs and a monotonically committed pointer. Uploading a blob does not make it visible.
 - `MaterializedStore` is a rebuildable indexed read model for jobs, receipts, deadlines, live pins, and revisioned observation. It is never a second authority.
-- Boot rebuilds both the partition machine and materialized state from the latest committed snapshot plus the log suffix (`rebuild_from_stores`). A same-database SQLite transaction may compose append and materialization, as in `src/wflow_sqlite/lib.rs`, but it must not merge the traits or make the materialized tables authoritative.
+- Boot rebuilds both the partition machine and materialized state from the latest committed snapshot plus the log suffix (`rebuild_from_stores`). A same-database SQLite transaction may compose append and materialization, as `SqliteWflowStore::commit_transition_atomic` in `src/wflow_sqlite/lib.rs` offers; the driver itself appends and then applies in two steps (`Driver::commit`), so nothing in the portable path depends on that atomicity. Neither may merge the traits or make the materialized tables authoritative.
 
 `src/wflow_sqlite` implements the same contracts generically over `sqlite_rs::SqliteDb`; native `Database`, browser `WebDb`, and fault-injecting backends do not get different workflow semantics.
 

@@ -96,13 +96,9 @@ fn start_worker() {
     on_message.forget();
     let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
         // The worker's own report of a panic names the cause; the error event only says it died.
-        let current = document()
-            .get_element_by_id("status")
-            .expect("the page has #status")
-            .text_content();
-        if current.as_deref() == Some("running") {
-            status(&format!("failed: {}", event.message()));
-        }
+        // `status` keeps the first failure, so a death after `ready-to-reload` or `ok` still shows up
+        // as a failure instead of vanishing.
+        status(&format!("failed: {}", event.message()));
     });
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
     on_error.forget();

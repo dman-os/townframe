@@ -1,8 +1,8 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: PR 1 (`stack/wflow-01-wdk-replay`), PR 2 (`stack/wflow-02-core-machines`), PR 3 (`stack/wflow-03-driver-dst`), and PR 4 (`stack/wflow-04-sqlite-wasm-facade`) complete; PR 5 (`stack/wflow-05-e2e-web-adr`) in progress.
+Status: PR 1 (`stack/wflow-01-wdk-replay`), PR 2 (`stack/wflow-02-core-machines`), PR 3 (`stack/wflow-03-driver-dst`), PR 4 (`stack/wflow-04-sqlite-wasm-facade`), and PR 5 (`stack/wflow-05-e2e-web-adr`) complete; ADR 078 stays Proposed for operator review.
 Owner: operator + wflow track
-Updated: 2026-12-09
+Updated: 2026-12-10
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
 
 ---
@@ -679,3 +679,41 @@ data. `gc.auto` is `true` again.
 
 PR 5 is **complete**: every Task 4 check passed, and ADR 078 stays **Proposed** for operator review. GitHub
 CI has not run yet — all five stack PRs were opened as drafts, so the tip's CI greenness is still unproven.
+
+#### Independent review of PR 5 and the fixes it produced
+
+An independent read-only review of this PR found no blocking issue, two should-fix items, and several nits.
+The two should-fix items and one swallow are fixed on the tip:
+
+- `src/wflow_web/worker.rs` `lead()`: a rejected Web Lock request was unobserved. The request promise was
+  dropped, `turn.recv()` never resolved, and the page sat at `running` until the five-minute poll timed out.
+  The worker now asserts that the navigator really has the Web Locks API (a missing one reads as
+  `undefined`, not as an error) and attaches a rejection handler that panics, so the worker panic hook posts
+  `failed: …` to the page. `js_sys::Promise::catch` takes the closure itself; the promise it returns is
+  dropped on purpose.
+- `src/wflow_web/worker.rs` and `e2e/recovery.spec.ts`: the parked-reload step
+  `reload: new process durable_effect calls = 0` could not catch the replay mutant, because recovery leaves a
+  parked job parked and nothing respawns the handler before the signal arrives. It is now
+  `reload: no effect call in the new process while parked`, with a comment saying what it does prove; the
+  assertion after settlement remains the catcher.
+- `src/wflow_web/host.rs`: a worker `error` event arriving after `ready-to-reload` or `ok` was dropped. Every
+  error event now goes through `status()`, which keeps the first failure and otherwise overwrites the verdict.
+
+Re-verified on mothership-alpha in the same lane, with the fixes applied: `deno run --allow-all
+x/wflow-web.ts --build` PASS; `pnpm --dir src/wflow_web e2e` **1 passed (10.0 s)**;
+`cargo x guardrails check-matrix --package wflow_web --target wasm32-unknown-unknown` **PASS (exit 0)**;
+`cargo x guardrails lint` **0 diagnostics**; `deno fmt --check`, `biome check` and `tsc --noEmit` PASS.
+
+Two checks could not be rerun there, both for environment reasons and neither caused by the diff:
+
+- The standalone `cargo clippy --config 'resolver.feature-unification="selected"' --locked -p wflow_web
+  --target wasm32-unknown-unknown --profile wasm-release -- -D warnings` fails in that lane because clang
+  cannot overwrite `sqlite-wasm-rs` build-script objects that mbx restored read-only and hardlinked into its
+  store (`Operation not permitted`), reproduced after `cargo clean -p sqlite-wasm-rs`. The matrix cell runs
+  the same clippy over the same crate, target and profile with `--no-default-features` and passed.
+- Native clippy of `wflow_web` was not rerun: `host.rs` and `worker.rs` are `#[cfg(target_arch = "wasm32")]`,
+  so the native build does not compile them.
+
+Left for the operator, not fixed here: no CI job runs the `wflow_web` Playwright spec; the OPFS pool capacity
+of 32 covers exactly the three scenario incarnations; and `host_parity.rs` compares the signal outcome as a
+JSON string where the browser spec compares parsed JSON.

@@ -143,7 +143,7 @@ test("OPFS reloads do not replay durable effects", async ({ page }) => {
     workerLocked,
     ...storeLaws,
     "reload: duplicate submit returned AlreadyExists",
-    "reload: new process durable_effect calls = 0",
+    "reload: no effect call in the new process while parked",
     "reload: browser-opfs restored parked on browser-signal at step 1",
     "reload: browser-signal delivered",
     /^reload: settled receipt: \{.*\}$/,

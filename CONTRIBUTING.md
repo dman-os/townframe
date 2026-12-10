@@ -222,7 +222,9 @@ checking remains a tracked follow-up.
   cargo x guardrails doctor
   cargo x guardrails lint
   cargo x guardrails api --all --check
-  cargo x guardrails check-matrix
+  cargo x guardrails check-matrix --target native
+  cargo x guardrails check-matrix --target wasm32-unknown-unknown
+  cargo x guardrails check-matrix --target wasm32-wasip3
   pnpm install --frozen-lockfile --filter @townframe/wflow_web
   pnpm --dir src/wflow_web e2e
   deno fmt --check x/wflow-web.ts src/wflow_web
@@ -234,7 +236,9 @@ checking remains a tracked follow-up.
   `wflow test::host_parity::test_native_vs_wasm_parity`; the browser test is
   `e2e/recovery.spec.ts` / `OPFS reloads do not replay durable effects`. The PR 5 focused lane passed
   **239/239 native tests** (`sqlite_rs` 104, `wflow_wdk` 1, `wflow_core` 83, `wflow_driver` 29,
-  `wflow_sqlite` 8, `wash_plugin_wflow` 2, `wflow` 12) and **1/1 Chromium recovery tests**. Run Cargo from
+  `wflow_sqlite` 8, `wash_plugin_wflow` 2, `wflow` 12) and **1/1 Chromium recovery tests**. The matrix was
+  verified as three `--target` passes (149 + 98 + 56 = 303 commands, the whole selection) because one
+  unfiltered run does not fit the build volume. Run Cargo from
   the dev shell with `CARGO_TARGET_DIR` unset. Do not substitute a full unrelated workspace test run for
   this focused lane.
 - `./src/mltools/`: ML abstractions.
