@@ -595,12 +595,87 @@ the complete serialized receipt so the browser test can compare it exactly acros
 - [x] Write ADR 078 in ADR 000's shape: context, the three approaches above, numbered decisions for the
   store split, sans-IO machines, durability pipeline, host replay ownership, native/Wasm/browser targets,
   and compaction; consequences and deferred JS/component-host work. Status is Proposed for operator review.
-- [ ] Update the repo guide and PR 5 ledger with actual test names, commands and counts; mark PR 5 complete
+- [x] Update the repo guide and PR 5 ledger with actual test names, commands and counts; mark PR 5 complete
   only after the checks below pass.
-- [ ] On mothership-alpha run `cargo nextest run -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver
+- [x] On mothership-alpha run `cargo nextest run -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver
   -p wflow_sqlite -p wash_plugin_wflow -p wflow`, `cargo clippy --all-targets --all-features` for those
   crates plus `wflow_web`, `cargo x sql check --all`, `cargo x guardrails doctor`, `cargo x guardrails lint`,
   `cargo x guardrails api --all --check`, `cargo x guardrails check-matrix`, and the Playwright spec.
-- [ ] Plant and revert one browser-recovery mutant: rerun the pre-wait effect during replay; expect the
+- [x] Plant and revert one browser-recovery mutant: rerun the pre-wait effect during replay; expect the
   reload assertion on the zero effect counter to fail. Record the catch in the ledger.
-- [ ] Commit as `docs(wflow): record the portable runtime architecture`, then push the final mirror.
+- [x] Commit as `docs(wflow): record the portable runtime architecture`, then push the final mirror.
+
+#### Task 4 verification evidence
+
+The full runtime lane ran on mothership-alpha in clean detached worktree
+`/home/dman-os/build/worktrees/wflow-05-generation-11-a-task-4-5762efc80` at `5762efc808ddaeafec2c26dbcb1077f67d337859`.
+Every command used `env -u CARGO_TARGET_DIR nix develop -c ...`; the occupied `wflow-05` worktree was
+not used. That commit differs from reviewed Task 3 HEAD `6edc8359a` only in `CONTRIBUTING.md`, ADR 078,
+and this plan.
+
+| Command / behavior | Result |
+| --- | --- |
+| `cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --release --target wasm32-wasip3 -p test_wflows` | PASS; release fixture built in 14.50 s before native tests |
+| `cargo nextest run -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver -p wflow_sqlite -p wash_plugin_wflow -p wflow` | **239/239 passed, 0 skipped** in 11.751 s: `sqlite_rs` 104, `wflow_wdk` 1, `wflow_core` 83, `wflow_driver` 29, `wflow_sqlite` 8, `wash_plugin_wflow` 2, `wflow` 12 |
+| Native `cargo clippy --all-targets --all-features` with the eight explicit `-p` arguments and `-- -D warnings` | PASS in 1 m 30 s |
+| Browser `cargo clippy --config 'resolver.feature-unification="selected"' --locked -p wflow_web --target wasm32-unknown-unknown --profile wasm-release -- -D warnings` | PASS in 53.97 s |
+| `cargo x sql check --all` | PASS for 40 SQL contexts; `src/wflow_sqlite`: 1 migration, 33 queries |
+| `cargo x guardrails doctor` | PASS |
+| `cargo x guardrails lint` | **0 diagnostics; 1546 source modules inventoried** |
+| `cargo x guardrails api --all --check` | PASS for all 42 API contracts |
+| `cargo x guardrails check-matrix` — first run | **FAIL (environment):** `No space left on device (os error 28)` creating `src/wasm_utils_rs/target/check/wasm32-unknown-unknown/wasm-release`; `/home/dman-os/build` had 0 available |
+| Controller `/opt/mbx/current/bin/mbx gc` after dry-run | Cleanup succeeded: two managed target directories removed, 23.6 GiB released, 25 GiB available; no source/user files deleted |
+| `cargo x guardrails check-matrix` — rerun at the same clean exact SHA after cleanup | **FAIL (environment):** `Not a directory (os error 20)` creating the root `target`; exit 101. Controller confirmed root/guest managed-target symlinks were dangling after gc removed their destinations; no code finding |
+| `cargo x guardrails check-matrix --package <crate> --target <triple>` over `wflow_wdk`, `wflow_core`, `wflow_driver`, `wflow_sqlite`, `wflow_web`, `sqlite_rs`, `test_wflows`, `wflow` × the three targets | **PASS: 24 invocations, all exit 0**, 25 clippy commands. The zero-command cells are crates that declare no contract for that target, which a `--package` filter treats as a legitimate pass |
+| `cargo x guardrails check-matrix --target native` | **PASS: exit 0, 149/149 commands** |
+| `cargo x guardrails check-matrix --target wasm32-unknown-unknown` | **PASS: exit 0, 98/98 commands** |
+| `cargo x guardrails check-matrix --target wasm32-wasip3` | **PASS: exit 0, 56/56 commands** |
+| `pnpm install --frozen-lockfile --filter @townframe/wflow_web` | PASS; lockfile up to date, 93 packages linked |
+| `pnpm --dir src/wflow_web e2e` before mutation | **1/1 passed**: `OPFS reloads do not replay durable effects`, 6.3 s test |
+| `deno fmt --check x/wflow-web.ts src/wflow_web` | PASS; checked 5 files |
+| `biome check src/wflow_web` | PASS; checked 4 files, no fixes |
+| `pnpm exec tsc --project src/wflow_web/tsconfig.json --noEmit` | PASS; no diagnostics |
+
+The 12 `wflow` tests include `test::host_parity::test_native_vs_wasm_parity`,
+`test::recover_from_log::recovers_partition_from_log_only_without_duplicate_transitions`,
+`test::fails_until_told::test_fails_until_told_survives_restart`,
+`test::recv_message_then_effect::test_recv_message_then_effect_succeeds`,
+`test::recv_message_then_effect::test_promise_then_effect_succeeds`, both buffered and parked receive
+tests, both sleep tests, cancellation, `fails_once`, and the 24-step effect chain. `wflow_sqlite` ran all
+three store-law tests, atomic commit, snapshot/trim/reopen, and all three fault/crash recovery tests;
+`wash_plugin_wflow` ran the valid protocol roundtrip and malformed-import fault containment tests.
+
+**Browser recovery mutant:** the prescribed handler-entry counter mutation was first caught after signal
+settlement (`settlement did not replay the pre-wait effect`, left 1/right 0). That was not accepted as the
+named catcher: a parked wait does not respawn its handler until the signal resolves, so the earlier zero-call
+assertion had legitimately passed. Without changing the spec or removing any assertion, the uncommitted
+mutant gained an early public `signal` call to drive replay before the existing named assertion. The rerun
+failed in 4.6 s with:
+
+```text
+assertion `left == right` failed: a new process did not rerun the pre-wait effect
+  left: 1
+ right: 0
+```
+
+Playwright reported **0 passed / 1 failed**, identifying
+`e2e/recovery.spec.ts:109:1 › OPFS reloads do not replay durable effects`; this was not a timeout. The
+mutation was a single early public `signal` call added to `src/wflow_web/worker.rs` on top of the
+prescribed handler-entry counter change; no spec assertion was touched.
+`git checkout -- src/wflow_web/worker.rs` then removed the entire mutation; `git diff`, cached diff, and
+`git status --short` were empty. The unchanged real spec passed **1/1** again (6.4 s test, 10.1 s total).
+
+**Matrix coverage and why it ran split.** The three whole-workspace passes ran in
+`/home/dman-os/build/worktrees/wflow-05-generation-11-a-task-4-matrix-fresh-5762efc80` at the same
+`5762efc808ddaeafec2c26dbcb1077f67d337859`, split by `--target`. 149 + 98 + 56 = **303 commands**, which is
+exactly what an unfiltered `--dry-run` enumerates, so the split covers the whole matrix selection. It had to
+be split because one unfiltered run does not fit the machine: `/home/dman-os/build` is a fixed 58.8 GB
+loop-backed ext4 volume (`/dev/loop0` over `/var/lib/build.img`), the mbx cache had passed its
+`gc.max_total_size = 40GiB` budget, and automatic collection therefore pruned the managed target directories
+of checkouts that were still mid-build, leaving `target` symlinks dangling — the cause of both failures
+above. During the split runs `gc.auto` was temporarily `false` and `mbx gc` was run between passes (14.4 GiB
+released before the second pass); only the dangling symlinks were removed by hand, never cache or source
+data. `gc.auto` is `true` again.
+
+PR 5 is **complete**: every Task 4 check passed, and ADR 078 stays **Proposed** for operator review. GitHub
+CI has not run yet — all five stack PRs were opened as drafts, so the tip's CI greenness is still unproven.

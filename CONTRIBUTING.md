@@ -232,8 +232,10 @@ checking remains a tracked follow-up.
 
   The public-API host-parity test is
   `wflow test::host_parity::test_native_vs_wasm_parity`; the browser test is
-  `e2e/recovery.spec.ts` / `OPFS reloads do not replay durable effects`. Run Cargo from the dev
-  shell with `CARGO_TARGET_DIR` unset. Do not substitute a full unrelated workspace test run for
+  `e2e/recovery.spec.ts` / `OPFS reloads do not replay durable effects`. The PR 5 focused lane passed
+  **239/239 native tests** (`sqlite_rs` 104, `wflow_wdk` 1, `wflow_core` 83, `wflow_driver` 29,
+  `wflow_sqlite` 8, `wash_plugin_wflow` 2, `wflow` 12) and **1/1 Chromium recovery tests**. Run Cargo from
+  the dev shell with `CARGO_TARGET_DIR` unset. Do not substitute a full unrelated workspace test run for
   this focused lane.
 - `./src/mltools/`: ML abstractions.
 - `./src/pauperfuse/`: Worktrees and FUSE.
