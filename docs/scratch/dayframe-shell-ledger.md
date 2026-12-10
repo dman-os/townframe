@@ -8,6 +8,17 @@ Updated: 2026-11-05 (S1, S2, S2b and S3 landed)
 Branch `feat/dayframe-shell`, stacked on PR #79 (`feat/better-collections`). Design: FDR 006
 (shell grammar) and ADR 032 (shell micro and component kit), both accepted 2026-11-05.
 
+## Drawer MVP (UNSTABLE, 2026-12-09)
+
+- The Lab guest may declare `#unstableDrawerSteward`, effective only with the operator's
+  `org.example.daybook.cartridges.grant.unstableDrawerSteward/main` grant. This is an explicitly
+  unstable whole-cartridge superpower over current and future drawers; ordinary `#drawers`
+  consent remains per drawer, and dispatch methods retain their separate `#method` admission.
+- Acceptance must distinguish missing authority, denial, empty content, local persistence, and
+  observed peer synchronization. Reload must restore realm sessions, and revocation must be
+  checked against an authorized online positive-control peer. Role-based cartridge access and
+  bid-as-promise semantics remain deferred to the nodule runtime ledger.
+
 ## Operator decisions (2026-11-05)
 
 - Most micros ship as Wasm; native only where needed. Wasmtime runs on Android.
