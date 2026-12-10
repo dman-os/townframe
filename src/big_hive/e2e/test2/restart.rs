@@ -9,6 +9,7 @@ use super::super::content::read;
 use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::link;
+use super::Wire;
 use super::heads;
 use super::peek;
 use super::write;
@@ -175,6 +176,50 @@ forced_order_cases! {
     payload_first_owner_restarts: (true, false),
     payload_first_reader_restarts: (false, true),
     payload_first_both_restart: (true, true),
+}
+
+/// A write made while the two are apart is pulled after the reader restarts, with no round and no
+/// document ask asked for. The reader's session with the owner ends, the owner then writes content
+/// the reader has no copy of, and the reader reopens on its database: its peer cursors are
+/// persisted with the old session's position, so the new connection must resume from them rather
+/// than settle past what the reader lacks, and the write must arrive without anyone driving a sync.
+/// The `restart_cases` table restarts a reader whose connection never carried this content, so
+/// nothing there can fail in this way — this is the liveness half of law L10 (a restart loses no
+/// write), where the lost write is one made *during* the outage.
+#[tokio::test]
+async fn a_write_while_apart_is_pulled_after_the_readers_restart_with_no_ask() {
+    let (a, mut b) = (Node::open(1).await, Node::open(2).await);
+    let mut wire = Wire::open(&a, &b).await;
+    let doc = a.create_doc().await.unwrap();
+    write(&a, doc, "title", "before").await;
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    assert_eq!(read(&b, &doc, "title").await.as_deref(), Some("before"));
+
+    wire.cut().await;
+    drop(wire);
+    write(&a, doc, "while-apart", "written").await;
+    b.restart().await;
+    link(&a, &b).await;
+
+    assert_eq!(
+        read(&b, &doc, "while-apart").await.as_deref(),
+        Some("written"),
+        "the write made while apart arrives with no round asked for"
+    );
+    assert_eq!(
+        heads(&a, doc).await,
+        heads(&b, doc).await,
+        "the reader caught the whole tree up, not only the one key"
+    );
+    let state = b.doc_head_state(&doc).await.expect("b holds the tree");
+    assert_eq!(
+        state.automerge_heads_rev, state.tree_rev,
+        "b's live copy caught up to everything it stores"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 /// Both ends restart after they converged: each still holds the document exactly as it was, with
