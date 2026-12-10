@@ -26,7 +26,7 @@ pub use holder::SocketState;
 
 use big_node::BigNode;
 use big_node::Listeners;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::SqliteRuntime;
@@ -170,8 +170,8 @@ pub struct PeerSettings {
 impl PeerSettings {
     /// The id (lowercase hex) of the endpoint a bootstrap ticket names.
     fn ticket_node_id(ticket: &str) -> Res<String> {
-        let addr = big_node::peers::parse_ticket(ticket)?;
-        Ok(data_encoding::HEXLOWER.encode(addr.id.as_bytes()))
+        let ticket = big_node_core::peers::parse_ticket(ticket)?;
+        Ok(data_encoding::HEXLOWER.encode(ticket.addr.id.as_bytes()))
     }
 
     /// Adds `ticket`, replacing an entry for the same endpoint (so a node that changed its
@@ -189,24 +189,22 @@ impl PeerSettings {
         Ok(true)
     }
 
-    /// The peers config a node boots with: dial the bootstrap list under the default mirroring
-    /// policy, or under the relay policy when the node is a relay.
-    pub fn peers_config(&self, relay: bool) -> Res<big_node::peers::PeersConfig> {
+    /// The peers config a node boots with: dial the bootstrap list. What a peer is served is
+    /// keyhive standing, so a relay differs from a user node by what it is delegated, not by how
+    /// it connects.
+    pub fn peers_config(&self) -> Res<big_node_core::peers::PeersConfig> {
         let dial = self
             .bootstrap
             .iter()
-            .map(|ticket| big_node::peers::parse_ticket(ticket))
+            .map(|ticket| {
+                big_node_core::peers::parse_ticket(ticket)
+                    .map(big_node_core::peers::DialTarget::from)
+            })
             .collect::<Res<Vec<_>>>()?;
-        Ok(big_node::peers::PeersConfig {
+        Ok(big_node_core::peers::PeersConfig {
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
-            policy: if relay {
-                big_node::peers::PolicyChoice::Custom(Arc::new(big_node::peers::RelayPolicy::new(
-                    dial,
-                )))
-            } else {
-                big_node::peers::PolicyChoice::Mirror(big_node::peers::MirrorPolicy { dial })
-            },
+            dial,
             ..default()
         })
     }
@@ -231,7 +229,7 @@ impl NodeSettings {
         rand::rng().fill_bytes(&mut seed);
         let settings = Self {
             version: Self::VERSION,
-            node_id: big_node::node_id(&seed),
+            node_id: big_node_core::node_id(&seed),
             peers: None,
             relay: false,
             dev: DevSettings::default(),
@@ -242,7 +240,9 @@ impl NodeSettings {
         let path = root.join(Self::FILE);
         let bytes = serde_json::to_vec_pretty(&settings)?;
         let secrets = SecretStore::boot().await?;
-        big_node::IdentityKeyring(&secrets).store(&seed).await?;
+        big_node_core::IdentityKeyring(&secrets)
+            .store(&seed)
+            .await?;
         let result = (|| -> Res<()> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
@@ -255,7 +255,7 @@ impl NodeSettings {
         })();
         if let Err(error) = result {
             // The node never came to be, so its keyring entries go with the failed init.
-            if let Err(cleanup) = big_node::delete_secrets(&secrets, &seed).await {
+            if let Err(cleanup) = big_node_core::delete_secrets(&secrets, &seed, None).await {
                 return Err(error.wrap_err(cleanup));
             }
             secrets.stop().await?;
@@ -308,7 +308,7 @@ impl NodeSettings {
         )
         .map_err(|_| eyre::eyre!("node.json holds a 32 byte identity seed"))?;
         object.insert("version".into(), Self::VERSION.into());
-        object.insert("node_id".into(), big_node::node_id(&seed).into());
+        object.insert("node_id".into(), big_node_core::node_id(&seed).into());
         Ok(Some(seed))
     }
 
@@ -335,7 +335,7 @@ impl NodeSettings {
             .wrap_err_with(|| format!("parsing {} as a version 2 node", path.display()))?;
         let secrets = SecretStore::boot().await?;
         let migrated = async {
-            let identity = big_node::IdentityKeyring(&secrets);
+            let identity = big_node_core::IdentityKeyring(&secrets);
             identity.store(&seed).await?;
             eyre::ensure!(
                 identity.load(&settings.node_id).await? == seed,
@@ -381,7 +381,7 @@ impl NodeSettings {
             // Fail on a bad ticket whichever command reads the settings, not when a node
             // happens to boot it.
             peers
-                .peers_config(settings.relay)
+                .peers_config()
                 .wrap_err_with(|| format!("{}: bootstrap list", path.display()))?;
         }
         Ok(settings)
@@ -401,7 +401,9 @@ impl NodeSettings {
     }
 
     pub async fn seed(&self, secrets: &SecretStore) -> Res<[u8; 32]> {
-        big_node::IdentityKeyring(secrets).load(&self.node_id).await
+        big_node_core::IdentityKeyring(secrets)
+            .load(&self.node_id)
+            .await
     }
 
     /// The node's id: the public half of the identity seed, as the repo derives its own peer id.
@@ -419,8 +421,8 @@ impl NodeSettings {
         let bootstrap = self.peers.iter().flat_map(|peers| &peers.bootstrap);
         std::iter::once(Ok(own))
             .chain(bootstrap.map(|ticket| {
-                let addr = big_node::peers::parse_ticket(ticket)?;
-                Ok(addr.id.as_bytes().to_vec())
+                let ticket = big_node_core::peers::parse_ticket(ticket)?;
+                Ok(ticket.addr.id.as_bytes().to_vec())
             }))
             .map(|key: Res<Vec<u8>>| {
                 Ok(big_cabinet_core::dmeta::MultibaseKey::try_from(
@@ -454,25 +456,18 @@ impl HeldNode {
             settings
                 .peers
                 .as_ref()
-                .map(|peers| peers.peers_config(settings.relay))
+                .map(PeerSettings::peers_config)
                 .transpose()?
         } else {
             None
         };
         let runtime = Arc::new(SqliteRuntime::new(default()));
-        let bindings = big_node::Bindings::in_directory(&runtime, root, None).await?;
+        let bindings = big_node::Bindings::in_directory(&runtime, root).await?;
         let secrets = Arc::new(SecretStore::boot().await?);
         let seed = settings.seed(&secrets).await?;
         let config = big_node::Config {
-            repo: big_repo::Config {
-                node_identity_seed: seed,
-                storage: bindings.repo,
-                scope_key: "day".into(),
-                hidden_parts: default(),
-                automerge_frontier_group_scope: default(),
-                causal_checkpoint_group_scope: default(),
-                group_part_group_scope: default(),
-            },
+            identity_seed: seed,
+            hive: default(),
             sql: bindings.sql,
             schemas,
             secrets: Arc::clone(&secrets),

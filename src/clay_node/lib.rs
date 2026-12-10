@@ -37,11 +37,7 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersProtocol;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
-use big_cabinet_core::drawer::protocol::RememberDrawer;
+use big_cabinet_core::drawer::DrawerId;
 use big_cartridges_core::Revision;
 use big_cartridges_core::protocol::CartridgesProtocol;
 use big_dispatch_core::DispatchProtocol;
@@ -52,12 +48,12 @@ use day_node::Booted;
 use day_node::LockRole;
 use day_node::NodeDir;
 use day_node::NodeSettings;
+use service_client_core_rs::transport::Client;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use service_client_native_rs::Client;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -311,7 +307,7 @@ impl NodeComposition {
     /// node's root authority, so it is for the host's own installs at boot and is never handed to
     /// a micro (a micro's only way out is its [`Self::egress`]).
     pub fn operator_transport(&self) -> OperatorTransport {
-        let node = self.booted.node();
+        let node = &self.booted.node().core;
         OperatorTransport {
             router: big_dispatch::xrpc_router(
                 node.dispatch.client.clone(),
@@ -327,6 +323,7 @@ impl NodeComposition {
     pub fn address(&self) -> String {
         self.booted
             .node()
+            .core
             .peers
             .as_ref()
             .expect("the composition attaches the peers service")
@@ -428,28 +425,22 @@ struct Minting {
     root: CapId,
     dispatch: Client<DispatchProtocol>,
     docs: Client<DocsProtocol>,
-    drawers: Client<DrawersProtocol>,
     blobs: Client<BlobsProtocol>,
     nodules: Client<NodulesProtocol>,
     cartridges: Client<CartridgesProtocol>,
-    /// The drawers actor, which holds the known-drawers registry (see [`mirror_drawers`]).
-    drawers_actor: CapId,
-    known_drawers: DrawerId,
 }
 
 impl Minting {
     fn of(node: &big_node::BigNode) -> Self {
+        let node = &node.core;
         Self {
             authority: node.authority.client.clone(),
             root: node.authority.root,
             dispatch: node.dispatch.client.clone(),
             docs: node.docs.client.clone(),
-            drawers: node.drawers.client.clone(),
             blobs: node.blobs.client.clone(),
             nodules: node.nodules.client.clone(),
             cartridges: node.cartridges.client.clone(),
-            drawers_actor: node.drawers_actor.capability,
-            known_drawers: node.drawers.local().known_drawers_id,
         }
     }
 
@@ -491,8 +482,7 @@ async fn install_one(minting: &Minting, install: MicroInstall) -> Res<Installed>
     )
     .await
     .wrap_err_with(|| format!("minting the capability of micro {micro}"))?;
-    let mirrored: Vec<DrawerId> = drawers.iter().map(|(drawer, _)| drawer.clone()).collect();
-    mirror_drawers(minting, &mirrored, &micro).await?;
+    let granted_drawers: Vec<DrawerId> = drawers.iter().map(|(drawer, _)| drawer.clone()).collect();
     let doc_capability = if drawers.is_empty() {
         None
     } else {
@@ -519,7 +509,7 @@ async fn install_one(minting: &Minting, install: MicroInstall) -> Res<Installed>
         Some(blob_drawers) => {
             for drawer in blob_drawers {
                 assert!(
-                    mirrored.contains(drawer),
+                    granted_drawers.contains(drawer),
                     "micro {micro}'s blob drawer {drawer} is not among its granted drawers"
                 );
             }
@@ -578,51 +568,6 @@ async fn install_one(minting: &Minting, install: MicroInstall) -> Res<Installed>
         state: Arc::new(MintedState::new(doc_capability)),
         revision: None,
     })
-}
-
-/// Remembers each of `drawers` as mirrored on this node. The micro reads its drawers through this
-/// node, and a node fetches from its peers only the drawers it mirrors: `big_node`'s peer policy
-/// wants only the `mirror` entries of the node's own known-drawers list, and another node's read
-/// grant makes a drawer available to this one without making it wanted. So every drawer granted to
-/// a micro is remembered here, mirrored, or the micro's reads stay empty forever. Remembering a
-/// remembered drawer changes nothing.
-async fn mirror_drawers(minting: &Minting, drawers: &[DrawerId], micro: &str) -> Res<()> {
-    if drawers.is_empty() {
-        return Ok(());
-    }
-    let registry = minting
-        .drawers
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(minting.drawers_actor).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::from([(minting.known_drawers.clone(), DrawerAccess::Admin)]),
-                    create: false,
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .wrap_err("minting the known-drawers capability")?
-        .capability_id;
-    for drawer in drawers {
-        minting
-            .drawers
-            .call(
-                RequestContext::root(),
-                RememberDrawer {
-                    capability: registry,
-                    drawer_id: drawer.clone(),
-                    mirror: true,
-                },
-            )
-            .await
-            .wrap_err_with(|| format!("mirroring drawer {drawer} for micro {micro}"))?;
-    }
-    Ok(())
 }
 
 /// Opens the micro's actor below the `micros` subsystem actor, which is opened first. A subsystem

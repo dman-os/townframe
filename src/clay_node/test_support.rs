@@ -13,11 +13,8 @@ use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::protocol::CreateDrawer;
-use big_cabinet_core::drawer::protocol::CreateLayout;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::DrawerId;
+use big_cabinet_core::drawer::service::CreateDrawer;
 use bytes::Bytes;
 use clay_guest_session::egress::DispatchEgress;
 use http_body_util::BodyExt;
@@ -60,63 +57,36 @@ pub fn note_schemas() -> Arc<big_cabinet::SchemaRepo> {
 
 pub const NOTE: &str = "org.example.note";
 
-/// Creates a drawer of its own as the node's drawers actor does. (The node's two required local
-/// drawers hold every document, so a document in one is in the other.)
-pub async fn create_drawer(node: &big_node::BigNode, name: &str) -> DrawerId {
-    node.drawer_access
-        .grants()
-        .grant(
-            &RequestContext::root(),
-            node.drawers_actor.actor.actor_id,
-            big_cabinet_core::drawer::protocol::CREATE_DRAWER_OBJECT.into(),
-            Rights::USE,
-            None,
-        )
-        .await
-        .unwrap();
-    let capability = node
+/// Creates a drawer of its own as the node's operator does, and returns its id as a [`DrawerId`]
+/// (`DocId`).
+pub async fn create_drawer(node: &big_node::BigNode, _name: &str) -> DrawerId {
+    let created = node
+        .core
         .drawers
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    create: true,
-                    ..DrawerScope::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .unwrap()
-        .capability_id;
-    node.drawers
-        .client
-        .call(
-            RequestContext::root(),
+            Authorization::identity(node.core.authority.root).metadata(),
             CreateDrawer {
-                capability,
-                command: CommandId::try_from(format!("create-drawer-{name}")).unwrap(),
-                layout: CreateLayout::SingleGroup,
+                capability: None,
+                accepts: None,
             },
         )
         .await
-        .unwrap()
-        .drawer_id
+        .unwrap();
+    DrawerId::new(created.drawer.node().0)
 }
 
-/// Creates a note in `drawer` as the node's drawers actor does, and returns its id.
+/// Creates a note in `drawer` as the node's operator does, and returns its id.
 pub async fn create_note(node: &big_node::BigNode, drawer: &DrawerId, text: &str) -> DocId {
     let placement = format!("drawer {drawer}");
     let capability = node
+        .core
         .docs
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
+            Authorization::identity(node.core.authority.root).metadata(),
             MintDocCapability {
                 capability: None,
                 scope: DocScope {
@@ -130,7 +100,8 @@ pub async fn create_note(node: &big_node::BigNode, drawer: &DrawerId, text: &str
         .await
         .unwrap()
         .capability_id;
-    node.docs
+    node.core
+        .docs
         .client
         .call(
             RequestContext::root(),

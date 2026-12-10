@@ -23,6 +23,8 @@ use crate::HeldNode;
 use crate::NodeSettings;
 use big_node::BigNode;
 use big_node::Listeners;
+use secret_utils_rs::SecretStore;
+use sqlite_rs::SqliteRuntime;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use utils_rs::prelude::Arc;
@@ -104,6 +106,20 @@ impl NodeDir {
     /// runtime directory.
     pub fn with_socket_dir(root: PathBuf, socket_dir: PathBuf) -> Self {
         Self { root, socket_dir }
+    }
+
+    /// Removes the keyring entries of the node in this directory, for tearing it down for good
+    /// ([`big_node_core::delete_secrets`]). A node that booted has its `node.sqlite`, whose realm
+    /// index names the realm proxies' keys, so it is opened and handed over; a directory whose node
+    /// never booted has no database and nothing but the identity entries to remove.
+    pub async fn delete_secrets(&self, secrets: &SecretStore) -> Res<usize> {
+        let seed = self.settings()?.seed(secrets).await?;
+        let path = self.root().join("node.sqlite");
+        let runtime = SqliteRuntime::new(default());
+        let sql = path
+            .exists()
+            .then(|| runtime.database(path, &[], "_sqlite_rs_migrations"));
+        big_node_core::delete_secrets(secrets, &seed, sql.as_ref()).await
     }
 
     pub fn root(&self) -> &Path {
@@ -583,7 +599,10 @@ impl NodeDir {
                 .pool_idle_timeout(None)
                 .build()?;
             match http
-                .get(format!("http://localhost/xrpc/{}", big_node::GET_NODE_INFO))
+                .get(format!(
+                    "http://localhost/xrpc/{}",
+                    big_node_core::GET_NODE_INFO
+                ))
                 .send()
                 .await
             {
@@ -613,7 +632,6 @@ impl NodeDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrets_rs::SecretStore;
 
     /// A holder with no socket takes the lock without a socket path, records no
     /// socket and its role, and leaves no boot lock for another process to wait on.
@@ -649,12 +667,12 @@ mod tests {
         let secrets = SecretStore::boot().await.unwrap();
 
         let seed = settings.seed(&secrets).await.unwrap();
-        assert_eq!(big_node::node_id(&seed), settings.node_id());
+        assert_eq!(big_node_core::node_id(&seed), settings.node_id());
         let node_json = std::fs::read_to_string(dir.root().join("node.json")).unwrap();
         assert!(!node_json.contains("identity_seed"));
         assert!(node_json.contains("node_id"));
 
-        assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(dir.delete_secrets(&secrets).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -687,7 +705,10 @@ mod tests {
         let seed = [9_u8; 32];
         let seed_hex = write_v1(&dir, &seed);
         // Before the migration the file reads as the node it becomes.
-        assert_eq!(dir.settings().unwrap().node_id(), big_node::node_id(&seed));
+        assert_eq!(
+            dir.settings().unwrap().node_id(),
+            big_node_core::node_id(&seed)
+        );
 
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         dir.migrate(&lock).await.unwrap();
@@ -707,7 +728,7 @@ mod tests {
         // Opening again is a no-op, and the node still opens.
         dir.migrate(&lock).await.unwrap();
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(dir.delete_secrets(&secrets).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -720,7 +741,7 @@ mod tests {
         let seed = [11_u8; 32];
         let seed_hex = write_v1(&dir, &seed);
         let secrets = SecretStore::boot().await.unwrap();
-        big_node::IdentityKeyring(&secrets)
+        big_node_core::IdentityKeyring(&secrets)
             .store(&seed)
             .await
             .unwrap();
@@ -734,7 +755,7 @@ mod tests {
                 .contains(&seed_hex)
         );
         assert_eq!(dir.settings().unwrap().seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed).await.unwrap();
+        dir.delete_secrets(&secrets).await.unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -758,7 +779,7 @@ mod tests {
         let settings = dir.settings().unwrap();
         assert!(settings.peers.is_some());
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed).await.unwrap();
+        dir.delete_secrets(&secrets).await.unwrap();
         secrets.stop().await.unwrap();
     }
 }

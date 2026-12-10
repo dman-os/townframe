@@ -5,8 +5,8 @@ allowed_dependencies = [
     "big_cabinet",
     "big_cabinet_core",
     "big_node",
-    "big_repo",
-    "secrets_rs",
+    "big_node_core",
+    "secret_utils_rs",
     "sqlite_rs",
     "utils_rs",
 ]

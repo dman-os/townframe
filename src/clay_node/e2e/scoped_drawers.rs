@@ -1,9 +1,10 @@
 //! Exercise the cartridge mount and its live grant follower, not an operator's drawer listing.
 
 use super::*;
-use big_cabinet_core::drawer::protocol::DrawersError;
-use big_cabinet_core::drawer::protocol::ListDrawers;
-use big_cabinet_core::drawer::protocol::ListedDrawers;
+use big_cabinet_core::drawer::DrawerId;
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::ListDrawers;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::decode_response;
 use service_client_core_rs::xrpc::encode_request;
@@ -17,7 +18,7 @@ async fn list(
     query: &str,
 ) -> (
     http::StatusCode,
-    Result<ListedDrawers, ClientError<DrawersError>>,
+    Result<DrawerViews, ClientError<DrawersError>>,
 ) {
     let wire = encode_request(ListDrawers::XRPC, &cx, &Default::default(), &json!({})).unwrap();
     let mut request = http::Request::builder()
@@ -118,11 +119,11 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
     }
     let egress = composition.egress(&micro).unwrap();
     let mut changes = composition.handles_changed(&micro).unwrap();
-    let ids = |answer: ListedDrawers| {
+    let ids = |answer: DrawerViews| {
         answer
             .drawers
             .into_iter()
-            .map(|row| row.drawer_id)
+            .map(|row| DrawerId::new(row.drawer.drawer.node().0))
             .collect::<Vec<_>>()
     };
     let query = async || list(egress.as_ref(), RequestContext::root(), "").await.1;

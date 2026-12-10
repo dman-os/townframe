@@ -1,6 +1,8 @@
-//! Read-only listing for the Lab micro's host-bound drawer scope on the frozen main wire.
-use big_cabinet_core::drawer::protocol::DrawersError;
-use big_cabinet_core::drawer::protocol::ListedDrawers;
+//! Read-only listing for the Lab micro's host-bound drawer scope on Keyline drawers.
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
@@ -14,7 +16,7 @@ use dioxus::prelude::*;
 
 #[cfg(any(test, target_os = "wasi"))]
 mod wire {
-    use big_cabinet_core::drawer::protocol::ListDrawers;
+    use big_cabinet_core::drawer::service::ListDrawers;
     use clay_mdk::method_core::Method;
     use clay_mdk::method_core::XrpcMethod;
 
@@ -57,7 +59,20 @@ impl From<ClientError<DrawersError>> for Notice {
     }
 }
 
-type Listing = Result<ListedDrawers, Notice>;
+type Listing = Result<DrawerViews, Notice>;
+
+fn standing_label(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Owner => "Owner",
+        Standing::Member {
+            level: MemberLevel::Edit,
+        } => "Member (Edit)",
+        Standing::Member {
+            level: MemberLevel::Read,
+        } => "Member (Read)",
+        Standing::Lapsed { .. } => "Lapsed",
+    }
+}
 
 #[component]
 pub(super) fn Drawers(close: Callback<()>) -> Element {
@@ -116,12 +131,12 @@ fn contents(listing: Option<&Listing>) -> Element {
         },
         Some(Ok(list)) => rsx! {
             ul { class: "flex flex-col gap-2 list-none", "aria-label": "Drawers in this scope",
-                for drawer in &list.drawers {
-                    li { key: "{drawer.drawer_id}",
+                for view in &list.drawers {
+                    li { key: "{view.drawer.drawer}",
                         Card { CardContent {
-                            h3 { class: "break-all", "{drawer.drawer_id}" }
-                            p { "Access: {drawer.access}" }
-                            p { class: "break-all", "Layout: {drawer.layout.tag().unwrap_or(\"Unknown\")}" }
+                            h3 { class: "break-all", "{view.drawer.drawer}" }
+                            p { "Standing: {standing_label(view.standing)}" }
+                            p { class: "break-all", "Descriptor: {view.drawer.descriptor}" }
                         } }
                     }
                 }
@@ -133,10 +148,11 @@ fn contents(listing: Option<&Listing>) -> Element {
 #[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
-    use big_cabinet_core::drawer::Drawer;
-    use big_cabinet_core::drawer::DrawerAccess;
-    use big_cabinet_core::drawer::protocol::DrawerId;
-    use big_cabinet_core::drawer::protocol::ListedDrawer;
+    use big_cabinet_core::DocId;
+    use big_cabinet_core::drawer::GroupKey;
+    use big_cabinet_core::drawer::node::DrawerId;
+    use big_cabinet_core::drawer::node::DrawerRef;
+    use big_cabinet_core::drawer::views::DrawerView;
     use clay_mdk::method_core::HttpMethod;
     use clay_mdk::method_core::Method;
 
@@ -161,7 +177,7 @@ mod tests {
     fn loading_and_empty_are_not_denials_or_failures() {
         assert!(html(None).contains("Loading drawers"));
         assert!(
-            html(Some(Ok(ListedDrawers { drawers: vec![] }))).contains("No drawers in this scope.")
+            html(Some(Ok(DrawerViews { drawers: vec![] }))).contains("No drawers in this scope.")
         );
         for (error, message) in [
             (ClientError::Method(DrawersError::Denied), "Access denied"),
@@ -170,7 +186,7 @@ mod tests {
                 "This host cannot connect Lab to a node.",
             ),
             (
-                ClientError::Method(DrawersError::Storage("PRIVATE path".into())),
+                ClientError::Method(DrawersError::Failed("PRIVATE path".into())),
                 "The node could not list drawers",
             ),
         ] {
@@ -185,22 +201,28 @@ mod tests {
     }
 
     #[test]
-    fn the_listing_shows_the_returned_drawer_id_layout_and_access() {
-        let descriptor = Drawer::self_doc();
-        let drawer_id = DrawerId::new([7; 32]);
+    fn the_listing_shows_the_returned_drawer_id_descriptor_and_standing() {
+        let drawer_id = DrawerId::new(GroupKey([7; 32]));
+        let descriptor = DocId::new([9; 32]);
         let id = drawer_id.to_string();
-        let page = html(Some(Ok(ListedDrawers {
-            drawers: vec![ListedDrawer {
-                drawer_id,
-                access: DrawerAccess::Relay,
-                layout: descriptor.layout.clone(),
-                descriptor,
+        let descriptor_id = descriptor.to_string();
+        let page = html(Some(Ok(DrawerViews {
+            drawers: vec![DrawerView {
+                drawer: DrawerRef {
+                    drawer: drawer_id,
+                    descriptor,
+                },
+                standing: Standing::Member {
+                    level: MemberLevel::Read,
+                },
+                realm_default: false,
+                docs: vec![],
             }],
         })));
         for detail in [
             id.as_str(),
-            "Access: Relay",
-            "Layout: org.example.daybook.drawer.selfDoc",
+            "Standing: Member (Read)",
+            descriptor_id.as_str(),
         ] {
             assert!(page.contains(detail), "{detail} missing: {page}");
         }

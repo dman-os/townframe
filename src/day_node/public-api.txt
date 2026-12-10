@@ -13,7 +13,7 @@ pub impl day_node::NodeSettings::fn load (root : & Path) -> Res < Self >
 pub impl day_node::NodeSettings::fn node_id (& self) -> String
 pub impl day_node::NodeSettings::fn via_keys (& self) -> Res < Vec < big_cabinet_core :: dmeta :: MultibaseKey > >
 pub impl day_node::PeerSettings::fn add_bootstrap (& mut self , ticket : & str) -> Res < bool >
-pub impl day_node::PeerSettings::fn peers_config (& self , relay : bool) -> Res < big_node :: peers :: PeersConfig >
+pub impl day_node::PeerSettings::fn peers_config (& self) -> Res < big_node_core :: peers :: PeersConfig >
 pub struct day_node::BlobSettings  { upload_hold_grace_secs: Option < u64 > }
 pub struct day_node::DevSettings  { allow_slot_takeover: bool }
 pub struct day_node::HeldNode  { node: BigNode }

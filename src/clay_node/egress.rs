@@ -16,23 +16,23 @@ use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
-use big_cabinet_core::drawer::protocol::DrawersError;
-use big_cabinet_core::drawer::protocol::ListDrawers;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::ListDrawers;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
-use big_nodule::egress;
-use big_nodule::egress::WorkloadCaller;
+use big_nodule_exec::egress;
+use big_nodule_exec::egress::WorkloadCaller;
 use clay_guest_session::egress::DispatchEgress;
 use clay_guest_session::egress::EgressBody;
 use futures::future::BoxFuture;
 use http::StatusCode;
 use method_core::Method as _;
 use micros_nodule::MicroHandles;
+use service_client_core_rs::transport::Client;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::encode_request;
-use service_client_native_rs::Client;
 use service_core_rs::xrpc::XrpcErrorEnvelope;
 use service_core_rs::xrpc::bearer_header_value;
 use service_core_rs::xrpc::domain_error_envelope;
@@ -60,7 +60,9 @@ impl From<&MicroHandles> for Binding {
                     ListDrawers::XRPC,
                     &RequestContext::root(),
                     &Default::default(),
-                    &ListDrawers { capability },
+                    &ListDrawers {
+                        capability: Some(capability),
+                    },
                 )
                 .expect("the node's typed list query encodes");
                 format!("/{}", scoped.path)

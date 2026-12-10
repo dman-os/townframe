@@ -5,7 +5,7 @@
 
 impl HttpTransport for clay_node::OperatorTransport
 pub clay_node::fn read_tickets (path : & Path) -> Res < Vec < String > >
-pub clay_node::test_support::async fn create_drawer (node : & big_node :: BigNode , name : & str) -> DrawerId
+pub clay_node::test_support::async fn create_drawer (node : & big_node :: BigNode , _name : & str) -> DrawerId
 pub clay_node::test_support::async fn create_note (node : & big_node :: BigNode , drawer : & DrawerId , text : & str) -> DocId
 pub clay_node::test_support::async fn read_datums (egress : & Arc < dyn DispatchEgress > , capability : CapId , doc_id : & DocId ,) -> (u16 , Value)
 pub clay_node::test_support::fn no_schemas () -> Arc < big_cabinet :: SchemaRepo >

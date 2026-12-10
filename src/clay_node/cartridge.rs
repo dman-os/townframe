@@ -183,6 +183,7 @@ impl NodeComposition {
         let component = match self
             .booted
             .node()
+            .core
             .blobs
             .service
             .read_all(&BlobId::new(wasm.digest.0), MAX_COMPONENT_OCTETS)

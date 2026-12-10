@@ -2,7 +2,7 @@
 //! This host tool neither creates a pin nor signs the envelope.
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::datum::Nsid;
-use big_cabinet_core::drawer::protocol::ListDrawers;
+use big_cabinet_core::drawer::service::ListDrawers;
 use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;

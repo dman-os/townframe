@@ -32,14 +32,14 @@ use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;
 use big_cartridges_core::test_support::FixtureCartridge;
-use big_dispatch::Caller;
-use big_dispatch::Operation;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::InvocationContext;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use bytes::Bytes;
 use clay_guest_session::InitialContext;
 use clay_guest_session::capabilities::Contract;
@@ -120,7 +120,12 @@ impl SurfaceSink<ComponentRef> for TextSink {
 async fn run_fixture(composition: &NodeComposition) -> BTreeMap<String, String> {
     let host = Host::new();
     let instance = host.start("dispatch-fixture");
-    let package = WasmPackage::from_env("dispatch")
+    let engine = clay_rt_wasmtime::WasmEngine::new(
+        wasm_rt_wasmtime::wasmtime::Engine::new(&wasm_rt_wasmtime::engine_config())
+            .expect("the node's engine config is valid"),
+    )
+    .expect("wasmtime engine");
+    let package = WasmPackage::from_env(&engine, "dispatch")
         .await
         .expect("the prepared dispatch component is valid");
     let context = InitialContext {
@@ -205,9 +210,10 @@ async fn a_wasmtime_micro_calls_a_granted_method_through_the_composition() {
         serve: false,
     };
     let composition = NodeComposition::boot(config()).await.unwrap();
-    let node_id = composition.node().node_id.clone();
+    let node_id = composition.node().core.node_id.clone();
     composition
         .node()
+        .core
         .dispatch
         .router
         .register(
@@ -249,7 +255,7 @@ async fn a_wasmtime_micro_calls_a_granted_method_through_the_composition() {
 
     let again = NodeComposition::boot(config()).await.unwrap();
     assert_eq!(
-        again.node().node_id,
+        again.node().core.node_id,
         node_id,
         "the identity is the directory's"
     );
@@ -355,15 +361,12 @@ async fn a_node_dials_the_ticket_in_its_bootstrap_file() {
     .unwrap();
 
     for (this, other) in [(&phone, &host), (&host, &phone)] {
-        let peers = this.node().peers.as_ref().unwrap();
-        let other = other.node().repo.local_peer_id().to_bytes32().unwrap();
+        let peers = this.node().core.peers.as_ref().unwrap();
+        let other = other.node().core.contact_card().await.id();
         let mut events = peers.subscribe();
         loop {
             let connected = peers.connected().await.unwrap();
-            if connected
-                .iter()
-                .any(|peer| peer.to_bytes32().unwrap() == other)
-            {
+            if connected.contains(&other.into()) {
                 break;
             }
             match events.recv().await {
@@ -440,6 +443,7 @@ async fn a_micro_reads_documents_only_from_its_granted_drawers() {
     let resolve = async |capability| {
         composition
             .node()
+            .core
             .authority
             .client
             .call(
@@ -600,6 +604,7 @@ async fn boot_with_test_methods() -> (tempfile::TempDir, NodeComposition) {
     .unwrap();
     composition
         .node()
+        .core
         .dispatch
         .router
         .register(
