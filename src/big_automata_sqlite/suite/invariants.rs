@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AuthorizedPage;
+use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead;
@@ -188,6 +189,85 @@ proptest! {
         });
         result.map_err(|err| TestCaseError::fail(format!("{err:?}")))?;
     }
+}
+
+/// A within-revision cursor compares object before part, even when each query fixes an object.
+#[test]
+fn object_routes_resume_in_object_then_part_order() -> Res<()> {
+    block_on(async {
+        let store = super::fresh().await?;
+        let [before, at, after] =
+            [key_bytes(1), key_bytes(2), key_bytes(4)].map(|bytes| ObjKey::new(&bytes));
+        let [low, mid, high] =
+            [key_bytes(0), key_bytes(1), key_bytes(3)].map(|bytes| PartKey::new(&bytes));
+        let principal = PeerKey::new(&[9]);
+        let objects = [before.clone(), at.clone(), after.clone()];
+        let members = [
+            (before, high.clone()),
+            (at.clone(), mid.clone()),
+            (at.clone(), high.clone()),
+            (after.clone(), low.clone()),
+            (after.clone(), mid.clone()),
+        ];
+        commit(
+            &store,
+            &[
+                PartWrite::SetPayloads(
+                    objects
+                        .iter()
+                        .cloned()
+                        .map(|obj| (obj, payload(1)))
+                        .collect(),
+                ),
+                PartWrite::AddMembers(members.to_vec()),
+                PartWrite::GrantAccess(
+                    [low, mid.clone(), high]
+                        .map(|part| (part, principal.clone(), AccessLevel::Read))
+                        .to_vec(),
+                ),
+            ],
+        )
+        .await?;
+        let routes = LogRoutes {
+            parts: BTreeMap::new(),
+            objects: objects
+                .into_iter()
+                .map(|obj| (obj, Cursor::whole(0)))
+                .collect(),
+        };
+        let key = |(obj, part)| LogKey::Member { obj, part };
+        let cursor = Cursor::within(1, key((at, mid)));
+        let expected = members[2..].iter().cloned().map(key).collect::<Vec<_>>();
+        let limits = Limits {
+            max_entries: NonZeroUsize::new(3).unwrap(),
+            max_bytes: None,
+        };
+        let mut selected = Page::default();
+        store
+            .read(
+                &LogSelector::Routes(routes.clone()),
+                &cursor,
+                1,
+                limits,
+                &mut selected,
+            )
+            .await?;
+        let mut authorized = AuthorizedPage::default();
+        store
+            .read_authorized(&principal, &routes, &cursor, 1, limits, &mut authorized)
+            .await?;
+        for page in [selected, authorized.rows] {
+            assert_eq!(page.through, Cursor::whole(1));
+            assert_eq!(
+                page.entries
+                    .into_iter()
+                    .map(|entry| entry.key)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        Ok(())
+    })
 }
 
 /// One revision holding keys whose length order and byte order disagree pages in the keys'
