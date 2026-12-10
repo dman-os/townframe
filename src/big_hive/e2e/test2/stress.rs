@@ -1057,7 +1057,7 @@ impl Cluster {
             group,
             direct: BTreeMap::new(),
         });
-        self.acl.note_readers();
+        self.acl.note_ever_held();
         for relay in self.relays() {
             self.who(owner)
                 .grant_doc_access(id, self.id(relay), Power::Relay)
@@ -1961,7 +1961,8 @@ impl Cluster {
                     // author's change outside the watermark and its descendants, honest ones
                     // included) was readable before, if the revocation had not reached the node,
                     // and is not after. The same model decides it as for the acknowledged writes.
-                    let withheld = self.ledgers[doc].withheld(|writer| self.acl.lost(doc, writer));
+                    let withheld =
+                        self.ledgers[doc].withheld(|writer| self.acl.revoked_author(doc, writer));
                     match observe(&self.who(*node), id, true).await {
                         Ok(obs)
                             if tokens.iter().all(|token| {
@@ -2235,7 +2236,7 @@ impl Cluster {
         }
         // the readers of one component agree, and hold every write acknowledged to a writer of it
         // (minus what the hive withholds by design: see [`Ledger::withheld`])
-        let withheld = ledger.withheld(|node| self.acl.lost(doc, node));
+        let withheld = ledger.withheld(|node| self.acl.revoked_author(doc, node));
         for group in &groups {
             let readers: Vec<&(usize, Obs)> = seen
                 .iter()
