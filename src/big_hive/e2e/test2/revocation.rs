@@ -207,6 +207,69 @@ async fn a_revocation_retains_a_remote_edit_its_signer_read_outside_the_heads_sc
     );
 }
 
+/// Diagnostic pair for the heavy run's earlier d15 history. The group governs a document
+/// created *after* one member left it. That member gets Edit directly on the new document.
+/// Does the older removal change materialization even if the document revocation retains all
+/// three writes? This probes the open silent-watermark case; it is not a new admission rule.
+#[tokio::test]
+async fn compare_an_older_group_removal_with_the_same_document_history_without_it() {
+    let mut views = Vec::new();
+    for old_removal in [false, true] {
+        let (mut owner, editor) = (Node::open(1).await, Node::open(2).await);
+        link(&owner, &editor).await;
+        let who = editor.local_peer_id();
+        let group = owner.create_group_with_parents(vec![]).await.unwrap();
+        if old_removal {
+            owner
+                .add_member_to_group(who, group, Power::Edit)
+                .await
+                .unwrap();
+            owner.remove_member_from_group(who, group).await.unwrap();
+        }
+        let doc = owner
+            .create_doc_with_parents(vec![group.into()])
+            .await
+            .unwrap();
+        write(&owner, doc, "title", "base").await;
+        owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
+        assert_eq!(read(&editor, &doc, "title").await.as_deref(), Some("base"));
+        super::until_power(&editor, who, doc, Some(Power::Edit)).await;
+        write(&editor, doc, "edit", "seen").await;
+        assert_eq!(read(&owner, &doc, "edit").await.as_deref(), Some("seen"));
+        write(&owner, doc, "reply", "acknowledged").await;
+        let last = super::heads(&owner, doc)
+            .await
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        owner.revoke_doc_access(doc, who).await.unwrap();
+        let cuts = retained_heads(&owner, doc).await;
+        assert!(
+            cuts.contains(&Some(last)),
+            "the new revocation retains the reply"
+        );
+        assert_eq!(
+            cuts.contains(&None),
+            old_removal,
+            "only the older removal is silent"
+        );
+        // A fresh local hydration sees the signed certificate set; no peer or sleep is needed.
+        owner.restart().await;
+        assert_eq!(peek(&owner, doc, "title").await.as_deref(), Some("base"));
+        views.push((
+            peek(&owner, doc, "edit").await,
+            peek(&owner, doc, "reply").await,
+        ));
+        owner.shutdown().await;
+        editor.shutdown().await;
+    }
+    assert_eq!(views[0], (Some("seen".into()), Some("acknowledged".into())));
+    assert_eq!(
+        views[1], views[0],
+        "only the group removal predating the document differed"
+    );
+}
+
 /// The owner writes after revoking a reader, and what it writes never reaches the reader's tree,
 /// while the hive keeps delivering what the reader may read (a second document, granted after the
 /// revocation, is the control that nothing was merely stalled).
