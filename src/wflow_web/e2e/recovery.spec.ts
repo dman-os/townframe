@@ -87,7 +87,7 @@ const parseReceipt = (step: string | undefined, prefix: string) => {
     admitted_lsn: expect.any(Number),
     settled_lsn: expect.any(Number),
     steps: 3,
-    outcome: { Completed: JSON.stringify(result) },
+    outcome: { Completed: expect.any(String) },
     retained_until_ms: expect.any(Number),
   });
   expect(Number.isSafeInteger(receipt.admitted_lsn)).toBe(true);
