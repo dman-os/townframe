@@ -1,6 +1,6 @@
 # wflow `big_automata` redesign & verification plan
 
-Status: PR 1 (`stack/wflow-01-wdk-replay`), PR 2 (`stack/wflow-02-core-machines`), PR 3 (`stack/wflow-03-driver-dst`), and PR 4 (`stack/wflow-04-sqlite-wasm-facade`) complete.
+Status: PR 1 (`stack/wflow-01-wdk-replay`), PR 2 (`stack/wflow-02-core-machines`), PR 3 (`stack/wflow-03-driver-dst`), and PR 4 (`stack/wflow-04-sqlite-wasm-facade`) complete; PR 5 (`stack/wflow-05-e2e-web-adr`) in progress.
 Owner: operator + wflow track
 Updated: 2026-12-09
 Scope: Rebuilding `wflow` (`src/wflow_wdk*`, `src/wflow_core`, `src/wflow_driver`, `src/wflow_sqlite`, `src/wflow`, `src/wflow_web`, `src/wash_plugin_wflow`, `src/test_wflows`) to `big_automata` standards (ADRs 027, 039, 062, 069), grounded in handwritten `main` and Restate.dev, replacing PR #117 (`origin/feat/native-wflow` @ `b3b614d30`).
@@ -430,3 +430,124 @@ Each task lands as its own commit on `stack/wflow-04-sqlite-wasm-facade`, verifi
 | 3 `wash_plugin_wflow` + `test_wflows` | `fcc18bb47` | Rewrote `wash_plugin_wflow` around per-attempt `ReplayMachine` and `wflow_driver::host::Host` / `HostSession` (traps and invalid guest import order become `Fault::Panicked` without panicking the host); added `impl Host for Arc<H>` in `wflow_driver`; migrated `test_wflows` from `wflow_sdk` to `wflow_wdk` (`features = ["wit"]`) in `src/wasm_utils_rs/Cargo.toml`. |
 | 4 `wflow` facade + retire legacy | `bbc2594dd` | Rebuilt `src/wflow` over `wflow_driver` + `wflow_sqlite` + `wash_plugin_wflow` with `WflowPartition`, `WflowTestContext`, and 12 e2e Wasm+SQLite+native-parity tests (`fails_once`, `fails_until_told`, `sleep_then_succeed`, `sleep_then_effect`, `recv_message` incl. buffered-before-wait, `recv_message_then_effect`, `cancel_job`, `effect_chain_perf`, `recover_from_log` via `crash()`/`abort()`). Fixed `Driver::on_yield` to resume+poll immediately on `Transition::WaitResolved` (with regression test in `wflow_driver`), erased `WflowWorkload` behind `BoundWorkload` to keep `Send` proofs shallow, retired `src/wflow_tokio`, `src/wflow_sdk`, and legacy `wflow_core` modules (dropping all 10 `LEGACY_DEBT` exemptions and `utils_rs`/`async-trait`/`tracing`/`loom`), and blessed `public-api.txt` for `wflow_wdk`, `wflow_core`, `wflow_driver`, and `wflow_sqlite`. |
 | 5 verification + docs | `HEAD` | Full suite green: `x/wit-fetch.ts` clean; `test_wflows` `wasm32-wasip3 --release` build clean; `cargo clippy --all-targets --all-features -- -D warnings` clean across `sqlite_rs`, `wflow_wdk`, `wflow_core`, `wflow_driver`, `wflow_sqlite`, `wash_plugin_wflow`, `wflow`, `xtask`; `cargo nextest run` **239/239 passed** (`sqlite_rs` + `wflow_wdk` + `wflow_core` + `wflow_driver` + `wflow_sqlite` + `wash_plugin_wflow` + `wflow`); `cargo x sql check --all` ok (`src/wflow_sqlite`: 1 migration, 33 queries); `cargo x guardrails api --all --check` ok (all 42 contracts); `cargo x guardrails lint` 0 diagnostics on tracked files; `cargo fmt --check` clean; cross-target `check-matrix` verified (`wasm32-wasip3` for `test_wflows` and `wflow_wdk` with/without `wit`; `wasm32-unknown-unknown` for `wflow_wdk`, `wflow_core`, `wflow_driver`, and `wflow_sqlite` via `clippy` + `wasm-release` build); updated `CONTRIBUTING.md` repo guide and §11 ledger. |
+
+---
+
+## 12. PR 5 Design & Implementation Plan: Host Parity + Browser OPFS + ADR
+
+Status: design approved by the operator, 2026-12-10. Branch `stack/wflow-05-e2e-web-adr` on PR 4
+(`02bb9a147`). Execute in small TDD commits; builds, tests and Playwright run on mothership-alpha.
+
+**Goal:** Prove the portable wflow stack behaves identically through native and Wasm hosts and survives
+real browser OPFS close/reopen/reload, and record the architecture in an ADR.
+
+**Architecture:** Native parity uses `NativeHost` and `WflowPlugin` over real `SqliteWflowStore<Database>`.
+`wflow_web` is a test-only page + dedicated worker running `wflow_driver`, `SqliteWflowStore<WebDb>` and
+`NativeHost`; Rust/WDK handlers compile directly to `wasm32-unknown-unknown`. Nested Wasm components stay
+out of this layer: Wasmtime is native and browser components are ADR 018's separate `wcmp` concern.
+
+**Tech stack:** Rust, `wflow_wdk`, `wflow_driver`, `wflow_sqlite`, `sqlite_rs::WebDb`, `wasm-bindgen`,
+web-time, Web Locks, Deno, Playwright/Chromium.
+
+### Approaches
+
+- **Chosen: share the portable driver and native host in a dedicated worker.** This exercises the actual
+  store traits, replay machine and driver with no browser-specific engine. OPFS requires the worker.
+- **Rejected: page-only or in-memory browser smoke.** OPFS synchronous handles do not exist in a window,
+  and memory storage cannot prove reload durability.
+- **Rejected: nested Wasm component execution in PR 5.** It adds a second component engine and obscures
+  the storage/host parity this layer is meant to isolate.
+
+### Global constraints
+
+- No `+ Send` bounds on portable store or host traits; spawn the browser driver with a local executor.
+- Keep `LogStore`, `SnapStore` and `MaterializedStore` separate; durability precedes every visible ack.
+- The worker holds one Web Lock for its lifetime before opening OPFS, as in `iroh_blobs_opfs_web`.
+- Use existing `iroh_blobs_opfs_web` build/page/Playwright conventions and the pinned Playwright version.
+- Do not edit legacy `plug_*` or `daybook_*` Rust code or the unrelated walker-kit scratch document.
+- Back up each commit to `refs/heads/mirror/wflow-05` on mothership-alpha and run verification there.
+
+### Review focus
+
+- Reload submits the same job idempotently and never reruns the recorded pre-wait effect.
+- A clean close takes its final snapshot; reopen and reload reconstruct the same parked wait.
+- A replacement worker waits for the old worker's Web Lock instead of racing OPFS access handles.
+- Store-law databases are unique per worker run so reload never mistakes law fixtures for pristine state.
+- Browser exceptions, worker errors and console errors fail Playwright rather than passing silently.
+
+### Task 1: Native/Wasm public-API parity ledger
+
+**Files:** create `src/wflow/test/host_parity.rs`; modify `src/wflow/test.rs` and
+`src/wflow/test/fails_once.rs`; modify this section with the behavior matrix.
+
+- [ ] Move `NativeParityBundle` and `test_native_vs_wasm_parity` out of `fails_once.rs` into a focused
+  `host_parity.rs`, preserving the existing effect-chain and promise-then-effect assertions.
+- [ ] Add native equivalents of `sleep_then_succeed` and `recv_message_then_effect` to the same bundle;
+  extend the parity test to compare receipt outcome and step count for effects, promises, durable timers
+  and named signals on both hosts over real SQLite.
+- [ ] Record every legacy behavior (`fails_once`, `fails_until_told`, cancellation, log-only recovery,
+  buffered/parked receives, promises, sleeps, effect chain and keyvalue) in a table naming its native,
+  Wasm, SQLite, crash/restart and browser coverage; mark host-specific keyvalue coverage explicitly rather
+  than claiming false parity.
+- [ ] On mothership-alpha run `cargo nextest run -p wflow host_parity` and
+  `cargo clippy --all-targets --all-features -p wflow -- -D warnings`; expect all parity cases to pass.
+- [ ] Commit as `test(wflow): cover native and wasm host parity`.
+
+### Task 2: `wflow_web` OPFS worker and durable scenario
+
+**Files:** create `src/wflow_web/{Cargo.toml,guardrails.toml,main.rs,host.rs,worker.rs}` and
+`x/wflow-web.ts`; modify root `Cargo.toml`, `Cargo.lock`, `CONTRIBUTING.md` and this ledger.
+
+**Interfaces:** the worker uses `wflow_driver::driver::start`, `NativeHost::new`,
+`SqliteWflowStore::open`, `assert_log_store_laws`, `assert_snap_store_laws` and
+`assert_materialized_and_rebuild_laws`; the page reads `#status` and `#steps`.
+
+- [ ] Add the root workspace member and a wasm-only binary crate with an empty native `main`; declare only
+  the browser build contract and internal dependencies on `big_automata`, `sqlite_rs`, `wflow_core`,
+  `wflow_driver`, `wflow_sqlite` and `wflow_wdk`.
+- [ ] Implement the page/worker split after `iroh_blobs_opfs_web`: JSON step messages, panic/error
+  reporting, a lifetime `wflow-web` Web Lock, `install_opfs_pool`, and `WebDb::open_opfs("wflow.sqlite")`.
+- [ ] Run all three shared store law functions against OPFS-backed stores with per-run unique law database
+  names. Use `web_time::Instant::now` for `Clock` and `js_sys::Date::now` for `WallClock`.
+- [ ] Implement one `browser_recovery` WDK handler: a counted `run("durable_effect")`, a named `recv`, then
+  `run("after_signal")`. First boot submits `browser-opfs`, waits until parked, asserts one effect call,
+  stops cleanly, reopens on the same store and asserts the replay adds no effect call, then stops and posts
+  `ready-to-reload`.
+- [ ] On the next worker incarnation, duplicate submit returns `AlreadyExists`, the same wait is restored,
+  the new process's effect counter stays zero, a signal settles the expected receipt, and `done` is posted.
+  An already-settled receipt on a later reload is verified without another signal.
+- [ ] Add `x/wflow-web.ts --build` using the locked wasm-bindgen CLI check and isolated feature resolver.
+  On mothership-alpha run it plus `cargo clippy --config 'resolver.feature-unification="selected"'
+  --locked -p wflow_web --target wasm32-unknown-unknown --profile wasm-release -- -D warnings`.
+- [ ] Commit as `feat(wflow_web): run durable workflows on browser OPFS`.
+
+### Task 3: Playwright OPFS reload test
+
+**Files:** create `src/wflow_web/{package.json,playwright.config.ts,e2e/recovery.spec.ts}`; modify
+`pnpm-workspace.yaml`, `pnpm-lock.yaml` and this ledger.
+
+- [ ] Add `@townframe/wflow_web` with `@playwright/test` 1.64.1, and a serial Chromium config whose web
+  server is `deno run --allow-all ../../x/wflow-web.ts` on `127.0.0.1`.
+- [ ] Write `recovery.spec.ts`: fail on page/console/worker errors; load to `ready-to-reload` and assert the
+  law, park, close and reopen steps; reload and assert `ok`, zero replayed durable-effect calls, the
+  duplicate-submit outcome and exact receipt; reload once more and assert the settled receipt survives.
+- [ ] On mothership-alpha run `pnpm --dir src/wflow_web e2e`; expect the recovery spec to pass with no
+  browser errors. Run `deno fmt --check x/wflow-web.ts src/wflow_web` and the pinned Biome checks.
+- [ ] Commit as `test(wflow_web): prove OPFS recovery across reloads`.
+
+### Task 4: Architecture ADR and final verification
+
+**Files:** create `docs/adrs/078-wflow-runtime-architecture.md`; modify `CONTRIBUTING.md` and this ledger.
+
+- [ ] Write ADR 078 in ADR 000's shape: context, the three approaches above, numbered decisions for the
+  store split, sans-IO machines, durability pipeline, host replay ownership, native/Wasm/browser targets,
+  and compaction; consequences and deferred JS/component-host work. Status is Proposed for operator review.
+- [ ] Update the repo guide and PR 5 ledger with actual test names, commands and counts; mark PR 5 complete
+  only after the checks below pass.
+- [ ] On mothership-alpha run `cargo nextest run -p sqlite_rs -p wflow_wdk -p wflow_core -p wflow_driver
+  -p wflow_sqlite -p wash_plugin_wflow -p wflow`, `cargo clippy --all-targets --all-features` for those
+  crates plus `wflow_web`, `cargo x sql check --all`, `cargo x guardrails doctor`, `cargo x guardrails lint`,
+  `cargo x guardrails api --all --check`, `cargo x guardrails check-matrix`, and the Playwright spec.
+- [ ] Plant and revert one browser-recovery mutant: rerun the pre-wait effect during replay; expect the
+  reload assertion on the zero effect counter to fail. Record the catch in the ledger.
+- [ ] Commit as `docs(wflow): record the portable runtime architecture`, then push the final mirror.
