@@ -1,0 +1,19 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q2: a supply of a borrowed doc dies with the borrowed standing
+principals: Alice, Bob, Carol, Collection, Writers, CarolDoc, CarolRealm, CollA, WritersA
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(CarolDoc)-[edit(CarolDoc)]->(CarolRealm) : root edge: CarolDoc rooted in Carol's realm
+(CarolRealm)-[admin(CarolRealm)]->(Carol) : creation: Carol runs her realm
+(Carol)-[edit(CarolDoc)]->(CollA) : Carol supplies her doc into drawer A
+(CollA)-[edit(CollA)]->(WritersA) : creation: WritersA transits drawer A
+(WritersA)-[admin(WritersA)]->(Carol) : creation: Carol runs WritersA
+g7: (Carol)-[edit(WritersA)]->(Bob) : Bob joins drawer A
+(Bob)-[edit(CarolDoc)]->(Collection) : Bob supplies CarolDoc to the Collection
+(Alice)-[edit(CarolDoc)]->(Collection) : Alice supplies it too, with no route of her own
+(Alice)=[[edit]]=>(CarolDoc) : Alice reaches CarolDoc
+(Carol)-<revoke>-x[g7] : Carol removes Bob from A

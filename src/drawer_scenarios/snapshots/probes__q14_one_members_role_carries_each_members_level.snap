@@ -1,0 +1,23 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q14: one Members role carries each member's level
+principals: Alice, Bob, Carol, HomeRelay, Collection, Writers, Meta, Descriptor, OwnedDoc, Relays
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(Meta)-[read(Meta)]->(Writers) : creation: Writers reads Meta
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Alice)-[edit(Writers)]->(Bob) : Bob joins at Edit
+(Alice)-[read(Writers)]->(Carol) : Carol joins the same role at Read
+(Collection)-[relay(Collection)]->(Relays) : creation: Relays hold Relay over the Collection
+(Meta)-[read(Meta)]->(Relays) : creation: Relays read Meta
+(Relays)-[admin(Relays)]->(Alice) : creation: Alice runs Relays
+(Alice)-[read(Relays)]->(HomeRelay) : the home relay joins Relays
+(Bob)=[[edit]]=>(OwnedDoc) : Bob edits
+(Carol)=[[read]]=>(OwnedDoc) : Carol reads
+(Carol)=[[read]]=>(Descriptor) : Carol reads the metadata
+(HomeRelay)=[[relay]]=>(OwnedDoc) : the relay holds only ciphertext of the content
+(HomeRelay)=[[read]]=>(Descriptor) : the relay reads the metadata

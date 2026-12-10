@@ -1,0 +1,18 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q13: a dropped Admin device still removes members
+principals: Bob, Olivia, Persona, Laptop, Phone, Collection, Owners, Writers, OwnedDoc
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Owners) : creation: Owners, the root role
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Persona)-[admin(Persona)]->(Laptop) : creation: the laptop runs the persona
+g4: (Laptop)-[admin(Persona)]->(Phone) : the laptop adds the phone as an Admin of the persona
+(Olivia)-[edit(Collection)]->(Writers) : Olivia adds Writers
+(Writers)-[admin(Writers)]->(Persona) : creation: the persona manages Writers
+g7: (Persona)-[edit(Writers)]->(Bob) : the persona admits Bob
+(Bob)=[[edit]]=>(OwnedDoc) : Bob reaches the doc
+(Laptop)-<revoke>-x[g4] : the laptop drops the phone
+(Phone)-<revoke>-x[g7] : the dropped phone still removes Bob

@@ -1,0 +1,57 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Remove a member manager: rotate MemberManagers, Members and Curators
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, Delisted, OwnedDoc, Frank, Curtis, MemberManagers2, Members2, Curators2
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+g6: (MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+g9: (Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+g10: (Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+g11: (Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+g12: (Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+(Olivia)=[[admin]]=>(Members) : an owner reaches Admin over Members through nesting
+(Alice)=[[admin]]=>(Curators) : and a member manager over Curators
+g19: (Alice)-[admin(MemberManagers)]->(Frank) : Alice makes Frank a co-manager
+g20: (Frank)-[edit(Curators)]->(Curtis) : Frank appoints Curtis a content curator
+(Frank)-[read(OwnedDoc)]->(Delisted) : Frank, a curator through nesting, de-lists the doc
+(Alice)-<revoke>-x[g19] : Frank is removed from MemberManagers
+(Frank)-<revoke>-x[g12] : the ex-manager keeps admin reach over Members and removes Bob
+(Frank)-<revoke>-x[g20] : and over Curators: he removes Curtis
+(Frank)-<revoke>-x[g6] : and over MemberManagers: he removes Alice's seat
+(MemberManagers2)-[admin(MemberManagers2)]->(Owners) : creation: owners are an Admin member of MemberManagers2
+(MemberManagers2)-[admin(MemberManagers2)]->(Alice) : creation: Alice manages MemberManagers2
+(Members2)-[admin(Members2)]->(MemberManagers2) : creation: MemberManagers2 administer Members2
+(Curators2)-[admin(Curators2)]->(MemberManagers2) : creation: and Curators2
+(Olivia)-[edit(Drawer)]->(Members2) : an owner adds Members2 to the Drawer
+(Olivia)-[read(Meta)]->(Members2) : and to Meta
+(Olivia)-[edit(Drawer)]->(Curators2) : and Curators2 to the Drawer
+g29: (Alice)-[edit(Members2)]->(Bob) : Alice re-adds Bob at his level
+(Alice)-[read(Members2)]->(Carol) : and Carol at hers
+g31: (Alice)-[edit(Curators2)]->(Curtis) : and Curtis to Curators2
+(Olivia)-<revoke>-x[g10] : the owner retires her grant of the old Members
+(Olivia)-<revoke>-x[g11] : in Drawer and in Meta
+(Olivia)-<revoke>-x[g9] : and of the old Curators
+(Bob)=[[edit]]=>(OwnedDoc) : Bob is back, at his level
+(Carol)=[[read]]=>(OwnedDoc) : so is Carol
+(Carol)=[[read]]=>(Descriptor) : members still read the metadata
+(Alice)=[[admin]]=>(Members2) : Alice manages Members2
+(Frank)-<revoke>-x[g29] : the ex-manager tries again in Members2
+(Frank)-<revoke>-x[g31] : and in Curators2
+(Bob)=[[edit]]=>(OwnedDoc) : Bob stays
+(Olivia)-[read(OwnedDoc)]->(Drawer) : an owner attests the doc
+(Curtis)-[read(OwnedDoc)]->(Delisted) : Curtis, a curator of the rotated role, de-lists it

@@ -1,0 +1,12 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q7: a stranger roots a doc into our Collection
+principals: Alice, Bob, Collection, Writers, StrangerDoc
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(Alice)-[edit(Writers)]->(Bob) : Bob joins Writers
+(StrangerDoc)-[edit(StrangerDoc)]->(Collection) : a stranger roots StrangerDoc in our Collection
+(Bob)=[[edit]]=>(StrangerDoc) : our members reach it

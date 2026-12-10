@@ -1,0 +1,41 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Owner compromise: the escape is a new drawer
+principals: Olivia, Alice, Bob, Carol, Dana, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, OwnedDoc, MalloryGroup, Eve, DanaDoc, Drawer2, Owners2, BranchedDoc
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+g1: (Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+(Alice)-[edit(Members)]->(Dana) : Alice admits Dana
+(DanaDoc)-[edit(DanaDoc)]->(Dana) : root edge: DanaDoc is Dana's
+g21: (Dana)-[edit(DanaDoc)]->(Shared) : Dana shares her doc into Shared
+g22: (Olivia)-[admin(Owners)]->(MalloryGroup) : Olivia adds a second owner: Mallory holds that realm proxy key
+(MalloryGroup)=[[edit]]=>(OwnedDoc) : the attacker owns the drawer
+(Olivia)-<revoke>-x[g22] : the other owner revokes the seat
+(MalloryGroup)-[edit(Members)]->(Eve) : the attacker tries to admit Eve
+(MalloryGroup)-<revoke>-x[g1] : but the attacker's admin reach over Owners survives: he revokes Olivia's seat
+(Olivia)-[edit(Members)]->(Eve) : Olivia tries to admit Eve
+(Olivia)-[admin(Owners)]->(Olivia) : nor can she re-seat herself
+(Dana)-<revoke>-x[g21] : a sharer pulls her own supply: total, always possible
+(Drawer2)-[edit(Drawer2)]->(Owners2) : escape: a new drawer, with fresh Owners
+(Owners2)-[admin(Owners2)]->(Olivia) : creation: Olivia owns it alone
+(BranchedDoc)-[edit(BranchedDoc)]->(Drawer2) : an owned doc is branched into it: a new doc id rooted there
+(Olivia)=[[edit]]=>(BranchedDoc) : Olivia reaches the branch

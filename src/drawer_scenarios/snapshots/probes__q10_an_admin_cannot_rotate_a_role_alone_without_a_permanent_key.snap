@@ -1,0 +1,18 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q10: a regular admin cannot rotate a role alone
+principals: Alice, Eve, Bob, Collection, Writers, OwnedDoc, Writers2
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+g2: (Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+g3: (Alice)-[admin(Writers)]->(Eve) : Eve is a co-admin
+(Alice)-[edit(Writers)]->(Bob) : Bob writes
+(Alice)-<revoke>-x[g3] : Alice removes Eve
+(Writers2)-[admin(Writers2)]->(Alice) : creation: Alice runs Writers2
+(Alice)-[edit(Collection)]->(Writers2) : Alice adds Writers2 to the Collection, on her own standing
+(Alice)-[edit(Writers2)]->(Bob) : Alice re-rosters Bob
+(Bob)=[[edit]]=>(OwnedDoc) : Bob reaches the doc through Writers2
+(Alice)-<revoke>-x[g2] : Alice seals the old role by leaving it

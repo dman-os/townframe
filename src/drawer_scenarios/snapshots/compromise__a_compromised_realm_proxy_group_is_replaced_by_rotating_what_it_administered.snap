@@ -1,0 +1,44 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Keyring compromise: replace the realm proxy group
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, OwnedDoc, AliceGroup, AliceGroup2, Laptop, MalloryDevice, Members2
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+g10: (Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+g11: (Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+g19: (Olivia)-[admin(MemberManagers)]->(AliceGroup) : an owner admits Alice's group as a manager
+(AliceGroup)-[edit(AliceGroup)]->(Laptop) : the group key adds the laptop
+(AliceGroup)-[edit(AliceGroup)]->(MalloryDevice) : the attacker, holding the stolen key, adds a device
+(MalloryDevice)=[[edit]]=>(OwnedDoc) : the attacker acts at Edit
+(AliceGroup)-[edit(Members)]->(MalloryDevice) : and, as the group, admits it into Members
+(AliceGroup2)-[admin(AliceGroup2)]->(Alice) : Alice mints a fresh group
+(Olivia)-<revoke>-x[g19] : an owner removes the compromised group
+(Members2)-[admin(Members2)]->(Owners) : creation: owners administer Members2
+(Members2)-[admin(Members2)]->(AliceGroup2) : creation: the new group manages Members2
+(Olivia)-[edit(Drawer)]->(Members2) : an owner adds Members2 to the Drawer
+(Olivia)-[read(Meta)]->(Members2) : and to Meta
+g28: (AliceGroup2)-[edit(Members2)]->(Bob) : the new group re-admits Bob
+(AliceGroup2)-[read(Members2)]->(Carol) : and Carol
+(Olivia)-<revoke>-x[g10] : an owner retires the old Members
+(Olivia)-<revoke>-x[g11] : in Drawer and in Meta
+(Bob)=[[edit]]=>(OwnedDoc) : Bob is back
+(MalloryDevice)-<revoke>-x[g28] : the attacker tries to remove Bob from Members2
+(Bob)=[[edit]]=>(OwnedDoc) : Bob stays

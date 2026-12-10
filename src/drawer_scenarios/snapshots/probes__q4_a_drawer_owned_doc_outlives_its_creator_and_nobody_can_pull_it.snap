@@ -1,0 +1,17 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q4: a drawer-owned doc outlives its creator
+principals: Alice, Bob, Collection, Writers, WikiDoc
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+g2: (Alice)-[edit(Writers)]->(Bob) : Bob joins Writers
+g3: (WikiDoc)-[edit(WikiDoc)]->(Collection) : root edge: the drawer owns WikiDoc
+(Bob)=[[edit]]=>(WikiDoc) : Bob reaches the doc
+(Alice)-<revoke>-x[g2] : Alice removes Bob
+(Alice)=[[edit]]=>(WikiDoc) : Alice stays
+(Alice)-<revoke>-x[g3] : the drawer's admin tries to pull the doc
+(Bob)-<revoke>-x[g3] : its creator tries to pull the doc
+(Alice)=[[edit]]=>(WikiDoc) : the doc stays in the drawer

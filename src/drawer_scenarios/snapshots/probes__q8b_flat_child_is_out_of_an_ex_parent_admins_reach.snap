@@ -1,0 +1,17 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q8b: a flat child is out of an ex-parent-admin's reach
+principals: Alice, Carol, Dan, Eve, ChildDoc, Child, ChildWriters, ParentAdmins
+(ChildDoc)-[edit(ChildDoc)]->(Child) : root edge: the child owns its doc
+(Child)-[edit(Child)]->(ChildWriters) : creation: ChildWriters transits the child
+(ChildWriters)-[admin(ChildWriters)]->(Carol) : FLAT: Carol, an individual, runs ChildWriters
+(Child)-[edit(Child)]->(ParentAdmins) : transit link: the parent's admins reach the child at Edit
+(ParentAdmins)-[admin(ParentAdmins)]->(Alice) : creation: Alice runs ParentAdmins
+g5: (Alice)-[admin(ParentAdmins)]->(Eve) : Eve is a parent admin
+g6: (Carol)-[edit(ChildWriters)]->(Dan) : Dan is a child member
+(Alice)-<revoke>-x[g5] : Alice removes Eve
+(Eve)-<revoke>-x[g6] : Eve tries to remove a child member
+(Dan)=[[edit]]=>(ChildDoc) : Dan keeps the child's doc

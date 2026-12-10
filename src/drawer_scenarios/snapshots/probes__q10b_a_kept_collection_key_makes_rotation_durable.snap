@@ -1,0 +1,18 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q10b: a kept Collection key makes rotation durable
+principals: Alice, Eve, Bob, Collection, Writers, OwnedDoc, Writers2
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+g2: (Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+g3: (Alice)-[admin(Writers)]->(Eve) : Eve is a co-admin
+(Alice)-[edit(Writers)]->(Bob) : Bob writes
+(Alice)-<revoke>-x[g3] : Alice removes Eve
+(Writers2)-[admin(Writers2)]->(Alice) : creation: Alice runs Writers2
+(Collection)-[edit(Collection)]->(Writers2) : the kept Collection key adds Writers2
+(Alice)-[edit(Writers2)]->(Bob) : Alice re-rosters Bob
+(Alice)-<revoke>-x[g2] : Alice seals the old role
+(Bob)=[[edit]]=>(OwnedDoc) : Bob keeps the doc

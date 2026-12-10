@@ -1,0 +1,19 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q15: a Steward-style realm proxy loses a device without rotating anything
+principals: Bob, RealmProxy, Laptop, Phone, Collection, Writers, OwnedDoc
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(Writers)-[admin(Writers)]->(RealmProxy) : creation: the proxy manages Writers
+(RealmProxy)-[edit(RealmProxy)]->(Laptop) : the proxy key adds the laptop at Edit
+g4: (RealmProxy)-[edit(RealmProxy)]->(Phone) : the proxy key adds the phone at Edit
+g5: (RealmProxy)-[edit(Writers)]->(Bob) : an Admin act, signed with the proxy key
+(Phone)=[[edit]]=>(OwnedDoc) : the phone acts at Edit
+(Laptop)=[[edit]]=>(Writers) : devices hold the proxy's power only up to Edit
+(RealmProxy)-<revoke>-x[g4] : the proxy key revokes the lost phone
+(Phone)-<revoke>-x[g5] : the lost phone tries to revoke Bob
+(Bob)=[[edit]]=>(OwnedDoc) : the lost phone can revoke nothing
+(Laptop)=[[edit]]=>(OwnedDoc) : the laptop is untouched

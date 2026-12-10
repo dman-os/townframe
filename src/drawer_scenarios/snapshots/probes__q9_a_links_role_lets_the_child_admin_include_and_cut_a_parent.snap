@@ -1,0 +1,16 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q9: a Links role lets the child include and cut a parent
+principals: Alice, Bob, Frank, Collection, Writers, ChildCollection, ChildDoc, ChildLinks
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(Alice)-[edit(Writers)]->(Bob) : Bob writes the parent
+(ChildDoc)-[edit(ChildDoc)]->(ChildCollection) : root edge: the child owns its doc
+(ChildCollection)-[edit(ChildCollection)]->(ChildLinks) : creation: Links transits the child's Collection
+(ChildLinks)-[admin(ChildLinks)]->(Frank) : creation: the child's admin runs Links
+g6: (Frank)-[read(ChildLinks)]->(Collection) : include: the parent Collection reads via Links
+(Bob)=[[read]]=>(ChildDoc) : Edit in the parent, Read through the link
+(Frank)-<revoke>-x[g6] : the child's admin cuts the link alone

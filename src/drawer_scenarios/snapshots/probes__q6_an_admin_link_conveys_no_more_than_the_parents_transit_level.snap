@@ -1,0 +1,15 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q6: an Admin link conveys only the parent's transit level
+principals: Alice, Bob, Collection, Writers, ChildCollection, ChildDoc
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(Alice)-[edit(Writers)]->(Bob) : Bob writes the parent
+(ChildDoc)-[edit(ChildDoc)]->(ChildCollection) : root edge: the child owns its doc
+(ChildCollection)-[admin(ChildCollection)]->(Collection) : link: the parent Collection is an Admin member of the child
+(Bob)=[[edit]]=>(ChildDoc) : Bob reaches the child's doc at Edit
+(Bob)=[[edit]]=>(ChildCollection) : not Admin over the child
+(Alice)=[[edit]]=>(ChildCollection) : Alice neither
