@@ -282,7 +282,7 @@
               pkgs.deno
               # Must match the single wasm-bindgen crate in Cargo.lock; the site
               # script asserts it. Same pin as the dev shells.
-              pkgs.wasm-bindgen-cli_0_2_127
+              pkgs.wasm-bindgen-cli_0_2_128
               pkgs.b3sum
               pkgs.gzip
             ];

@@ -21,6 +21,7 @@ allowed_dependencies = [
     "micro_toolbar",
     "micro_toolbar_manifest",
     "sqlite_rs",
+    "wasm_rt_wasmtime",
 ]
 allow_external_api_types = false
 

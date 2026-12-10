@@ -726,19 +726,7 @@ pub fn ScrubStrip(
             div { "part": "scrub-strip-scrim", "aria-hidden": "true" }
 
             for (index , item) in placed.iter().enumerate() {
-                span {
-                    key: "{item.label}",
-                    "part": part(
-                        "scrub-strip-marker",
-                        &[("state", Some(if index == active { "active" } else { "inactive" }))],
-                    ),
-                    "data-state": if index == active { "active" } else { "inactive" },
-                    "data-hover": if view.hovered == Some(index) { Some("") } else { None },
-                    "aria-hidden": "true",
-                    style: "--ct-strip-push: {item.push}px; --ct-strip-dy: {item.dy}px",
-                    span { "part": "scrub-strip-tick" }
-                    span { "part": "scrub-strip-label", "{item.label}" }
-                }
+                {render_marker(index, item, active, view.hovered)}
             }
 
             // Where the thumb is picking, left of the strip. Always mounted: the stylesheet fades
@@ -785,6 +773,26 @@ pub fn ScrubStrip(
 
             // Pressing does not focus the slider, so crossing a breakpoint is spoken here.
             div { "part": "scrub-strip-status", "aria-live": "polite", "{live}" }
+        }
+    }
+}
+
+fn render_marker(index: usize, item: &Placed, active: usize, hovered: Option<usize>) -> Element {
+    let marker_state = if index == active {
+        "active"
+    } else {
+        "inactive"
+    };
+    rsx! {
+        span {
+            key: "{item.label}",
+            "part": part("scrub-strip-marker", &[("state", Some(marker_state))]),
+            "data-state": marker_state,
+            "data-hover": if hovered == Some(index) { Some("") } else { None },
+            "aria-hidden": "true",
+            style: "--ct-strip-push: {item.push}px; --ct-strip-dy: {item.dy}px",
+            span { "part": "scrub-strip-tick" }
+            span { "part": "scrub-strip-label", "{item.label}" }
         }
     }
 }
