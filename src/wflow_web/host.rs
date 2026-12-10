@@ -18,10 +18,22 @@ fn document() -> web_sys::Document {
 }
 
 fn status(text: &str) {
-    document()
+    let status = document()
         .get_element_by_id("status")
-        .expect("the page has #status")
-        .set_text_content(Some(text));
+        .expect("the page has #status");
+    // The first failure names the root cause; later worker completions or generic events cannot hide it.
+    if status
+        .text_content()
+        .is_some_and(|current| current.starts_with("failed: "))
+    {
+        return;
+    }
+    status.set_text_content(Some(text));
+}
+
+/// Reports a page panic without replacing an earlier, more specific failure.
+pub fn failed(reason: &str) {
+    status(&format!("failed: {reason}"));
 }
 
 fn passed(step: &str) {
@@ -77,7 +89,7 @@ fn start_worker() {
         } else if message["done"].as_bool() == Some(true) {
             status("ok");
         } else if let Some(reason) = message["failed"].as_str() {
-            status(&format!("failed: {reason}"));
+            failed(reason);
         }
     });
     worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));

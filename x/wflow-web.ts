@@ -62,8 +62,28 @@ await site.join("index.html").writeText(`<!doctype html>
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init from "./wflow_web.js";
-      await init();
+      const status = document.getElementById("status");
+      const failureText = (reason, fallback) =>
+        reason?.stack ?? reason?.message ?? String(reason ?? fallback);
+      const fail = (reason) => {
+        if (!status.textContent.startsWith("failed: ")) {
+          status.textContent = "failed: " + reason;
+        }
+      };
+      // Install these before loading wasm. Do not preventDefault: console diagnostics remain visible.
+      addEventListener("error", (event) => {
+        fail(failureText(event.error, event.message || "page error"));
+      });
+      addEventListener("unhandledrejection", (event) => {
+        fail(failureText(event.reason, "unhandled promise rejection"));
+      });
+      try {
+        const { default: init } = await import("./wflow_web.js");
+        await init();
+      } catch (error) {
+        fail(failureText(error, "module bootstrap failed"));
+        throw error;
+      }
     </script>
   </body>
 </html>
