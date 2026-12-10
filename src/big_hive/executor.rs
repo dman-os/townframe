@@ -324,8 +324,9 @@ pub struct CommitPlan<T: ContentRef, W> {
     /// the rows are kept apart: a row sealed under one individual's keys is never written through
     /// another's store.
     pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
-    /// The content heads each frontier of the plan publishes: one copy every individual shares
-    /// (`kh_content_heads`), so no individual's rows and no individual's store.
+    /// The content heads the plan's writes record for their documents: the heads each write left
+    /// the document with, one copy for every individual. A revocation signed after this commit
+    /// names them.
     pub content_heads: Vec<(DocumentId, Vec<T>)>,
     pub parts: PartRows,
     /// The caller's own rows, written last, in this transaction ([`Rows`]).
@@ -935,7 +936,8 @@ where
         })
     }
 
-    /// The content heads the plan's frontiers publish, one copy for every individual.
+    /// The content heads the plan's writes record for their documents, one copy for every
+    /// individual.
     async fn put_heads(x: &D::Write, content_heads: &[(DocumentId, Vec<T>)]) -> Result<(), Stop> {
         for (doc, heads) in content_heads {
             SqliteKeyhiveStore::<T, D>::put_content_heads_in(x, *doc, heads)

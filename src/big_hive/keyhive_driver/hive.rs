@@ -1989,9 +1989,9 @@ where
 
         // A revocation records, for every document the revoked member may stand over, the content
         // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
-        // follow content, so the heads each Document applied, which the executor persisted with
-        // the frontier that published them, are handed to it here, in the same run, for every
-        // document the hive names.
+        // follow content, so the heads each Document applied, which the executor records with
+        // the write that applied them (or, for a hydration, the publication that first names
+        // them), are handed to it here, in the same run, for every document the hive names.
         if op.revokes() {
             self.set_content_heads(&inst, named).await?;
         }
@@ -2350,14 +2350,15 @@ where
         Ok(subjects)
     }
 
-    /// Tell `keyhive` the content heads each of `docs` last published (the rows the executor
-    /// writes with a frontier), so a revocation it signs records them. These are the heads of the
-    /// *automerge* document the hive applied, which is the keyhive content reference: a
-    /// change's hash is its commit id and the reference it was encrypted under. A document
-    /// that never published a frontier has none, and a revocation leaves it out. Keyhive does
-    /// not follow content, so the heads each Document applied, which the executor persisted with
-    /// the frontier that published them, are handed to it in the revoking run, for every document
-    /// the hive names. One this instance never joined has none to record (see below).
+    /// Tell `keyhive` the content heads each of `docs` last applied (the rows the executor records
+    /// with the write that applied them, or with the publication that first names a hydration's
+    /// heads), so a revocation it signs records them. These are
+    /// the heads of the *automerge* document the hive applied, which is the keyhive content
+    /// reference: a change's hash is its commit id and the reference it was encrypted under. A
+    /// document nothing was applied to has none, and a revocation leaves it out. Keyhive does not
+    /// follow content, so the heads the executor recorded are handed to it in the revoking run,
+    /// for every document the hive names. One this instance never joined has none to record (see
+    /// below).
     async fn set_content_heads(
         &self,
         inst: &Inst<D, S, R>,
