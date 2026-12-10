@@ -27,15 +27,6 @@ importers:
         specifier: 25.5.0
         version: 25.5.0
 
-  src/big_node_web:
-    devDependencies:
-      '@playwright/test':
-        specifier: 1.64.1
-        version: 1.64.1
-      '@types/node':
-        specifier: 25.5.0
-        version: 25.5.0
-
   src/big_hive_web:
     devDependencies:
       '@playwright/test':
@@ -45,7 +36,7 @@ importers:
         specifier: 25.5.0
         version: 25.5.0
 
-  src/iroh_blobs_opfs_web:
+  src/big_node_web:
     devDependencies:
       '@playwright/test':
         specifier: 1.64.1
@@ -102,6 +93,24 @@ importers:
       '@antithesishq/bombadil':
         specifier: 0.7.10
         version: 0.7.10
+      '@playwright/test':
+        specifier: 1.64.1
+        version: 1.64.1
+      '@types/node':
+        specifier: 25.5.0
+        version: 25.5.0
+
+  src/iroh_blobs_opfs_web:
+    devDependencies:
+      '@playwright/test':
+        specifier: 1.64.1
+        version: 1.64.1
+      '@types/node':
+        specifier: 25.5.0
+        version: 25.5.0
+
+  src/wflow_web:
+    devDependencies:
       '@playwright/test':
         specifier: 1.64.1
         version: 1.64.1
@@ -1289,6 +1298,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   globby@14.1.0:
     resolution: {integrity: sha512-0Ia46fDOaT7k4og1PDW4YbodWWr3scS2vAr2lTbsplOt2WkKp0vQbkI9wKis/T5LV/dqPjO3bpS/z6GTJB82LA==}
