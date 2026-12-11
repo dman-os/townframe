@@ -37,7 +37,7 @@ async fn desktop_runtime_installs_the_counter_section_from_its_package_manifest(
     ciborium::into_writer(micro_counter_manifest::ID, &mut key).unwrap();
     let row = runtime
         .collection(&clay_mdk::CollectionId::minted_for(
-            &clay_mdk::Nsid::literal(micro_settings_manifest::SECTIONS),
+            &clay_mdk::LexRef::literal(micro_settings_manifest::SECTIONS),
         ))
         .unwrap()
         .get(&key)
@@ -81,7 +81,7 @@ async fn redeeming_the_counter_section_runs_the_guest_only_while_held() {
                     runtime.supervisor().activator(),
                     &runtime
                         .collection(&clay_mdk::CollectionId::minted_for(
-                            &clay_mdk::Nsid::literal(micro_settings_manifest::SECTIONS),
+                            &clay_mdk::LexRef::literal(micro_settings_manifest::SECTIONS),
                         ))
                         .unwrap(),
                 )
