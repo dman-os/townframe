@@ -200,6 +200,7 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
                                     id,
                                     sidecar.manifest,
                                     bindings,
+                                    None,
                                     move || indexed_package(entry.clone()),
                                 )
                             },

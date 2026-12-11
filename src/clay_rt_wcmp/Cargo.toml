@@ -29,6 +29,7 @@ bytes.workspace = true
 futures.workspace = true
 getrandom = { workspace = true, features = ["wasm_js"] }
 http.workspace = true
+http-body-util = "0.1"
 wcmp.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

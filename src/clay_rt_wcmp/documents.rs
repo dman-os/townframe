@@ -86,12 +86,7 @@ pub(super) async fn initialize(
         activator,
         egress,
     } = context;
-    // `wasi:http/client` to `dispatch.local` is not hosted in the browser engine yet (Clay on the
-    // node §3): a composition must not hand it an egress that would be silently unreachable.
-    assert!(
-        egress.is_none(),
-        "the wcmp engine hosts no dispatch.local egress"
-    );
+    active.store.data_mut().set_egress(egress);
     if let Some(activator) = activator {
         active.store.data().capabilities.attach_activator(activator);
     }

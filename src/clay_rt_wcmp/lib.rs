@@ -23,6 +23,9 @@ use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::capabilities::PublishedCapability;
 use clay_guest_session::collections::CollectionLimits;
 use clay_guest_session::collections::CollectionSession;
+use clay_guest_session::egress::DISPATCH_AUTHORITY;
+use clay_guest_session::egress::DispatchEgress;
+use clay_guest_session::egress::EgressBody;
 use clay_guest_session::presentation::map_mutations;
 use clay_host::ComponentRef;
 use clay_host::Host;
@@ -41,6 +44,9 @@ use clay_surface::ScrollIntoView;
 use clay_surface::ScrollOffsets;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
+use http_body_util::BodyExt;
+use http_body_util::Full;
+use http_body_util::Limited;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -126,11 +132,39 @@ pub struct WcmpStoreState {
 /// message limit of `big_nodule_exec::egress::MAX_MESSAGE_OCTETS`.
 const MAX_HTTP_BODY_OCTETS: usize = 4 * 1024 * 1024;
 
-struct DeniedEgress;
+/// One incarnation's `wasi:http/client` policy (Clay on the node §3): only requests addressed
+/// to [`DISPATCH_AUTHORITY`] are admitted, any guest-supplied `authorization` header is
+/// stripped before [`DispatchEgress`] sees the request so the guest can never substitute a
+/// credential, and every other authority (or an incarnation given no egress) is refused as
+/// `Denied`.
+#[derive(Default)]
+struct GuestEgress {
+    egress: Option<Arc<dyn DispatchEgress>>,
+}
 
-impl wasi::http::Egress for DeniedEgress {
-    fn send(&self, _request: http::Request<bytes::Bytes>) -> wasi::http::EgressFuture {
-        Box::pin(async { Err(wasi::http::SendError::Denied) })
+impl wasi::http::Egress for GuestEgress {
+    fn send(&self, request: http::Request<bytes::Bytes>) -> wasi::http::EgressFuture {
+        let admitted = request
+            .uri()
+            .authority()
+            .is_some_and(|authority| authority.as_str() == DISPATCH_AUTHORITY);
+        let Some(egress) = self.egress.as_ref().filter(|_| admitted).map(Arc::clone) else {
+            return Box::pin(async { Err(wasi::http::SendError::Denied) });
+        };
+        let (mut parts, body) = request.into_parts();
+        parts.headers.remove(http::header::AUTHORIZATION);
+        let body: EgressBody = Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let request = http::Request::from_parts(parts, body);
+        Box::pin(async move {
+            let (parts, body) = egress.send(request).await.into_parts();
+            let collected = Limited::new(body, MAX_HTTP_BODY_OCTETS)
+                .collect()
+                .await
+                .map_err(|error| wasi::http::SendError::Internal(error.to_string()))?;
+            Ok(http::Response::from_parts(parts, collected.to_bytes()))
+        })
     }
 }
 
@@ -201,10 +235,18 @@ impl WcmpStoreState {
                 calls,
                 calls_in_flight: InFlightCalls::default(),
                 presentation: clay_guest_session::PresentationHost::new(host, instance),
-                http: wasi::http::HttpState::new(Box::new(DeniedEgress), MAX_HTTP_BODY_OCTETS),
+                http: wasi::http::HttpState::new(
+                    Box::new(GuestEgress::default()),
+                    MAX_HTTP_BODY_OCTETS,
+                ),
             },
             incoming,
         ))
+    }
+
+    pub(crate) fn set_egress(&mut self, egress: Option<Arc<dyn DispatchEgress>>) {
+        self.http =
+            wasi::http::HttpState::new(Box::new(GuestEgress { egress }), MAX_HTTP_BODY_OCTETS);
     }
 }
 

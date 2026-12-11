@@ -595,6 +595,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "http",
+ "http-body-util",
  "js-sys",
  "serde_json",
  "thiserror 2.0.21",

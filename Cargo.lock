@@ -3347,6 +3347,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "http",
+ "http-body-util",
  "js-sys",
  "serde_json",
  "thiserror 2.0.21",
@@ -3361,6 +3362,7 @@ dependencies = [
 name = "clay_rt_wcmp_wasmi"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "ciborium",
  "clay_collection",
  "clay_docs",
@@ -3368,6 +3370,8 @@ dependencies = [
  "clay_host",
  "clay_rt_wcmp",
  "clay_surface",
+ "http",
+ "http-body-util",
  "serde_json",
  "tokio",
  "wcmp",
