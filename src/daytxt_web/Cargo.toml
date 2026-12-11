@@ -10,6 +10,7 @@ daytxt_core = { workspace = true }
 clay_dioxus = { workspace = true }
 clay_dioxus_kit = { workspace = true, features = ["host"] }
 clay_mdk = { workspace = true, features = ["in_process", "view", "wcmp", "package"] }
+clay_node = { workspace = true }
 clay_rt_wcmp = { workspace = true }
 clay_store = { workspace = true }
 clay_rt_wcmp_web = { workspace = true }
@@ -22,16 +23,18 @@ micro_toolbar_manifest = { workspace = true }
 micro_sample = { workspace = true }
 micro_counter_manifest = { workspace = true }
 clay_docs = { workspace = true }
+service_port_rs = { workspace = true }
 
 #
 # misc
 dioxus = { workspace = true }
+futures.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Window", "Response", "Document", "Element", "History", "Event", "EventTarget", "PopStateEvent", "Location", "UrlSearchParams"] }
+web-sys = { workspace = true, features = ["Window", "Response", "Document", "Element", "History", "Event", "EventTarget", "PopStateEvent", "Location", "UrlSearchParams", "MessageChannel", "MessageEvent", "MessagePort", "Worker", "WorkerOptions", "WorkerType"] }
 console_error_panic_hook = "0.1.7"
 
 [features]

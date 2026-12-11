@@ -262,6 +262,53 @@
         }
       );
 
+      # big_node_web for the dedicated browser worker (`sqlite-wasm-rs` compiles
+      # SQLite's C amalgamation with freestanding clang).
+      nodeWebArgs = wasmArgs // {
+        pname = "big-node-web-wasm";
+        CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
+        CARGO_PROFILE = "wasm-release";
+        cargoExtraArgs = "--locked ${isolated} -p big_node_web --bin big_node_web";
+        nativeBuildInputs = guestNativeBuildInputs ++ [ pkgs.llvmPackages.clang-unwrapped ];
+        CC_wasm32_unknown_unknown = "clang";
+        CFLAGS_wasm32_unknown_unknown = "-ffreestanding";
+        NIX_HARDENING_ENABLE = "";
+      };
+      big-node-web-wasm = craneLib.buildPackage (
+        nodeWebArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly nodeWebArgs;
+          doInstallCargoArtifacts = false;
+          installPhaseCommand = ''
+            mkdir -p $out
+            cp target/wasm32-unknown-unknown/wasm-release/big_node_web.wasm $out/
+          '';
+        }
+      );
+
+      # The node's core cartridge component (`micros_nodule_guest`), built in
+      # the wasm guest workspace.
+      coreNoduleArgs = wasmArgs // {
+        pname = "micros-nodule-guest";
+        cargoToml = repoRoot + "/src/wasm_utils_rs/Cargo.toml";
+        cargoLock = repoRoot + "/src/wasm_utils_rs/Cargo.lock";
+        CARGO_BUILD_TARGET = "wasm32-wasip3";
+        CARGO_PROFILE = "release";
+        cargoExtraArgs = "--locked --manifest-path src/wasm_utils_rs/Cargo.toml -p micros_nodule_guest";
+      };
+      micros-nodule-guest = craneLib.buildPackage (
+        coreNoduleArgs
+        // {
+          cargoArtifacts = craneLib.buildDepsOnly coreNoduleArgs;
+          doInstallCargoArtifacts = false;
+          installPhaseCommand = ''
+            mkdir -p $out
+            cp src/wasm_utils_rs/target/wasm32-wasip3/release/micros_nodule_guest.wasm $out/ || \
+              cp target/wasm32-wasip3/release/micros_nodule_guest.wasm $out/
+          '';
+        }
+      );
+
       # The static site, assembled by x/daytxt-site.ts: the same script
       # x/daytxt-web.ts runs in the dev loop. Only static output; serving it
       # (and its Content-Security-Policy header) is not part of this package.
@@ -292,6 +339,8 @@
             deno run --no-config --no-remote --allow-read --allow-write --allow-run \
               ${siteSrc}/x/daytxt-site.ts \
               --wasm ${daytxt-web-wasm}/daytxt_web.wasm \
+              --node-wasm ${big-node-web-wasm}/big_node_web.wasm \
+              --core-nodule ${micros-nodule-guest}/micros_nodule_guest.wasm \
               --packages ${daytxt-packages-dev} \
               --tailwind ${siteSrc}/src/clay_dioxus_kit/assets/tailwind.css \
               --cargo-lock ${siteSrc}/Cargo.lock \

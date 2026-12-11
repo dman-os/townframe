@@ -1,5 +1,30 @@
 import { expect, type Request, test } from "@playwright/test";
-import { installDeepQuery, showCounterPanel, watchFailures } from "./shell";
+import { installDeepQuery, openLifecycle, showCounterPanel, watchFailures } from "./shell";
+
+// The shell holds a booted node behind two message ports (ADR 052): the operator's, which only
+// this shell uses, and the guest origin's, which a micro's `dispatch.local` egress goes through.
+test("the shell boots the node worker behind its operator and guest ports", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-daytxt-node",
+    "connected",
+    { timeout: 120_000 },
+  );
+  expect(page.workers().map((worker) => worker.url())).toEqual([
+    expect.stringMatching(/\/node-worker\.js$/),
+  ]);
+  // The catalog was read over the operator port: a fresh node publishes no cartridge, so the
+  // lifecycle panel lists no installation error and nothing failed on the way.
+  const lifecycle = page.getByRole("region", { name: "Micro lifecycle" });
+  await openLifecycle(page);
+  await expect(
+    lifecycle.getByText("Package installation failed:", { exact: false }),
+  ).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
 
 // The web host's egress controls (`clay_surface` value policy, the presentation box, and the CSP
 // in `x/daytxt-web.ts`). The guest vocabulary refuses hostile values before they reach the DOM,

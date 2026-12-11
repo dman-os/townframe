@@ -7,8 +7,9 @@
 // It has no imports and shells out only to `wasm-bindgen` and `b3sum` (both on PATH), so it runs
 // inside the Nix sandbox, where `jsr:` imports cannot be fetched. Run it with `--no-config`.
 //
-//   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --packages <dir> --tailwind <tailwind.css>
-//                    --out <site dir> [--cargo-lock <Cargo.lock>]
+//   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
+//                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
+//                    --tailwind <tailwind.css> --out <site dir> [--cargo-lock <Cargo.lock>]
 //
 // `--cargo-lock` asserts that the `wasm-bindgen` CLI matches the lock's `wasm-bindgen` crate.
 // The caller owns the output directory's emptiness: `--out` must not exist or be empty.
@@ -36,6 +37,8 @@ async function run(command: string, args: string[]): Promise<string> {
 }
 
 const wasmInput = arg("--wasm")!;
+const nodeWasmInput = arg("--node-wasm")!;
+const coreNoduleInput = arg("--core-nodule")!;
 const packageDirectory = arg("--packages")!;
 const tailwind = arg("--tailwind")!;
 const site = arg("--out")!;
@@ -64,6 +67,81 @@ await run("wasm-bindgen", [
   "daytxt_web",
   wasmInput,
 ]);
+await run("wasm-bindgen", [
+  "--target",
+  "web",
+  "--no-typescript",
+  "--out-dir",
+  site,
+  "--out-name",
+  "big_node_web",
+  nodeWasmInput,
+]);
+await Deno.copyFile(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
+await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
+await Deno.writeTextFile(
+  `${site}/node-worker.js`,
+  `import init, { boot, trace_to_console } from "./big_node_web.js";
+const post = (message) => self.postMessage(JSON.stringify(message));
+const params = new URL(self.location.href).searchParams;
+// Queue messages from the first line so a module worker awaiting top-level init never misses
+// the page's initial MessagePort transfer.
+const inbox = [];
+let wake = () => {};
+self.addEventListener("message", (event) => {
+  inbox.push(event.data);
+  wake();
+});
+const next = async () => {
+  while (inbox.length === 0) await new Promise((resolve) => (wake = resolve));
+  return inbox.shift();
+};
+const coreComponentPromise = fetch("./micros_nodule_guest.wasm").then(
+  async (response) => {
+    if (!response.ok) {
+      throw new Error(\`micros_nodule_guest.wasm: \${response.status}\`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  },
+);
+const relayUrlPromise = fetch("./fixture.json").then(async (response) => {
+  if (!response.ok) {
+    throw new Error(\`fixture.json: \${response.status}\`);
+  }
+  const fixture = await response.json();
+  return typeof fixture.relay_url === "string" ? fixture.relay_url : undefined;
+});
+try {
+  await init();
+  trace_to_console(params.get("trace") ?? "warn");
+  await new Promise((granted) =>
+    navigator.locks.request("big-node-web", () => {
+      granted();
+      // Held for the life of the worker so two reloads on one origin never collide on OPFS.
+      return new Promise(() => {});
+    })
+  );
+  const ephemeral = params.has("ephemeral");
+  const [coreComponent, relayUrl] = await Promise.all([
+    coreComponentPromise,
+    relayUrlPromise,
+  ]);
+  const node = await boot(ephemeral, coreComponent, relayUrl);
+  const { operatorPort, guestPort } = await next();
+  node.serve_port(operatorPort);
+  node.serve_guest_port(guestPort);
+  post({ ready: true });
+  while (true) {
+    const message = await next();
+    if (message && message.stop) break;
+  }
+  await node.stop();
+  post({ done: true });
+} catch (error) {
+  post({ failed: String(error?.message ?? error) });
+}
+`,
+);
 
 // One index entry per `<name>.manifest.json` beside its `<name>.component.wasm`, in name order
 // (the order the desktop shell scans them in). The entry is pinned with the BLAKE3 digest of the

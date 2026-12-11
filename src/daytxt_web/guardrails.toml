@@ -6,6 +6,7 @@ allowed_dependencies = [
     "clay_dioxus_kit",
     "clay_docs",
     "clay_mdk",
+    "clay_node",
     "clay_rt_wcmp",
     "clay_rt_wcmp_web",
     "clay_store",
@@ -18,6 +19,7 @@ allowed_dependencies = [
     "micro_shell_manifest",
     "micro_toolbar",
     "micro_toolbar_manifest",
+    "service_port_rs",
 ]
 allow_external_api_types = false
 
