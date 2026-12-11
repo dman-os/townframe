@@ -9298,10 +9298,12 @@ dependencies = [
  "dioxus",
  "dioxus-core",
  "dioxus-ssr",
+ "dioxus_storm",
  "micro_lab_manifest",
  "pierre_diffs_dioxus",
  "review_mock",
  "serde",
+ "serde_json",
  "serde_urlencoded",
 ]
 

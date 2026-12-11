@@ -45,7 +45,7 @@ const EXPERIMENTS: &[Experiment] = &[
     Experiment {
         id: "drawers",
         title: "Drawers",
-        summary: "See which drawers this Lab can access and at what level.",
+        summary: "Create or join a shared drawer, invite and admit people, keep notes in it together, and remove a member.",
         open: |close| rsx! { drawers::Drawers { close } },
     },
 ];

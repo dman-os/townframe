@@ -20,6 +20,7 @@ review_mock = { workspace = true }
 #
 # misc
 serde.workspace = true
+serde_json.workspace = true
 dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3", default-features = false, features = ["macro", "signals", "hooks", "html"] }
 
 # One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
@@ -35,6 +36,12 @@ clay_mdk = { workspace = true, features = ["guest"] }
 clay_mdk = { workspace = true, features = ["in_process", "view"] }
 
 [dev-dependencies]
+#
+# internal
+dioxus_storm.workspace = true
+
+#
+# misc
 dioxus-core = { workspace = true }
 dioxus-ssr.workspace = true
 serde_urlencoded = "0.7"
