@@ -1,20 +1,12 @@
 //! Turn the publishing node's unsigned Lab stage response into a publish request.
 //! This host tool neither creates a pin nor signs the envelope.
 use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::datum::Nsid;
-use big_cabinet_core::drawer::service::ListDrawers;
 use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::MicroContribution;
-use big_cartridges_core::Necessity;
-use big_cartridges_core::Permbind;
-use big_cartridges_core::PermbindDrawers;
-use big_cartridges_core::PermbindMethod;
-use big_cartridges_core::RoutineUse;
 use big_cartridges_core::protocol::PublishCartridgeVersion;
 use big_cartridges_core::registry::component_key;
-use method_core::Method;
 use std::error::Error;
 use std::io;
 use std::io::Write;
@@ -58,23 +50,8 @@ fn author(
     }
     envelope.components = components;
     envelope.authority = Some(micro_lab_manifest::AUTHORITY.into());
-    let method = Permbind::Method(PermbindMethod {
-        nsid: Nsid::literal(ListDrawers::XRPC.nsid),
-        description: "List the drawers shared with Lab".into(),
-        necessity: Necessity::Optional,
-        min_revision: None,
-        extra: Default::default(),
-    });
-    let drawers = Permbind::Drawers(PermbindDrawers {
-        description: "Drawers visible in Lab’s drawer experiment".into(),
-        resolution: Default::default(),
-        read: Some(Necessity::Optional),
-        write: None,
-        create: None,
-        delete: None,
-        extra: Default::default(),
-    });
-    envelope.permbinds = [("list".into(), method), ("drawers".into(), drawers)].into();
+    let access = micro_lab_manifest::node_access();
+    envelope.permbinds = access.permbinds;
     let serde_json::Value::Object(manifest) = serde_json::to_value(micro_lab_manifest::manifest())?
     else {
         unreachable!("a Clay manifest serializes as an object");
@@ -83,17 +60,7 @@ fn author(
         component: COMPONENT.into(),
         schema: CLAY_MICRO_MANIFEST_SCHEMA.into(),
         description: manifest.into_iter().collect(),
-        uses: [
-            ("list".into(), RoutineUse::default()),
-            (
-                "drawers".into(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-        ]
-        .into(),
+        uses: access.uses,
         extra: Default::default(),
     });
     envelope.validate()?;
@@ -115,7 +82,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use big_cabinet_core::datum::DatumMember;
     use serde_json::Value;
     use serde_json::json;
 
@@ -128,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_input_preserves_staged_pin_and_requests_only_drawer_listing() {
+    fn publish_input_preserves_staged_pin_and_declares_the_labs_node_access() {
         let staged = stage();
         let request = author(PUBLISHER, serde_json::from_value(staged.clone()).unwrap()).unwrap();
         let output = serde_json::to_value(request).unwrap();
@@ -147,27 +113,12 @@ mod tests {
             micro["description"],
             serde_json::to_value(micro_lab_manifest::manifest()).unwrap()
         );
+        let access = micro_lab_manifest::node_access();
+        assert_eq!(micro["uses"], serde_json::to_value(access.uses).unwrap());
         assert_eq!(
-            micro["uses"],
-            json!({"list": {}, "drawers": {"read": true}})
+            envelope["permbinds"],
+            serde_json::to_value(access.permbinds).unwrap()
         );
-        let binds = envelope["permbinds"].as_object().unwrap();
-        assert_eq!(binds.len(), 2);
-        assert_eq!(
-            binds["list"]["nsid"],
-            "org.example.daybook.drawers.listDrawers"
-        );
-        assert_eq!(
-            binds["list"]["$type"],
-            big_cartridges_core::PermbindMethod::ID
-        );
-        assert_eq!(binds["list"]["necessity"], "optional");
-        let drawers = &binds["drawers"];
-        assert_eq!(drawers["$type"], big_cartridges_core::PermbindDrawers::ID);
-        assert_eq!(drawers["read"], "optional");
-        for verb in ["write", "create", "delete"] {
-            assert!(drawers.get(verb).is_none());
-        }
         assert!(envelope.get("signature").is_none());
     }
 

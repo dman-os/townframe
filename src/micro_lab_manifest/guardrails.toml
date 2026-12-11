@@ -2,7 +2,8 @@ version = 1
 role = "plugin"
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = [
-    # The host-only `authoring` feature opts into registry and method types; sidecar emission does not.
+    # The `authoring` feature opts into registry and method types for hosts that publish or
+    # install the Lab; sidecar emission and the guest do not take it.
     "big_cabinet_core",
     "big_cartridges_core",
     "clay_mdk",
@@ -16,5 +17,6 @@ allow_external_api_types = false
 features = ["authoring"]
 
 [builds.wasm32-unknown-unknown]
+features = ["authoring"]
 
 [builds.wasm32-wasip3]

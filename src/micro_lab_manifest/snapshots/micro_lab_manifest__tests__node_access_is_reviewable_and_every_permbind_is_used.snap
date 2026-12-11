@@ -1,0 +1,107 @@
+---
+source: src/micro_lab_manifest/lib.rs
+expression: "serde_json::json!({ \"permbinds\": access.permbinds, \"uses\": access.uses, })"
+---
+permbinds:
+  changeMembers:
+    $type: org.example.daybook.cartridge.method
+    description: Remove a member from a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.changeMembers
+  createDrawer:
+    $type: org.example.daybook.cartridge.method
+    description: Create a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.createDrawer
+  dismissDrawer:
+    $type: org.example.daybook.cartridge.method
+    description: Forget a drawer this device lost access to
+    necessity: optional
+    nsid: org.example.daybook.drawers.dismissDrawer
+  drawers:
+    $type: org.example.daybook.cartridge.drawers
+    description: Drawers Lab may read and edit
+    read: optional
+    write: optional
+  issueInvite:
+    $type: org.example.daybook.cartridge.method
+    description: Make an invite link for a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.issueInvite
+  listDrawers:
+    $type: org.example.daybook.cartridge.method
+    description: List the drawers shared with Lab
+    necessity: optional
+    nsid: org.example.daybook.drawers.listDrawers
+  listInvites:
+    $type: org.example.daybook.cartridge.method
+    description: See who asked to join a drawer and who was admitted
+    necessity: optional
+    nsid: org.example.daybook.drawers.listInvites
+  manageInvite:
+    $type: org.example.daybook.cartridge.method
+    description: Admit or reject a request to join a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.manageInvite
+  notes:
+    $type: org.example.daybook.cartridge.datum
+    create: optional
+    description: Notes in those drawers
+    nsid: org.example.note
+    read: optional
+    write: optional
+  openInvite:
+    $type: org.example.daybook.cartridge.method
+    description: Preview an invite link
+    necessity: optional
+    nsid: org.example.daybook.drawers.openInvite
+  pollDatums:
+    $type: org.example.daybook.cartridge.method
+    description: Follow changes to notes
+    necessity: optional
+    nsid: org.example.daybook.docs.pollDatums
+  putDoc:
+    $type: org.example.daybook.cartridge.method
+    description: Add a note document to a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.putDoc
+  readDatums:
+    $type: org.example.daybook.cartridge.method
+    description: Read notes
+    necessity: optional
+    nsid: org.example.daybook.docs.readDatums
+  steward:
+    $type: org.example.daybook.cartridge.unstableDrawerSteward
+    description: "Every drawer on this node, and the ones it joins later"
+  submitInviteBid:
+    $type: org.example.daybook.cartridge.method
+    description: Ask to join a drawer through an invite link
+    necessity: optional
+    nsid: org.example.daybook.drawers.submitInviteBid
+  writeDatums:
+    $type: org.example.daybook.cartridge.method
+    description: Write notes
+    necessity: optional
+    nsid: org.example.daybook.docs.writeDatums
+uses:
+  changeMembers: {}
+  createDrawer: {}
+  dismissDrawer: {}
+  drawers:
+    read: true
+    write: true
+  issueInvite: {}
+  listDrawers: {}
+  listInvites: {}
+  manageInvite: {}
+  notes:
+    create: true
+    read: true
+    write: true
+  openInvite: {}
+  pollDatums: {}
+  putDoc: {}
+  readDatums: {}
+  steward: {}
+  submitInviteBid: {}
+  writeDatums: {}

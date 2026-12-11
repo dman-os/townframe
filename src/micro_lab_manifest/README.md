@@ -1,4 +1,4 @@
-# Publish Lab with drawer-listing access
+# Publish Lab with its node access
 
 `emit_manifest` writes the standalone Clay sidecar. The paired-file importer treats the manifest as a micro description; it does not turn sidecar fields into registry permission requests.
 
@@ -14,7 +14,7 @@ cargo build --locked --config 'resolver.feature-unification="selected"' \
   -p micro_lab_manifest --features authoring --example author_cartridge
 ```
 
-Only the host author example needs `--features authoring`. Build or run `emit_manifest` without it for ordinary sidecar packaging.
+The envelope's `permbinds` and `micro.uses` come from `micro_lab_manifest::node_access()` (feature `authoring`): the unstable drawer steward, a per-drawer read and write set, the `org.example.note` datum, and one `#method` permbind per drawers and docs method the drawer experiment calls. The browser shell installs its bundled Lab with the same declaration. Build or run `emit_manifest` without the feature for ordinary sidecar packaging.
 
 ### Current result: manifestV2 publishes; the legacy link form is rejected
 
@@ -97,4 +97,4 @@ printf 'Isolated node and publication records: %s\n' "$work"
 
 `--body` streams bytes. `MAX_PUT_OCTETS` is 4 GiB; Clay's cartridge loader allows components through 64 MiB. The 16 MiB JSON limit is not an upload limit. `blobs.importFile` takes file descriptors, not a JSON path.
 
-Resolution proves publication, **not authority**. The method and read-only drawer set are optional so the other experiments do not need them. Installation, enablement and operator-approved method and per-drawer grants remain separate actions. Remove the private rehearsal directory when done.
+Resolution proves publication, **not authority**. Every declared permbind is optional so the other experiments do not need them. Installation, enablement and the operator's steward, method and per-drawer grants remain separate actions. Remove the private rehearsal directory when done.
