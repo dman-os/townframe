@@ -472,14 +472,14 @@ async fn a_micro_reads_documents_only_from_its_granted_drawers() {
         "the config datum carries the install's members and the minted capabilities"
     );
 
-    let (status, read) = read_datums(&egress, capability, &granted_doc).await;
+    let (status, read) = read_datums(&egress, &granted_doc).await;
     assert_eq!(status, 200, "{read}");
     let text = serde_json::to_string(&read).unwrap();
     assert!(
         text.contains("visible"),
         "the granted drawer's note is read: {text}"
     );
-    let (status, denied) = read_datums(&egress, capability, &other_doc).await;
+    let (status, denied) = read_datums(&egress, &other_doc).await;
     assert_eq!(
         (status, denied["error"].as_str()),
         (400, Some("Denied")),
@@ -583,6 +583,7 @@ async fn once_bound<T>(
     mut observe: impl AsyncFnMut() -> Option<T>,
 ) -> T {
     loop {
+        changes.borrow_and_update();
         if let Some(observed) = observe().await {
             return observed;
         }
@@ -679,7 +680,7 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
     let (status, denied) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
     assert_eq!(
         (status, denied["error"].as_str()),
-        (403, Some("Denied")),
+        (403, Some("MissingAuthority")),
         "nothing is granted yet: {denied}"
     );
 
@@ -867,9 +868,9 @@ async fn a_cartridge_micros_document_capability_follows_the_granted_drawers() {
     // The two grants are two moves of the cartridge's grants, so the node may re-mint after the
     // first alone: the micro reads once both have reached its handles.
     let egress = composition.egress(&micro).unwrap();
-    let (capability, read) = once_bound(&mut changes, async || {
+    let (_capability, read) = once_bound(&mut changes, async || {
         let capability = composition.doc_capability(&micro)?;
-        let (status, read) = read_datums(&egress, capability, &granted_doc).await;
+        let (status, read) = read_datums(&egress, &granted_doc).await;
         (status == 200).then_some((capability, read))
     })
     .await;
@@ -877,7 +878,7 @@ async fn a_cartridge_micros_document_capability_follows_the_granted_drawers() {
         serde_json::to_string(&read).unwrap().contains("visible"),
         "the granted drawer's note is read: {read}"
     );
-    let (status, denied) = read_datums(&egress, capability, &other_doc).await;
+    let (status, denied) = read_datums(&egress, &other_doc).await;
     assert_eq!(
         (status, denied["error"].as_str()),
         (400, Some("Denied")),

@@ -36,3 +36,5 @@ features = []
 
 [builds.native]
 features = ["test-support"]
+
+[builds.wasm32-unknown-unknown]

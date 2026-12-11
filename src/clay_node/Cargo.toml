@@ -11,22 +11,18 @@ path = "lib.rs"
 
 [features]
 # `test_support`: the fixtures a host's tests boot a node with.
-test-support = ["dep:bytes", "dep:http-body-util"]
+test-support = []
 
 [dependencies]
 #
 # internal
 big_blobs_core.workspace = true
-big_cabinet.workspace = true
 big_cabinet_core.workspace = true
 big_cartridges_core.workspace = true
-big_dispatch.workspace = true
 big_dispatch_core.workspace = true
-big_node.workspace = true
 big_nodule_core.workspace = true
 big_nodule_exec.workspace = true
 clay_guest_session.workspace = true
-day_node.workspace = true
 method_core.workspace = true
 micros_nodule.workspace = true
 service_client_core_rs.workspace = true
@@ -36,17 +32,32 @@ utils_rs.workspace = true
 
 #
 # misc
-axum = { workspace = true }
+async-trait.workspace = true
 blake3.workspace = true
-bytes = { workspace = true, optional = true }
+bytes.workspace = true
 futures.workspace = true
 http.workspace = true
-http-body-util = { version = "0.1", optional = true }
+http-body-util = "0.1"
+serde.workspace = true
 serde_json.workspace = true
+serde_urlencoded = "0.7"
+tokio = { workspace = true, features = ["macros", "sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+#
+# internal
+big_cabinet.workspace = true
+big_dispatch.workspace = true
+big_node.workspace = true
+day_node.workspace = true
+
+#
+# misc
+axum = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tower = { workspace = true, features = ["util"] }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 #
 # internal
 big_cartridges_core = { workspace = true, features = ["test-support"] }
@@ -60,9 +71,6 @@ wasm_rt_wasmtime.workspace = true
 
 #
 # misc
-async-trait.workspace = true
-bytes.workspace = true
-http-body-util = "0.1"
 keyring-core = { version = "1.0", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

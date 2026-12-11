@@ -5,7 +5,6 @@
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
-use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
@@ -120,20 +119,15 @@ pub async fn create_note(node: &big_node::BigNode, drawer: &DrawerId, text: &str
         .doc_id
 }
 
-/// What a guest's `readDatums` is on the wire: a JSON `POST` to `dispatch.local`, answered by the
-/// micro's egress. Returns the HTTP status and the JSON body.
-pub async fn read_datums(
-    egress: &Arc<dyn DispatchEgress>,
-    capability: CapId,
-    doc_id: &DocId,
-) -> (u16, Value) {
-    let body = serde_json::to_vec(&ReadDatums {
-        capability,
-        doc_id: doc_id.clone(),
-        at: At::Current,
-        datums: None,
-        optimistic: false,
-    })
+/// What a guest's `readDatums` is on the wire: a JSON `POST` to `dispatch.local` without any
+/// capability (the host's [`crate::MicroEgress`] injects the micro's live document handle).
+/// Returns the HTTP status and the JSON body.
+pub async fn read_datums(egress: &Arc<dyn DispatchEgress>, doc_id: &DocId) -> (u16, Value) {
+    let body = serde_json::to_vec(&json!({
+        "docId": doc_id,
+        "at": At::Current,
+        "optimistic": false,
+    }))
     .unwrap();
     let request = http::Request::post(format!(
         "http://dispatch.local/xrpc/{}",
