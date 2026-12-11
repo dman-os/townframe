@@ -18,6 +18,7 @@ allowed_dependencies = [
     "clay_surface",
     "day_node",
     "method_core",
+    "micro_lab_manifest", # Tests only: the declared node access of the Lab a host bundles.
     "micros_nodule",
     "secret_utils_rs",
     "service_client_core_rs",

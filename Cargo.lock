@@ -3296,6 +3296,7 @@ dependencies = [
  "http-body-util",
  "keyring-core",
  "method_core",
+ "micro_lab_manifest",
  "micros_nodule",
  "secret_utils_rs",
  "serde",

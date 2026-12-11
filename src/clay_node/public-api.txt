@@ -22,6 +22,7 @@ pub impl clay_node::NodeComposition::fn doc_capability (& self , micro : & str) 
 pub impl clay_node::NodeComposition::fn egress (& self , micro : & str) -> Option < Arc < dyn DispatchEgress > >
 pub impl clay_node::NodeComposition::fn handles_changed (& self , micro : & str) -> Option < tokio :: sync :: watch :: Receiver < u64 > >
 pub impl clay_node::NodeComposition::fn node (& self) -> & big_node :: BigNode
+pub impl clay_node::NodeComposition::fn operator (& self) -> Operator
 pub impl clay_node::NodeComposition::fn operator_transport (& self) -> OperatorTransport
 pub impl clay_node::RemoteComposition::async fn stop (self)
 pub impl clay_node::RemoteComposition::async fn sync_cartridge_micros (& mut self) -> Res < Vec < Res < CartridgeMicro > > >
@@ -29,6 +30,7 @@ pub impl clay_node::RemoteComposition::fn doc_capability (& self , micro : & str
 pub impl clay_node::RemoteComposition::fn egress (& self , micro : & str) -> Option < Arc < dyn DispatchEgress > >
 pub impl clay_node::RemoteComposition::fn handles_changed (& self , micro : & str) -> Option < tokio :: sync :: watch :: Receiver < u64 > >
 pub impl clay_node::RemoteComposition::fn open (operator : impl RemoteXrpc + 'static , guests : impl RemoteXrpc + 'static) -> Self
+pub impl clay_node::RemoteComposition::fn operator (& self) -> Operator
 pub mod clay_node::test_support
 pub struct clay_node::InstallConfig  { tag: String, key: String, value: serde_json :: Map < String , serde_json :: Value >, blob_drawers: Option < Vec < DrawerId > > }
 pub struct clay_node::MicroInstall  { micro: String, methods: BTreeSet < String >, drawers: Vec < (DrawerId , DrawerAccess) >, config: Option < InstallConfig > }
@@ -38,3 +40,5 @@ pub struct clay_node::OperatorTransport  {  }
 pub struct clay_node::RemoteComposition  {  }
 pub use clay_node::cartridge :: CartridgeMicro
 pub use clay_node::egress :: MicroEgress
+pub use clay_node::operator :: CartridgeAccess
+pub use clay_node::operator :: Operator

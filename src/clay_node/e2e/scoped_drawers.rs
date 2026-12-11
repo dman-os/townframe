@@ -1794,8 +1794,13 @@ async fn publishing_a_manifest_v2_link_succeeds_and_legacy_dollar_link_is_reject
     };
 
     let mut legacy = micro_cartridge("legacy-link", [], []);
-    legacy.resolved.cartridge.micro.as_mut().unwrap().description =
-        make_manifest(json!({ "$link": 0 }));
+    legacy
+        .resolved
+        .cartridge
+        .micro
+        .as_mut()
+        .unwrap()
+        .description = make_manifest(json!({ "$link": 0 }));
     let rejected = operator
         .try_publish_micro(legacy)
         .await
@@ -1825,5 +1830,191 @@ async fn publishing_a_manifest_v2_link_succeeds_and_legacy_dollar_link_is_reject
             "index": 0
         })
     );
+    composition.stop().await.unwrap();
+}
+
+/// The Lab's own declaration (`micro_lab_manifest::node_access`), installed the way a host
+/// installs the Lab it bundles, reaches nothing until the operator grants it, and with the
+/// steward and its declared methods granted it carries the drawer experiment's owner path:
+/// create a drawer, put a note document in it, write the note, read it back, follow it and
+/// issue an invite.
+#[tokio::test]
+async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_experiment() {
+    use big_cartridges_core::protocol::SetCartridgeGrant;
+
+    let (_dir, mut composition) = boot_note_node().await;
+    let operator = composition.operator();
+    let sidecar = serde_json::to_value(micro_lab_manifest::sidecar()).unwrap();
+    let manifest = serde_json::to_vec(&sidecar).unwrap();
+    let declared = micro_lab_manifest::node_access();
+    let install = async || {
+        operator
+            .install_package(
+                &manifest,
+                MICRO_WASM.to_vec(),
+                declared.permbinds.clone(),
+                declared.uses.clone(),
+            )
+            .await
+            .unwrap()
+    };
+    let id = install().await;
+    assert_eq!(id.name, micro_lab_manifest::ID);
+    // A host installs on every start: the second call finds the install and changes nothing.
+    assert_eq!(install().await, id);
+
+    let loaded = composition.sync_cartridge_micros().await.unwrap();
+    let [Ok(loaded)] = loaded.as_slice() else {
+        panic!("expected the Lab as the one cartridge micro, got {loaded:?}");
+    };
+    let micro = id.to_string();
+    assert_eq!(loaded.micro, micro);
+    assert_eq!(loaded.component, MICRO_WASM);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&loaded.manifest_json).unwrap(),
+        sidecar,
+        "the catalog hands the host the sidecar the package was installed from"
+    );
+    assert_eq!(
+        operator.access().await.unwrap(),
+        [crate::CartridgeAccess {
+            cartridge_id: id.clone(),
+            permbinds: declared.permbinds.clone(),
+            grants: vec![],
+        }],
+        "installing grants nothing"
+    );
+
+    let egress = composition.egress(&micro).unwrap();
+    let mut changes = composition.handles_changed(&micro).unwrap();
+    let (_, ungranted) = list(egress.as_ref(), RequestContext::root(), "").await;
+    assert!(
+        matches!(
+            ungranted,
+            Err(ClientError::Method(DrawersError::Context(
+                ContextError::MissingAuthority { ref permbind, .. }
+            ))) if permbind == "listDrawers"
+        ),
+        "expected MissingAuthority(listDrawers), got {ungranted:?}"
+    );
+
+    let mut consent = vec![GrantKey::UnstableDrawerSteward];
+    consent.extend(
+        declared
+            .permbinds
+            .values()
+            .filter_map(|permbind| match permbind {
+                Permbind::Method(method) => Some(GrantKey::Method(method.nsid.to_string())),
+                _ => None,
+            }),
+    );
+    for grant in &consent {
+        operator
+            .call(SetCartridgeGrant {
+                cartridge_id: id.clone(),
+                grant: grant.clone(),
+                value: Some(GrantBody::present()),
+            })
+            .await
+            .unwrap();
+    }
+    // The steward is every drawer the node holds, so the Lab already lists the ones the node
+    // keeps for itself.
+    let before = once_bound(&mut changes, async || {
+        list(egress.as_ref(), RequestContext::root(), "")
+            .await
+            .1
+            .ok()
+    })
+    .await;
+
+    let post = async |nsid: &str, body: Value| {
+        once_bound(&mut changes.clone(), async || {
+            let (status, out) = send_guest(
+                egress.as_ref(),
+                http::Method::POST,
+                &format!("http://dispatch.local/xrpc/{nsid}"),
+                None,
+                Some(&body),
+            )
+            .await;
+            // The grants land one at a time and the node re-mints the handles as they do, so a
+            // call may still meet a missing method or a handle that was just retracted. Neither
+            // is this call's answer: the next binding carries it.
+            (status == 200).then_some(out)
+        })
+        .await
+    };
+    let created = post(CreateDrawer::XRPC.nsid, json!({})).await;
+    let drawer: DrawerRef = serde_json::from_value(created).unwrap();
+    // The docs service and a drawer grant name the drawer by its node key as a document id.
+    let drawer_doc = DrawerId::new(drawer.drawer.node().0);
+    let put = post(PutDoc::XRPC.nsid, json!({"drawer": drawer})).await;
+    assert_eq!(put["listed"], true, "the owner's new document is listed");
+    let doc: DocId = serde_json::from_value(put["doc"].clone()).unwrap();
+    let note = json!({"$type": micro_lab_manifest::NOTE, "value": "from the lab"});
+    post(
+        WriteDatums::XRPC.nsid,
+        json!({
+            "drawer": drawer.drawer,
+            "docId": doc,
+            "mode": {"mode": "atCurrent"},
+            "set": {micro_lab_manifest::NOTE_KEY: note},
+        }),
+    )
+    .await;
+    let read = post(
+        ReadDatums::XRPC.nsid,
+        json!({"docId": doc, "at": {"at": "current"}}),
+    )
+    .await;
+    assert_eq!(
+        read["datums"][micro_lab_manifest::NOTE_KEY]["value"],
+        note,
+        "{read}"
+    );
+    let polled = post(
+        PollDatums::XRPC.nsid,
+        json!({
+            "predicate": {"clause": "inDrawer", "drawerId": drawer_doc, "atLeast": "Read"},
+            "datums": {"selection": "of", "tags": [micro_lab_manifest::NOTE]},
+        }),
+    )
+    .await;
+    assert!(polled.to_string().contains(&doc.to_string()), "{polled}");
+    let issued = post(
+        IssueInvite::XRPC.nsid,
+        json!({
+            "drawer": drawer,
+            "grantRole": "memberEdit",
+            "notice": {"tier": "minimal"},
+        }),
+    )
+    .await;
+    assert!(issued["inviteLink"].is_string(), "{issued}");
+
+    let listed = list(egress.as_ref(), RequestContext::root(), "")
+        .await
+        .1
+        .unwrap();
+    assert_eq!(listed.drawers.len(), before.drawers.len() + 1);
+    let view = listed
+        .drawers
+        .iter()
+        .find(|view| view.drawer == drawer)
+        .unwrap_or_else(|| panic!("the Lab lists the drawer it created: {listed:?}"));
+    assert_eq!(
+        view.standing,
+        big_cabinet_core::drawer::views::Standing::Owner
+    );
+    assert!(view.docs.iter().any(|listed| listed.doc == doc));
+
+    // The consent surface reads back what was granted, and the drawer the Lab created, which
+    // the composition granted it as it was made.
+    let [access] = <[_; 1]>::try_from(operator.access().await.unwrap()).unwrap();
+    let granted: BTreeSet<GrantKey> = access.grants.into_iter().map(|grant| grant.grant).collect();
+    consent.push(GrantKey::Drawer(drawer_doc));
+    assert_eq!(granted, consent.into_iter().collect());
+
     composition.stop().await.unwrap();
 }

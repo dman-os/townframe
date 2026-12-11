@@ -65,6 +65,8 @@ big_dispatch_router.workspace = true
 clay_host.workspace = true
 clay_rt_wasmtime.workspace = true
 clay_surface.workspace = true
+# The Lab's own declared node access, so the e2e installs what a host bundles.
+micro_lab_manifest = { workspace = true, features = ["authoring"] }
 secret_utils_rs = { workspace = true, features = ["test-support"] }
 sqlite_rs.workspace = true
 wasm_rt_wasmtime.workspace = true

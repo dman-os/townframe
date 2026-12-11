@@ -102,6 +102,7 @@ mod cartridge;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod e2e;
 mod egress;
+mod operator;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub mod test_support;
 
@@ -112,6 +113,8 @@ use cartridge::MicrosTransport;
 use cartridge::OperatorControl;
 use egress::GuestTransport;
 pub use egress::MicroEgress;
+pub use operator::CartridgeAccess;
+pub use operator::Operator;
 
 /// What the composition holds for one installed micro.
 struct Installed {
@@ -148,6 +151,7 @@ impl MintedState {
 pub struct RemoteComposition {
     installed: BTreeMap<String, Installed>,
     catalog: CartridgeCatalog,
+    operator: Operator,
 }
 
 impl RemoteComposition {
@@ -164,14 +168,22 @@ impl RemoteComposition {
             nodules,
             blobs,
             metadata,
-            micros: MicrosTransport::Remote(operator),
+            micros: MicrosTransport::Remote(Arc::clone(&operator)),
             guests: GuestTransport::Remote(guests),
             authority,
         };
+        let operator = Operator::over(operator);
         Self {
             installed: BTreeMap::new(),
             catalog: CartridgeCatalog::start(control),
+            operator,
         }
+    }
+
+    /// The operator of the node this composition is connected to: the host's own hand on it,
+    /// never a guest's.
+    pub fn operator(&self) -> Operator {
+        self.operator.clone()
     }
 
     pub async fn sync_cartridge_micros(&mut self) -> Res<Vec<Res<CartridgeMicro>>> {
@@ -199,9 +211,13 @@ impl RemoteComposition {
     }
 
     pub async fn stop(self) {
-        let Self { installed, catalog } = self;
+        let Self {
+            installed,
+            catalog,
+            operator,
+        } = self;
         catalog.stop().await;
-        drop(installed);
+        drop((installed, operator));
     }
 }
 
@@ -348,6 +364,12 @@ impl NodeComposition {
         let installed = install_one(&self.minting, install).await?;
         self.installed.insert(micro, installed);
         Ok(())
+    }
+
+    /// The operator of the node this composition holds: the host's own hand on it, never a
+    /// guest's.
+    pub fn operator(&self) -> Operator {
+        Operator::over(Arc::new(self.operator_transport()))
     }
 
     pub fn operator_transport(&self) -> OperatorTransport {
