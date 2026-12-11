@@ -2,6 +2,8 @@ version = 1
 role = "application"
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = [
+    "big_cabinet_core", # The drawers the consent panel lists, as the node's wire types.
+    "big_cartridges_core", # Permbinds and grants, for the consent panel.
     "clay_dioxus",
     "clay_dioxus_kit",
     "clay_docs",
@@ -12,6 +14,7 @@ allowed_dependencies = [
     "clay_store",
     "daytxt_core",
     "micro_counter_manifest",
+    "micro_lab_manifest",
     "micro_sample",
     "micro_settings",
     "micro_settings_manifest",

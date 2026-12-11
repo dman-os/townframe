@@ -1,5 +1,10 @@
 import { expect, type Request, test } from "@playwright/test";
-import { installDeepQuery, openLifecycle, showCounterPanel, watchFailures } from "./shell";
+import {
+  installDeepQuery,
+  openLifecycle,
+  showCounterPanel,
+  watchFailures,
+} from "./shell";
 
 // The shell holds a booted node behind two message ports (ADR 052): the operator's, which only
 // this shell uses, and the guest origin's, which a micro's `dispatch.local` egress goes through.
@@ -16,13 +21,17 @@ test("the shell boots the node worker behind its operator and guest ports", asyn
   expect(page.workers().map((worker) => worker.url())).toEqual([
     expect.stringMatching(/\/node-worker\.js$/),
   ]);
-  // The catalog was read over the operator port: a fresh node publishes no cartridge, so the
-  // lifecycle panel lists no installation error and nothing failed on the way.
+  // The shell installed its bundled Lab on the fresh node and read the catalog back, both over
+  // the operator port: the lifecycle panel lists no installation error, the Lab is there as
+  // the node's cartridge, and nothing failed on the way.
   const lifecycle = page.getByRole("region", { name: "Micro lifecycle" });
   await openLifecycle(page);
   await expect(
     lifecycle.getByText("Package installation failed:", { exact: false }),
   ).toHaveCount(0);
+  await expect(
+    lifecycle.getByRole("button", { name: "Enable dayframe.lab micro" }),
+  ).toHaveCount(1);
   expect(failures).toEqual([]);
 });
 
@@ -33,7 +42,9 @@ test("the shell boots the node worker behind its operator and guest ports", asyn
 
 const FOREIGN = "http://127.0.0.1:9";
 
-test("the app boots under the CSP and a DOM-injected remote image, css url() and javascript: href fetch and run nothing", async ({ page }) => {
+test("the app boots under the CSP and a DOM-injected remote image, css url() and javascript: href fetch and run nothing", async ({
+  page,
+}) => {
   const failures = watchFailures(page);
   await installDeepQuery(page);
   // Chromium announces a CSP-blocked request with a `request` event and then fails it with the
@@ -67,9 +78,8 @@ test("the app boots under the CSP and a DOM-injected remote image, css url() and
 
   const violated = await page.evaluate(async (foreign) => {
     const violations: string[] = [];
-    document.addEventListener(
-      "securitypolicyviolation",
-      (event) => violations.push(event.effectiveDirective),
+    document.addEventListener("securitypolicyviolation", (event) =>
+      violations.push(event.effectiveDirective),
     );
     const host = (window as any).deepQueryAll("[data-clay-presentation]")[0];
     const img = document.createElement("img");
@@ -102,7 +112,9 @@ test("the app boots under the CSP and a DOM-injected remote image, css url() and
   expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
 });
 
-test("a guest node with position:fixed and inset:0 cannot cover the shell outside its presentation box", async ({ page }) => {
+test("a guest node with position:fixed and inset:0 cannot cover the shell outside its presentation box", async ({
+  page,
+}) => {
   watchFailures(page);
   await installDeepQuery(page);
   await page.goto("/");
@@ -133,11 +145,12 @@ test("a guest node with position:fixed and inset:0 cannot cover the shell outsid
     box.append(intruder);
     const rect = intruder.getBoundingClientRect();
     // A point outside the box, inside the viewport.
-    const outside = boxRect.left > 8
-      ? { x: 2, y: 2 }
-      : boxRect.top > 8
-      ? { x: 2, y: 2 }
-      : { x: Math.min(viewport.w - 2, boxRect.right + 2), y: 2 };
+    const outside =
+      boxRect.left > 8
+        ? { x: 2, y: 2 }
+        : boxRect.top > 8
+          ? { x: 2, y: 2 }
+          : { x: Math.min(viewport.w - 2, boxRect.right + 2), y: 2 };
     // `document.elementFromPoint` stops at a shadow host; descend so a hit on the intruder inside
     // a mount's shadow root is seen as the intruder, not as its host.
     let hit: Element | null = document.elementFromPoint(outside.x, outside.y);
@@ -152,7 +165,8 @@ test("a guest node with position:fixed and inset:0 cannot cover the shell outsid
       rect: JSON.parse(JSON.stringify(rect)),
       viewport,
       outsideHitIsIntruder: hit?.id === "intruder",
-      outsideInsideBox: outside.x >= boxRect.left &&
+      outsideInsideBox:
+        outside.x >= boxRect.left &&
         outside.x <= boxRect.right &&
         outside.y >= boxRect.top &&
         outside.y <= boxRect.bottom,

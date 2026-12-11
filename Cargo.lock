@@ -4544,6 +4544,8 @@ dependencies = [
 name = "daytxt_web"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
  "clay_dioxus",
  "clay_dioxus_kit",
  "clay_docs",
@@ -4558,6 +4560,7 @@ dependencies = [
  "futures",
  "js-sys",
  "micro_counter_manifest",
+ "micro_lab_manifest",
  "micro_sample",
  "micro_settings",
  "micro_settings_manifest",

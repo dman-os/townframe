@@ -7,6 +7,8 @@ edition = "2021"
 #
 # internal
 daytxt_core = { workspace = true }
+big_cabinet_core = { workspace = true }
+big_cartridges_core = { workspace = true }
 clay_dioxus = { workspace = true }
 clay_dioxus_kit = { workspace = true, features = ["host"] }
 clay_mdk = { workspace = true, features = ["in_process", "view", "wcmp", "package"] }
@@ -22,6 +24,8 @@ micro_toolbar = { workspace = true }
 micro_toolbar_manifest = { workspace = true }
 micro_sample = { workspace = true }
 micro_counter_manifest = { workspace = true }
+# The node access the bundled Lab declares, for installing it on the node as a cartridge.
+micro_lab_manifest = { workspace = true, features = ["authoring"] }
 clay_docs = { workspace = true }
 service_port_rs = { workspace = true }
 
