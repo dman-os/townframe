@@ -134,6 +134,9 @@ struct SeenRequest {
 #[derive(Default)]
 struct TestDispatchEgress {
     seen: Mutex<Vec<SeenRequest>>,
+    /// Answer on a later poll than the first, as an egress whose node is across a message port
+    /// or a socket does.
+    answers_later: bool,
 }
 
 impl DispatchEgress for TestDispatchEgress {
@@ -162,7 +165,12 @@ impl DispatchEgress for TestDispatchEgress {
             had_authorization,
         });
         let (parts, body) = request.into_parts();
+        let answers_later = self.answers_later;
         Box::pin(async move {
+            if answers_later {
+                // Pending once, and woken through the waker the future was polled with.
+                tokio::task::yield_now().await;
+            }
             let request_bytes = body
                 .collect()
                 .await
@@ -314,6 +322,35 @@ async fn dispatch_local_requests_reach_egress_without_guest_authorization() {
     assert_eq!(
         view_paths,
         BTreeSet::from([echo_path.as_str(), blob_path.as_str()])
+    );
+}
+
+/// An egress that is still pending when the guest's request is first polled answers from
+/// outside the store, and the store's own waker is a no-op: the wake has to reach the
+/// incarnation's driver or the guest's call is never resumed. The view's calls are the ones
+/// that depend on it (the driver ticks them); nothing else in this fixture wakes the driver.
+#[tokio::test]
+async fn an_egress_that_answers_on_a_later_poll_resumes_the_guests_call() {
+    let egress = Arc::new(TestDispatchEgress {
+        answers_later: true,
+        ..TestDispatchEgress::default()
+    });
+    let attempts = run_dispatch_fixture(
+        Some(Arc::clone(&egress) as Arc<dyn DispatchEgress>),
+        &["resource=", "bytes="],
+    )
+    .await;
+    assert_eq!(
+        attempts["resource"],
+        format!(
+            "ok({})",
+            serde_json::json!({"operation": ECHO, "echo": "resource"})
+        ),
+    );
+    assert!(
+        attempts["bytes"].starts_with(&format!("ok(octets={BLOB_OCTETS},")),
+        "{}",
+        attempts["bytes"]
     );
 }
 

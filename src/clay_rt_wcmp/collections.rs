@@ -80,7 +80,7 @@ impl<T: 'static> wit::HostProjectionLeaseWithStore<T> for HasSelf<WcmpStoreState
             Ok::<_, wcmp::Error>((
                 state.table.get(&lease)?.clone(),
                 state.collection_limits.max_poll_timeout,
-                state.collection_wake.clone(),
+                state.wake.clone(),
             ))
         })?;
         let timeout = Duration::from_millis(limits.poll_timeout_ms.into()).min(max_poll_timeout);
@@ -450,7 +450,7 @@ fn shared<T: 'static, R: 'static>(
         let state = access.get();
         (
             share(state.table.get(resource).unwrap()),
-            state.collection_wake.clone(),
+            state.wake.clone(),
         )
     })
 }
@@ -541,7 +541,7 @@ impl<T: 'static> cap_wit::HostPresentationComponentWithStore<T> for HasSelf<Wcmp
             let state = access.get();
             (
                 state.table.get(&proxy).unwrap().revocation(),
-                state.collection_wake.clone(),
+                state.wake.clone(),
             )
         });
         awaited(wake, revocation.wait()).await;
