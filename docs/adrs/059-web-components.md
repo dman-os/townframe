@@ -176,8 +176,12 @@ Two changes from today follow.
   attributes and has no op for "set a property on a node". The element observes the attribute
   (`attributeChangedCallback`) and `replaceSync`s its one own sheet, so a changed sheet restyles without recreating the
   root. A constructable sheet is not an inline `<style>`, so the web shell's CSP (`style-src-elem 'self'`) still holds.
-  `use_mount_stylesheet`'s write-during-render is replaced by the element's connected callback reading the attribute;
-  that retires the design debt recorded at layer 07.
+  A guest's retained sheet goes directly on the generated mount. A native `Stylesheet` is rendered
+  below its mount, so it emits a hidden, host-only `ct-style` with `data-ct-sheet`. On connection
+  the element takes its enclosing root's private sheet; subsequent changes replace that sheet in place.
+  The shell renders one `ct-style` with `data-ct-user-sheet` for the shared layer. Disconnection clears
+  a sheet only if the leaving node still owns it. Neither detached template creation nor a render-time
+  signal write applies styles. A light-DOM renderer uses a single document theme instead.
 
 The micro's own sheet moving from unlayered to `@layer micro`, below the stack, follows the 11-25 decision ("all above a
 micro's own sheet"). It reverses today's "a micro's unlayered rules outrank `user`", which the theme lab uses to preview

@@ -25,7 +25,7 @@ export async function openLifecycle(page: Page) {
 }
 
 /// Installs `window.deepQueryAll(selector)`: `querySelectorAll` that also descends into open
-/// shadow roots. Every Clay presentation is mounted inside a `data-dioxus-shadow` root, so a
+/// shadow roots. Every Clay presentation is mounted inside a generated element's root, so a
 /// plain `document.querySelectorAll("[data-clay-presentation]")` finds none of them.
 export async function installDeepQuery(page: Page) {
   await page.addInitScript(() => {
