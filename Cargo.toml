@@ -98,6 +98,7 @@ members = [
   "./src/micro_counter",
   "./src/micro_collection_probe",
   "./src/micro_counter_manifest",
+  "./src/intxt_core",
   "./src/micro_lab_manifest",
   "./src/micro_lab",
   "./src/micro_theme_lab_manifest",
