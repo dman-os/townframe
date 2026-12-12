@@ -456,6 +456,56 @@ mod library {
         drop(booting);
     }
 
+    /// The deadline bounds waiting on another process. A command that finds the node free boots it
+    /// however long that takes: its own slow boot on a loaded machine is not "held by another
+    /// process".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_deadline_does_not_bound_a_commands_own_boot() {
+        let (_tmp, dir) = new_node().await;
+        let client = NodeClient::connect(&dir, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(client.mode(), Mode::InProcess);
+        client.stop().await.unwrap();
+    }
+
+    /// A holder that has finished its command closes its listener while this client's connection
+    /// is still waiting to be accepted. The client learns of it as a reset of its first request,
+    /// not as a refused connect, and must wait for the lock like any other client of a leaving
+    /// holder instead of failing its command.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_holder_that_resets_the_first_request_is_waited_out() {
+        use std::io::Read;
+
+        let (_tmp, dir) = new_node().await;
+        let socket = dir.socket_path().unwrap();
+        // The directory a holder makes for its socket: the node refuses to serve from one that
+        // other users can reach.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+        let mut leaving = dir.try_lock(LockRole::Command).unwrap().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        leaving.serving().unwrap();
+        let holder = std::thread::spawn(move || {
+            loop {
+                let (mut stream, _) = listener.accept().unwrap();
+                // The socket probe connects and sends nothing. The request is the connection
+                // that sends, and closing it with the rest of the request unread resets it.
+                if stream.read(&mut [0]).unwrap() == 1 {
+                    break;
+                }
+            }
+            drop(listener);
+            std::fs::remove_file(&socket).unwrap();
+            drop(leaving);
+        });
+        let client = connect(&dir).await.unwrap();
+        assert_eq!(client.mode(), Mode::InProcess);
+        holder.join().unwrap();
+        client.stop().await.unwrap();
+    }
+
     /// Two commands at once: one boots the node and serves its socket, the other becomes its
     /// client instead of fighting for the lock, and both are answered.
     #[tokio::test(flavor = "multi_thread")]
