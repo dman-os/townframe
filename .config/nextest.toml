@@ -31,12 +31,23 @@ max-threads = 1
 filter = 'package(big_hive) and test(/e2e::test2::stress::/) and not test(/::stress::sim::/)'
 test-group = 'big-hive-stress'
 
-# The day_cli blackbox directories (`node_cases`, `in_process_cases`, `serve_cases`, `intxt_cases`)
-# each run their cases one after another, and most cases boot a node in a fresh process. Alone
-# `serve_cases` takes about 46 s. Beside the rest of the day_cli suite on a machine other lanes were
-# loading (load average 15-19 on 16 cores) a boot went from 6 s to 26 s: `serve_cases` and
-# `in_process_cases` took 94 s, and with intxt's tests in the same run `serve_cases` hit the 120 s
-# kill after its last case had passed. Give the directories the `long_test` budget.
+# The day_cli blackbox tests run the real `day` binary, and each command boots a node in a process
+# of its own or waits for the one that is booting it. A waiting command gives up after 60 s
+# (`day_node::CONNECT_DEADLINE`). `parallel_commands_all_succeed` takes 5 s alone, 30 s beside the
+# other nine blackbox tests, and 55-78 s beside the rest of the day_cli and intxt suites on a
+# machine other lanes were loading (load average 15-25 on 16 cores), where a waiting command hit
+# that deadline. Cap how many run at once so the deadline measures the node, not the machine.
+[test-groups.day-cli-blackbox]
+max-threads = 3
+
+[[profile.default.overrides]]
+filter = 'package(day_cli) and test(/blackbox::/)'
+test-group = 'day-cli-blackbox'
+
+# The blackbox directories (`node_cases`, `in_process_cases`, `serve_cases`, `intxt_cases`) each
+# run their cases one after another. Alone `serve_cases` takes about 46 s; on the loaded machine
+# above it and `in_process_cases` took 131 s and 137 s and passed, over the default 120 s kill.
+# Give the directories the `long_test` budget.
 [[profile.default.overrides]]
 filter = 'package(day_cli) and test(/blackbox::\w+_cases$/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
