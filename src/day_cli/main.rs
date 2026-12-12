@@ -61,9 +61,33 @@ fn main() -> ExitCode {
     }
 }
 
+fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Cli, clap::Error> {
+    // Clap normally repeats the offending positional or option value. A user might
+    // have pasted the link instead of redirecting stdin, even into a typed id slot.
+    let mut invite = false;
+    let mut sensitive = false;
+    let parsed = Cli::try_parse_from(args.into_iter().inspect(|arg| {
+        invite |= arg == "invite";
+        if invite {
+            sensitive |= arg.to_str().is_some_and(cmds::invite::sensitive_text);
+        }
+    }));
+    let unsafe_to_print = match &parsed {
+        Ok(cli) => sensitive && matches!(cli.command, StaticCommands::Invite { .. }),
+        Err(error) => invite && error.use_stderr(),
+    };
+    if unsafe_to_print {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::InvalidValue,
+            "invalid invite arguments; see `day invite --help`. Supply links only via redirected stdin.\n",
+        ));
+    }
+    parsed
+}
+
 fn run() -> Res<ExitCode> {
     // dotenv_flow::dotenv_flow().ok();
-    let parsed = Cli::try_parse();
+    let parsed = parse_args(std::env::args_os());
     // Tracing is the server's log: only the foreground server, which `node start --bg` runs and
     // whose stderr is its log file, narrates at `info`. Every other command prints its results
     // through `out` and shows only warnings on stderr; an explicit `RUST_LOG` overrides both.
@@ -215,6 +239,7 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
         StaticCommands::Carts { command } => cmds::carts::run(command).await,
         StaticCommands::Peers { command } => cmds::peers::run(command).await,
         StaticCommands::Drawers { command } => cmds::drawers::run(command).await,
+        StaticCommands::Invite { command } => cmds::invite::run(command).await,
         StaticCommands::Grants { command } => cmds::grants::run(command).await,
         StaticCommands::Dump { command } => cmds::dump::run(command).await,
         StaticCommands::Exec {
@@ -296,6 +321,17 @@ enum StaticCommands {
     Drawers {
         #[clap(subcommand)]
         command: cmds::drawers::DrawersCommands,
+    },
+    /// Issue, preview and manage drawer invites and bids
+    ///
+    /// Use `day invite issue DRAWER --output private.link` and share the file privately.
+    /// Preview with `day invite open < private.link` before submitting a bid. Never put
+    /// a bearer link on the command line. Both nodes need a running `day node start`
+    /// with a `peers` section in node.json for direct delivery. An empty object (`"peers": {}`)
+    /// enables the endpoint without configuring bootstrap peers. There is no offline delivery.
+    Invite {
+        #[clap(subcommand)]
+        command: cmds::invite::InviteCommands,
     },
     /// What cartridges may reach, and the requests they make for more
     #[clap(visible_alias = "grant")]

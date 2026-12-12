@@ -11,6 +11,7 @@ Commands:
   carts        Installed cartridges [alias: cart]
   peers        Manage the peers the node's server dials at start [alias: peer]
   drawers      The drawers this node holds a realm in [alias: drawer]
+  invite       Issue, preview and manage drawer invites and bids
   grants       What cartridges may reach, and the requests they make for more [alias: grant]
   dump         Raw debug view of what the node holds, as JSON
   exec         Execute an operation through the node's dispatch router and print the JSON answer [alias: x]

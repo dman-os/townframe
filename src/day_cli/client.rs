@@ -38,6 +38,18 @@ use method_core::Unary;
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// Raw exec takes JSON on argv and prints the entire result, both unsafe for these
+/// methods. Even a schema mismatch diagnostic can quote the offending JSON value.
+pub(crate) fn carries_invite_link(nsid: &str) -> bool {
+    use big_cabinet_core::drawer::service::IssueInvite;
+    use big_cabinet_core::drawer::service::OpenInvite;
+    use big_cabinet_core::drawer::service::SubmitInviteBid;
+    use method_core::Method;
+    [IssueInvite::XRPC, OpenInvite::XRPC, SubmitInviteBid::XRPC]
+        .iter()
+        .any(|method| method.nsid == nsid)
+}
+
 /// The bound on one request or response body, the same as the listener's.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -265,22 +277,23 @@ impl NodeClient {
             .call_untyped(M::XRPC.nsid, M::XRPC.method, &input)
             .await
             .map_err(CallError::Transport)?;
+        let unexpected = |shape: &str, error: serde_json::Error| -> ! {
+            if carries_invite_link(M::XRPC.nsid) {
+                panic!("{} answered an unexpected {shape}", M::XRPC.nsid);
+            }
+            panic!("{} answered an unexpected {shape}: {error}", M::XRPC.nsid)
+        };
         if reply.is_success() {
-            return Ok(serde_json::from_value(reply.body).unwrap_or_else(|error| {
-                panic!("{} answered an unexpected shape: {error}", M::XRPC.nsid)
-            }));
+            return Ok(serde_json::from_value(reply.body)
+                .unwrap_or_else(|error| unexpected("shape", error)));
         }
         let name = reply.body["error"].as_str().unwrap_or_default().to_owned();
         match reply.body.get(DOMAIN_ERROR_FIELD) {
             Some(typed) => Err(CallError::Method {
                 status: reply.status,
                 name,
-                error: serde_json::from_value(typed.clone()).unwrap_or_else(|error| {
-                    panic!(
-                        "{} answered an unexpected error shape: {error}",
-                        M::XRPC.nsid
-                    )
-                }),
+                error: serde_json::from_value(typed.clone())
+                    .unwrap_or_else(|error| unexpected("error shape", error)),
             }),
             None => Err(CallError::Refused {
                 status: reply.status,

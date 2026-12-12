@@ -21,6 +21,7 @@
 #![cfg(test)]
 
 mod library {
+    mod invite;
     use crate::client::Mode;
     use crate::client::NodeClient;
     use crate::client::Reply;

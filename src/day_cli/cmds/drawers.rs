@@ -2,6 +2,8 @@ use crate::interlude::*;
 use crate::out::out;
 
 use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -70,23 +72,26 @@ async fn ls(as_json: bool) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn members(drawer: &str) -> Res<ExitCode> {
-    let mut out = out();
-    let id: DocId = drawer
-        .parse()
-        .map_err(|error| eyre::eyre!("`{drawer}` is not a drawer id: {error}"))?;
-    let client = lazy::node().await?;
-    let view = list(&client)
+pub(super) async fn resolve(client: &crate::client::NodeClient, id: DrawerId) -> Res<DrawerRef> {
+    list(client)
         .await?
         .into_iter()
-        .find(|view| DocId::new(view.drawer.drawer.node().0) == id)
-        .ok_or_else(|| eyre::eyre!("this node holds no realm in {drawer}"))?;
+        .map(|view| view.drawer)
+        .find(|drawer| drawer.drawer == id)
+        .ok_or_else(|| eyre::eyre!("this node holds no realm in {id}"))
+}
+
+async fn members(drawer: &str) -> Res<ExitCode> {
+    let mut out = out();
+    let id = drawer.parse().wrap_err("invalid drawer id")?;
+    let client = lazy::node().await?;
+    let drawer = resolve(&client, id).await?;
     // The descriptor is authority-adjacent metadata, not a signed datum: the drawer host opens the
     // drawer and answers what it read, and only a realm that still reads the drawer gets an answer.
     let descriptor = client
         .call(DescribeDrawer {
             capability: None,
-            drawer: view.drawer,
+            drawer,
         })
         .await
         .wrap_err("reading the drawer's descriptor failed")?;
