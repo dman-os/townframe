@@ -1961,7 +1961,8 @@ impl Cluster {
                     // author's change outside the watermark and its descendants, honest ones
                     // included) was readable before, if the revocation had not reached the node,
                     // and is not after. The same model decides it as for the acknowledged writes.
-                    let withheld = self.ledgers[doc].withheld(|writer| self.acl.lost(doc, writer));
+                    let withheld =
+                        self.ledgers[doc].withheld(|writer| !self.acl.may_edit(doc, writer));
                     match observe(&self.who(*node), id, true).await {
                         Ok(obs)
                             if tokens.iter().all(|token| {
@@ -2235,7 +2236,14 @@ impl Cluster {
         }
         // the readers of one component agree, and hold every write acknowledged to a writer of it
         // (minus what the hive withholds by design: see [`Ledger::withheld`])
-        let withheld = ledger.withheld(|node| self.acl.lost(doc, node));
+        //
+        // `may_edit`, not `lost`: an author who held `Edit` and now holds `Read` is judged by the
+        // same rule as one who lost the document entirely. Any writer of an acknowledged token held
+        // `Edit` when it wrote, so "does not hold `Edit` now" is the backend's "ever held `Edit`,
+        // holds it no more" without needing a separate ever-`Edit` set. Withholding only the
+        // wholly revoked (`lost`) made every downgrade look like a lost write the settle never
+        // stopped waiting for.
+        let withheld = ledger.withheld(|node| !self.acl.may_edit(doc, node));
         for group in &groups {
             let readers: Vec<&(usize, Obs)> = seen
                 .iter()
