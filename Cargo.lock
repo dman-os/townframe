@@ -3409,6 +3409,7 @@ dependencies = [
 name = "clay_surface"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cssparser 0.38.0",
  "dioxus",
  "dioxus-core",

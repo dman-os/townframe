@@ -18,6 +18,7 @@ mod stylesheet;
 mod tree;
 mod wire;
 
+pub use render::MountTemplate;
 pub use render::admits_attribute;
 pub use render::admits_element;
 pub use replay::replay;
