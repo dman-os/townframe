@@ -204,3 +204,76 @@ async fn install_is_required_and_repeatable() {
     assert_eq!(native.list().await.unwrap().len(), 1);
     node.stop().await;
 }
+
+/// A build that brings more records publishes them as a new version, because a version label never
+/// changes content in the registry. A node that installed an earlier build's records is not left on
+/// them: create refuses until `install` runs, and `install` moves the node to this build's records
+/// and leaves them enabled.
+#[tokio::test]
+async fn install_moves_a_node_from_an_earlier_builds_records() {
+    use big_cabinet_core::datum::Declaration;
+    use big_cabinet_core::datum::Universe;
+    use intxt_core::work::GitRepo;
+
+    let node = big_ndk_testing::node().boot().await;
+    let native = Native::new(node.caller());
+    // The first build's records: the index and no captured work.
+    let earlier = Universe::collect([
+        Declaration::of::<Intxt>().unwrap(),
+        Declaration::of::<Title>().unwrap(),
+        Declaration::of::<Body>().unwrap(),
+    ]);
+    let id = native.install_records(&earlier).await.unwrap();
+    let installed = async || {
+        node.caller()
+            .call(ListCartridgeInstalls {})
+            .await
+            .unwrap()
+            .installs
+            .into_iter()
+            .find(|record| record.cartridge_id == id)
+            .unwrap()
+            .install
+    };
+    let before = installed().await;
+    let refused = native.create(title(), command("before")).await;
+    assert!(matches!(refused, Err(Error::NotInstalled)), "{refused:?}");
+
+    assert_eq!(native.install().await.unwrap(), id);
+    let after = installed().await;
+    assert_ne!(after.cartridge, before.cartridge, "the install is repinned");
+    assert!(after.nodule.is_some_and(|nodule| nodule.enabled));
+    // Installing this build again publishes nothing new.
+    assert_eq!(native.install().await.unwrap(), id);
+    assert_eq!(installed().await.cartridge, after.cartridge);
+
+    // A record only this build brings is stored.
+    let (root, index) = native.create(title(), command("after")).await.unwrap();
+    let key = DatumKey::from_text(GitRepo::ID, "0193b").unwrap();
+    let handle = node
+        .caller()
+        .call(MintDocCapability {
+            capability: None,
+            rights: Rights::USE,
+            subject: None,
+            scope: DocScope {
+                write: [(index.clone(), DatumKinds::Only([key.tag().clone()].into()))].into(),
+                ..DocScope::default()
+            },
+        })
+        .await
+        .unwrap();
+    node.caller()
+        .call(WriteDatums {
+            capability: handle.capability_id,
+            command: Some(command("repo")),
+            drawer: root.drawer,
+            doc_id: index,
+            mode: WriteMode::AtCurrent,
+            set: [(key, serde_json::json!({"roots": ["a1b2"], "remotes": []}))].into(),
+            remove: Default::default(),
+        })
+        .await
+        .unwrap();
+    node.stop().await;
+}

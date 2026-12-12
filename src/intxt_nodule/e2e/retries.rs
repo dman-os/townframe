@@ -82,3 +82,33 @@ async fn different_idempotency_keys_allow_the_same_title() {
     assert_ne!(first.1, second.1);
     node.stop().await;
 }
+
+/// An install that loses a reply can be run again: it takes up what the node already has instead of
+/// publishing the same records a second time under the next version.
+#[tokio::test]
+async fn install_after_a_lost_reply_publishes_the_records_once() {
+    for operation in [".publishCartridgeVersion", ".installCartridge"] {
+        let node = big_ndk_testing::node().boot().await;
+        let transport = LoseReply {
+            node: node.caller(),
+            once: Rc::new(Cell::new(Some(operation))),
+        };
+        let lost = Native::new(transport).install().await;
+        assert!(matches!(lost, Err(Error::Registry(_))), "{lost:?}");
+
+        let native = Native::new(node.caller());
+        let id = native.install().await.unwrap();
+        let held = node
+            .caller()
+            .call(ListCartridges {})
+            .await
+            .unwrap()
+            .cartridges
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap();
+        assert_eq!(held.versions.len(), 1, "{operation}: {:?}", held.versions);
+        native.create(title(), command(operation)).await.unwrap();
+        node.stop().await;
+    }
+}
