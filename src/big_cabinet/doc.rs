@@ -30,7 +30,7 @@ pub mod access;
 mod availability;
 mod branch;
 mod claim_history;
-mod commands;
+pub(crate) mod commands;
 mod create;
 pub(crate) mod gate;
 mod inspect;
@@ -402,7 +402,7 @@ impl DocsService {
                 DocsError::ensure_doc_id(doc)?;
             }
             AccessRequest::Create { placement } => {
-                if let Some(drawer) = crate::drawer::parse_placement(placement) {
+                if let Some((_, drawer)) = crate::drawer::parse_placement(placement) {
                     DocsError::ensure_doc_id(&drawer)?;
                 }
             }
@@ -421,7 +421,7 @@ impl DocsService {
                     "writes go through authorize_write so datum kinds are enforced there"
                 ),
                 AccessRequest::Create { placement } => Ok(scope.create.contains(placement)
-                    || crate::drawer::parse_placement(placement).is_some_and(|drawer| {
+                    || crate::drawer::parse_placement(placement).is_some_and(|(_, drawer)| {
                         scope.drawers.get(&drawer).is_some_and(|reach| {
                             reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
                                 && !reach.write.admits_nothing()
@@ -451,7 +451,7 @@ impl DocsService {
             return DatumKinds::All;
         }
         crate::drawer::parse_placement(placement)
-            .and_then(|drawer| scope.drawers.get(&drawer))
+            .and_then(|(_, drawer)| scope.drawers.get(&drawer))
             .map_or(DatumKinds::All, |reach| reach.write.clone())
     }
 

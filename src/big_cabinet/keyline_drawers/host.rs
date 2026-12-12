@@ -2,6 +2,7 @@
 //! drawers this node's realms stand in, putting docs into them, and keyhive-native invites
 //! (ADR 077). It composes [`found_drawer`], [`OpenDrawer`], the [`Listing`] and the [`Realms`].
 
+mod allocation;
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +16,6 @@ use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
-use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Standing;
@@ -36,6 +36,7 @@ use super::found::found_drawer;
 use super::found::found_proxy;
 use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
+use super::listing::Entry;
 use super::listing::Listing;
 use super::listing::ListingError;
 use super::members::DrawerError;
@@ -50,6 +51,8 @@ use crate::index::datum_set::DatumSetStore;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
+    #[error(transparent)]
+    Commands(#[from] big_cabinet_core::doc::DocsError),
     #[error(transparent)]
     Storage(#[from] sqlite_rs::SqlError),
     #[error(transparent)]
@@ -68,6 +71,8 @@ pub enum HostError {
     Proxy(big_hive::coordinator::PlanError<std::convert::Infallible, std::convert::Infallible>),
     #[error("{0} is not a doc id")]
     NotADoc(DocId),
+    #[error("the drawer does not list {0}")]
+    NotListed(DocId),
     #[error("this node holds no realm in drawer {0:?}")]
     NoRealm(DrawerId),
 }
@@ -109,6 +114,7 @@ pub struct KeylineDrawers {
     hive: Arc<Hive>,
     observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
     invite_net: Arc<dyn InviteNetwork>,
+    commands: crate::doc::commands::Commands,
     listing: Listing,
     /// The stewards of this node's realms, which sign admin acts only ([`crate::hive::DocRealms::is_steward`]).
     stewards: std::sync::RwLock<std::collections::BTreeSet<IndividualId>>,
@@ -221,17 +227,20 @@ impl KeylineDrawers {
         invite_net: Arc<dyn InviteNetwork>,
     ) -> Result<Self, HostError> {
         let listing = Listing::open(hive, db.clone(), index).await?;
+        let commands = crate::doc::commands::Commands::open(db.clone()).await?;
         let realms = Realms::open(db, secrets, node).await?;
         realms.register_all(hive).await?;
         let this = Self {
             hive: Arc::clone(hive),
             observer: std::sync::OnceLock::new(),
             invite_net,
+            commands,
             listing,
             stewards: Default::default(),
             pending: Default::default(),
             realms,
         };
+        this.recover_drawers().await?;
         for entry in this.realms.realm_entries().await? {
             this.register_steward(entry.realm.steward);
         }
@@ -319,7 +328,16 @@ impl KeylineDrawers {
         accepts: Vec<DocKind>,
         realm_default: bool,
     ) -> Result<DrawerRef, HostError> {
-        let reserved = Reserved::new(&self.hive);
+        self.create_reserved(Reserved::new(&self.hive), accepts, realm_default)
+            .await
+    }
+
+    pub(super) async fn create_reserved(
+        &self,
+        reserved: Reserved,
+        accepts: Vec<DocKind>,
+        realm_default: bool,
+    ) -> Result<DrawerRef, HostError> {
         let drawer = reserved.drawer();
         let realm = self
             .realms
@@ -615,55 +633,109 @@ impl KeylineDrawers {
         Ok(self.listing.dismiss(drawer, doc).await?)
     }
 
-    /// Put a doc into a drawer through this node's realm in it ([`AddDoc`]).
-    pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
-        let entry = self.entry(request.drawer.drawer).await?;
-        let realm: Realm = entry.realm;
+    async fn for_placement(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        let entry = self.entry(reference.drawer).await?;
         self.judge(&entry).await?;
-        let open = OpenDrawer::open(&self.hive, realm, request.drawer.clone()).await?;
-        let curator = open.is_curator().await?;
-        let (document, kind) = match request.doc {
-            None => {
-                let document = Founding::new()
-                    .rooted(vec![(
-                        Principal::Id(
-                            Identifier::from_bytes(request.drawer.drawer.node().0)
-                                .expect("a drawer key is a valid key"),
-                        ),
-                        Power::Edit,
-                    )])
-                    .found(&self.hive, realm.device)
-                    .await?;
-                if curator {
-                    open.attest(document).await?;
-                }
-                (document, EntryKind::Owned)
+        Ok(OpenDrawer::open(&self.hive, entry.realm, reference).await?)
+    }
+
+    async fn for_add(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        let open = self.for_placement(reference).await?;
+        // Supplying is already an access grant. Refuse before it, not after checking the listing.
+        if !open.is_curator().await? {
+            return Err(DrawerError::Denied {
+                needs: big_cabinet_core::drawer::node::RoleKind::Curators,
             }
-            Some(existing) => {
-                let document = crate::hive::document_id(&existing)
-                    .map_err(|_| HostError::NotADoc(existing.clone()))?;
-                let by = crate::hive::senior_reader(&self.hive, &existing)
-                    .await
-                    .unwrap_or(realm.device);
-                open.supply(document, by).await?;
-                if curator && by != realm.device {
-                    open.attest(document).await?;
-                }
-                (document, EntryKind::Shared)
-            }
-        };
+            .into());
+        }
+        Ok(open)
+    }
+
+    /// Internal services create empty owned documents in their own default drawer.
+    pub(super) async fn create_owned(&self, reference: DrawerRef) -> Result<DocId, HostError> {
+        let drawer = reference.drawer;
+        let open = self.for_add(reference).await?;
+        let root = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
+        let document = Founding::new()
+            .rooted(vec![(Principal::Id(root), Power::Edit)])
+            .found(&self.hive, open.acting().device)
+            .await?;
+        open.attest(document).await?;
         self.listing.catch_up().await?;
-        let id = crate::hive::doc_id(document);
-        let listed = self
+        Ok(crate::hive::doc_id(document))
+    }
+
+    /// Add an existing document as a curator. Return what the listing actually shows:
+    /// supplying an already owned document must not reclassify it as shared.
+    pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
+        let drawer = request.drawer.drawer;
+        let open = self.for_add(request.drawer).await?;
+        self.listing.catch_up().await?;
+        let listed = |entry: Entry| {
+            (entry.state == EntryState::Listed).then_some(AddedDoc {
+                doc: request.doc.clone(),
+                kind: entry.kind,
+            })
+        };
+        if let Some(added) = self
             .listing
-            .entries(request.drawer.drawer)
+            .entry(drawer, &request.doc)
             .await?
-            .iter()
-            .any(|entry| entry.doc == id && entry.state == EntryState::Listed);
+            .and_then(listed)
+        {
+            return Ok(added);
+        }
+        let document = crate::hive::document_id(&request.doc)
+            .map_err(|_| HostError::NotADoc(request.doc.clone()))?;
+        let verdict = self
+            .listing
+            .judge(drawer, document)
+            .await?
+            .expect("an opened drawer is followed by the listing");
+        // A supply cannot reverse a moderation decision. Refuse before any grant: once the
+        // route is gone the row reads `lapsed`, so the decision is read from the graph.
+        if verdict.hidden {
+            return Err(HostError::NotListed(request.doc));
+        }
+        if verdict.accepted {
+            // The drawer already reaches the doc, by its own root or by a live supply. Only
+            // the curator's signature is missing; another supply could widen the access.
+            open.attest(document).await?;
+            self.listing.catch_up().await?;
+        } else {
+            self.supply(&open, &request.doc, true).await?;
+        }
+        let entry = self
+            .listing
+            .entry(drawer, &request.doc)
+            .await?
+            .filter(|entry| entry.state == EntryState::Listed)
+            .ok_or_else(|| HostError::NotListed(request.doc.clone()))?;
         Ok(AddedDoc {
-            doc: id,
-            kind,
-            listed,
+            doc: request.doc,
+            kind: entry.kind,
         })
+    }
+
+    /// Existing Docs shared placements grant access without promising a public listing.
+    pub(super) async fn place_shared(&self, request: AddDoc) -> Result<(), HostError> {
+        let open = self.for_placement(request.drawer).await?;
+        self.supply(&open, &request.doc, open.is_curator().await?)
+            .await
+    }
+
+    async fn supply(&self, open: &OpenDrawer, doc: &DocId, curator: bool) -> Result<(), HostError> {
+        let document =
+            crate::hive::document_id(doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
+        let device = open.acting().device;
+        let by = crate::hive::senior_reader(&self.hive, doc)
+            .await
+            .unwrap_or(device);
+        open.supply(document, by).await?;
+        if curator && by != device {
+            open.attest(document).await?;
+        }
+        self.listing.catch_up().await?;
+        Ok(())
     }
 }

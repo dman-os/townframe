@@ -169,6 +169,7 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawersError {
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
         ) => unknown(drawer, &error),
         HostError::NoRealm(_) => unknown(drawer, &error),
+        HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::NotADoc(doc) => DrawersError::InvalidDoc(doc.clone()),
         HostError::Invite(InviteHostError::InvalidLink(msg)) => {
             DrawersError::InvalidInviteLink(msg.clone())
@@ -181,7 +182,18 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawersError {
             DrawersError::AmbiguousInviteBid(*id)
         }
         HostError::Invite(InviteHostError::Failed(msg)) => DrawersError::Failed(msg.clone()),
-        HostError::Storage(_)
+        HostError::Commands(big_cabinet_core::doc::DocsError::CommandInFlight { command }) => {
+            DrawersError::CommandInFlight {
+                command: command.clone(),
+            }
+        }
+        HostError::Commands(big_cabinet_core::doc::DocsError::CommandReused { command }) => {
+            DrawersError::CommandReused {
+                command: command.clone(),
+            }
+        }
+        HostError::Commands(_)
+        | HostError::Storage(_)
         | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
@@ -202,6 +214,8 @@ fn document(
 }
 
 struct Caller {
+    actor: big_cabinet_core::dmeta::Uuid7,
+    origin: Option<big_cabinet_core::dmeta::Uuid7>,
     authority: DomainAuthority<HostScope>,
 }
 
@@ -240,6 +254,8 @@ impl DrawersService {
         }
         .map_err(authority_error)?;
         Ok(Caller {
+            actor: invocation.signer.actor_id,
+            origin: invocation.originating_actor,
             authority: invocation.authority,
         })
     }
@@ -284,8 +300,13 @@ impl DrawersService {
     ) -> Result<DrawerRef, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
+        let mut accepts = params.accepts.unwrap_or_else(DocKind::everything);
+        accepts.sort();
+        accepts.dedup();
+        let digest =
+            crate::doc::pipeline::digest(&("createDrawer", caller.actor, caller.origin, &accepts));
         self.drawers
-            .create(params.accepts.unwrap_or_else(DocKind::everything), false)
+            .create_once(params.command, caller.actor, digest, accepts)
             .await
             .map_err(|error| host_error(error, None))
     }

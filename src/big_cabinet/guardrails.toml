@@ -32,6 +32,7 @@ required_features = []
 default_features = true
 
 [migrations]
+"src/big_cabinet/doc/sqlite/migrations/002_drawer_commands.sql" = "3b9cade64ca4ab614ac2b11cfbab0fdb94f41acbd26ccd1695b7b2e066798942"
 "src/big_cabinet/authority/sqlite/migrations/001_authority.sql" = "dc3aaf9edd46b7ad210d66982e7ab07e6e8e3f3e6c8b66a91420a2ea82c0ceaa"
 "src/big_cabinet/doc/sqlite/migrations/001_commands.sql" = "aaa1c0302ac480daef3055e0200cfddfc868cfeff4d509233bca021060b702db"
 "src/big_cabinet/grants/sqlite/migrations/001_grants.sql" = "edb7fc250a18bc27e1acaf04f61cefe73a5077ab9fc4baa9f09ae74adeb58380"
@@ -46,6 +47,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/005_drop_known.sql" = "df549c1585005907e378f5375f21c82368298548d119d793644d63005923161b"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/006_inventories.sql" = "0dae0d695891179553785831fe6c59d759e54f2c24e7e613a82fe76eda591ea6"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/007_invites.sql" = "9949edcc613c917c3cfaef9ee3720bc4a89ec9ce264ebba6dbbb765ee2a9056b"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/008_rejudge_inclusions.sql" = "2f4b5487308b7962bff42507d5c627a446f06f4ed8c129d4adfaf1f2836a1570"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

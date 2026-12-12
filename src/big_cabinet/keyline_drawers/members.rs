@@ -496,12 +496,11 @@ impl OpenDrawer {
         Ok(inventory)
     }
 
-    /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
-    /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
-    /// counts while `by` stands in Curators.
+    /// A curator attests a doc the Drawer node reaches independently. Relay can convey
+    /// ciphertext, but cannot keep a plaintext route alive after the supply is withdrawn.
     pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
+        batch.add(identifier(self.reference.drawer.node()), doc, Power::Relay);
         self.commit(self.acting.device, batch).await.map(drop)
     }
 
@@ -526,15 +525,15 @@ impl OpenDrawer {
                 &[Identifier::from(self.acting.device)],
             )
             .await[0]
-            .is_some())
+            .is_some_and(Power::is_editor))
     }
 
-    /// A curator hides a doc from the listing: a delegation of it to the Delisted node. It does not
-    /// remove anyone's access.
+    /// A curator hides a doc without granting plaintext access via Delisted (a role
+    /// the Drawer node itself reaches at Read) or cutting any existing access.
     pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let delisted = self.role(RoleKind::Delisted)?;
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(delisted), doc, Power::Read);
+        batch.add(identifier(delisted), doc, Power::Relay);
         self.commit(self.acting.steward, batch).await.map(drop)
     }
 

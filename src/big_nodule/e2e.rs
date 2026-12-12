@@ -894,6 +894,10 @@ impl Node {
                 RequestContext::root(),
                 self.operator().metadata(),
                 CreateDrawer {
+                    command: big_cabinet_core::dmeta::Uuid7::new()
+                        .to_string()
+                        .try_into()
+                        .unwrap(),
                     capability: None,
                     accepts: None,
                 },

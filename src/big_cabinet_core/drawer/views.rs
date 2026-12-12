@@ -82,27 +82,21 @@ pub struct DrawerView {
     pub docs: Vec<ListedDoc>,
 }
 
-/// Put a doc into a drawer. One request; whether the doc is owned or shared is derived from `doc`:
-/// no doc creates a new one in the drawer (owned: rooted in the drawer's node), a doc that exists
-/// elsewhere is supplied into the drawer's Shared role (shared: it stays rooted where it is and its
-/// owner can pull it).
+/// A curator adds an existing doc to the drawer's listing. To allocate a new
+/// drawer-owned doc use `CreateDoc` with an owned placement instead.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDoc {
     pub drawer: DrawerRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc: Option<DocId>,
+    pub doc: DocId,
 }
 
-/// What [`AddDoc`] did.
+/// The entry the curator added. An unlisted supply is not a successful Add.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddedDoc {
     pub doc: DocId,
     pub kind: EntryKind,
-    /// Whether the drawer lists it now: only a curator's signature lists, so a doc a plain member
-    /// adds is reached by the drawer's members but not listed until a curator attests it.
-    pub listed: bool,
 }

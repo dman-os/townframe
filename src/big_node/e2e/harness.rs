@@ -444,6 +444,7 @@ impl Cluster {
                 RequestContext::root(),
                 operator(node).metadata(),
                 CreateDrawer {
+                    command: self.command("share-drawer"),
                     capability: None,
                     accepts: None,
                 },

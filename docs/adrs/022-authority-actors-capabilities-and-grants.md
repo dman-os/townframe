@@ -117,6 +117,8 @@ Issuer-authorized grants survive restart. Delegations written through a temporar
 
 Drawer membership, local actor grants and keyhive principal membership are separate facts. Local policy changes do not by themselves rotate remote keys or alter a keyhive roster; the drawer membership workflow owns those effects.
 
+Listing and delisting a document govern drawer membership, not document authority. A supply is different: it is a Keyline delegation and can give the drawer access even if the document is not listed. Authorizing a write through a drawer asks whether the acting identity (the node's realm device there) stands at Edit over the document in the authority graph, not whether the drawer lists it. Delisting leaves access alone. To withdraw access, cut the relevant authority routes; administering a drawer does not by itself give its admins revocation coverage over a supply from outside it. See [ADR 078](078-keyline-drawer-listing-and-removal.md) for the listing, moderation, and removal rules.
+
 ### Use-time behavior
 
 A resource operation performs one capability resolution, not a failed domain lookup followed by an actor lookup and grant evaluation. Scope still needs domain interpretation: a drawer-scoped docs capability needs a current-membership lookup to decide whether a document is in the drawer. Composite operations (such as `MergeDoc`, which names a source and a target) must cover every resource they affect.

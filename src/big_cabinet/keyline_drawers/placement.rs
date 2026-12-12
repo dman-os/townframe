@@ -44,14 +44,7 @@ impl Placement {
     /// A new document rooted in the drawer (owned), listed at once when the acting individual is a
     /// curator, which it is of its own default drawer. It has no content yet.
     pub async fn create_doc(&self) -> Result<DocId, HostError> {
-        Ok(self
-            .drawers
-            .add_doc(AddDoc {
-                drawer: self.reference.clone(),
-                doc: None,
-            })
-            .await?
-            .doc)
+        self.drawers.create_owned(self.reference.clone()).await
     }
 
     /// Bring an existing document into the drawer (shared).
@@ -59,13 +52,13 @@ impl Placement {
         self.drawers
             .add_doc(AddDoc {
                 drawer: self.reference.clone(),
-                doc: Some(doc.clone()),
+                doc: doc.clone(),
             })
             .await?;
         Ok(())
     }
 
-    /// The documents the drawer lists now (not delisted), after the listing has caught up.
+    /// The documents the drawer currently lists, excluding hidden and historical entries.
     pub async fn listed(&self) -> Result<BTreeSet<DocId>, ListingError> {
         let listing = self.drawers.listing();
         listing.catch_up().await?;
@@ -73,7 +66,7 @@ impl Placement {
             .entries(self.reference.drawer)
             .await?
             .into_iter()
-            .filter(|entry| entry.state != EntryState::Delisted)
+            .filter(|entry| entry.state == EntryState::Listed)
             .map(|entry| entry.doc)
             .collect())
     }

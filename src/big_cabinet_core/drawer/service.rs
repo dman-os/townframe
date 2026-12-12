@@ -87,8 +87,14 @@ pub enum DrawersError {
     Authority(AuthorityServiceError),
     #[error("authority transport failed: {0}")]
     AuthorityUnavailable(String),
-    /// The acting individual does not stand where the operation needs: an Admin of this role.
-    #[error("the acting individual does not administer the {needs:?} role")]
+    #[error("command {command} was used for a different request")]
+    CommandReused { command: crate::doc::CommandId },
+    #[error("command {command} has not settled yet")]
+    CommandInFlight { command: crate::doc::CommandId },
+    #[error("the drawer does not list {doc}")]
+    NotListed { doc: DocId },
+    /// The acting individual lacks the standing the operation needs in this role.
+    #[error("the acting individual lacks the required standing in {needs:?}")]
     NeedsStanding { needs: RoleKind },
     /// The drawer has no such role.
     #[error("the drawer has no {0:?} role")]
@@ -145,6 +151,8 @@ pub struct MintHostCapability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDrawer {
+    /// Retry the same allocation on this node, across lost replies and restarts.
+    pub command: crate::doc::CommandId,
     /// A handle of this service, or `None` for the request's own credential (the operator's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,

@@ -3,18 +3,18 @@
 //!
 //! # The rule
 //!
-//! A doc is **listed** in a drawer when a delegation about it into the drawer is live and its
-//! signer **currently stands in Curators** (member managers and owners count through nesting):
+//! Listing requires both an access route and a signature by someone who **currently stands in
+//! Curators** (member managers and owners count through nesting):
 //!
-//! - **Shared**: the doc is supplied into the Shared node by a curator;
-//! - **Owned**: the doc is rooted in the Drawer node (its own root edge) and a curator attested it
-//!   with a delegation to the Drawer node. Rooting alone never lists: a stranger can root a doc into
-//!   any drawer's node, and the drawer's members then reach it, but only curators list.
+//! - **Shared**: a live supply into Shared conveying at least Read. A current curator signs either
+//!   that supply or a separate attestation to the Drawer node.
+//! - **Owned**: a live Edit root in the Drawer node and a curator's attestation to that node.
+//!   Rooting alone never lists.
 //!
-//! A live delegation to the Delisted node by a current curator **hides** the doc ([`EntryState::Delisted`]).
-//! De-listing hides, it does not remove access.
+//! A current curator's delegation to Delisted **hides** the doc ([`EntryState::Delisted`]). Neither
+//! attesting nor delisting supplies plaintext: these signals name Relay, not Read (ADR 078).
 //!
-//! When the signer stops standing in Curators (or loses standing over the doc), the entry does not
+//! When the signer stops standing in Curators or the access route lapses, the entry does not
 //! vanish: it becomes **lapsed**, with the last good signer and the certificate position the worker
 //! judged it at, so the UI can say why content disappeared, and stays until dismissed
 //! ([`Listing::dismiss`]). A curator re-signing, or a survivor signing in their place, lists it again.
@@ -60,9 +60,11 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_hive::certificates::Delegated;
 use big_hive::certificates::Touched;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sqlite_rs::Database;
 
 use super::members::OpenDrawer;
@@ -96,6 +98,28 @@ pub struct Entry {
     pub signer: Identifier,
 }
 
+impl Entry {
+    fn decode(doc: DocId, kind: &str, state: &str, lapsed_at: Option<i64>, signer: &[u8]) -> Self {
+        Self {
+            doc,
+            kind: match kind {
+                "owned" => EntryKind::Owned,
+                "shared" => EntryKind::Shared,
+                other => unreachable!("the worker writes only owned or shared, not {other}"),
+            },
+            state: match (state, lapsed_at) {
+                ("listed", _) => EntryState::Listed,
+                ("delisted", _) => EntryState::Delisted,
+                ("lapsed", Some(at)) => EntryState::Lapsed {
+                    at: u64::try_from(at).expect("a stored position is not negative"),
+                },
+                other => unreachable!("the worker writes only these states, not {other:?}"),
+            },
+            signer: identifier(signer),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ListingError {
     #[error("the listing's storage failed: {0}")]
@@ -104,13 +128,16 @@ pub enum ListingError {
     Index(String),
 }
 
-/// What the graph says of one doc in one drawer right now: the signer that lists it, if a current
-/// curator signed one, and whether a current curator hides it.
-struct Verdict {
+/// What the graph says of one doc in one drawer right now: whether the drawer reaches the doc
+/// (a root or a live supply), the signer that lists it if a current curator signed one, and
+/// whether a current curator hides it.
+pub(super) struct Verdict {
     drawer: Vec<u8>,
     doc: Identifier,
+    /// An owned root or a live supply into Shared exists. It grants no listing by itself.
+    pub(super) accepted: bool,
     listed: Option<(EntryKind, Identifier)>,
-    hidden: bool,
+    pub(super) hidden: bool,
 }
 
 pub struct Listing {
@@ -195,6 +222,29 @@ impl Listing {
                 })
                 .collect(),
         )
+    }
+
+    /// A point lookup: adding a doc must not enumerate the drawer before and after each supply.
+    pub(super) async fn entry(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<Option<Entry>, ListingError> {
+        Ok(sqlite::entry(
+            &self.db,
+            bytes(node(drawer.node())),
+            doc.as_bytes().to_vec(),
+        )
+        .await?
+        .map(|row| {
+            Entry::decode(
+                doc.clone(),
+                &row.kind,
+                &row.state,
+                row.lapsed_at,
+                &row.signer,
+            )
+        }))
     }
 
     /// Whether this drawer currently lists the document, excluding historical lapsed rows.
@@ -323,7 +373,7 @@ impl Listing {
             verdicts.extend(self.judge_drawer(drawer).await?);
         }
         for (drawer, doc) in single.iter().filter(|(drawer, _)| !whole.contains(drawer)) {
-            verdicts.extend(self.judge(drawer, *doc).await?);
+            verdicts.extend(self.judge_followed(drawer, *doc).await?);
         }
         self.commit(verdicts, through, Some(through)).await?;
         Ok(through < page.head)
@@ -340,22 +390,14 @@ impl Listing {
         Ok(sqlite::entries(&self.db, bytes(node(drawer.node())))
             .await?
             .into_iter()
-            .map(|row| Entry {
-                doc: doc_id(identifier(&row.doc)),
-                kind: match row.kind.as_str() {
-                    "owned" => EntryKind::Owned,
-                    "shared" => EntryKind::Shared,
-                    other => unreachable!("the worker writes only owned or shared, not {other}"),
-                },
-                state: match (row.state.as_str(), row.lapsed_at) {
-                    ("listed", _) => EntryState::Listed,
-                    ("delisted", _) => EntryState::Delisted,
-                    ("lapsed", Some(at)) => EntryState::Lapsed {
-                        at: u64::try_from(at).expect("a stored position is not negative"),
-                    },
-                    other => unreachable!("the worker writes only these states, not {other:?}"),
-                },
-                signer: identifier(&row.signer),
+            .map(|row| {
+                Entry::decode(
+                    doc_id(identifier(&row.doc)),
+                    &row.kind,
+                    &row.state,
+                    row.lapsed_at,
+                    &row.signer,
+                )
             })
             .collect())
     }
@@ -438,13 +480,28 @@ impl Listing {
         }
         let mut verdicts = Vec::new();
         for doc in docs {
-            verdicts.extend(self.judge(drawer, doc).await?);
+            verdicts.extend(self.judge_followed(drawer, doc).await?);
         }
         Ok(verdicts)
     }
 
-    /// The graph's verdict on one doc in one drawer: `None` if the drawer's nodes are not followed.
-    async fn judge(&self, drawer: &[u8], doc: Identifier) -> Result<Option<Verdict>, ListingError> {
+    /// The graph's verdict on one doc in one drawer as the certificates stand now, for a caller
+    /// that must know what is missing before it signs anything ([`super::host::KeylineDrawers::add_doc`]).
+    /// `None` if the drawer's nodes are not followed.
+    pub(super) async fn judge(
+        &self,
+        drawer: DrawerId,
+        doc: DocumentId,
+    ) -> Result<Option<Verdict>, ListingError> {
+        let node = node(drawer.node()).to_bytes();
+        self.judge_followed(&node, Identifier::from(doc)).await
+    }
+
+    async fn judge_followed(
+        &self,
+        drawer: &[u8],
+        doc: Identifier,
+    ) -> Result<Option<Verdict>, ListingError> {
         let nodes = self.nodes(drawer).await?;
         let (Some(drawer_node), Some(curators)) = (nodes.get(DRAWER), nodes.get(CURATORS)) else {
             return Ok(None);
@@ -455,53 +512,64 @@ impl Listing {
             .await
             .remove(&doc)
             .unwrap_or_default();
-        let live: Vec<_> = about
-            .iter()
-            .filter(|delegated| delegated.conveys.is_some())
-            .collect();
-        let issuers: Vec<Identifier> = live.iter().map(|delegated| delegated.issuer).collect();
-        let standing = self.hive.standing(*curators, &issuers).await;
-        let curator = |issuer: Identifier| {
-            issuers
-                .iter()
-                .position(|candidate| *candidate == issuer)
-                .is_some_and(|at| standing[at].is_some())
-        };
-        let rooted = about
-            .iter()
-            .any(|delegated| delegated.audience == *drawer_node && delegated.issuer == doc);
-        let mut signed: Vec<(EntryKind, Identifier)> = live
-            .iter()
-            .filter(|delegated| delegated.issuer != doc && curator(delegated.issuer))
-            .filter_map(|delegated| {
-                if delegated.audience == *drawer_node {
-                    Some((
-                        if rooted {
-                            EntryKind::Owned
-                        } else {
-                            EntryKind::Shared
-                        },
-                        delegated.issuer,
-                    ))
-                } else if nodes.get(SHARED) == Some(&delegated.audience) {
-                    Some((EntryKind::Shared, delegated.issuer))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        // every node decides the same way: the lowest signer
-        signed.sort_by_key(|(_, issuer)| *issuer);
-        let hidden = nodes.get(DELISTED).is_some_and(|delisted| {
-            live.iter()
-                .any(|delegated| delegated.audience == *delisted && curator(delegated.issuer))
-        });
-        Ok(Some(Verdict {
+        let mut verdict = Verdict {
             drawer: drawer.to_vec(),
             doc,
-            listed: signed.into_iter().next(),
-            hidden,
-        }))
+            accepted: false,
+            listed: None,
+            hidden: false,
+        };
+        // Check the actual edge, not the drawer's aggregate standing: a moderation
+        // certificate can itself leave a route to the doc after a supply is cut.
+        let rooted = about.iter().any(|edge| {
+            edge.issuer == doc && edge.audience == *drawer_node && edge.conveys >= Some(Power::Edit)
+        });
+        let shared = nodes.get(SHARED);
+        let supply = |edge: &Delegated| {
+            shared == Some(&edge.audience)
+                && matches!(edge.power, Power::Read | Power::Edit)
+                && edge.conveys >= Some(Power::Read)
+        };
+        let kind = if rooted {
+            Some(EntryKind::Owned)
+        } else if about.iter().any(supply) {
+            Some(EntryKind::Shared)
+        } else {
+            None
+        };
+        verdict.accepted = kind.is_some();
+
+        // A delisting is judged even when no route is left: the row then reads `lapsed`, not
+        // `delisted`, so a later Add must still find the decision here, before it grants.
+        let delisted = nodes.get(DELISTED);
+        let judgments = about.iter().filter(|edge| {
+            // A curator's own qualifying supply is also their signature on a shared
+            // add. A different supplier needs a separate target-curator attestation.
+            // Existing live Read judgments still need the independent evidence above.
+            let signal =
+                edge.power == Power::Relay || (edge.power == Power::Read && edge.conveys.is_some());
+            edge.issuer != doc
+                && ((signal && (edge.audience == *drawer_node || delisted == Some(&edge.audience)))
+                    || (kind == Some(EntryKind::Shared) && supply(edge)))
+        });
+        let issuers: Vec<_> = judgments.clone().map(|edge| edge.issuer).collect();
+        let standing = self.hive.standing(*curators, &issuers).await;
+        for (edge, power) in judgments.zip(standing) {
+            if !power.is_some_and(Power::is_editor) {
+                continue;
+            }
+            if delisted == Some(&edge.audience) {
+                verdict.hidden = true;
+            } else if let Some(kind) = kind
+                && verdict
+                    .listed
+                    .is_none_or(|(_, signer)| edge.issuer < signer)
+            {
+                // Every replica chooses the lowest signer, independent of delivery order.
+                verdict.listed = Some((kind, edge.issuer));
+            }
+        }
+        Ok(Some(verdict))
     }
 
     /// Write the verdicts' rows and, if `cursor` is given, move the cursor, in one transaction.
@@ -579,6 +647,9 @@ impl Listing {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod inclusion;
 
 #[cfg(test)]
 mod tests {

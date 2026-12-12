@@ -810,6 +810,8 @@ impl PageClient {
             .call(
                 RequestContext::root(),
                 CreateDrawer {
+                    command: CommandId::try_from(big_cabinet_core::dmeta::Uuid7::new().to_string())
+                        .map_err(failure)?,
                     capability: None,
                     accepts: None,
                 },

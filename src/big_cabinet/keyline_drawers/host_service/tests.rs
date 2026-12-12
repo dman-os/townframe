@@ -92,6 +92,42 @@ async fn boot_test_host() -> TestHost {
     }
 }
 
+async fn create_and_retry(
+    service: &super::Drawers,
+    creator: big_cabinet_core::authority::CapId,
+    reminted: big_cabinet_core::authority::CapId,
+) -> big_cabinet_core::drawer::node::DrawerRef {
+    let create = async |handle, accepts| {
+        service
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(handle).metadata(),
+                CreateDrawer {
+                    command: "other".to_owned().try_into().unwrap(),
+                    capability: Some(handle),
+                    accepts,
+                },
+            )
+            .await
+    };
+    let original = create(creator, None).await.unwrap();
+    assert_eq!(
+        create(reminted, None).await.unwrap(),
+        original,
+        "a lost reply replays the same reference through a fresh handle"
+    );
+    let mut explicit = big_cabinet_core::drawer::node::DocKind::everything();
+    explicit.reverse();
+    explicit.extend(explicit.clone());
+    assert_eq!(create(reminted, Some(explicit)).await.unwrap(), original);
+    assert!(matches!(
+        create(reminted, Some(vec![])).await,
+        Err(ClientError::Method(DrawersError::CommandReused { .. }))
+    ));
+    original
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow() {
     let TestHost {
@@ -130,41 +166,25 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
 
     let creator = mint(Vec::new(), true).await;
     let as_creator = Authorization::identity(creator);
-    let default = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            DefaultDrawer {
-                capability: Some(creator),
-            },
-        )
-        .await
-        .unwrap();
-    let again = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            DefaultDrawer {
-                capability: Some(creator),
-            },
-        )
-        .await
-        .unwrap();
+    let current_default = async || {
+        client
+            .call_with(
+                call(),
+                as_creator.metadata(),
+                DefaultDrawer {
+                    capability: Some(creator),
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let default = current_default().await;
+    let again = current_default().await;
     assert_eq!(
         default, again,
         "the call's individual owns one default drawer"
     );
-    let other = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            CreateDrawer {
-                capability: Some(creator),
-                accepts: None,
-            },
-        )
-        .await
-        .unwrap();
+    let other = create_and_retry(&service, creator, mint(Vec::new(), true).await).await;
 
     let everything = client
         .call_with(
@@ -216,6 +236,12 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         )
         .await;
     assert!(power >= Some(Power::Edit));
+    let device = service.drawers.realm(default.drawer).await.unwrap().device;
+    let doc = crate::hive::doc_id(
+        hive.create_doc(device, big_hive::NewDoc::default())
+            .await
+            .unwrap(),
+    );
     let added = client
         .call_with(
             call(),
@@ -224,13 +250,27 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                 capability: handle,
                 request: big_cabinet_core::drawer::views::AddDoc {
                     drawer: default.clone(),
-                    doc: None,
+                    doc: doc.clone(),
                 },
             },
         )
         .await
         .unwrap();
-    assert_eq!((added.kind, added.listed), (EntryKind::Owned, true));
+    assert_eq!(added.doc, doc);
+    assert_eq!(added.kind, EntryKind::Shared);
+    assert!(
+        service
+            .drawers
+            .list_drawers()
+            .await
+            .unwrap()
+            .iter()
+            .any(|view| view.drawer == default
+                && view
+                    .docs
+                    .iter()
+                    .any(|entry| entry.doc == doc && entry.kind == EntryKind::Shared))
+    );
 
     let denied = client
         .call_with(
@@ -252,6 +292,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
             call(),
             as_handle.metadata(),
             CreateDrawer {
+                command: "other".to_owned().try_into().unwrap(),
                 capability: Some(handle),
                 accepts: None,
             },
@@ -315,7 +356,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                 capability: reader,
                 request: big_cabinet_core::drawer::views::AddDoc {
                     drawer: default.clone(),
-                    doc: None,
+                    doc: doc.clone(),
                 },
             },
         )

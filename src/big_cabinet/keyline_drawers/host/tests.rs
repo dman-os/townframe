@@ -60,6 +60,101 @@ async fn founded_by_a_person(test: &TestNode, founder: usize) -> (DrawerRef, Ope
     (founded.reference, open)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn create_drawer_recovers_each_side_of_the_founding_commit() {
+    use big_cabinet_core::dmeta::Uuid7;
+    use big_cabinet_core::doc::CommandId;
+    use big_cabinet_core::doc::DocsError;
+
+    for (minted, committed) in [(false, false), (true, false), (true, true)] {
+        let test = node(1).await;
+        let drawers = service(&test).await;
+        let actor = Uuid7::new();
+        let command = CommandId::try_from("root.createDrawer".to_owned()).unwrap();
+        let digest = [3; 32];
+        let reserved = Reserved::new(&test.hive);
+        let reference = DrawerRef {
+            drawer: reserved.drawer(),
+            descriptor: reserved.descriptor(),
+        };
+        let claim = async |who| {
+            drawers
+                .commands
+                .claim_drawer(&command, digest, who, &reference)
+                .await
+        };
+        claim(actor).await.unwrap();
+        assert!(matches!(
+            drawers
+                .commands
+                .replay_drawer(&command, digest, actor)
+                .await,
+            Err(DocsError::CommandInFlight { .. })
+        ));
+        assert!(matches!(
+            claim(actor).await,
+            Err(DocsError::CommandInFlight { .. })
+        ));
+        assert!(matches!(
+            claim(Uuid7::new()).await,
+            Err(DocsError::CommandReused { .. })
+        ));
+        if minted {
+            let realm = drawers
+                .realms
+                .mint(
+                    reference.drawer,
+                    reserved.proxy(),
+                    &reference.descriptor,
+                    false,
+                )
+                .await
+                .unwrap();
+            if committed {
+                super::Realms::register(&test.hive, &realm).await.unwrap();
+                found_drawer(
+                    &test.hive,
+                    reserved,
+                    &realm,
+                    NewDrawer {
+                        realm_default: false,
+                        accepts: DocKind::everything(),
+                    },
+                    descriptor_doc::stage,
+                )
+                .await
+                .unwrap();
+            }
+        }
+        // No tracking or success row survived. Reopen on the durable store.
+        drop(drawers);
+        let reopened = service(&test).await;
+        assert_eq!(
+            reopened
+                .realms
+                .get(reference.drawer)
+                .await
+                .unwrap()
+                .is_some(),
+            committed
+        );
+        let replay = async || {
+            reopened
+                .create_once(command.clone(), actor, digest, DocKind::everything())
+                .await
+                .unwrap()
+        };
+        let actual = replay().await;
+        assert_eq!(actual == reference, committed);
+        assert_eq!(replay().await, actual);
+        let views = reopened.list_drawers().await.unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].drawer, actual);
+        drop(reopened);
+        test.hive.shutdown().await;
+    }
+}
+
 fn group_id(group: GroupKey) -> Identifier {
     Identifier::from_bytes(group.0).unwrap()
 }
@@ -228,28 +323,18 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
-    let by_curator = drawers
-        .add_doc(AddDoc {
-            drawer: curated.clone(),
-            doc: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        (by_curator.kind, by_curator.listed),
-        (EntryKind::Owned, true)
-    );
+    let by_curator = drawers.create_owned(curated.clone()).await.unwrap();
 
     let device = drawers.realm(curated.drawer).await.unwrap().device;
     let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
     let shared = drawers
         .add_doc(AddDoc {
             drawer: curated.clone(),
-            doc: Some(crate::hive::doc_id(elsewhere)),
+            doc: crate::hive::doc_id(elsewhere),
         })
         .await
         .unwrap();
-    assert_eq!((shared.kind, shared.listed), (EntryKind::Shared, true));
+    assert_eq!(shared.kind, EntryKind::Shared);
     let listed: Vec<_> = drawers
         .list_drawers()
         .await
@@ -259,7 +344,7 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         .into_iter()
         .map(|doc| (doc.doc, doc.kind))
         .collect();
-    assert!(listed.contains(&(by_curator.doc.clone(), EntryKind::Owned)));
+    assert!(listed.contains(&(by_curator, EntryKind::Owned)));
     assert!(listed.contains(&(shared.doc.clone(), EntryKind::Shared)));
 
     let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
@@ -272,17 +357,29 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
+    // Even an editor must not supply a document before the curator check.
+    let target = Identifier::from_bytes(plain.drawer.node().0).unwrap();
+    let access = async || {
+        hive.agent_access_on(target, Identifier::from(elsewhere))
+            .await
+    };
+    assert_eq!(access().await, None);
     let by_member = drawers
         .add_doc(AddDoc {
-            drawer: plain.clone(),
-            doc: None,
+            drawer: plain,
+            doc: shared.doc.clone(),
         })
-        .await
-        .unwrap();
-    assert_eq!(
-        (by_member.kind, by_member.listed),
-        (EntryKind::Owned, false)
+        .await;
+    assert!(
+        matches!(
+            by_member,
+            Err(HostError::Drawer(super::DrawerError::Denied {
+                needs: big_cabinet_core::drawer::node::RoleKind::Curators,
+            }))
+        ),
+        "{by_member:?}"
     );
+    assert_eq!(access().await, None, "refusal leaves no supply behind");
     drop((owner, owner_of_plain, drawers));
     test.hive.shutdown().await;
 }

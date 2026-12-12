@@ -468,37 +468,44 @@ impl DocsService {
                 (Kind::Create, State::Pending, None) => {
                     self.commands.discard(&row.command).await?;
                 }
-                (Kind::Create, State::Pending, Some(document)) => {
-                    let Some(handle) = self.target_handle(&row.command, &document).await? else {
-                        continue;
+                (Kind::Create, State::Pending | State::Committed, Some(document)) => {
+                    let heads = if row.state == State::Pending {
+                        let Some(handle) = self.target_handle(&row.command, &document).await?
+                        else {
+                            continue;
+                        };
+                        let heads = Self::heads_of(&handle).await?;
+                        self.commands
+                            .advance(&row.command, State::Committed, &heads)
+                            .await?;
+                        heads
+                    } else {
+                        row.heads
                     };
-                    let heads = Self::heads_of(&handle).await?;
                     let Some(Detail::Create { owner_id }) = row.detail else {
                         unreachable!("a create row records its placement authority");
                     };
                     let placement = row.placement.expect("a create row names its placement");
-                    self.settle_create(
-                        &context,
-                        &row.command,
-                        owner_id,
-                        &document,
-                        &placement,
-                        &heads,
-                    )
-                    .await?;
-                }
-                (Kind::Create, State::Committed, Some(document)) => {
-                    let Some(Detail::Create { owner_id }) = row.detail else {
-                        unreachable!("a create row records its placement authority");
-                    };
-                    let placement = row.placement.expect("a create row names its placement");
-                    self.access
-                        .place(&context, owner_id, &document, &placement)
+                    match self
+                        .settle_create(
+                            &context,
+                            &row.command,
+                            owner_id,
+                            &document,
+                            &placement,
+                            &heads,
+                        )
                         .await
-                        .map_err(access_error)?;
-                    self.commands
-                        .advance(&row.command, State::Done, &row.heads)
-                        .await?;
+                    {
+                        // Curation may lapse after founding. Keep the durable root in flight
+                        // for a later boot without blocking recovery of other commands.
+                        Err(DocsError::Denied)
+                            if crate::drawer::owned_drawer(&placement).is_some() =>
+                        {
+                            continue;
+                        }
+                        result => result?,
+                    }
                 }
                 (Kind::Write, State::Pending, Some(document)) => {
                     let Some(handle) = self.target_handle(&row.command, &document).await? else {

@@ -6,9 +6,12 @@ use super::commands::State;
 use super::pipeline::Plan;
 use super::pipeline::digest;
 use super::*;
+use crate::hive::Founding;
 use big_cabinet_core::dmeta::Attribution;
 use big_cabinet_core::dmeta::MultibaseKey;
 use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 
 impl DocsService {
     async fn create(
@@ -34,6 +37,21 @@ impl DocsService {
         if params.datums.keys().any(|key| !kinds.allows(key)) {
             return Err(DocsError::Denied);
         }
+        // A scoped handle authorizes the placement but cannot prove current curation.
+        // Check it before replay, schema validation, or any reservation.
+        let owned = if let Some(drawer) = crate::drawer::owned_drawer(&params.placement) {
+            let device = self
+                .access
+                .owned_founder(&drawer)
+                .await
+                .map_err(access_error)?
+                .ok_or(DocsError::Denied)?;
+            let root = Identifier::from_bytes(drawer.to_bytes32().expect("authorized drawer id"))
+                .map_err(|_| DocsError::InvalidDocId { doc_id: drawer })?;
+            Some((device, root))
+        } else {
+            None
+        };
         let instr_authorized = instr_start.elapsed(); // INSTR
         let owner_id = caller.originating_actor;
         let request_digest = digest(&(
@@ -50,6 +68,17 @@ impl DocsService {
             return Ok(receipt);
         }
         let set = self.codec.schemas(params.datums, &BTreeSet::new())?;
+        let (individual, founding) = match owned {
+            Some((device, root)) => (
+                device,
+                Founding::new().rooted(vec![(big_hive::Principal::Id(root), Power::Edit)]),
+            ),
+            None => (
+                self.acting.for_placement(&params.placement).await,
+                Founding::new(),
+            ),
+        };
+        let attributed = self.attributed(actor, individual).await?;
         self.commands
             .begin(
                 &params.command,
@@ -67,10 +96,6 @@ impl DocsService {
         // whose document the hive does not hold, which boot recovery discards.
         let reservation = self.hive.reserve_doc();
         let doc_id = crate::hive::doc_id(reservation.id());
-        // the doc is listed nowhere yet: it is founded, and its changes authored, by the realm
-        // device of the drawer it is being placed in
-        let individual = self.acting.for_placement(&params.placement).await;
-        let attributed = self.attributed(actor, individual).await?;
         self.commands.set_document(&params.command, &doc_id).await?;
         let mut plan = Plan {
             document: doc_id.clone(),
@@ -95,8 +120,15 @@ impl DocsService {
         };
         let instr_staged = instr_start.elapsed(); // INSTR
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, individual).await?;
+        self.found(
+            founding.with_history(initial).reserved(&reservation),
+            individual,
+        )
+        .await?;
         let instr_committed = instr_start.elapsed(); // INSTR
+        self.commands
+            .advance(&params.command, State::Committed, &heads)
+            .await?;
         self.settle_create(
             context,
             &params.command,
@@ -153,18 +185,14 @@ impl DocsService {
         })
     }
 
-    /// Found a document holding `content` as the identity `reservation` names. The founder is the
-    /// individual that acts on the document ([`Acting`]) and is its admin; the hive signs every
-    /// change of `content` as the founder and keeps the Automerge actors inside them.
+    /// The realm device signs the whole initial history, preserving the Automerge actors.
+    /// It need not itself be the root: an owned document has only the Drawer node as root.
     pub(super) async fn found(
         &self,
-        content: Automerge,
-        reservation: big_hive::DocReservation,
+        founding: Founding<'_>,
         individual: IndividualId,
     ) -> Result<(), DocsError> {
-        crate::hive::Founding::new()
-            .with_history(content)
-            .reserved(&reservation)
+        founding
             .found(&self.hive, individual)
             .await
             .map(drop)
@@ -188,9 +216,6 @@ impl DocsService {
         placement: &str,
         heads: &[ChangeHash],
     ) -> Result<(), DocsError> {
-        self.commands
-            .advance(command, State::Committed, heads)
-            .await?;
         self.access
             .place(context, actor, document, placement)
             .await

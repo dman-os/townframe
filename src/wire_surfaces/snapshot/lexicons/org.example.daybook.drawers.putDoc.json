@@ -8,15 +8,11 @@
         "kind": {
           "ref": "#EntryKind",
           "type": "ref"
-        },
-        "listed": {
-          "type": "boolean"
         }
       },
       "required": [
         "doc",
-        "kind",
-        "listed"
+        "kind"
       ],
       "type": "object"
     },
@@ -43,9 +39,6 @@
       "type": "string"
     },
     "PutDoc": {
-      "nullable": [
-        "doc"
-      ],
       "properties": {
         "capability": {
           "type": "string"
@@ -60,7 +53,8 @@
       },
       "required": [
         "capability",
-        "drawer"
+        "drawer",
+        "doc"
       ],
       "type": "object"
     },
@@ -78,7 +72,16 @@
           "name": "AuthorityUnavailable"
         },
         {
-          "description": "The acting individual does not stand where the operation needs: an Admin of this role.",
+          "name": "CommandReused"
+        },
+        {
+          "name": "CommandInFlight"
+        },
+        {
+          "name": "NotListed"
+        },
+        {
+          "description": "The acting individual lacks the standing the operation needs in this role.",
           "name": "NeedsStanding"
         },
         {

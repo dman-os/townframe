@@ -512,6 +512,7 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
             RequestContext::root(),
             handle_authorization(&actor, ping),
             CreateDrawer {
+                command: "ping-new-drawer".to_owned().try_into().unwrap(),
                 capability: Some(ping),
                 accepts: None,
             },
@@ -520,11 +521,12 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
         .expect("a create use mints the right to create drawers");
     assert!(!lists(&node, &actor, ping, &present).await);
 
+    let existing = node.placement.create_doc().await.unwrap();
     let put = |capability| PutDoc {
         capability,
         request: AddDoc {
             drawer: node.placement.reference().clone(),
-            doc: None,
+            doc: existing.clone(),
         },
     };
     node.drawers
@@ -745,6 +747,7 @@ async fn a_drawer_a_routine_creates_is_granted_to_the_cartridge() {
             .unwrap(),
         );
         let body = serde_json::to_vec(&CreateDrawer {
+            command: "setup-new-drawer".to_owned().try_into().unwrap(),
             capability: Some(handles.drawers.expect("a drawers handle")),
             accepts: None,
         })

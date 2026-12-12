@@ -1,16 +1,10 @@
 //! The document access policy on Keyline ([`DocAccess`]): whether the acting individual may read,
 //! write or create a document is a question of its standing in the authority graph, asked of
-//! Keyline directly, and placing a created document in a drawer is supplying it into the drawer.
+//! Keyline directly.
 //!
-//! Every holder acts as an individual of the hive ([`Acting::for_holder`](crate::hive::Acting)), one
-//! today. A drawer is named in a placement (`drawer <id>`) or a scope's `drawers` by its id, the
-//! Drawer node's key, which is 32 bytes like a doc id and written the same way.
-//!
-//! A document created through the docs service is founded by the individual and then **placed**:
-//! supplied into the drawer's Shared role, so it is a shared doc of the drawer even though the
-//! drawer's member created it. A doc created by [`KeylineDrawers::add_doc`] without a doc is rooted
-//! in the drawer's node (owned); making the docs service root it there takes a founding hook the
-//! docs service does not have yet.
+//! Both `drawer <id>` and `owned <id>` name the Drawer node's key written as a document id.
+//! A shared creation is rooted in the realm device and supplied into Shared. An owned creation
+//! is rooted in the Drawer node from its first change; placement only adds a curator attestation.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -24,14 +18,17 @@ use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::AddDoc;
+use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_utils_rs::RequestContext;
 
 use super::host::KeylineDrawers;
+use super::members::OpenDrawer;
 use crate::authority::Holder;
 use crate::doc::access::AccessError;
 use crate::doc::access::AccessFuture;
@@ -50,10 +47,13 @@ fn unavailable(error: impl std::fmt::Display) -> AccessError {
     AccessError::Unavailable(error.to_string())
 }
 
-/// The drawer a placement names: `drawer <id>`.
+fn target(placement: &str) -> Option<(EntryKind, DrawerId)> {
+    let (kind, id) = crate::drawer::parse_placement(placement)?;
+    Some((kind, drawer_of(&id).ok()?))
+}
+
 pub(super) fn placement_drawer(placement: &str) -> Option<DrawerId> {
-    let id: DocId = placement.strip_prefix("drawer ")?.parse().ok()?;
-    Some(DrawerId::new(GroupKey(id.to_bytes32().ok()?)))
+    target(placement).map(|(_, drawer)| drawer)
 }
 
 fn drawer_of(id: &DocId) -> Result<DrawerId, AccessError> {
@@ -107,6 +107,33 @@ impl KeylineAccess {
             .await[0])
     }
 
+    async fn curator(&self, drawer: DrawerId) -> Result<Option<OpenDrawer>, AccessError> {
+        if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
+            return Ok(None);
+        }
+        let reference = self
+            .drawers
+            .reference_of(drawer)
+            .await
+            .map_err(unavailable)?;
+        let open = self.drawers.get(reference).await.map_err(unavailable)?;
+        Ok(open
+            .is_curator()
+            .await
+            .map_err(unavailable)?
+            .then_some(open))
+    }
+
+    async fn may_create(&self, placement: &str) -> Result<bool, AccessError> {
+        match target(placement) {
+            Some((EntryKind::Owned, drawer)) => Ok(self.curator(drawer).await?.is_some()),
+            Some((EntryKind::Shared, drawer)) => {
+                Ok(self.in_drawer(drawer).await? >= Some(DrawerAccess::Write))
+            }
+            None => Ok(false),
+        }
+    }
+
     /// What this node's realm in the drawer lets it do: the standing of the realm's group.
     async fn in_drawer(&self, drawer: DrawerId) -> Result<Option<DrawerAccess>, AccessError> {
         self.drawers
@@ -141,9 +168,7 @@ impl DocAccess for KeylineAccess {
                 self.catch_up().await?;
             }
             for placement in &scope.create {
-                let drawer = placement_drawer(placement)
-                    .ok_or_else(|| AccessError::Refused("invalid drawer placement".into()))?;
-                if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
+                if !self.may_create(placement).await? {
                     return Err(AccessError::Refused("insufficient placement access".into()));
                 }
             }
@@ -169,16 +194,23 @@ impl DocAccess for KeylineAccess {
             Ok(match request {
                 AccessRequest::Read(doc) => self.over_doc(doc).await? >= Some(Power::Read),
                 AccessRequest::Write(doc) => self.over_doc(doc).await? >= Some(Power::Edit),
-                AccessRequest::Create { placement } => match placement_drawer(placement) {
-                    Some(drawer) => self.in_drawer(drawer).await? >= Some(DrawerAccess::Write),
-                    None => false,
-                },
+                AccessRequest::Create { placement } => self.may_create(placement).await?,
             })
         })
     }
 
-    /// Supply the created document into the drawer the placement names. Idempotent: a document the
-    /// drawer's listing already holds is not supplied again.
+    fn owned_founder<'a>(&'a self, drawer: &'a DocId) -> AccessFuture<'a, Option<IndividualId>> {
+        Box::pin(async move {
+            self.catch_up().await?;
+            Ok(self
+                .curator(drawer_of(drawer)?)
+                .await?
+                .map(|open| open.acting().device))
+        })
+    }
+
+    /// Boot may replay after the graph commit but before the command was marked done. Catch the
+    /// listing up first; a recorded placement (even one since delisted) is not performed twice.
     fn place<'a>(
         &'a self,
         _context: &'a RequestContext,
@@ -187,32 +219,42 @@ impl DocAccess for KeylineAccess {
         placement: &'a str,
     ) -> AccessFuture<'a, ()> {
         Box::pin(async move {
-            let Some(drawer) = placement_drawer(placement) else {
+            let Some((kind, drawer)) = target(placement) else {
                 return Err(AccessError::Refused("invalid drawer placement".into()));
             };
-            let reference = self
-                .drawers
-                .reference_of(drawer)
-                .await
-                .map_err(unavailable)?;
+            self.catch_up().await?;
             let held = self
                 .drawers
                 .listing()
-                .entries(drawer)
+                .entry(drawer, document)
                 .await
-                .map_err(unavailable)?
-                .iter()
-                .any(|entry| entry.doc == *document);
-            if !held {
-                self.drawers
-                    .add_doc(AddDoc {
-                        drawer: reference,
-                        doc: Some(document.clone()),
+                .map_err(unavailable)?;
+            if held.is_some() {
+                return Ok(());
+            }
+            match kind {
+                EntryKind::Shared => self
+                    .drawers
+                    .place_shared(AddDoc {
+                        drawer: self
+                            .drawers
+                            .reference_of(drawer)
+                            .await
+                            .map_err(unavailable)?,
+                        doc: document.clone(),
                     })
                     .await
-                    .map_err(unavailable)?;
+                    .map_err(unavailable),
+                EntryKind::Owned => {
+                    let open = self.curator(drawer).await?.ok_or_else(|| {
+                        AccessError::Refused("owned placement requires a curator".into())
+                    })?;
+                    let doc = crate::hive::document_id(document)
+                        .map_err(|_| AccessError::Refused("not a document id".into()))?;
+                    open.attest(doc).await.map_err(unavailable)?;
+                    self.catch_up().await
+                }
             }
-            Ok(())
         })
     }
 
@@ -319,6 +361,59 @@ impl DocAccess for KeylineAccess {
             Ok(docs)
         })
     }
+}
+
+/// A drawer whose local realm is an editor. The independent owner can grant or revoke
+/// curation without changing that write standing during a hosted docs test.
+#[cfg(test)]
+pub(crate) async fn editor_fixture() -> (Arc<Hive>, Acting, Arc<KeylineDrawers>, OpenDrawer) {
+    use super::found::NewDrawer;
+    use super::found::Reserved;
+    use super::found::found_drawer;
+    use super::test_hive;
+    let test = test_hive::node(1).await;
+    let hive = test.hive;
+    let reserved = Reserved::new(&hive);
+    let founder = test.people[0].founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &founder,
+        NewDrawer {
+            realm_default: false,
+            accepts: big_cabinet_core::drawer::node::DocKind::everything(),
+        },
+        super::descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    let owner = OpenDrawer::open(&hive, founder, founded.reference.clone())
+        .await
+        .unwrap();
+    let drawers = Arc::new(
+        KeylineDrawers::open(
+            &hive,
+            test.db.clone(),
+            test_hive::index(&test.db).await,
+            test.secrets,
+            test_hive::NODE,
+            Arc::new(super::invites::NoopInviteNetwork),
+        )
+        .await
+        .unwrap(),
+    );
+    let admission = drawers.prepare_admission(founded.reference).await.unwrap();
+    owner
+        .add_member(
+            Identifier::from_bytes(admission.group.0).unwrap(),
+            MemberLevel::Edit,
+        )
+        .await
+        .unwrap();
+    drawers.follow_admitted().await.unwrap();
+    let acting = Acting::node(test.people[0].device);
+    acting.bind(Arc::<KeylineDrawers>::clone(&drawers));
+    (hive, acting, drawers, owner)
 }
 
 #[cfg(test)]

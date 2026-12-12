@@ -69,6 +69,16 @@ pub trait DocAccess: Send + Sync + 'static {
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool>;
 
+    /// The realm device authorized to found and attest an owned document in this drawer.
+    /// Checked before reservation even for scoped handles: curation can lapse independently
+    /// of the handle. Policies without drawer ownership cannot grant it.
+    fn owned_founder<'a>(
+        &'a self,
+        _drawer: &'a DocId,
+    ) -> AccessFuture<'a, Option<keyhive_core::principal::individual::id::IndividualId>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Place a document `actor` just created. Called after the document's identity and initial
     /// content are durable and before the creation is acknowledged, and replayed after a crash
     /// between the two, so it must be idempotent for the same arguments.
@@ -363,6 +373,9 @@ impl DocsService {
                         AccessRequest::Create { placement },
                     )
                     .await?;
+                    // A bare create grant admits every kind, even if the parent reached
+                    // this placement through a drawer with a narrower write ceiling.
+                    Self::require_all(Self::create_kinds(&caller.authority, placement))?;
                 }
                 for (drawer, needed) in &request.scope.drawers {
                     // Access and kinds are both held: a minted reach never widens either.

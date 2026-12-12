@@ -136,7 +136,16 @@
           "name": "AuthorityUnavailable"
         },
         {
-          "description": "The acting individual does not stand where the operation needs: an Admin of this role.",
+          "name": "CommandReused"
+        },
+        {
+          "name": "CommandInFlight"
+        },
+        {
+          "name": "NotListed"
+        },
+        {
+          "description": "The acting individual lacks the standing the operation needs in this role.",
           "name": "NeedsStanding"
         },
         {

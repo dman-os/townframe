@@ -8,8 +8,269 @@ use super::*;
 use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
 
+use crate::keyline_drawers::access::KeylineAccess;
+use crate::keyline_drawers::access::editor_fixture;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::members::OpenDrawer;
+use big_cabinet_core::doc::DrawerReach;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::views::EntryKind;
+use big_cabinet_core::drawer::views::EntryState;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+
 fn command(text: &str) -> CommandId {
     CommandId::try_from(text.to_owned()).unwrap()
+}
+
+async fn editor_node() -> (Node, Arc<KeylineDrawers>, OpenDrawer) {
+    let (hive, acting, drawers, owner) = editor_fixture().await;
+    // Replace the single-key test hive with one whose embedder can sign as realm devices.
+    let mut node = Node::boot().await;
+    node.crash_docs().await;
+    node.datum_stop.take().unwrap().stop().await;
+    node.hive.take().unwrap().shutdown().await;
+    let access = KeylineAccess::new(Arc::clone(&hive), acting.clone(), Arc::clone(&drawers));
+    node.hive = Some(TestHive {
+        hive,
+        who: acting.identity(),
+        acting,
+    });
+    node.start_with(Arc::new(access), None).await.unwrap();
+    (node, drawers, owner)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owned_create_requires_a_live_curator_and_replays_the_attested_founding() {
+    let (node, drawers, owner) = editor_node().await;
+    let hive = &node.hive().hive;
+    let drawer = owner.reference().drawer;
+    let id = DocId::new(drawer.node().0);
+    let realm = drawers.realm(drawer).await.unwrap();
+    let group = Identifier::from_bytes(realm.group.0).unwrap();
+    let alice = node.writer("alice").await;
+    let owned = format!("owned {id}");
+    let explicit = DocScope {
+        create: BTreeSet::from([owned.clone()]),
+        ..DocScope::default()
+    };
+    let scope = |write| DocScope {
+        drawers: BTreeMap::from([(
+            id.clone(),
+            DrawerReach {
+                access: DrawerAccess::Write,
+                read: DatumKinds::All,
+                write,
+            },
+        )]),
+        ..DocScope::default()
+    };
+    let capability = node
+        .capability(&alice, scope(DatumKinds::All))
+        .await
+        .unwrap();
+    let request = CreateDoc {
+        capability,
+        command: command("owned"),
+        placement: owned.clone(),
+        datums: BTreeMap::from([(key("main"), note("hello"))]),
+    };
+    let create =
+        async |params: CreateDoc| op(node.client().call(RequestContext::root(), params).await);
+    let ledger = Commands::open(node.sql.clone()).await.unwrap();
+    let before = hive.doc_ids().len();
+    assert_eq!(
+        node.capability(&alice, explicit.clone()).await.unwrap_err(),
+        DocsError::Denied
+    );
+    assert_eq!(create(request.clone()).await, Err(DocsError::Denied));
+    assert!(ledger.get(&request.command).await.unwrap().is_none());
+    assert_eq!(hive.doc_ids().len(), before);
+    // The same non-curator is still allowed to create shared documents.
+    create(CreateDoc {
+        placement: format!("drawer {id}"),
+        command: command("shared"),
+        ..request.clone()
+    })
+    .await
+    .unwrap();
+    owner.add_curator(group).await.unwrap();
+    let only_text = DatumKinds::Only(BTreeSet::from([
+        big_cabinet_core::DatumTag::new(TEXT_NOTE).unwrap()
+    ]));
+    let narrow = node
+        .client()
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(alice.capability).metadata(),
+            MintDocCapability {
+                capability: None,
+                scope: scope(only_text),
+                rights: Rights::USE | Rights::NARROW,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    // A bare create grant admits all kinds. A restricted reach cannot mint it.
+    assert_eq!(
+        op(node
+            .client()
+            .call_with(
+                RequestContext::root(),
+                Authorization {
+                    authority: narrow,
+                    signer: alice.capability
+                }
+                .metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: explicit.clone(),
+                    rights: Rights::USE,
+                    subject: None
+                },
+            )
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        create(CreateDoc {
+            capability: narrow,
+            ..request.clone()
+        })
+        .await,
+        Err(DocsError::Denied)
+    );
+    assert_eq!(hive.doc_ids().len(), before + 1);
+
+    let created = create(request.clone()).await.unwrap();
+    assert_eq!(create(request.clone()).await.unwrap(), created);
+    assert_eq!(hive.doc_ids().len(), before + 2);
+    let read = node
+        .read(&alice, &created.doc_id, At::Current, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted(&read.datums[&key("main")]),
+        (&note("hello"), created.heads.as_slice())
+    );
+    let entries = drawers.listing().entries(drawer).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.doc == created.doc_id)
+        .unwrap();
+    assert_eq!(
+        (entry.kind, entry.state),
+        (EntryKind::Owned, EntryState::Listed)
+    );
+    let doc = Identifier::from(crate::hive::document_id(&created.doc_id).unwrap());
+    let root = Identifier::from_bytes(drawer.node().0).unwrap();
+    let edges = hive.delegations_about(&[doc]).await.remove(&doc).unwrap();
+    assert_eq!(edges.len(), 2, "one root and one attestation, no supply");
+    assert!(edges.iter().all(|edge| edge.audience == root));
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.issuer == doc && edge.conveys == Some(Power::Edit))
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.issuer == Identifier::from(realm.device))
+    );
+
+    let branch = BranchDoc {
+        capability,
+        command: command("branch"),
+        doc_id: created.doc_id.clone(),
+        at: At::Current,
+        path: "test".into(),
+        stealth: true,
+        placement: owned,
+    };
+    assert_eq!(
+        op(node.client().call(RequestContext::root(), branch).await),
+        Err(DocsError::Denied)
+    );
+    let granted = node.capability(&alice, explicit).await.unwrap();
+    owner.remove_curator(group).await.unwrap();
+    assert_eq!(
+        create(CreateDoc {
+            capability: granted,
+            command: command("revoked"),
+            ..request
+        })
+        .await,
+        Err(DocsError::Denied)
+    );
+    assert_eq!(hive.doc_ids().len(), before + 2);
+    node.hive().acting.unbind();
+    drop((owner, drawers));
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owned_boot_recovery_waits_for_curation_and_attests_the_existing_root() {
+    let (node, drawers, owner) = editor_node().await;
+    let hive = &node.hive().hive;
+    let before = hive.doc_ids().len();
+    let drawer = owner.reference().drawer;
+    let placement = format!("owned {}", DocId::new(drawer.node().0));
+    let root = Identifier::from_bytes(drawer.node().0).unwrap();
+    let realm = drawers.realm(drawer).await.unwrap();
+    let group = Identifier::from_bytes(realm.group.0).unwrap();
+    owner.add_curator(group).await.unwrap();
+    let ledger = Commands::open(node.sql.clone()).await.unwrap();
+    let alice = node.writer("alice").await;
+    // Crash between founding and attestation. The boot pass must attest the existing
+    // root, not supply it or create a second document.
+    let interrupted = command("interrupted");
+    let reservation = hive.reserve_doc();
+    let pending = crate::hive::doc_id(reservation.id());
+    ledger
+        .begin(
+            &interrupted,
+            Kind::Create,
+            [0; 32],
+            alice.actor.actor_id,
+            Some(&pending),
+            Some(&placement),
+            Some(&Detail::Create {
+                owner_id: Some(alice.actor.actor_id),
+            }),
+        )
+        .await
+        .unwrap();
+    crate::hive::Founding::new()
+        .rooted(vec![(big_hive::Principal::Id(root), Power::Edit)])
+        .reserved(&reservation)
+        .found(hive, realm.device)
+        .await
+        .unwrap();
+    owner.remove_curator(group).await.unwrap();
+    node.docs.as_ref().unwrap().recover().await.unwrap();
+    let waiting = ledger.get(&interrupted).await.unwrap().unwrap();
+    assert_eq!(waiting.state, State::Committed);
+    owner.add_curator(group).await.unwrap();
+    node.docs.as_ref().unwrap().recover().await.unwrap();
+    let row = ledger.get(&interrupted).await.unwrap().unwrap();
+    assert_eq!(row.state, State::Done);
+    assert!(
+        drawers
+            .listing()
+            .entries(drawer)
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.doc == pending
+                && entry.kind == EntryKind::Owned
+                && entry.state == EntryState::Listed)
+    );
+    assert_eq!(hive.doc_ids().len(), before + 1);
+    node.hive().acting.unbind();
+    drop((owner, drawers));
+    node.stop().await;
 }
 
 #[tokio::test]
