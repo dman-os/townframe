@@ -934,7 +934,7 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             "org.example.daybook.blobs.mintCapability",
             "org.example.daybook.dispatch.mintCapability",
             "org.example.daybook.docs.mintDocCapability",
-            "org.example.daybook.drawerHost.mintHostCapability",
+            "org.example.daybook.drawers.mintHostCapability",
         ])
     );
     shutdown(node, stop).await;

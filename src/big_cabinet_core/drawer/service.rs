@@ -32,6 +32,7 @@ pub use invites::SubmittedInviteBid;
 use super::DrawerAccess;
 use super::GroupKey;
 use super::node::DocKind;
+use super::node::DrawerDescriptor;
 use super::node::DrawerId;
 use super::node::DrawerRef;
 use super::node::RoleKind;
@@ -178,6 +179,22 @@ pub struct ListDrawers {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
+}
+
+/// Read a drawer's descriptor: the roles that play it, the kinds of doc it accepts, its
+/// manager-only metadata doc and its inventories.
+///
+/// This is the descriptor as the node holds it, not a signed datum: the descriptor is
+/// authority-adjacent metadata whose truth is checked against the graph at founding and on every
+/// rewrite, so the drawer host is asked to open the drawer and answer what it read.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeDrawer {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub drawer: DrawerRef,
 }
 
 /// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
@@ -371,6 +388,7 @@ method_core::methods! {
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
+    DescribeDrawer => DrawerDescriptor, procedure, "describeDrawer";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -392,6 +410,7 @@ declare_service_protocol! {
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
+            DescribeDrawer(DescribeDrawer),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

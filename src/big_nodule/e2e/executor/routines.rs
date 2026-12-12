@@ -681,7 +681,7 @@ impl big_dispatch_router::Provider for CreatesDrawers {
     }
 }
 
-const CREATE_DRAWER: &str = "org.example.daybook.drawerHost.createDrawer";
+const CREATE_DRAWER: &str = "org.example.daybook.drawers.createDrawer";
 
 /// A drawer a routine creates through the host's egress is granted to the cartridge by the
 /// runtime, at Admin (the founder of a drawer administers it), as a grant datum that shows in the

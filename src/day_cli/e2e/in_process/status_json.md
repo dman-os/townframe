@@ -98,10 +98,10 @@ $ day node status --json
             "provider": "builtin:docs"
           }
         },
-        "org.example.daybook.drawers.mintDrawerCapability": {
-          "contract": "org.example.daybook.drawers.mintDrawerCapability",
+        "org.example.daybook.drawers.mintHostCapability": {
+          "contract": "org.example.daybook.drawers.mintHostCapability",
           "locked": {
-            "contract": "org.example.daybook.drawers.mintDrawerCapability",
+            "contract": "org.example.daybook.drawers.mintHostCapability",
             "provider": "builtin:drawers"
           }
         },
@@ -110,7 +110,7 @@ $ day node status --json
           "locked": {
             "contract": "org.example.daybook.micros.minted",
             "provider": "did:key:[..]/core",
-            "version": "0.3.0"
+            "version": "0.3.1"
           }
         },
         "org.example.daybook.micros.minted#write": {
@@ -118,12 +118,12 @@ $ day node status --json
           "locked": {
             "contract": "org.example.daybook.micros.minted",
             "provider": "did:key:[..]/core",
-            "version": "0.3.0"
+            "version": "0.3.1"
           }
         }
       },
 ...
-      "version": "0.3.0"
+      "version": "0.3.1"
     }
   ],
   "path": "[..]/node",

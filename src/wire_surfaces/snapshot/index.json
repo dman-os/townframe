@@ -875,6 +875,15 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
+    "nsid": "org.example.daybook.drawers.describeDrawer",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet_core",
+    "kind": "procedure",
     "nsid": "org.example.daybook.drawers.dismissDrawer",
     "revision": null,
     "sidecar": false,

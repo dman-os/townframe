@@ -15,6 +15,7 @@ use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::AddInventory;
@@ -24,6 +25,7 @@ use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
+use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerViews;
@@ -320,6 +322,22 @@ impl DrawersService {
         Ok(DrawerViews { drawers })
     }
 
+    async fn describe(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: DescribeDrawer,
+    ) -> Result<DrawerDescriptor, DrawersError> {
+        let caller = self.caller(context, metadata, params.capability).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Read)?;
+        let open = self
+            .drawers
+            .get(params.drawer)
+            .await
+            .map_err(|error| host_error(error, None))?;
+        Ok(open.descriptor().clone())
+    }
+
     async fn prepare_admission(
         &self,
         context: &RequestContext,
@@ -594,6 +612,7 @@ handle! {
     CreateDrawer => DrawerRef, create;
     DefaultDrawer => DrawerRef, default_drawer;
     ListDrawers => DrawerViews, list;
+    DescribeDrawer => DrawerDescriptor, describe;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
@@ -615,6 +634,7 @@ service_utils_rs::bind_service_protocol! {
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
+            DescribeDrawer(DescribeDrawer),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

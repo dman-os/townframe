@@ -7,6 +7,7 @@
 //   x/bench.ts compare <rev-a> <rev-b> [--tier T] [--gate] [--force-cross-machine]
 //   x/bench.ts report [--last N] [--bench SUBSTR] [--metric M]   trend table per bench and metric
 //   x/bench.ts gate --base <rev> [crate[:tier]...]               CI: base then head in one checkout, compare
+//   x/bench.ts install                                           install the gungraun runner the instr tier needs
 //
 // Tiers a crate declares in `[package.metadata.bench]` of its Cargo.toml:
 //   counts  a nextest filter over tests that print `BENCH_RECORD {json}` lines (allocation
@@ -210,12 +211,20 @@ function select(
   return [...chosen];
 }
 
+/** The cargo target directory, where the runner and the bench summaries live. */
+async function targetDirectory(): Promise<string> {
+  const meta = JSON.parse(
+    await text(["cargo", "metadata", "--no-deps", "--format-version", "1"]),
+  ) as { target_directory: string };
+  return meta.target_directory;
+}
+
 /** The gungraun runner must match the library's version, which Cargo.lock pins. */
-async function ensureGungraunRunner(selection: Selection) {
+async function ensureGungraunRunner(targetDirectory: string) {
   const lock = await Deno.readTextFile("Cargo.lock");
   const version = /name = "gungraun"\nversion = "([^"]+)"/.exec(lock)?.[1];
   if (!version) throw new Error("Cargo.lock has no gungraun");
-  const root = `${selection.targetDirectory}/gungraun-tools`;
+  const root = `${targetDirectory}/gungraun-tools`;
   // `Deno.Command.output()` throws when the program does not exist (the spawn is synchronous
   // for a missing path), so a runner that was never installed must be caught here: the
   // `cargo install` below is the bootstrap, not an error path.
@@ -286,7 +295,7 @@ async function runTier(
       };
     }
     case "instr": {
-      await ensureGungraunRunner(selection);
+      await ensureGungraunRunner(selection.targetDirectory);
       const started = Date.now();
       const bench = String(spec.bench);
       await run([
@@ -539,6 +548,15 @@ async function main() {
           } ${trend.metric} (${trend.unit}): ${cells.join("  ")}`,
         );
       }
+      break;
+    }
+    case "install": {
+      // The runner the instr tier needs, at the version Cargo.lock pins. A sweep that lists
+      // bench targets (the CI tests job's `nextest --all-targets`) spawns the harness even to
+      // enumerate, so it needs the runner on PATH first. Prints the bin directory for the caller.
+      const target = await targetDirectory();
+      await ensureGungraunRunner(target);
+      console.log(`${target}/gungraun-tools/bin`);
       break;
     }
     case "gate": {

@@ -718,7 +718,7 @@ mod library {
             })
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("not an endpoint ticket"));
+        assert!(format!("{error:#}").contains("is not a node ticket"));
         assert!(
             dir.settings().unwrap().peers.is_none(),
             "nothing was written"
@@ -855,7 +855,10 @@ mod blackbox {
             }
             // The test process's `SecretStore::boot` is the in-memory mock (the dev-dependency
             // turns `test-support` on); the binary used the platform keyring.
+            // `enable_all`: the secret store's sqlite pool spawns its idle-eviction task on the
+            // current runtime, and that task needs the timer driver a bare builder leaves off.
             let cleaned = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .unwrap()
                 .block_on(async {

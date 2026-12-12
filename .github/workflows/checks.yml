@@ -223,6 +223,17 @@ jobs:
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release
 
 
+      - name: install the gungraun runner
+        # nextest lists every bench target before it runs anything, and the instr benches spawn
+        # gungraun-runner even to list. It is not in the shell; `x/bench.ts install` puts the
+        # version Cargo.lock pins in target/gungraun-tools and prints the directory.
+        run: |
+          runner=$(nix develop .#ci-rust --command deno run -A x/bench.ts install)
+          echo "GUNGRAUN_RUNNER=$runner/gungraun-runner" >> "$GITHUB_ENV"
+          # The macro reads GUNGRAUN_RUNNER at compile time, so an artifact restored from the
+          # rust-cache may have baked in `None`; the runtime spawn then falls back to PATH.
+          echo "$runner" >> "$GITHUB_PATH"
+
       - name: rust tests
         run: |
           # `day_cli` is excluded
