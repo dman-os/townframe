@@ -21,7 +21,7 @@ review_mock = { workspace = true }
 # misc
 serde.workspace = true
 serde_json.workspace = true
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3", default-features = false, features = ["macro", "signals", "hooks", "html"] }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "3976ee132f673c2df7dbbcdca555f0ade389ffd5", default-features = false, features = ["macro", "signals", "hooks", "html"] }
 
 # One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
 # other target links the in-process backend.
