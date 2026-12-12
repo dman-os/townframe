@@ -21,6 +21,8 @@ Start work in a checkout, associate it with an intxt and see the next change on 
 
 ## Starting points and first cut
 
+**Host update (operator, 2026-12-12):** `mothership-alpha` is the only remaining mothership. Worktrees on the retired host were pushed and evacuated. Recover from Git refs, not old scratch paths. Do not use the old `mothership` remote for builds or backups; verify the destination with the marshal before pushing. A mirror on alpha is not implied by the existence of an old mirror ref.
+
 | Source | Use |
 |---|---|
 | `integration/claytxt-drawer-mvp-54436865` at `54436865d86281381046d347742038aca56b6f61` | Proposed local integration base. Node-157 plus the demonstrated shell, Lab and fixes. Not `integration/webnode`, not the old layer-43 checkout. Ask the marshal about later node fixes and the review base. |
