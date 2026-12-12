@@ -309,14 +309,11 @@ async fn a_reader_cannot_revoke_another_reader() {
     // The standing projection can report Read while b is still receiving the owner's grant
     // chain for c. Snapshot only once b holds everything the owner holds for c, or legit
     // sync lands between the two snapshots and looks like the refused revoke wrote something.
-    until(
-        "b holds the owner's whole grant chain for c",
-        async || {
-            a.keyhive_events_for(c.local_peer_id())
-                .await
-                .is_subset(&b.keyhive_events_for(c.local_peer_id()).await)
-        },
-    )
+    until("b holds the owner's whole grant chain for c", async || {
+        a.keyhive_events_for(c.local_peer_id())
+            .await
+            .is_subset(&b.keyhive_events_for(c.local_peer_id()).await)
+    })
     .await;
     let everyone = [a.local_peer_id(), b.local_peer_id(), c.local_peer_id()];
     let before = keyhive_state(&b, &everyone).await;
