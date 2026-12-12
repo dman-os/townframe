@@ -66,25 +66,62 @@ Use disposable data and fresh profiles. Never put actual secrets, invite links o
 3. Check A's current view and references, reload an existing peer, then admit a fresh ordinary reader. Measure whether normal replication carries the retired doc or blob after interests settle. Separately test known-ID access, historical pins and other sync routes. Report whether old bytes remain accessible, retained, or reclaimed and by whom. A hidden row is not a storage measurement.
 4. Verify B continues to receive what its independent grant permits. Removing from A must not destroy B's original or the private source. Repeat after releasing the last legitimate reference and measure retention again. A global purge of private originals is a different action from redacting A. Neither can undo a prior plaintext disclosure.
 
+### What nodules confirmed about redaction (2026-12-12)
+
+- **Delisting is not revocation.** A delisted owned document stays readable to the drawer's members, and a member admitted later can read it too.
+- **Synced ciphertext stays.** `big_hive` does not delete what a peer already holds (P11/P14). Redaction can promise "no new access", not "the bytes are gone".
+- **So originals are never owned by an intxt drawer.** The capture drawer owns them and supplies them to the intxt drawer; withdrawing that supply is the redaction. Capture and intxt are two realm identities, so the supply crosses them.
+- **Still missing on the Cabinet side:** withdraw-supply and attestation narrowing (nodules `#563`, ADR 079), and `IncludeLevel` widened to `relay | read | edit`. `OpenDrawer::attest` still writes a `Read` delegation. There is no identity-document work.
+
+The demo above cannot be accepted until withdraw-supply and attestation narrowing land.
+
 ## Native implementation evidence (2026-12-12)
 
 `integration/intxt-mvp` starts at the exact `54436865` release. `cargo nextest run -p intxt_nodule native_index_roundtrip` passed against a real in-memory node. The node publishes, installs **and enables** the record-only nodule before writing (installation alone returned `UnknownSchema`). The native producer uses an owned document and one explicit-drawer write. A fresh caller lists drawers and opens the index with a read-only Docs grant, without an index ID. The test lists all descriptor keys, checks a shared copy does not identify its destination as an intxt and checks access outside the grant is refused. This tests two clients on one node, not peer replication.
 
 `DocScope.drawers` and `Predicate::InDrawer` encode the drawer **key** in a `DocId` slot, as in Lab. Passing the descriptor for this scope yielded `Denied`. Only use that encoding at the Docs boundary; do not use it as a document reference.
 
-### Retry gate — blocked at Cabinet
+### Retry gate — single attempt until Cabinet replays
 
-A successful allocation followed by a dropped HTTP response is reproducible on the release base. `wip/intxt/cabinet-allocation-repro` at `338593766` is a local **failing** test commit based on `7accec269`, separate from the integration tip. On that branch run:
+A successful allocation followed by a dropped HTTP response is reproducible on the release base. `wip/intxt/cabinet-allocation-repro` at `99e2a6b85` on `origin` is a **failing** test commit on top of `bd89fe0d6`, separate from the integration tip. Nodules asked for it to stay intact as evidence. On that branch run:
 
 ```sh
-cargo nextest run -p intxt_nodule --no-fail-fast -E 'test(idempotency_key) | test(lost_allocation_reply)'
+cargo nextest run -p intxt_nodule --no-fail-fast -E 'test(allocation::)'
 ```
 
 - `lost_allocation_reply_create_drawer`: one new drawer before replay; **two** after a fresh caller repeats the same request and `Idempotency-Key` on the same node.
-- `lost_allocation_reply_put_doc`: one owned document before replay; **two** after replay with the same handle, drawer, `doc: None` and header.
+- `lost_allocation_reply_put_doc`: one owned document before replay; **two** after replay with a freshly minted handle and the same drawer, `doc: None` and header.
 - `idempotency_key_reopens_one_intxt`: two distinct keys with the same title correctly create two roots. Repeating the first key via the native sequence leaves **three** roots: `WriteDatums` refuses `CommandReused` because both allocations have already run again and the write targets another document.
 
-`src/big_cabinet/keyline_drawers/host_service.rs` passes the add request to `host.rs::add_doc`, which founds a new document for `None`; there is no allocation command in either request. The integration tip does **not** replay. It reports an indeterminate allocation; a partial root, possibly with an unmarked document, can remain. Neither is a published intxt. Keep `create_once` private. Nodules needs to supply node-local replay of both allocations (including after a lost response and rejecting changed input), or one equivalent collection operation. Re-run these tests against that contract before exposing create. No client-side ledger, title lookup or blind cleanup.
+`src/big_cabinet/keyline_drawers/host_service.rs` passes the add request to `host.rs::add_doc`, which founds a new document for `None`; there is no allocation command in either request. The integration tip does **not** replay. It makes one attempt and reports an indeterminate allocation (`Error::AllocationUnknown`); a partial root, possibly with an unmarked document, can remain. Neither is a published intxt. No client-side ledger, title lookup or blind cleanup.
+
+#### Contract settled with nodules (2026-12-12)
+
+Nodules implements all of it in `big_cabinet`; intxt changes nothing there.
+
+- **Ledger key.** `command_id` stays the node-local primary key. The actor is checked on replay: a different actor, operation or request under the same id gets `CommandReused`. A fresh capability for the same actor replays. The seven-day window stays.
+- **`CreateDrawer`** gets a required body field `command: CommandId` and still returns `DrawerRef`. The ledger gains the new kind by migration and stores what rebuilds the original `DrawerRef`. There is no `Idempotency-Key` mapping, no 400 case and no generic response cache.
+- **`CreateDoc`** gains an explicit owned-drawer placement that roots the document in the drawer at founding and takes initial datums. It reuses the existing reservation, signing, replay and boot recovery, and recovery must keep the document owned. The existing `drawer <id>` placement stays shared.
+- **intxt's create** becomes two calls: `CreateDrawer` under `<key>.createDrawer`, then owned `CreateDoc` with the index datums under `<key>.createDoc`, returning `WriteReceipt`. `PutDoc` is left for sharing existing documents and the separate `WriteDatums` goes away.
+- **Tests.** Nodules covers conflicting inputs, cross-actor reuse, concurrent retries and restart recovery. When the API lands, intxt adapts the lost-`PutDoc` test to owned `CreateDoc`, keeping the fresh-capability retry, the single allocation and the `EntryKind::Owned` assertion, and keeps the whole-intxt replay guarantees.
+
+Until it lands, create stays a single attempt. Two questions are open with nodules: what authority the owned placement needs (today `PutDoc` needs a host capability with `DrawerAccess::Write`), and whether `WriteReceipt` will say the document is owned and listed (if not, intxt confirms through `ListDrawers`).
+
+### Produce cut — install, create, list from the CLI (2026-12-12)
+
+- **Install.** `intxt_nodule::Native::install` publishes intxt's records through the node's cartridge registry as `<node publisher>/intxt` version `0.1.0`, installs it and enables it. It replaces the example-signed test fixture. It repeats the publish, install and enable sequence of `clay_node::operator::install_package`; that duplication is worth one shared operation on the nodules side.
+- **Create** refuses with `Error::NotInstalled` before it allocates anything, so a missing install leaves no partial root.
+- **`day intxt install | new | ls | show`.** An intxt is named by its root drawer's id as `day drawers ls` prints it, and any prefix naming one intxt is accepted. That text form is the command line's, not a frozen reference encoding.
+- **Evidence.** `e2e::library::an_intxt_made_in_process_is_found_over_the_socket` makes an intxt while the command holds the node, then finds it without its id over the socket of a server that booted the same directory again. `e2e/intxt/index.md` runs the commands as separate processes. Both are one node; neither is peer replication.
+
+### day_node holder under load (2026-12-12)
+
+Running day_cli's suite beside intxt's on a loaded machine surfaced two failures in tests this work did not touch. Both were in `day_node::NodeDir::find_or_hold` and are fixed in `ef5d4f5a3`, each with a test that failed first.
+
+- The connect deadline wrapped this process's own boot, so a slow boot was cancelled at 60 s and reported as "stayed held by another process". The deadline now bounds only the waits on another process.
+- A client whose connection sat in the backlog of a holder closing its listener got `Connection reset by peer` on its probe request and failed, because only a failed connect counted as a leaving holder.
+
+`in_process_cases` and `serve_cases` then passed in 131 s and 137 s, over nextest's default 120 s kill, so the blackbox directories have the `long_test` budget in `.config/nextest.toml`.
 
 ## Coordination before submission
 
