@@ -368,7 +368,7 @@ impl Stored {
         tree_id: &[u8],
     ) -> Result<Self, Error> {
         let mut stored = Self::default();
-        for row in queries::tree_items(tx, tree_id.to_vec()).await? {
+        for row in queries::tree_items(tx, 0, tree_id.to_vec()).await? {
             let digest = digest_of(row.digest);
             if row.kind == 0 {
                 stored.commits.push(Held {

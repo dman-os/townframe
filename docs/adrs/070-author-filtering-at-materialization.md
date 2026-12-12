@@ -74,7 +74,16 @@ that voids it, a revocation after the write was already accepted elsewhere).
 
 ### 5. The watermark is enforced when materializing
 
-`big_hive::backend` judges each author of a document from the Keyline it holds, and the verdict is a function of the certificate set and the stored tree alone, so replicas that hold the same sets agree whatever order they arrived in.
+`big_hive::backend` judges each author of a document from the Keyline it holds. The inputs are the verified certificates, the stored tree, and, for the mixed case below, the signed encryption history. Replicas with the same inputs should agree regardless of arrival order.
+
+**Implementation note (2026-12-12).** Two parts of the original rule below need qualification:
+
+- A cascade has a cutting revocation even if it targets an administrator rather than the writer. Follow both the group and the issuer behind each positive Edit route. Count a resignation or a revocation covering such a route, not an unrelated signature. A citation separates episodes only on a positive Edit re-grant for the same subject and audience citing a covering revocation. It never grants authority.
+- A silent group removal and an explicit direct document watermark can concern different episodes. For a loose commit, evaluate the **commit signer** against the Keyline certificates witnessed in the encryption update's ancestry. The update signer need not be the writer. The [implementation notes](../scratch/big-hive-known-problems.md#p2-the-retain-watermark-enforced-with-residual-holes) spell out the pre-sharing and Read-to-Edit cases and their limits. The history cannot prove exact grant timing. No exception for missing origins or fragments, and no exception overrides a named watermark, including an empty one.
+
+Neither qualification supplies a missing watermark for an applicable cut. The alternative in §6 and late stamping by a member removing a reader from the encryption group are proposals, not implemented rules.
+
+**Original decision:**
 
 - **Revoked** means positive power of at least `Edit` and effective power below it. An author that holds `Edit` now (a re-grant, a re-issued delegation, another route) is an editor again and everything it wrote applies: a re-grant re-admits.
 - **A revoked author's change applies only if it is an ancestor of, or equal to, the heads** of each revocation that reaches it: the revocations of delegations that conveyed `Edit` or more to the author or to a node it is a
@@ -89,7 +98,7 @@ that voids it, a revocation after the write was already accepted elsewhere).
   earlier pin that admitted it, which held only while the watermark was unenforced.
 - **A revocation that arrives after changes were applied** rebuilds the Document: on every keyhive move the Document's driver asks `Backend::retracted` whether anything the Document applied is now outside a watermark; if so the machine
   throws the live document away and hydrates from storage, which leaves those changes out. The cost is one closure read of the document's Keyline per live document per keyhive move, and, only when someone is revoked, one scan of the tree's item
-  rows (metadata, no blobs) and a full re-hydration. Revocations are rare; grants are not, and pay the closure read.
+  rows (signed metadata and a bounded loose-commit ciphertext header), followed by re-hydration if anything was retracted. Revocations are rare; grants are not, and pay the closure read.
 - **Old `big_repo` had none of this.** It checked only our own writes (`has_doc_write_access`, `runtime2/doc_worker.rs`), and nothing on remote commits; the old `tier6_downgrade_edit_to_read` passed because the editor's local write was refused. The local
   refusal is built (`57666586`, `PlanError::Denied`, ADR 065 decision 3); this enforces the other half, what a peer may make us apply.
 

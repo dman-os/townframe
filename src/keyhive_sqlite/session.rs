@@ -185,6 +185,17 @@ fn prekey_op(who: &[u8], digest: &[u8], signed: &[u8]) -> Result<Arc<KeyOp>, Err
     Ok(Arc::new(op))
 }
 
+pub(crate) async fn cgka_ops(
+    tx: &impl sqlite_rs::QueryExecutor,
+    doc: DocumentId,
+) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
+    queries::cgka_ops_of(tx, document_bytes(doc))
+        .await?
+        .iter()
+        .map(|row| cgka_op(&row.digest, &row.signed))
+        .collect()
+}
+
 fn cgka_op(digest: &[u8], signed: &[u8]) -> Result<Arc<Verified<CgkaOperation>>, Error> {
     let fault = |source: StoredFault| stored(CGKA_OP, digest, source);
     let op = Signed::<CgkaOperation>::decode(signed)
@@ -409,11 +420,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
         &self,
         doc: DocumentId,
     ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
-        queries::cgka_ops_of(self.tx, document_bytes(doc))
-            .await?
-            .iter()
-            .map(|row| cgka_op(&row.digest, &row.signed))
-            .collect()
+        cgka_ops(self.tx, doc).await
     }
 
     /// [`load_cgka_ops`](Self::load_cgka_ops) of each of `docs`, concatenated: one statement per

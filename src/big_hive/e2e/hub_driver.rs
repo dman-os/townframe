@@ -297,6 +297,10 @@ impl Backend for Turned {
         self.0.read(doc, seen).await
     }
 
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        self.0.record_content_heads(doc, heads).await;
+    }
+
     async fn commit(
         &self,
         writes: Vec<Write>,

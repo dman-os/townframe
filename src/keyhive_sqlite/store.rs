@@ -113,6 +113,15 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(epoch.is_some())
     }
 
+    /// The verified CGKA operations of `doc` in `tx`. These public rows are shared;
+    /// an audit need not unlock any individual's secrets to read them.
+    pub async fn cgka_ops_in(
+        tx: &impl sqlite_rs::QueryExecutor,
+        doc: DocumentId,
+    ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
+        crate::session::cgka_ops(tx, doc).await
+    }
+
     /// The key epoch of each of `docs` ([`Session::doc_epoch`]), in the order asked, read in one
     /// snapshot of its own. The epoch table is the replica's, not an individual's, so it needs no
     /// handle and no opened individual: a host can read it before it has opened any.

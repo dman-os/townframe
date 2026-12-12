@@ -414,6 +414,10 @@ impl Backend for Faulty {
         self.inner.retracted(doc, seen).await
     }
 
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        self.inner.record_content_heads(doc, heads).await;
+    }
+
     async fn commit(
         &self,
         writes: Vec<Write>,

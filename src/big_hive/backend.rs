@@ -24,9 +24,9 @@
 //!   **The watermark.** An author that held `Edit` and holds it no more (positive power of at
 //!   least `Edit`, effective power below it) is *revoked*, and only the changes it made before
 //!   the revocation count. Keyline's `retain` watermark says which: each revocation records, for
-//!   the document, the content heads its signer had applied (the heads the executor records with
-//!   every commit that applies content, or with the publication that first names a hydration's
-//!   heads, are handed to keyhive before it signs one), and a revoked
+//!   the document, the content heads its signer had applied. Local commits record their
+//!   heads atomically; remote application records committed heads before answering reads,
+//!   independently of whether a frontier gets published. A revoked
 //!   author's change applies only if
 //!   it is an ancestor of (or equal to) those heads. A change that is not came after the
 //!   revocation as far as the revoker could see, whether it truly did or was backdated or only
@@ -36,24 +36,25 @@
 //!   grant or re-issued delegation (the author is an editor again) applies it at the next read.
 //!   The rules, all of them functions of the certificate set and the stored tree, so every
 //!   replica that holds the same sets reaches the same verdict in whatever order they arrived:
-//!   - *Whose revocation:* the revocations of delegations that conveyed `Edit` or more to the
-//!     author or to a node the author is a positive member of, that no re-issued delegation
-//!     cites (a citing delegation is the re-grant that supersedes it).
+//!   - *Whose revocation:* follow positive `Edit` derivations to the author, including the
+//!     role supplies and issuers they depend on. Count a revocation only by the audience or
+//!     a signer with positive Admin over a node on an Edit derivation to the issuer. A positive
+//!     Edit re-grant over the same subject to the same audience that cites a covering removal of
+//!     the delegation answers all its revocations.
 //!   - *Concurrent revocations combine by intersection:* the change must precede the heads of
 //!     every one of them, the fail-closed choice (Keyline leaves the combination to the content
 //!     layer, `implementation.md`, "retain").
-//!   - *A document the watermark does not name,* and an author cut off with no revocation of
-//!     its own (a cascade: its issuer was revoked), **fail closed: none of that author's changes
-//!     on the document apply**, those from before the revocation included. Whoever may revoke an
-//!     admin stands at or above them, and a revocation that names no heads for a document has
-//!     nothing to say the changes are before it, so it is the stale-write case applied across
-//!     documents; an empty watermark (heads named, none) retains nothing in the same way.
+//!   - *No applicable revocation, an empty watermark or a missing entry* withholds everything.
+//!     A silent group removal may be outside a loose commit's episode: require a signed,
+//!     independent direct document watermark and evidence at that commit's encryption origin
+//!     (see `episodes`). The update signer does not confer authority. A cascade uses the
+//!     cutting revocation's watermark just like a direct revocation.
 //!   - *A late revocation:* a keyhive move makes the Document's driver ask
 //!     [`Backend::retracted`]; if some change the Document already applied is no longer
 //!     admissible, the Document throws the live document away and hydrates again from storage,
 //!     and the hydration leaves those changes out. A revocation is rare, and the cost is one
 //!     closure read per live document on every keyhive move, plus, when someone *is* revoked,
-//!     one scan of the tree's item rows (metadata, no blobs) and a full re-hydration.
+//!     one scan of signed metadata and loose commit headers, plus re-hydration on retraction.
 //!
 //!   Holes that remain are in known problem P2 (a watermark head that a fragment has absorbed is
 //!   resolved to the fragment's boundary, so the verdict depends on how a replica fragmented the
@@ -91,10 +92,8 @@ use keyhive_codec::traits::Encode;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_sqlite::SqliteKeyhiveStore;
-use keyline::certificate::Certificate;
-use keyline::delegation::Delegation;
+use keyline::certificate::VerifiedCertificate;
 use keyline::power::Power;
-use keyline::revocation::Revocation;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::fragment::checkpoint::Checkpoint;
@@ -127,6 +126,10 @@ use crate::translate::Directory;
 use crate::translate::Planned;
 use crate::translate::Translator;
 use crate::translate::Write;
+
+mod episodes;
+mod epochs;
+mod routes;
 
 /// How many documents' heads one transaction of [`Backend::align_heads`] aligns.
 const ALIGN_BATCH: usize = 512;
@@ -212,6 +215,44 @@ enum Standing {
     /// Held `Edit` and holds it no more: a change applies only if it is an ancestor of, or one
     /// of, every one of these watermarks' heads (one per revocation, intersected).
     Cut(Vec<Vec<CommitId>>),
+    /// A silent removal is outside the retained episode only for these item origins.
+    /// Every explicit watermark still applies.
+    Witnessed {
+        cuts: Vec<Vec<CommitId>>,
+        origins: BTreeSet<[u8; 32]>,
+    },
+}
+
+impl Standing {
+    fn revoked(&self) -> bool {
+        !matches!(self, Self::Editor | Self::Never)
+    }
+
+    fn cuts(&self) -> Option<&[Vec<CommitId>]> {
+        match self {
+            Self::Cut(cuts) | Self::Witnessed { cuts, .. } => Some(cuts),
+            Self::Editor | Self::Never | Self::Unnamed => None,
+        }
+    }
+}
+
+/// Where a watermark head lands on the stored tree. A head the tree cannot place is not a
+/// verdict about the author: it says the revoker recorded content this replica has not seen, and
+/// the walk below then retains only the head itself, not what precedes it. That distinction is
+/// invisible in the verdict, so it is recorded here for measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeadResolution {
+    /// A loose commit the tree holds.
+    Commit,
+    /// A fragment's own head.
+    FragmentHead,
+    /// A fragment's boundary: a node the fragment depends on but does not contain.
+    Boundary,
+    /// A commit a fragment absorbed; its ancestors inside that fragment are not nodes of the
+    /// tree, so the walk below cannot reach them.
+    Checkpoint,
+    /// Nothing the tree holds: the head was recorded against content this replica lacks.
+    Unknown,
 }
 
 /// The verdicts on a document's authors, with what a watermark needs to be read against.
@@ -219,24 +260,24 @@ struct Admission {
     standings: BTreeMap<[u8; 32], Standing>,
     /// For each author `Cut` by watermarks, the commits that precede each of them.
     reach: BTreeMap<[u8; 32], Vec<BTreeSet<CommitId>>>,
+    /// For each author `Cut` by watermarks, how each of their watermark heads landed on the
+    /// tree, in the same shape as `reach`.
+    resolutions: BTreeMap<[u8; 32], Vec<Vec<HeadResolution>>>,
 }
 
 impl Admission {
     fn needs_skeleton(&self) -> bool {
         self.standings
             .values()
-            .any(|standing| matches!(standing, Standing::Cut(_)))
+            .any(|standing| standing.cuts().is_some())
     }
 
     fn any_revoked(&self) -> bool {
-        self.standings.keys().any(|author| self.revoked(author))
+        self.standings.values().any(Standing::revoked)
     }
 
     fn revoked(&self, author: &[u8; 32]) -> bool {
-        matches!(
-            self.standings.get(author),
-            Some(Standing::Unnamed | Standing::Cut(_))
-        )
+        self.standings.get(author).is_some_and(Standing::revoked)
     }
 
     /// Resolve every watermark against the tree's causal skeleton.
@@ -258,8 +299,26 @@ impl Admission {
                 absorbed.entry(*checkpoint).or_default().push(fragment);
             }
         }
+        let boundaries: BTreeSet<CommitId> = skeleton
+            .fragments
+            .iter()
+            .flat_map(|fragment| fragment.parents.iter().copied())
+            .collect();
+        let classify = |id: CommitId| {
+            if commits.contains_key(&id) {
+                HeadResolution::Commit
+            } else if fragments.contains_key(&id) {
+                HeadResolution::FragmentHead
+            } else if boundaries.contains(&id) {
+                HeadResolution::Boundary
+            } else if absorbed.contains_key(&Checkpoint::new(id)) {
+                HeadResolution::Checkpoint
+            } else {
+                HeadResolution::Unknown
+            }
+        };
         for (author, standing) in &self.standings {
-            let Standing::Cut(cuts) = standing else {
+            let Some(cuts) = standing.cuts() else {
                 continue;
             };
             let reach = cuts
@@ -288,16 +347,26 @@ impl Admission {
                     reached
                 })
                 .collect();
+            let resolutions = cuts
+                .iter()
+                .map(|heads| heads.iter().copied().map(classify).collect())
+                .collect();
             self.reach.insert(*author, reach);
+            self.resolutions.insert(*author, resolutions);
         }
     }
 
     /// Whether the item `head` signed by `author` may be applied.
-    fn admits(&self, author: &[u8; 32], head: CommitId) -> bool {
+    fn admits(&self, author: &[u8; 32], head: CommitId, origin: Option<[u8; 32]>) -> bool {
         match self.standings.get(author) {
             Some(Standing::Editor) => true,
             None | Some(Standing::Never | Standing::Unnamed) => false,
-            Some(Standing::Cut(_)) => self
+            Some(Standing::Witnessed { origins, .. })
+                if !origin.is_some_and(|o| origins.contains(&o)) =>
+            {
+                false
+            }
+            Some(Standing::Cut(_) | Standing::Witnessed { .. }) => self
                 .reach
                 .get(author)
                 .expect("a cut author was resolved against the tree")
@@ -360,6 +429,14 @@ pub trait Backend {
     /// after the local Keyline moved, and rebuilds from storage if so. Costs one closure read of
     /// the document's Keyline, and only if someone is revoked, one scan of the tree's rows.
     fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = bool>;
+
+    /// Persist the heads applied from storage for the next revocation, independently of
+    /// frontier publication. The document waits for this before exposing those heads.
+    fn record_content_heads(
+        &self,
+        doc: DocId,
+        heads: Vec<automerge::ChangeHash>,
+    ) -> impl Future<Output = ()>;
 
     /// Run the writes of one plan in one transaction, and the caller's own `rows` in it after
     /// them ([`Rows`]).
@@ -441,139 +518,75 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                     .map(|author| (author, Standing::Editor))
                     .collect(),
                 reach: BTreeMap::new(),
+                resolutions: BTreeMap::new(),
             };
         }
+        // Standing and the witnesses of a cut must describe the same certificate set.
+        let tx = self.db.begin_read().await.expect("a read begins");
         let mut closure = None;
         if audit {
-            let read = self.closure(document).await;
-            authors.extend(
-                read.0
-                    .values()
-                    .map(|delegation| delegation.audience.to_bytes()),
-            );
+            let read = self
+                .keyline
+                .verified_closure_in(&tx, document)
+                .await
+                .expect("the keyline failed a read");
+            authors.extend(read.iter().filter_map(|certificate| match certificate {
+                VerifiedCertificate::Delegation(signed) => {
+                    Some(signed.payload().audience.to_bytes())
+                }
+                VerifiedCertificate::Revocation(_) => None,
+            }));
             closure = Some(read);
         }
-        let identifiers: Vec<_> = authors
-            .iter()
-            .filter_map(|author| Identifier::from_bytes(*author).ok().map(|id| (*author, id)))
-            .collect();
-        let asks: Vec<_> = identifiers.iter().map(|(_, id)| (*id, document)).collect();
-        let effective = self
-            .keyline
-            .effective_powers(&asks)
-            .await
-            .expect("the keyline failed a read");
-        let mut standings: BTreeMap<[u8; 32], Standing> = authors
-            .into_iter()
-            .map(|author| (author, Standing::Never))
-            .collect();
+        let mut standings = BTreeMap::new();
         let mut revoked = Vec::new();
-        {
-            let tx = self.db.begin_read().await.expect("a read begins");
-            for ((author, id), power) in identifiers.iter().zip(effective) {
-                if power.is_some_and(Power::is_editor) {
-                    standings.insert(*author, Standing::Editor);
-                    continue;
-                }
-                // Positive power is monotone: held once, held in every later set.
-                let ever = self
-                    .keyline
-                    .positive_power_in(&tx, document, *id)
-                    .await
-                    .expect("the keyline failed a read");
-                if ever.is_some_and(Power::is_editor) {
-                    revoked.push((*author, *id));
-                }
-            }
-            D::end_read(tx).await.expect("a read ends");
-        }
-        if !revoked.is_empty() {
-            let (delegations, revocations) = match closure {
-                Some(closure) => closure,
-                None => self.closure(document).await,
+        for author in authors {
+            let Ok(id) = Identifier::from_bytes(author) else {
+                standings.insert(author, Standing::Never);
+                continue;
             };
-            // Keyline README, "The `citation` Field", rule 3: "When several revocations name the
-            // same delegation, any of them serves." A delegation citing a revocation R heals the
-            // delegation D that R revokes, so every revocation of D is answered, not just R:
-            // `Keyhive::add_member` signs one delegation (`implementation.md:580`) and
-            // `revoke_member` revokes every `delegations_to` the member, live or not (`:581`,
-            // `:253`/`:570`), so the second revocation of the first delegation is never the one
-            // a heal cites. The (revoked delegation, audience) pair keeps the earlier
-            // restriction: a delegation to another audience citing a revocation of D heals
-            // nobody here (the `citation` carries no semantics, so anyone may cite anything)
-            // and must not exempt D's revocations for D's audience.
-            //
-            // Still fail-closed, by design: a re-grant that is not a heal (another granter or
-            // another power makes a different delegation, so no delegation cites the revoked
-            // one), and an Admin revocation through two delegations where only one is healed (the
-            // other's revocations stay uncited). The author's later writes are then judged by
-            // the older watermark and withheld, not lost: a later heal of each cut delegation
-            // answers its revocations and re-admits them.
-            let by_id: BTreeMap<_, _> = revocations
-                .iter()
-                .map(|(id, revocation)| (*id, revocation))
-                .collect();
-            let healed: BTreeSet<_> = delegations
-                .values()
-                .filter_map(|delegation| {
-                    let revocation = by_id.get(&delegation.citation?)?;
-                    Some((revocation.revoke, delegation.audience))
-                })
-                .collect();
-            let tx = self.db.begin_read().await.expect("a read begins");
-            for (author, id) in revoked {
-                let mut cuts = Vec::new();
-                // A revocation of an `Edit` delegation reaches the author when the delegation
-                // was to it, or to a node it is a member of.
-                let mut covered = false;
-                let mut unnamed = false;
-                for (_, revocation) in &revocations {
-                    let Some(delegation) = delegations.get(&revocation.revoke) else {
-                        continue;
-                    };
-                    if healed.contains(&(revocation.revoke, delegation.audience)) {
-                        continue;
-                    }
-                    if !delegation.power.is_editor() {
-                        continue;
-                    }
-                    let reaches = delegation.audience == id
-                        || self
-                            .keyline
-                            .positive_power_in(&tx, delegation.audience, id)
-                            .await
-                            .expect("the keyline failed a read")
-                            .is_some();
-                    if !reaches {
-                        continue;
-                    }
-                    covered = true;
-                    tracing::debug!(target: "canary_history", ?document, author = ?id,
-                        subject = ?delegation.subject, delegation = ?revocation.revoke,
-                        heads = ?revocation.retain.get(&document), "signed cut");
-                    match revocation.retain.get(&document) {
-                        Some(heads) => cuts.push(
-                            heads
-                                .as_slice()
-                                .iter()
-                                .copied()
-                                .map(CommitId::new)
-                                .collect::<Vec<_>>(),
-                        ),
-                        None => unnamed = true,
-                    }
-                }
-                standings.insert(
-                    author,
-                    // A cascade (no revocation of its own) fails closed like an unnamed one.
-                    if !covered || unnamed {
-                        Standing::Unnamed
-                    } else {
-                        Standing::Cut(cuts)
-                    },
-                );
+            let power = keyline_sqlite::effective_power(&tx, document, id)
+                .await
+                .expect("the keyline failed a read");
+            if power.is_some_and(Power::is_editor) {
+                standings.insert(author, Standing::Editor);
+                continue;
             }
-            D::end_read(tx).await.expect("a read ends");
+            let ever = self
+                .keyline
+                .positive_power_in(&tx, document, id)
+                .await
+                .expect("the keyline failed a read");
+            if ever.is_some_and(Power::is_editor) {
+                revoked.push(id);
+            } else {
+                standings.insert(author, Standing::Never);
+            }
+        }
+        if !revoked.is_empty() && closure.is_none() {
+            closure = Some(
+                self.keyline
+                    .verified_closure_in(&tx, document)
+                    .await
+                    .expect("the keyline failed a read"),
+            );
+        }
+        D::end_read(tx).await.expect("a read ends");
+        if !revoked.is_empty() {
+            let routes = routes::Routes::new(closure.expect("a revoked author needs the closure"));
+            let mut epochs = None;
+            for id in revoked {
+                let standing = match routes.standing(document, id, epochs.as_ref()) {
+                    Some(standing) => standing,
+                    None => {
+                        epochs = Some(epochs::Epochs::load(&self.db, document.into()).await);
+                        routes
+                            .standing(document, id, epochs.as_ref())
+                            .expect("epochs loaded")
+                    }
+                };
+                standings.insert(id.to_bytes(), standing);
+            }
         }
         #[cfg(test)]
         if self
@@ -581,7 +594,7 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             for standing in standings.values_mut() {
-                if matches!(standing, Standing::Unnamed | Standing::Cut(_)) {
+                if standing.revoked() {
                     *standing = Standing::Editor;
                 }
             }
@@ -589,49 +602,8 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
         Admission {
             standings,
             reach: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
         }
-    }
-
-    /// Every delegation (by digest) and revocation (by id) about `document` and the nodes with
-    /// standing over it, as this replica holds them.
-    async fn closure(
-        &self,
-        document: Identifier,
-    ) -> (
-        BTreeMap<keyhive_crypto::digest::Digest<Delegation>, Delegation>,
-        Vec<(
-            keyhive_crypto::digest::Digest<keyline::revocation::RevocationId>,
-            Revocation<ContentHeads<Ref>>,
-        )>,
-    ) {
-        let mut delegations = BTreeMap::new();
-        let mut revocations = Vec::new();
-        let tx = self.db.begin_read().await.expect("a read begins");
-        let closure = SqliteKeyline::<ContentHeads<Ref>, D>::closure_in(&tx, document)
-            .await
-            .expect("the keyline failed a read");
-        D::end_read(tx).await.expect("a read ends");
-        for certificate in closure {
-            match certificate {
-                Certificate::Delegation(signed) => {
-                    delegations.insert(
-                        signed.digest(),
-                        signed
-                            .encoded()
-                            .decode()
-                            .expect("a stored delegation decodes"),
-                    );
-                }
-                Certificate::Revocation(signed) => revocations.push((
-                    signed.digest().coerce(),
-                    signed
-                        .encoded()
-                        .decode()
-                        .expect("a stored revocation decodes"),
-                )),
-            }
-        }
-        (delegations, revocations)
     }
 }
 
@@ -802,7 +774,8 @@ where
                     .filter(|item| seen.fragments.contains(&item.head)),
             )
             .any(|item| {
-                admission.revoked(&item.author) && !admission.admits(&item.author, item.head)
+                admission.revoked(&item.author)
+                    && !admission.admits(&item.author, item.head, item.origin)
             })
     }
 
@@ -859,9 +832,10 @@ where
         let total = items.len();
         // INSTR: a direct rejection. A served change can also be absent from Automerge
         // because a dependency was not served; correlate these heads with the draft graph.
-        if tracing::enabled!(target: "canary_history", tracing::Level::DEBUG) && items
-            .iter()
-            .any(|(author, sealed)| !admission.admits(author, sealed.head))
+        if tracing::enabled!(target: "canary_history", tracing::Level::DEBUG)
+            && items.iter().any(|(author, sealed)| {
+                !admission.admits(author, sealed.head, epochs::origin(sealed))
+            })
         {
             let verdicts: Vec<String> = items
                 .iter()
@@ -876,7 +850,7 @@ where
                         sealed.head,
                         sealed.kind,
                         admission.standings.get(author),
-                        if admission.admits(author, sealed.head) {
+                        if admission.admits(author, sealed.head, epochs::origin(sealed)) {
                             "served"
                         } else {
                             "WITHHELD"
@@ -884,13 +858,35 @@ where
                     )
                 })
                 .collect();
+            // Which of those verdicts rest on a watermark the tree cannot place. A head that
+            // resolves as `Checkpoint` reaches only the covering fragment's boundary, and an
+            // `Unknown` one reaches nothing before itself, so both withhold content the signer
+            // recorded; a `Cut` verdict with every head on a commit or fragment head is a plain
+            // application of the policy. Without this the two look identical in `verdicts`.
+            let resolved: Vec<String> = admission
+                .resolutions
+                .iter()
+                .map(|(author, resolutions)| {
+                    let key: String = author
+                        .iter()
+                        .take(8)
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                    format!("{key} {resolutions:?}")
+                })
+                .collect();
             tracing::debug!(target: "canary_history", ?doc, document = ?names.keyhive, rev = ?unseen.rev,
                 "INSTR stored items a reader is not served: {verdicts:?}"
+            );
+            tracing::debug!(target: "canary_history", ?doc, document = ?names.keyhive, rev = ?unseen.rev,
+                "INSTR how each cut author's watermark heads landed on the tree: {resolved:?}"
             );
         }
         let sealed: Vec<_> = items
             .into_iter()
-            .filter(|(author, sealed)| admission.admits(author, sealed.head))
+            .filter(|(author, sealed)| {
+                admission.admits(author, sealed.head, epochs::origin(sealed))
+            })
             .map(|(_, sealed)| sealed)
             .collect();
         Read {
@@ -900,6 +896,21 @@ where
             withheld: total - sealed.len(),
             sealed,
         }
+    }
+
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        let mut plan = CommitPlan::new();
+        plan.content_heads.push((
+            self.translator.names(doc).keyhive,
+            heads.into_iter().map(|head| head.0).collect(),
+        ));
+        assert!(
+            matches!(
+                self.executor.run_or_trap(plan, &self.trap).await,
+                Verdict::Committed(_)
+            ),
+            "a heads-only plan has neither an epoch check nor caller rows to refuse it"
+        );
     }
 
     async fn commit(
@@ -969,3 +980,6 @@ where
         self.executor.committed(*written, parts_rev)
     }
 }
+
+#[cfg(test)]
+mod tests;

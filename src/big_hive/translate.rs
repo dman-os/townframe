@@ -204,10 +204,8 @@ pub struct Write {
     pub if_epoch: Option<Epoch>,
     /// The live document's heads with this write's changes in them: the heads the document has
     /// applied, which keyhive records as a revocation's content watermark. A write that applies
-    /// no content (a checkpoint) leaves it `None`, and the register keeps what the last content
-    /// write or publication put there. A frontier-only publication carries the heads it
-    /// publishes, because a hydration applies the tree's content without a commit of its own and
-    /// the publication is then the first place those heads are named.
+    /// no content (a checkpoint or frontier publication) leaves it `None`. The document driver
+    /// records heads applied from storage separately: a publication may lag a newer read.
     pub applied: Option<Vec<ChangeHash>>,
 }
 

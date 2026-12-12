@@ -207,12 +207,37 @@ async fn a_revocation_retains_a_remote_edit_its_signer_read_outside_the_heads_sc
     );
 }
 
-/// Diagnostic pair for the heavy run's earlier d15 history. The group governs a document
-/// created *after* one member left it. That member gets Edit directly on the new document.
-/// Does the older removal change materialization even if the document revocation retains all
-/// three writes? This probes the open silent-watermark case; it is not a new admission rule.
+/// The heavy run's d15 history: an old group removal is silent about a document that
+/// did not yet exist. A later, independent direct grant and its cut govern the edit.
 #[tokio::test]
 async fn compare_an_older_group_removal_with_the_same_document_history_without_it() {
+    compare_removals(Share::AtFounding).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_edits_on_a_late_bound_document() {
+    compare_removals(Share::BeforeGrant).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_edits_from_before_the_document_was_shared() {
+    compare_removals(Share::AfterEdit).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_a_readers_later_upgrade_to_edit() {
+    compare_removals(Share::BeforeUpgrade).await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Share {
+    AtFounding,
+    BeforeGrant,
+    AfterEdit,
+    BeforeUpgrade,
+}
+
+async fn compare_removals(share: Share) {
     let mut views = Vec::new();
     for old_removal in [false, true] {
         let (mut owner, editor) = (Node::open(1).await, Node::open(2).await);
@@ -226,16 +251,37 @@ async fn compare_an_older_group_removal_with_the_same_document_history_without_i
                 .unwrap();
             owner.remove_member_from_group(who, group).await.unwrap();
         }
-        let doc = owner
-            .create_doc_with_parents(vec![group.into()])
-            .await
-            .unwrap();
+        let doc = match share {
+            Share::AtFounding => owner
+                .create_doc_with_parents(vec![group.into()])
+                .await
+                .unwrap(),
+            Share::BeforeGrant | Share::BeforeUpgrade | Share::AfterEdit => {
+                owner.create_doc().await.unwrap()
+            }
+        };
         write(&owner, doc, "title", "base").await;
+        if matches!(share, Share::BeforeGrant | Share::BeforeUpgrade) {
+            owner
+                .grant_doc_access(doc, group.into(), Power::Edit)
+                .await
+                .unwrap();
+        }
+        if matches!(share, Share::BeforeUpgrade) {
+            owner.grant_doc_access(doc, who, Power::Read).await.unwrap();
+            super::until_power(&editor, who, doc, Some(Power::Read)).await;
+        }
         owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
         assert_eq!(read(&editor, &doc, "title").await.as_deref(), Some("base"));
         super::until_power(&editor, who, doc, Some(Power::Edit)).await;
         write(&editor, doc, "edit", "seen").await;
         assert_eq!(read(&owner, &doc, "edit").await.as_deref(), Some("seen"));
+        if matches!(share, Share::AfterEdit) {
+            owner
+                .grant_doc_access(doc, group.into(), Power::Edit)
+                .await
+                .unwrap();
+        }
         write(&owner, doc, "reply", "acknowledged").await;
         let last = super::heads(&owner, doc)
             .await
