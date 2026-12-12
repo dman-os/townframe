@@ -109,10 +109,15 @@ Until it lands, create stays a single attempt. Two questions are open with nodul
 
 ### Produce cut — install, create, list from the CLI (2026-12-12)
 
-- **Install.** `intxt_nodule::Native::install` publishes intxt's records through the node's cartridge registry as `<node publisher>/intxt` version `0.1.0`, installs it and enables it. It replaces the example-signed test fixture. It repeats the publish, install and enable sequence of `clay_node::operator::install_package`; that duplication is worth one shared operation on the nodules side.
+- **Install.** `intxt_nodule::Native::install` publishes intxt's records through the node's cartridge registry as `<node publisher>/intxt`, installs it and enables it (the version is described below). It replaces the example-signed test fixture. It repeats the publish, install and enable sequence of `clay_node::operator::install_package`; that duplication is worth one shared operation on the nodules side.
 - **Create** refuses with `Error::NotInstalled` before it allocates anything, so a missing install leaves no partial root.
 - **`day intxt install | new | ls | show`.** An intxt is named by its root drawer's id as `day drawers ls` prints it, and any prefix naming one intxt is accepted. That text form is the command line's, not a frozen reference encoding.
 - **Evidence.** `e2e::library::an_intxt_made_in_process_is_found_over_the_socket` makes an intxt while the command holds the node, then finds it without its id over the socket of a server that booted the same directory again. `e2e/intxt/index.md` runs the commands as separate processes. Both are one node; neither is peer replication.
+
+### Work vocabulary and the records' version (2026-12-12)
+
+- **Recovered.** `intxt_core::work` and `intxt_core::capture` come from `e72467dd` unchanged in shape: 23 work datums and the batch a capture hook hands the recorder. Nothing writes them yet. The annotation vocabulary, the recorder and `intxt_capture` are the next slices, in that order of dependency: `intxt_capture` only reads a transcript, a worktree and a repository and returns values, so it ports without the node.
+- **The version follows the records.** `Native::install` published under the fixed label `0.1.0` and skipped any node that already had an install, so a node that installed the index's three records would never have got the work records. The version is now `0.1.<patch>+<build>` with the build taken from the Lexicons and sidecars, as November's `intxt_core::cartridge` did. `install` moves a node on another build to this one, and create refuses until it has. Tests: `install_moves_a_node_from_an_earlier_builds_records`, `install_after_a_lost_reply_publishes_the_records_once`.
 
 ### day_node holder under load (2026-12-12)
 
@@ -123,7 +128,11 @@ Running day_cli's suite beside intxt's on a loaded machine surfaced two failures
 
 `in_process_cases` and `serve_cases` then passed in 131 s and 137 s, over nextest's default 120 s kill, so the blackbox directories have the `long_test` budget in `.config/nextest.toml`.
 
+A third failure stayed after those: `parallel_commands_all_succeed` hit the 60 s `CONNECT_DEADLINE`. The error now names the wait it cut short (`13e665cfd`), and it read "another process did not serve its socket": a command waiting on a holder that was still booting. The test takes 5 s alone, 30 s beside the other blackbox tests and 55-78 s beside the day_cli and intxt suites. `.config/nextest.toml` now runs at most three blackbox tests at once; the same run then passed 51 of 51. Whether 60 s is the right deadline for a person's machine under load is the node owner's call.
+
+**Open, not intxt's to fix: the secret store is chosen per process.** One run failed five blackbox tests at once with "the identity key of node … is not in the keyring" straight after `node init`. `secret_utils_rs::store::platform_store` tries the Secret Service, then a systemd-credentials directory, then the kernel keyring, and takes the first that answers. `gnome-keyring-daemon` was not running and was activated by that run (its start time is the run's first second). The processes that asked during activation fell back and wrote node identities under `~/.local/share/secret_utils_rs/credentials`, which was created in the same second; later processes got the Secret Service and found nothing. A node's seed can therefore land in a store the next command does not look in. Four test seeds remain in that directory. Raise with whoever owns `secret_utils_rs`.
+
 ## Coordination before submission
 
 - **Nodules:** clarify collection-level add/remove guarantees, owned-create retry, Relay-only child links, retention and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.
-- **Claytxt / MVP marshal:** confirm integration and submission bases; settle how a bundled review micro gets schema availability, per-drawer consent and scoped byte reads. Keep the three-node canary. Identify who owns the native-to-web invite and attachment path. Do not treat note sync as attachment proof.
+- **Claytxt / MVP marshal:** confirm integration and submission bases; the per-process secret store above and the 60 s connect deadline need an owner; settle how a bundled review micro gets schema availability, per-drawer consent and scoped byte reads. Keep the three-node canary. Identify who owns the native-to-web invite and attachment path. Do not treat note sync as attachment proof.
