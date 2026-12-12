@@ -1,5 +1,43 @@
 # Sandboxed Lab on a laptop
 
+## Drawer MVP: one owner and two members
+
+Run from the repository root inside `nix develop` with the pinned Playwright package. Use a fresh output path per run. The normal suite includes all five drawer scenarios and excludes the two separate Bombadil explorations.
+
+```sh
+DAYTXT_WEB_TRAPPER=1 deno run --allow-all x/daytxt-web.ts --build
+# In one terminal; note the loopback port printed by Deno.
+HOST=127.0.0.1 PORT=0 deno run --allow-all x/daytxt-web.ts --serve-only
+# In another terminal, set DAYTXT_WEB_PORT to that port.
+DRAWER_BENCH_OUT="$TMPDIR/drawer.json" pnpm -C src/daytxt_web exec playwright test --workers=1 --trace off --grep-invert @bombadil
+```
+
+For just the drawer cases, replace `--grep-invert @bombadil` with `e2e/drawers.spec.ts`. The test starts two more loopback origins using the owner's relay, or accepts `DAYTXT_WEB_ORIGIN_2` and `DAYTXT_WEB_ORIGIN_3` for two already-served copies sharing that relay. Do not record traces: the handoff includes a transferable invitation. The report contains counters, not frame bodies, notes or invitations. It is written only at the end of the three-origin case; check the test result as well as the file.
+
+- The driver times a save from before the click to seeing the exact new text on another device. The local receipt is a separate observation. The burst includes filling and saving five times; only the final value has to be observed on both peers.
+- Byte windows start before filling the first field and end 250 ms after the visibility checks. They count WebSocket message payloads observed by Chromium, including background traffic, not TCP/TLS overhead or an isolated document size. Sent and received views overlap; do not add both sides to estimate unique traffic.
+- Five-second idle samples and memory snapshots are taken with the shared drawer open before reload. Renderer main-thread task time excludes node-worker CPU. Heap, backing storage and DOM counters are not process RSS or per-guest attribution. See [the shell ledger](../../../../docs/scratch/dayframe-shell-ledger.md) for consent, waiting and revocation states.
+
+### Passing release sample, 2026-12-12
+
+**18/18 passed** in 7.4 minutes, including all five drawer cases. The three-origin case took 2.0 minutes. One run, Chromium 156.0.8078.4 on Linux x64, Ryzen 9 7940HS (16 logical CPUs), load averages 4.18 / 4.88 / 5.57 at report time. Source at `33de69f82` on node-157. The release site included the trap fixture: 17,684,292 host bytes and 171,296,714 guest bytes. Lab `78bc12f938af` served 63,110,814 decoded bytes (13,136,554 recompressed gzip). These are observations, not a performance threshold or proof that intermittent failures are gone.
+
+| Driver observation | Elapsed (ms) |
+|---|---:|
+| Fresh navigation through grant and opening Drawers, owner / Bob / Carol | 21,026 / 19,955 / 26,568 |
+| Small owner edit, local receipt / visible to Bob / visible to Carol | 814 / 1,317 / 813 |
+| Bob edits, visible to owner / Carol | 826 / 826 |
+| Five owner edits through final value visible to both members | 2,504 |
+| Owner and Bob reload together through Drawers ready | 7,822 |
+| New owner edit after reload, visible to Bob / Carol | 834 / 834 |
+| New owner edit after removing Bob, visible to Carol | 1,310 |
+
+| Node | Small edit sent / received (bytes) | Five edits sent / received (bytes) | Idle task ms / 5 s | JS heap used / backing store (bytes) | DOM nodes |
+|---|---:|---:|---:|---:|---:|
+| Owner | 20,868 / 9,963 | 28,111 / 20,876 | 1.90 (0.038%) | 5,654,248 / 194,063 | 821 |
+| Bob | 5,105 / 10,695 | 10,737 / 14,155 | 2.32 (0.046%) | 4,951,608 / 162,306 | 723 |
+| Carol | 4,858 / 10,173 | 10,139 / 13,956 | Not sampled | 5,278,576 / 164,652 | 719 |
+
 ## Laptop size checkpoint before the drawer UI
 
 On 2026-12-05 the four real `wasm32-wasip3` components were built locally on an AMD Ryzen 9 7940HS with `--profile wasm-release` (opt level 3, thin LTO, line tables). This was the pre-rack, pre-Drawers guest source at the common layer-79 cut; the hashes below identify the actual measured files, not a hypothetical release. Sizes are bytes.

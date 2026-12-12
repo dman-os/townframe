@@ -29,6 +29,58 @@ Every drawer widens access; withdrawing it restores the first grant, not a cache
 Withdrawing the last drawer removes the handles (`MissingAuthority`, not a successful empty list).
 In the Lab, distinguish **Not granted yet** from **Access denied** and **No notes in this drawer**.
 
+### Browser acceptance and demo notes (2026-12-12)
+
+Use fresh profiles: the shell installs the bundled `dayframe.lab` 1.0.0 only if missing. A
+rebuild alone does not replace a previously installed 1.0.0. A second tab on the same origin
+in one profile waits for the leader lock; it is not a second node. For the three-origin
+[acceptance run](../../src/daytxt_web/gui/bench/README.md), each origin serves the same site
+and advertises the same loopback Iroh relay. Each node starts with a distinct own drawer.
+
+- **Asked to join** is a pending request, not membership. Refresh the owner's drawer to see
+  bids and the applicant's list after admission. **Admitted** does not say the applicant has
+  the content. **Not on this device yet** means a listed note is still missing its body.
+- **Saved on this device** acknowledges a local write. **Changed elsewhere** accompanies a
+  received change. The test checks the actual note text on the other nodes, including a
+  member's edit, the last of five owner edits and a new write after owner and member reload.
+- **Access ended** leaves the old text read-only until **Remove … from this device**. The
+  online control must show a new post-removal edit while the removed peer still shows the
+  old text after Refresh. An old bid's “was admitted” records history, not current standing.
+
+On the first release run over node-157, 17/18 standard Chromium cases passed. The
+three-origin case got through admission and initial delivery to both members, then Bob's
+textarea still held v1 after 60 seconds waiting for v2 (`drawers.spec.ts:968`). The first
+failing assertion alone says nothing about Carol's progress. On failure the spec now reports
+version labels, node state and frame counters for all three devices without their content.
+
+A second run reached revocation. The owner showed v6 and its local save status, the removed
+member showed v5 with an alert, and the still-authorized control also stayed on v5. All three
+reported connected workers and no page errors. Those are distinct observations from the earlier
+intermittent stall creating an invite during the owner's local `ManagerMeta` write, before a
+peer opened the invite. Dialing is not established as the cause.
+
+With `SQLITE_RS_WEB_RULES=1`, the native three-node invite test trapped a self-deadlock:
+`held_by_siblings` called the embedder's `keks` while holding a reader. Realm lookup attempted
+a second read behind a queued writer that needed the first reader to release. List siblings
+before key lookup and limit each read to one sibling's missing references. This is a confirmed
+locking defect, not a trace of the browser stalls. The next strict run reached a different
+failure: `big_blobs` still had a queued inventory when dismissal had already forgotten the
+realm. With no realm there is no local writer. The worker now treats only `NoRealm` as not
+writable and propagates storage and other errors. The native invite scenario checks in-place
+updates by owner and member and requires the remaining member to see the next edit after
+revocation, before dismissal.
+
+After both fixes, the [release sample](../../src/daytxt_web/gui/bench/README.md) passed all 18
+standard Chromium cases. Carol saw v6 after 1,310 ms; Bob retained read-only v5 after Refresh
+and dismissed it. The strict native run passed 23/23 on the same checkout:
+
+```sh
+SQLITE_RS_WEB_RULES=1 cargo nextest run --locked -p big_node -p big_hive -p big_blobs -E 'test(e2e::invites::) | test(sibling_keys::) | test(two_hives::interest::) | test(retention::tests::)'
+```
+
+Keep the full browser canary and don't retry invite creation in the UI. Owner-offline routing,
+attachment sync and bounded native `clay_rt_wasmtime` stdio are separate follow-ups.
+
 ## Drawer MVP (2026-12-05)
 
 The next demo is **Lab → Drawers**, in the existing sandboxed `micro_lab`, not a new cartridge product. The test is whether two people can share a drawer, see a note change on the other node, and understand what revocation does. Pegboard, scrub-strip polish, the production review viewer (intxt's stack) and further Web Components work are out of this cut. The UI must not claim encrypted or synced on the strength of a local write receipt.
