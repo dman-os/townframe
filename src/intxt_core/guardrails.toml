@@ -1,0 +1,17 @@
+version = 1
+role = "domain"
+dependency_reason = "intxt declares its own content vocabulary and reads it over Cabinet XRPC."
+allowed_dependencies = [
+    "big_cabinet_core",
+    "macros",
+    "service_client_core_rs",
+    "service_core_rs",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
