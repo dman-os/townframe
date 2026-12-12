@@ -4,10 +4,30 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-05 (local laptop-only drawer preparation on frozen main)
+Updated: 2026-12-12 (drawer integration source checks and live Web Components)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
+
+## Live Web Components (2026-12-12)
+
+The next Clay target is [ADR 059 layer 3](../adrs/059-web-components.md#4-order-of-work), the live mount. The intxt MVP uses a sandboxed micro on daytxt_web; standalone server rendering is later. The integrated tree already reserves host names, uses qualified `part` tokens and mirrors state axes. Both `clay_dioxus::ShadowMount` and Pierre's `diffs-container` still use the interpreter's shadow attributes.
+
+**Engine measurements, not a completed mount.** Headless Playwright 1.64.1 on the laptop, using the flake's browsers. Define two names in the same registry with one `HTMLElement` subclass, then try the second with a fresh subclass. Mount two open roots, adopt the same `CSSStyleSheet` in both and change its `span` color with `replaceSync`. Test scoping with a distinct registry per root defining the same local name with different connected callbacks.
+
+| Engine | Same constructor twice | Fresh subclass | Scoped registry | Shared sheet update |
+|---|---|---|---|---|
+| Chromium 156.0.8078.4 | `NotSupportedError` | works | independent definitions | both roots |
+| WebKit 27.2 | `NotSupportedError` | works | constructor throws `TypeError` | both roots |
+| Firefox 157.0 | `NotSupportedError` | works | constructor throws `TypeError` | both roots |
+
+In Chromium, `document.createElement(tag)` followed by append to the scoped root leaves the tag unupgraded, even after `registry.initialize(root)`. Creating with `{ customElementRegistry: registry }` upgrades the element and its clone; creating with `{ customElementRegistry: null }` defers both until explicit initialization. The pinned interpreter (`49e05de`, `packages/interpreter/src/ts/core.ts`) creates elements in `createElementTop` before insertion and clones templates in `cloneDeep`. Check **both** paths with two mounting scopes; changing `attachShadow` alone cannot implement scoped bindings. Keep the deterministic global fallback and measure actual Wry and Android separately. Playwright WebKit is not evidence for either host.
+
+## Drawer integration checks (2026-12-12)
+
+`integration/claytxt-drawer-mvp-54436865` is pinned to `54436865d`. The focused [strict native](https://github.com/dman-os/townframe/actions/runs/48959351352) and [Chromium drawer](https://github.com/dman-os/townframe/actions/runs/48959335183) runs passed. [Source checks](https://github.com/dman-os/townframe/actions/runs/48959340457) stopped at Biome, before SQL or guardrails. The published tree reproduces 52 errors over 131 checked files: 34 Pierre, nine web, five kit, two manifests/fixtures and two sanitizer fixture errors.
+
+Format the authored sources, not the generated inputs. `node src/pierre_diffs/oracle/generate.mjs --check` compares pinned Pierre CSS, highlight data and goldens. The sanitizer fixture is the same upstream CSS, checked against the sanitized snapshot. `deno run -A x/check-kit-bundle.ts` checks the generated token CSS and bundle. Even before formatting, regenerating on a clean export dropped one stale important filter utility; afterwards it also reflected the wrapped button border declaration. The next failing check was the Deno vendor hash: `8bfe43ca2` added the `@std/cli` import and lock entry but not the Nix hash. The frozen vendor tree now includes `@std/cli/1.0.32/parse_args.ts`; formatting the GUI driver and removing the unnecessary async port lookup address the subsequent Deno diagnostics. Do not infer that the pinned ref or the full CI matrix is green from a local repair.
 
 ## Local drawer preparation (2026-12-05)
 
