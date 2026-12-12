@@ -7771,6 +7771,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "intxt_capture"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "blake3",
+ "intxt_core",
+ "jiff",
+ "serde",
+ "serde_json",
+ "similar 2.7.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "intxt_core"
 version = "0.1.0"
 dependencies = [
