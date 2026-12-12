@@ -8,6 +8,7 @@ rust-version.workspace = true
 path = "lib.rs"
 
 [dependencies]
+blake3.workspace = true
 dioxus.workspace = true
 dioxus-core.workspace = true
 dioxus-core-template.workspace = true

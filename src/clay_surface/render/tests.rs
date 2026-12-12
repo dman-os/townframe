@@ -14,6 +14,21 @@ use std::rc::Rc;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
+#[test]
+fn binding_identity_is_stable_and_separate_from_guest_names() {
+    let tag = |owner, name| MountTemplate::tag(owner, name);
+    let first = tag("did:example:a/tools/micro/main", "Diff.View");
+    assert!(first.starts_with("ct-diff-view-"));
+    assert_eq!(first.len(), "ct-diff-view-".len() + 8);
+    assert_eq!(first, tag("did:example:a/tools/micro/main", "Diff.View"));
+    assert_ne!(first, tag("did:example:b/tools/micro/main", "Diff.View"));
+    assert_ne!(first, tag("did:example:a/tools/micro/main", "diff-view"));
+    assert!(!is_custom_element_name(&first));
+    assert!(!is_custom_element_name("ct-style"));
+    assert!(!admits_attribute("data-ct-user-sheet"));
+    assert!(!admits_attribute("data-ct-sheet"));
+}
+
 // ── vocabulary snapshots: the probe lists must name every currently-supported entry
 //    (extending vocabulary means extending the probes); a removal or rename then shows
 //    up as a reviewable snapshot diff, and the known-unknowns pin the closed domain ────
