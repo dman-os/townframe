@@ -2018,3 +2018,258 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
 
     composition.stop().await.unwrap();
 }
+
+/// Even on a cartridge that declares `#unstableDrawerSteward` beside `#drawers` and `#datum`
+/// (`micro_lab_manifest::node_access`), granting one drawer under `#drawers` without the steward
+/// reaches only that drawer at `Write`, leaves a second drawer unlisted and unreadable, survives
+/// granting and withdrawing the steward, and answers `MissingAuthority` (never an empty drawer
+/// list) once the last drawer grant is withdrawn.
+#[tokio::test]
+async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_until_withdrawn() {
+    use big_cartridges_core::protocol::SetCartridgeGrant;
+
+    let (_dir, mut composition) = boot_note_node().await;
+    let first = create_drawer(composition.node(), "first").await;
+    let second = create_drawer(composition.node(), "second").await;
+    let first_doc = create_note(composition.node(), &first, "in first").await;
+    let second_doc = create_note(composition.node(), &second, "in second").await;
+
+    let operator = composition.operator();
+    let manifest = serde_json::to_vec(&micro_lab_manifest::sidecar()).unwrap();
+    let declared = micro_lab_manifest::node_access();
+    let id = operator
+        .install_package(
+            &manifest,
+            MICRO_WASM.to_vec(),
+            declared.permbinds.clone(),
+            declared.uses.clone(),
+        )
+        .await
+        .unwrap();
+    for loaded in composition.sync_cartridge_micros().await.unwrap() {
+        loaded.unwrap();
+    }
+    let micro = id.to_string();
+    let egress = composition.egress(&micro).unwrap();
+    let mut changes = composition.handles_changed(&micro).unwrap();
+
+    for permbind in declared.permbinds.values() {
+        if let Permbind::Method(method) = permbind {
+            operator
+                .call(SetCartridgeGrant {
+                    cartridge_id: id.clone(),
+                    grant: GrantKey::Method(method.nsid.to_string()),
+                    value: Some(GrantBody::present()),
+                })
+                .await
+                .unwrap();
+        }
+    }
+    operator
+        .call(SetCartridgeGrant {
+            cartridge_id: id.clone(),
+            grant: GrantKey::Drawer(first.clone()),
+            value: Some(GrantBody::access(EntryAccess::Write)),
+        })
+        .await
+        .unwrap();
+
+    let listed_only_first = once_bound(&mut changes, async || {
+        let views = list(egress.as_ref(), RequestContext::root(), "")
+            .await
+            .1
+            .ok()?;
+        (views.drawers.len() == 1
+            && DrawerId::new(views.drawers[0].drawer.drawer.node().0) == first
+            && composition.doc_capability(&micro).is_some())
+        .then_some(views.drawers[0].drawer.clone())
+    })
+    .await;
+
+    let (status, first_read) = read_datums(&egress, &first_doc).await;
+    assert_eq!(status, 200, "granted drawer note read: {first_read}");
+    assert!(first_read.to_string().contains("in first"), "{first_read}");
+
+    let (status, first_write) = send_guest(
+        egress.as_ref(),
+        http::Method::POST,
+        &format!("http://dispatch.local/xrpc/{}", WriteDatums::XRPC.nsid),
+        None,
+        Some(&json!({
+            "drawer": listed_only_first.drawer,
+            "docId": first_doc,
+            "mode": {"mode": "atCurrent"},
+            "set": {
+                micro_lab_manifest::NOTE_KEY: {
+                    "$type": micro_lab_manifest::NOTE,
+                    "value": "in first, edited",
+                }
+            },
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "granted drawer note write: {first_write}");
+
+    let (status, second_read) = read_datums(&egress, &second_doc).await;
+    assert_eq!(
+        (status, second_read["operationError"].as_str()),
+        (400, Some("Denied")),
+        "ungranted drawer note must not be readable: {second_read}"
+    );
+    let (status, second_write) = send_guest(
+        egress.as_ref(),
+        http::Method::POST,
+        &format!("http://dispatch.local/xrpc/{}", WriteDatums::XRPC.nsid),
+        None,
+        Some(&json!({
+            "drawer": second,
+            "docId": second_doc,
+            "mode": {"mode": "atCurrent"},
+            "set": {
+                micro_lab_manifest::NOTE_KEY: {
+                    "$type": micro_lab_manifest::NOTE,
+                    "value": "forged",
+                }
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        (status, second_write["operationError"].as_str()),
+        (400, Some("Denied")),
+        "ungranted drawer note must not be writable: {second_write}"
+    );
+
+    // Steward-only operations (`createDrawer`, `listInvites`) stay denied under `#drawers`.
+    let (status, create_denied) = send_guest(
+        egress.as_ref(),
+        http::Method::POST,
+        &format!("http://dispatch.local/xrpc/{}", CreateDrawer::XRPC.nsid),
+        None,
+        Some(&json!({})),
+    )
+    .await;
+    assert_eq!(
+        (status, create_denied["operationError"].as_str()),
+        (400, Some("Denied")),
+        "createDrawer without steward: {create_denied}"
+    );
+    let list_invites_wire = encode_request(
+        ListInvites::XRPC,
+        &RequestContext::root(),
+        &Default::default(),
+        &ListInvites {
+            capability: None,
+            drawer: listed_only_first,
+        },
+    )
+    .unwrap();
+    let (status, invites_denied) = send_guest(
+        egress.as_ref(),
+        http::Method::GET,
+        &format!("http://dispatch.local/{}", list_invites_wire.path),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, invites_denied["operationError"].as_str()),
+        (400, Some("Denied")),
+        "listInvites without steward: {invites_denied}"
+    );
+
+    // Granting and then withdrawing `#unstableDrawerSteward` restores single-drawer `#drawers`
+    // narrowing without leaking the second drawer.
+    operator
+        .call(SetCartridgeGrant {
+            cartridge_id: id.clone(),
+            grant: GrantKey::UnstableDrawerSteward,
+            value: Some(GrantBody::present()),
+        })
+        .await
+        .unwrap();
+    let steward_read = once_bound(&mut changes, async || {
+        let views = list(egress.as_ref(), RequestContext::root(), "")
+            .await
+            .1
+            .ok()?;
+        let ids: BTreeSet<_> = views
+            .drawers
+            .iter()
+            .map(|row| DrawerId::new(row.drawer.drawer.node().0))
+            .collect();
+        if !ids.contains(&first) || !ids.contains(&second) {
+            return None;
+        }
+        let (status, body) = read_datums(&egress, &second_doc).await;
+        (status == 200).then_some(body)
+    })
+    .await;
+    assert!(steward_read.to_string().contains("in second"));
+
+    operator
+        .call(SetCartridgeGrant {
+            cartridge_id: id.clone(),
+            grant: GrantKey::UnstableDrawerSteward,
+            value: None,
+        })
+        .await
+        .unwrap();
+    once_bound(&mut changes, async || {
+        let views = list(egress.as_ref(), RequestContext::root(), "")
+            .await
+            .1
+            .ok()?;
+        (views.drawers.len() == 1
+            && DrawerId::new(views.drawers[0].drawer.drawer.node().0) == first)
+            .then_some(())
+    })
+    .await;
+    let (status, second_again) = read_datums(&egress, &second_doc).await;
+    assert_eq!(
+        (status, second_again["operationError"].as_str()),
+        (400, Some("Denied")),
+        "withdrawing steward hides the second drawer again: {second_again}"
+    );
+
+    // Withdrawing the remaining drawer grant removes both domain handles, so listing and reading
+    // report `MissingAuthority` on `"drawers"` rather than an empty drawer list.
+    operator
+        .call(SetCartridgeGrant {
+            cartridge_id: id,
+            grant: GrantKey::Drawer(first),
+            value: None,
+        })
+        .await
+        .unwrap();
+    let missing_list = once_bound(&mut changes, async || {
+        match list(egress.as_ref(), RequestContext::root(), "").await.1 {
+            Err(ClientError::Method(DrawersError::Context(ContextError::MissingAuthority {
+                cartridge,
+                permbind,
+                ..
+            }))) => Some((cartridge, permbind)),
+            _ => None,
+        }
+    })
+    .await;
+    assert_eq!(missing_list, (micro.clone(), "drawers".to_owned()));
+    assert!(composition.doc_capability(&micro).is_none());
+
+    let (status, missing_read) = read_datums(&egress, &first_doc).await;
+    assert_eq!(status, 403, "{missing_read}");
+    let err: DocsError = serde_json::from_value(missing_read["operationError"].clone()).unwrap();
+    assert!(
+        matches!(
+            err,
+            DocsError::Context(ContextError::MissingAuthority {
+                ref cartridge,
+                ref permbind,
+                ..
+            }) if cartridge == &micro && permbind == "drawers"
+        ),
+        "expected MissingAuthority(drawers), got {err:?}"
+    );
+
+    composition.stop().await.unwrap();
+}

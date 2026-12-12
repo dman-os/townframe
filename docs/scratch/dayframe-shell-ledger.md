@@ -19,6 +19,16 @@ Branch `feat/dayframe-shell`, stacked on PR #79 (`feat/better-collections`). Des
   checked against an authorized online positive-control peer. Role-based cartridge access and
   bid-as-promise semantics remain deferred to the nodule runtime ledger.
 
+### Consent regression (2026-12-12)
+
+`clay_node::e2e::scoped_drawers::per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_until_withdrawn`
+uses two populated drawers and the Lab's manifest. Method admission alone is not drawer access.
+With only the first drawer granted at Write, the guest can list, read and edit there. The second
+is neither listed nor readable; creating drawers and managing invites remain denied. Granting
+Every drawer widens access; withdrawing it restores the first grant, not a cached wider handle.
+Withdrawing the last drawer removes the handles (`MissingAuthority`, not a successful empty list).
+In the Lab, distinguish **Not granted yet** from **Access denied** and **No notes in this drawer**.
+
 ## Drawer MVP (2026-12-05)
 
 The next demo is **Lab → Drawers**, in the existing sandboxed `micro_lab`, not a new cartridge product. The test is whether two people can share a drawer, see a note change on the other node, and understand what revocation does. Pegboard, scrub-strip polish, the production review viewer (intxt's stack) and further Web Components work are out of this cut. The UI must not claim encrypted or synced on the strength of a local write receipt.
