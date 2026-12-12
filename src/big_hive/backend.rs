@@ -538,88 +538,10 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                 Some(closure) => closure,
                 None => self.closure(document).await,
             };
-            // Keyline README, "The `citation` Field", rule 3: "When several revocations name the
-            // same delegation, any of them serves." A delegation citing a revocation R heals the
-            // delegation D that R revokes, so every revocation of D is answered, not just R:
-            // `Keyhive::add_member` signs one delegation (`implementation.md:580`) and
-            // `revoke_member` revokes every `delegations_to` the member, live or not (`:581`,
-            // `:253`/`:570`), so the second revocation of the first delegation is never the one
-            // a heal cites. The (revoked delegation, audience) pair keeps the earlier
-            // restriction: a delegation to another audience citing a revocation of D heals
-            // nobody here (the `citation` carries no semantics, so anyone may cite anything)
-            // and must not exempt D's revocations for D's audience.
-            //
-            // Still fail-closed, by design: a re-grant that is not a heal (another granter or
-            // another power makes a different delegation, so no delegation cites the revoked
-            // one), and an Admin revocation through two delegations where only one is healed (the
-            // other's revocations stay uncited). The author's later writes are then judged by
-            // the older watermark and withheld, not lost: a later heal of each cut delegation
-            // answers its revocations and re-admits them.
-            let by_id: BTreeMap<_, _> = revocations
-                .iter()
-                .map(|(id, revocation)| (*id, revocation))
-                .collect();
-            let healed: BTreeSet<_> = delegations
-                .values()
-                .filter_map(|delegation| {
-                    let revocation = by_id.get(&delegation.citation?)?;
-                    Some((revocation.revoke, delegation.audience))
-                })
-                .collect();
-            let tx = self.db.begin_read().await.expect("a read begins");
-            for (author, id) in revoked {
-                let mut cuts = Vec::new();
-                // A revocation of an `Edit` delegation reaches the author when the delegation
-                // was to it, or to a node it is a member of.
-                let mut covered = false;
-                let mut unnamed = false;
-                for (_, revocation) in &revocations {
-                    let Some(delegation) = delegations.get(&revocation.revoke) else {
-                        continue;
-                    };
-                    if healed.contains(&(revocation.revoke, delegation.audience)) {
-                        continue;
-                    }
-                    if !delegation.power.is_editor() {
-                        continue;
-                    }
-                    let reaches = delegation.audience == id
-                        || self
-                            .keyline
-                            .positive_power_in(&tx, delegation.audience, id)
-                            .await
-                            .expect("the keyline failed a read")
-                            .is_some();
-                    if !reaches {
-                        continue;
-                    }
-                    covered = true;
-                    tracing::debug!(target: "canary_history", ?document, author = ?id,
-                        subject = ?delegation.subject, delegation = ?revocation.revoke,
-                        heads = ?revocation.retain.get(&document), "signed cut");
-                    match revocation.retain.get(&document) {
-                        Some(heads) => cuts.push(
-                            heads
-                                .as_slice()
-                                .iter()
-                                .copied()
-                                .map(CommitId::new)
-                                .collect::<Vec<_>>(),
-                        ),
-                        None => unnamed = true,
-                    }
-                }
-                standings.insert(
-                    author,
-                    // A cascade (no revocation of its own) fails closed like an unnamed one.
-                    if !covered || unnamed {
-                        Standing::Unnamed
-                    } else {
-                        Standing::Cut(cuts)
-                    },
-                );
-            }
-            D::end_read(tx).await.expect("a read ends");
+            standings.extend(
+                self.revoked_standings(document, revoked, &delegations, &revocations)
+                    .await,
+            );
         }
         #[cfg(test)]
         if self
@@ -637,6 +559,110 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
             reach: BTreeMap::new(),
             resolutions: BTreeMap::new(),
         }
+    }
+
+    /// The standing of each author in `revoked`: which revocations reach them, and the watermark
+    /// each cut reads. A revocation whose `retain` names the document keeps what is at or before
+    /// those heads; one that names nothing (or a cascade with no revocation of its own) cuts
+    /// everything the author wrote.
+    ///
+    /// Kept apart from [`Self::admission`] because it is a different question over the same
+    /// closure: `admission` decides *who* is cut (positive power ever held, effective power now
+    /// lost), this decides *how much*.
+    async fn revoked_standings(
+        &self,
+        document: Identifier,
+        revoked: Vec<([u8; 32], Identifier)>,
+        delegations: &BTreeMap<keyhive_crypto::digest::Digest<Delegation>, Delegation>,
+        revocations: &[(
+            keyhive_crypto::digest::Digest<keyline::revocation::RevocationId>,
+            Revocation<ContentHeads<Ref>>,
+        )],
+    ) -> BTreeMap<[u8; 32], Standing> {
+        // Keyline README, "The `citation` Field", rule 3: "When several revocations name the
+        // same delegation, any of them serves." A delegation citing a revocation R heals the
+        // delegation D that R revokes, so every revocation of D is answered, not just R:
+        // `Keyhive::add_member` signs one delegation (`implementation.md:580`) and
+        // `revoke_member` revokes every `delegations_to` the member, live or not (`:581`,
+        // `:253`/`:570`), so the second revocation of the first delegation is never the one
+        // a heal cites. The (revoked delegation, audience) pair keeps the earlier
+        // restriction: a delegation to another audience citing a revocation of D heals
+        // nobody here (the `citation` carries no semantics, so anyone may cite anything)
+        // and must not exempt D's revocations for D's audience.
+        //
+        // Still fail-closed, by design: a re-grant that is not a heal (another granter or
+        // another power makes a different delegation, so no delegation cites the revoked
+        // one), and an Admin revocation through two delegations where only one is healed (the
+        // other's revocations stay uncited). The author's later writes are then judged by
+        // the older watermark and withheld, not lost: a later heal of each cut delegation
+        // answers its revocations and re-admits them.
+        let by_id: BTreeMap<_, _> = revocations
+            .iter()
+            .map(|(id, revocation)| (*id, revocation))
+            .collect();
+        let healed: BTreeSet<_> = delegations
+            .values()
+            .filter_map(|delegation| {
+                let revocation = by_id.get(&delegation.citation?)?;
+                Some((revocation.revoke, delegation.audience))
+            })
+            .collect();
+        let tx = self.db.begin_read().await.expect("a read begins");
+        let mut standings = BTreeMap::new();
+        for (author, id) in revoked {
+            let mut cuts = Vec::new();
+            // A revocation of an `Edit` delegation reaches the author when the delegation
+            // was to it, or to a node it is a member of.
+            let mut covered = false;
+            let mut unnamed = false;
+            for (_, revocation) in revocations {
+                let Some(delegation) = delegations.get(&revocation.revoke) else {
+                    continue;
+                };
+                if healed.contains(&(revocation.revoke, delegation.audience)) {
+                    continue;
+                }
+                if !delegation.power.is_editor() {
+                    continue;
+                }
+                let reaches = delegation.audience == id
+                    || self
+                        .keyline
+                        .positive_power_in(&tx, delegation.audience, id)
+                        .await
+                        .expect("the keyline failed a read")
+                        .is_some();
+                if !reaches {
+                    continue;
+                }
+                covered = true;
+                tracing::debug!(target: "canary_history", ?document, author = ?id,
+                    subject = ?delegation.subject, delegation = ?revocation.revoke,
+                    heads = ?revocation.retain.get(&document), "signed cut");
+                match revocation.retain.get(&document) {
+                    Some(heads) => cuts.push(
+                        heads
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .map(CommitId::new)
+                            .collect::<Vec<_>>(),
+                    ),
+                    None => unnamed = true,
+                }
+            }
+            standings.insert(
+                author,
+                // A cascade (no revocation of its own) fails closed like an unnamed one.
+                if !covered || unnamed {
+                    Standing::Unnamed
+                } else {
+                    Standing::Cut(cuts)
+                },
+            );
+        }
+        D::end_read(tx).await.expect("a read ends");
+        standings
     }
 
     /// Every delegation (by digest) and revocation (by id) about `document` and the nodes with
