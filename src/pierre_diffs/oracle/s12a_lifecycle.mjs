@@ -27,16 +27,18 @@
 import { clone } from "./s11a_cases.mjs";
 import {
   DIFF_ROWS,
+  diffFixture,
   FakeButton,
   FakeHTMLElement,
-  diffFixture,
   makeWorld,
 } from "./s11b_interaction.mjs";
 
 function jsonable(value) {
   // Functions become `true`, `undefined` entries drop out.
   return JSON.parse(
-    JSON.stringify(value, (_, entry) => (typeof entry === "function" ? true : entry)),
+    JSON.stringify(value, (_, entry) =>
+      typeof entry === "function" ? true : entry,
+    ),
   );
 }
 
@@ -67,11 +69,13 @@ function buildOptions(spec, rec, fns) {
     if (spec[name]) options[name] = (value) => rec("cb", name, range(value));
   }
   if (spec.onGutterUtilityClick) {
-    options.onGutterUtilityClick = (value) => rec("cb", "onGutterUtilityClick", range(value));
+    options.onGutterUtilityClick = (value) =>
+      rec("cb", "onGutterUtilityClick", range(value));
   }
   if (spec.hasRenderGutterUtility) options.renderGutterUtility = () => null;
   if (spec.hunkSeparators !== undefined) {
-    if (typeof spec.hunkSeparators === "string") options.hunkSeparators = spec.hunkSeparators;
+    if (typeof spec.hunkSeparators === "string")
+      options.hunkSeparators = spec.hunkSeparators;
     else {
       const key = `hunkSeparators:${spec.hunkSeparators.fn}`;
       if (!fns.has(key)) fns.set(key, () => undefined);
@@ -148,7 +152,11 @@ function runScenario(api, scenario) {
   const saved = new Map();
   for (const [key, value] of Object.entries(globals)) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      writable: true,
+      value,
+    });
   }
   const savedError = console.error;
   console.error = (message, detail) => {
@@ -156,12 +164,15 @@ function runScenario(api, scenario) {
     // it throws has no host counterpart in the port (S11b silences it too); the
     // string messages are ResizeManager's reports.
     if (typeof message !== "string") return;
-    const extra = typeof detail === "string" ? detail : (detail?.lineAnnotation ?? null);
+    const extra =
+      typeof detail === "string" ? detail : (detail?.lineAnnotation ?? null);
     rec("report", message, extra);
   };
 
   // Named values with identity.
-  const diffs = new Map(Object.entries(api.diffs).map(([name, diff]) => [name, clone(diff)]));
+  const diffs = new Map(
+    Object.entries(api.diffs).map(([name, diff]) => [name, clone(diff)]),
+  );
   const annotations = new Map(
     Object.entries(api.annotations).map(([name, list]) => [name, clone(list)]),
   );
@@ -172,7 +183,8 @@ function runScenario(api, scenario) {
   };
   const nameOfAnnotations = (list) => {
     if (list === api.EMPTY_LINE_ANNOTATIONS) return "EMPTY";
-    for (const [name, candidate] of annotations) if (candidate === list) return name;
+    for (const [name, candidate] of annotations)
+      if (candidate === list) return name;
     return "?";
   };
   const el = (name) => {
@@ -192,7 +204,12 @@ function runScenario(api, scenario) {
         theme: instance.getTheme(),
         overflow: options.overflow ?? null,
         diffStyle: options.diffStyle ?? null,
-        hunkSeparators: separators === undefined ? null : typeof separators === "string" ? separators : "fn",
+        hunkSeparators:
+          separators === undefined
+            ? null
+            : typeof separators === "string"
+              ? separators
+              : "fn",
       },
       renderer: jsonable(instance.hunksRenderer.options),
       interaction: {
@@ -217,8 +234,10 @@ function runScenario(api, scenario) {
             clone(instance.deferredSelectedLines[0]) ?? null,
             {
               notify: instance.deferredSelectedLines[1]?.notify ?? null,
-              activeLineSide: instance.deferredSelectedLines[1]?.activeLineSide ?? null,
-              lineNumberOnly: instance.deferredSelectedLines[1]?.lineNumberOnly ?? false,
+              activeLineSide:
+                instance.deferredSelectedLines[1]?.activeLineSide ?? null,
+              lineNumberOnly:
+                instance.deferredSelectedLines[1]?.lineNumberOnly ?? false,
             },
           ]
         : null,
@@ -227,13 +246,17 @@ function runScenario(api, scenario) {
       pendingData: instance.pendingData
         ? {
             fileDiff: nameOfDiff(instance.pendingData.fileDiff),
-            lineAnnotations: nameOfAnnotations(instance.pendingData.lineAnnotations),
+            lineAnnotations: nameOfAnnotations(
+              instance.pendingData.lineAnnotations,
+            ),
           }
         : null,
       renderedData: instance.renderedData
         ? {
             fileDiff: nameOfDiff(instance.renderedData.fileDiff),
-            lineAnnotations: nameOfAnnotations(instance.renderedData.lineAnnotations),
+            lineAnnotations: nameOfAnnotations(
+              instance.renderedData.lineAnnotations,
+            ),
           }
         : null,
       inputDiff: nameOfDiff(instance.getInputDiff()),
@@ -245,30 +268,53 @@ function runScenario(api, scenario) {
   try {
     let instance;
     try {
-      instance = new api.FileDiff(buildOptions(scenario.options ?? {}, rec, fns));
+      instance = new api.FileDiff(
+        buildOptions(scenario.options ?? {}, rec, fns),
+      );
     } catch (error) {
       rec("throws", error.message);
       return trace;
     }
-    instance.applyThemeState = (container, themeStyles, themeType, baseThemeType) =>
-      rec("applyThemeState", nm(container), themeStyles, themeType, baseThemeType ?? null);
+    instance.applyThemeState = (
+      container,
+      themeStyles,
+      themeType,
+      baseThemeType,
+    ) =>
+      rec(
+        "applyThemeState",
+        nm(container),
+        themeStyles,
+        themeType,
+        baseThemeType ?? null,
+      );
     state.recording = true;
 
     for (const step of scenario.steps) {
       try {
         switch (step.op) {
           case "setOptions":
-            instance.setOptions(step.options == null ? undefined : buildOptions(step.options, rec, fns));
+            instance.setOptions(
+              step.options == null
+                ? undefined
+                : buildOptions(step.options, rec, fns),
+            );
             break;
           case "setThemeType":
             instance.setThemeType(step.themeType);
             break;
           case "set": {
             const fields = step.fields;
-            for (const key of ["pre", "codeDeletions", "codeAdditions", "fileContainer"]) {
+            for (const key of [
+              "pre",
+              "codeDeletions",
+              "codeAdditions",
+              "fileContainer",
+            ]) {
               if (key in fields) instance[key] = el(fields[key]);
             }
-            if ("fileDiff" in fields) instance.fileDiff = diffs.get(fields.fileDiff);
+            if ("fileDiff" in fields)
+              instance.fileDiff = diffs.get(fields.fileDiff);
             if ("renderedData" in fields) {
               const data = fields.renderedData;
               instance.renderedData =
@@ -283,12 +329,18 @@ function runScenario(api, scenario) {
                     };
             }
             if ("appliedThemeCSS" in fields) {
-              instance.appliedThemeCSS = fields.appliedThemeCSS == null ? undefined : clone(fields.appliedThemeCSS);
+              instance.appliedThemeCSS =
+                fields.appliedThemeCSS == null
+                  ? undefined
+                  : clone(fields.appliedThemeCSS);
             }
             // What `render` caches for the header (`headerCache`).
-            if ("headerHtml" in fields) instance.headerCache.html = fields.headerHtml ?? undefined;
-            if ("headerDiff" in fields) instance.headerCache.fileDiff = diffs.get(fields.headerDiff);
-            if ("managersDirty" in fields) instance.managersDirty = fields.managersDirty;
+            if ("headerHtml" in fields)
+              instance.headerCache.html = fields.headerHtml ?? undefined;
+            if ("headerDiff" in fields)
+              instance.headerCache.fileDiff = diffs.get(fields.headerDiff);
+            if ("managersDirty" in fields)
+              instance.managersDirty = fields.managersDirty;
             if ("lineStateRefreshPending" in fields) {
               instance.lineStateRefreshPending = fields.lineStateRefreshPending;
             }
@@ -298,7 +350,10 @@ function runScenario(api, scenario) {
             instance.setLineAnnotations(annotations.get(step.annotations));
             break;
           case "setSelectedLines":
-            instance.setSelectedLines(clone(step.range), step.options ?? undefined);
+            instance.setSelectedLines(
+              clone(step.range),
+              step.options ?? undefined,
+            );
             break;
           case "flushDeferredLineState":
             instance.flushDeferredLineState();
@@ -308,7 +363,11 @@ function runScenario(api, scenario) {
             break;
           case "frames": {
             let rounds = 0;
-            while (rounds < step.limit && runRound(step.time + 16 * (rounds + 1))) rounds++;
+            while (
+              rounds < step.limit &&
+              runRound(step.time + 16 * (rounds + 1))
+            )
+              rounds++;
             break;
           }
           case "query": {
@@ -318,14 +377,20 @@ function runScenario(api, scenario) {
                 value = nameOfAnnotations(instance.getLatestAnnotations());
                 break;
               case "getAnnotationsForDiff":
-                value = nameOfAnnotations(instance.getAnnotationsForDiff(diffs.get(step.diff)));
+                value = nameOfAnnotations(
+                  instance.getAnnotationsForDiff(diffs.get(step.diff)),
+                );
                 break;
               case "isNewAnnotations":
-                value = instance.isNewAnnotations(annotations.get(step.annotations));
+                value = instance.isNewAnnotations(
+                  annotations.get(step.annotations),
+                );
                 break;
               case "getWorkingDiff":
                 value = nameOfDiff(
-                  step.diff === undefined ? instance.getWorkingDiff() : instance.getWorkingDiff(diffs.get(step.diff)),
+                  step.diff === undefined
+                    ? instance.getWorkingDiff()
+                    : instance.getWorkingDiff(diffs.get(step.diff)),
                 );
                 break;
               case "hasThemeChanged":
@@ -335,7 +400,11 @@ function runScenario(api, scenario) {
                 value = instance.shouldApplyColumnVariables(step.overflow);
                 break;
               case "getLineIndex":
-                value = instance.getLineIndex(step.lineNumber, step.side ?? undefined) ?? null;
+                value =
+                  instance.getLineIndex(
+                    step.lineNumber,
+                    step.side ?? undefined,
+                  ) ?? null;
                 break;
               case "getHoveredLine":
                 value = instance.getHoveredLine() ?? null;
@@ -349,7 +418,8 @@ function runScenario(api, scenario) {
           case "attr": {
             // A silent edit of the world (no trace entry), as in S11b.
             const node = el(step.target);
-            if (step.value == null) node.attrs = node.attrs.filter(([k]) => k !== step.name);
+            if (step.value == null)
+              node.attrs = node.attrs.filter(([k]) => k !== step.name);
             else {
               const found = node.attrs.find(([k]) => k === step.name);
               if (found) found[1] = step.value;
@@ -410,8 +480,16 @@ function sceneInputs(parseDiffFromFile) {
     JSON.parse(
       JSON.stringify(
         parseDiffFromFile(
-          file("a.ts", OLD_LINES, cacheKey === undefined ? undefined : `${cacheKey}:old`),
-          file("a.ts", NEW_LINES, cacheKey === undefined ? undefined : `${cacheKey}:new`),
+          file(
+            "a.ts",
+            OLD_LINES,
+            cacheKey === undefined ? undefined : `${cacheKey}:old`,
+          ),
+          file(
+            "a.ts",
+            NEW_LINES,
+            cacheKey === undefined ? undefined : `${cacheKey}:new`,
+          ),
         ),
       ),
     );
@@ -440,7 +518,10 @@ const ANNOTATIONS = {
 };
 
 function worldFor(split, annotated, heights) {
-  const rows = DIFF_ROWS.map((row, index) => ({ ...row, annotation: annotated.includes(index) }));
+  const rows = DIFF_ROWS.map((row, index) => ({
+    ...row,
+    annotation: annotated.includes(index),
+  }));
   const world = diffFixture(split, rows);
   world.heights = heights;
   world.hits = {};
@@ -477,30 +558,64 @@ function handwritten() {
   const snap = { op: "snapshot" };
 
   add("defaults", split, {}, [snap]);
-  add("constructed with options", split, {
-    theme: "pierre-dark", themeType: "dark", overflow: "wrap", diffStyle: "unified",
-    enableLineSelection: true, enableGutterUtility: true, onLineSelected: true,
-    hunkSeparators: { fn: "a" },
-  }, [snap]);
+  add(
+    "constructed with options",
+    split,
+    {
+      theme: "pierre-dark",
+      themeType: "dark",
+      overflow: "wrap",
+      diffStyle: "unified",
+      enableLineSelection: true,
+      enableGutterUtility: true,
+      onLineSelected: true,
+      hunkSeparators: { fn: "a" },
+    },
+    [snap],
+  );
   add("setOptions undefined is a no-op", split, { themeType: "dark" }, [
-    { op: "setOptions", options: null }, snap,
-  ]);
-  add("setOptions clears the header cache and syncs the managers", split, { enableLineSelection: true }, [
-    { op: "set", fields: { headerHtml: "<header>", headerDiff: "D1" } },
-    snap,
-    { op: "setOptions", options: { enableGutterUtility: true, hasRenderGutterUtility: true, hunkSeparators: "simple" } },
-    snap,
-    { op: "setOptions", options: { hunkSeparators: "line-info", overflow: "wrap" } },
-    snap,
-    { op: "setOptions", options: {} },
+    { op: "setOptions", options: null },
     snap,
   ]);
-  add("setThemeType merges and skips the equal value", split, { theme: { dark: "pierre-dark", light: "pierre-light" } }, [
-    { op: "setThemeType", themeType: "system" }, snap,
-    { op: "setThemeType", themeType: "dark" }, snap,
-    { op: "setThemeType", themeType: "dark" },
-    { op: "setThemeType", themeType: "light" }, snap,
-  ]);
+  add(
+    "setOptions clears the header cache and syncs the managers",
+    split,
+    { enableLineSelection: true },
+    [
+      { op: "set", fields: { headerHtml: "<header>", headerDiff: "D1" } },
+      snap,
+      {
+        op: "setOptions",
+        options: {
+          enableGutterUtility: true,
+          hasRenderGutterUtility: true,
+          hunkSeparators: "simple",
+        },
+      },
+      snap,
+      {
+        op: "setOptions",
+        options: { hunkSeparators: "line-info", overflow: "wrap" },
+      },
+      snap,
+      { op: "setOptions", options: {} },
+      snap,
+    ],
+  );
+  add(
+    "setThemeType merges and skips the equal value",
+    split,
+    { theme: { dark: "pierre-dark", light: "pierre-light" } },
+    [
+      { op: "setThemeType", themeType: "system" },
+      snap,
+      { op: "setThemeType", themeType: "dark" },
+      snap,
+      { op: "setThemeType", themeType: "dark" },
+      { op: "setThemeType", themeType: "light" },
+      snap,
+    ],
+  );
   const cached = (themeType, baseThemeType, extra = {}) => ({
     theme: { dark: "pierre-dark", light: "pierre-light" },
     themeStyles: "styles",
@@ -509,39 +624,69 @@ function handwritten() {
     scrollbarGutter: 0,
     ...extra,
   });
-  add("setThemeType applies the cached theme state", split, { theme: { dark: "pierre-dark", light: "pierre-light" }, themeType: "light" }, [
-    { op: "set", fields: { fileContainer: "pre", appliedThemeCSS: cached("light") } },
-    { op: "setThemeType", themeType: "dark" },
-    { op: "setThemeType", themeType: "system" },
-    { op: "setThemeType", themeType: "light" },
-    // The base theme type wins over the requested one.
-    { op: "set", fields: { appliedThemeCSS: cached("dark", "dark") } },
-    { op: "setThemeType", themeType: "light" },
-    { op: "set", fields: { appliedThemeCSS: cached("light", "dark") } },
-    { op: "setThemeType", themeType: "system" },
-    snap,
-  ]);
-  add("setThemeType leaves a named theme and a missing container alone", split, { theme: "pierre-dark" }, [
-    { op: "set", fields: { fileContainer: "pre", appliedThemeCSS: cached("light") } },
-    { op: "setThemeType", themeType: "dark" },
-    { op: "setOptions", options: { theme: { dark: "pierre-dark", light: "pierre-light" } } },
-    { op: "set", fields: { fileContainer: null } },
-    { op: "setThemeType", themeType: "light" },
-    { op: "set", fields: { fileContainer: "pre", appliedThemeCSS: null } },
-    { op: "setThemeType", themeType: "dark" },
-    snap,
-  ]);
-  add("hasThemeChanged compares the applied theme with the current one", split, { theme: { dark: "pierre-dark", light: "pierre-light" } }, [
-    { op: "query", what: "hasThemeChanged" },
-    { op: "set", fields: { appliedThemeCSS: cached("light") } },
-    { op: "query", what: "hasThemeChanged" },
-    { op: "setOptions", options: { theme: { dark: "pierre-light", light: "pierre-light" } } },
-    { op: "query", what: "hasThemeChanged" },
-    { op: "setOptions", options: { theme: "pierre-dark" } },
-    { op: "query", what: "hasThemeChanged" },
-    { op: "setOptions", options: {} },
-    { op: "query", what: "hasThemeChanged" },
-  ]);
+  add(
+    "setThemeType applies the cached theme state",
+    split,
+    {
+      theme: { dark: "pierre-dark", light: "pierre-light" },
+      themeType: "light",
+    },
+    [
+      {
+        op: "set",
+        fields: { fileContainer: "pre", appliedThemeCSS: cached("light") },
+      },
+      { op: "setThemeType", themeType: "dark" },
+      { op: "setThemeType", themeType: "system" },
+      { op: "setThemeType", themeType: "light" },
+      // The base theme type wins over the requested one.
+      { op: "set", fields: { appliedThemeCSS: cached("dark", "dark") } },
+      { op: "setThemeType", themeType: "light" },
+      { op: "set", fields: { appliedThemeCSS: cached("light", "dark") } },
+      { op: "setThemeType", themeType: "system" },
+      snap,
+    ],
+  );
+  add(
+    "setThemeType leaves a named theme and a missing container alone",
+    split,
+    { theme: "pierre-dark" },
+    [
+      {
+        op: "set",
+        fields: { fileContainer: "pre", appliedThemeCSS: cached("light") },
+      },
+      { op: "setThemeType", themeType: "dark" },
+      {
+        op: "setOptions",
+        options: { theme: { dark: "pierre-dark", light: "pierre-light" } },
+      },
+      { op: "set", fields: { fileContainer: null } },
+      { op: "setThemeType", themeType: "light" },
+      { op: "set", fields: { fileContainer: "pre", appliedThemeCSS: null } },
+      { op: "setThemeType", themeType: "dark" },
+      snap,
+    ],
+  );
+  add(
+    "hasThemeChanged compares the applied theme with the current one",
+    split,
+    { theme: { dark: "pierre-dark", light: "pierre-light" } },
+    [
+      { op: "query", what: "hasThemeChanged" },
+      { op: "set", fields: { appliedThemeCSS: cached("light") } },
+      { op: "query", what: "hasThemeChanged" },
+      {
+        op: "setOptions",
+        options: { theme: { dark: "pierre-light", light: "pierre-light" } },
+      },
+      { op: "query", what: "hasThemeChanged" },
+      { op: "setOptions", options: { theme: "pierre-dark" } },
+      { op: "query", what: "hasThemeChanged" },
+      { op: "setOptions", options: {} },
+      { op: "query", what: "hasThemeChanged" },
+    ],
+  );
   add("annotations without a working diff stay unset", split, {}, [
     { op: "setLineAnnotations", annotations: "A" },
     snap,
@@ -566,7 +711,13 @@ function handwritten() {
     snap,
   ]);
   add("pending annotations are matched by cache key", split, {}, [
-    { op: "set", fields: { fileDiff: "K1", renderedData: { fileDiff: "D1", lineAnnotations: "E" } } },
+    {
+      op: "set",
+      fields: {
+        fileDiff: "K1",
+        renderedData: { fileDiff: "D1", lineAnnotations: "E" },
+      },
+    },
     { op: "setLineAnnotations", annotations: "B" },
     { op: "query", what: "getAnnotationsForDiff", diff: "K1" },
     { op: "query", what: "getAnnotationsForDiff", diff: "K2" },
@@ -581,7 +732,10 @@ function handwritten() {
     { op: "set", fields: { fileDiff: "D1" } },
     { op: "query", what: "getWorkingDiff" },
     { op: "query", what: "getWorkingDiff", diff: "K1" },
-    { op: "set", fields: { renderedData: { fileDiff: "K2", lineAnnotations: "A" } } },
+    {
+      op: "set",
+      fields: { renderedData: { fileDiff: "K2", lineAnnotations: "A" } },
+    },
     snap,
     { op: "query", what: "shouldApplyColumnVariables", overflow: "scroll" },
     { op: "query", what: "shouldApplyColumnVariables", overflow: "wrap" },
@@ -605,125 +759,241 @@ function handwritten() {
   ]);
   const both = { onGutterUtilityClick: true, hasRenderGutterUtility: true };
   add("constructing with both gutter utility APIs throws", split, both, []);
-  add("setOptions with both gutter utility APIs throws after the options are replaced", split, { enableLineSelection: true }, [
-    { op: "setOptions", options: { ...both, overflow: "wrap" } },
-    snap,
-    { op: "setOptions", options: { overflow: "scroll" } },
-    snap,
-  ]);
+  add(
+    "setOptions with both gutter utility APIs throws after the options are replaced",
+    split,
+    { enableLineSelection: true },
+    [
+      { op: "setOptions", options: { ...both, overflow: "wrap" } },
+      snap,
+      { op: "setOptions", options: { overflow: "scroll" } },
+      snap,
+    ],
+  );
   const entries = (...list) => ({
     op: "resize",
-    entries: list.map(([target, blockSize, inlineSize]) => ({ target, blockSize, inlineSize })),
+    entries: list.map(([target, blockSize, inlineSize]) => ({
+      target,
+      blockSize,
+      inlineSize,
+    })),
   });
   add("column variables are applied when the instance says so", split, {}, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: { fileDiff: "D1", lineAnnotations: "A" } } },
+    {
+      op: "set",
+      fields: {
+        ...SETUP_FIELDS,
+        renderedData: { fileDiff: "D1", lineAnnotations: "A" },
+      },
+    },
     { op: "flushManagers" },
-    entries(["code-deletions", 0, 400], ["gutter-deletions", 0, 32], ["code-additions", 0, 420], ["gutter-additions", 0, 36]),
+    entries(
+      ["code-deletions", 0, 400],
+      ["gutter-deletions", 0, 32],
+      ["code-additions", 0, 420],
+      ["gutter-additions", 0, 36],
+    ),
     { op: "set", fields: { renderedData: RENDERED, managersDirty: true } },
     { op: "flushManagers" },
-    entries(["code-deletions", 0, 410], ["gutter-deletions", 0, 33], ["code-additions", 0, 430], ["gutter-additions", 0, 37]),
+    entries(
+      ["code-deletions", 0, 410],
+      ["gutter-deletions", 0, 33],
+      ["code-additions", 0, 430],
+      ["gutter-additions", 0, 37],
+    ),
   ]);
-  add("column variables are measured, not applied, without annotations", split, {}, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
-    { op: "flushManagers" },
-    entries(["code-deletions", 0, 400], ["gutter-deletions", 0, 32], ["code-additions", 0, 420], ["gutter-additions", 0, 36]),
-  ]);
-  add("a merge conflict marker on the pre applies column variables", split, {}, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
-    { op: "query", what: "shouldApplyColumnVariables", overflow: "scroll" },
-    { op: "attr", target: "pre", name: "data-has-merge-conflict", value: "" },
-    { op: "query", what: "shouldApplyColumnVariables", overflow: "scroll" },
-    { op: "query", what: "shouldApplyColumnVariables", overflow: "wrap" },
-    { op: "flushManagers" },
-    entries(["code-deletions", 0, 400], ["gutter-deletions", 0, 32]),
-  ]);
+  add(
+    "column variables are measured, not applied, without annotations",
+    split,
+    {},
+    [
+      { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
+      { op: "flushManagers" },
+      entries(
+        ["code-deletions", 0, 400],
+        ["gutter-deletions", 0, 32],
+        ["code-additions", 0, 420],
+        ["gutter-additions", 0, 36],
+      ),
+    ],
+  );
+  add(
+    "a merge conflict marker on the pre applies column variables",
+    split,
+    {},
+    [
+      { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
+      { op: "query", what: "shouldApplyColumnVariables", overflow: "scroll" },
+      { op: "attr", target: "pre", name: "data-has-merge-conflict", value: "" },
+      { op: "query", what: "shouldApplyColumnVariables", overflow: "scroll" },
+      { op: "query", what: "shouldApplyColumnVariables", overflow: "wrap" },
+      { op: "flushManagers" },
+      entries(["code-deletions", 0, 400], ["gutter-deletions", 0, 32]),
+    ],
+  );
   add("annotation heights follow the observer after setup", split, {}, [
     { op: "set", fields: SETUP_FIELDS },
     { op: "flushManagers" },
     entries(["slot-d2", 44, 0], ["slot-a2", 12, 0]),
     entries(["slot-d2", 10, 0], ["slot-a2", 12, 0]),
   ]);
-  add("flushManagers sets the managers up (split, scroll)", split, { enableLineSelection: true, enableGutterUtility: true }, [
-    { op: "set", fields: SETUP_FIELDS },
-    { op: "flushManagers" },
-    { op: "flushManagers" },
-    snap,
-  ]);
-  add("flushManagers measures column variables unless annotations are rendered", split, {}, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: { fileDiff: "D1", lineAnnotations: "A" } } },
-    { op: "flushManagers" },
-    { op: "set", fields: { renderedData: RENDERED, managersDirty: true } },
-    { op: "flushManagers" },
-  ]);
-  add("flushManagers with a separators function applies column variables", split, { hunkSeparators: { fn: "a" } }, [
-    { op: "set", fields: SETUP_FIELDS },
-    { op: "flushManagers" },
-  ]);
-  add("flushManagers wraps (no annotations, no scroll sync)", split, { overflow: "wrap" }, [
-    { op: "set", fields: SETUP_FIELDS },
-    { op: "flushManagers" },
-    { op: "setOptions", options: { overflow: "scroll", diffStyle: "unified" } },
-    { op: "set", fields: { managersDirty: true } },
-    { op: "flushManagers" },
-    { op: "setOptions", options: { overflow: "scroll" } },
-    { op: "set", fields: { managersDirty: true } },
-    { op: "flushManagers" },
-  ]);
-  add("flushManagers tears the scroll sync down when it no longer applies", split, {}, [
-    { op: "set", fields: SETUP_FIELDS },
-    { op: "flushManagers" },
-    { op: "setOptions", options: { overflow: "wrap" } },
-    { op: "set", fields: { managersDirty: true } },
-    { op: "flushManagers" },
-    snap,
-    { op: "setOptions", options: { overflow: "scroll", diffStyle: "unified" } },
-    { op: "set", fields: { managersDirty: true } },
-    { op: "flushManagers" },
-    snap,
-  ]);
+  add(
+    "flushManagers sets the managers up (split, scroll)",
+    split,
+    { enableLineSelection: true, enableGutterUtility: true },
+    [
+      { op: "set", fields: SETUP_FIELDS },
+      { op: "flushManagers" },
+      { op: "flushManagers" },
+      snap,
+    ],
+  );
+  add(
+    "flushManagers measures column variables unless annotations are rendered",
+    split,
+    {},
+    [
+      {
+        op: "set",
+        fields: {
+          ...SETUP_FIELDS,
+          renderedData: { fileDiff: "D1", lineAnnotations: "A" },
+        },
+      },
+      { op: "flushManagers" },
+      { op: "set", fields: { renderedData: RENDERED, managersDirty: true } },
+      { op: "flushManagers" },
+    ],
+  );
+  add(
+    "flushManagers with a separators function applies column variables",
+    split,
+    { hunkSeparators: { fn: "a" } },
+    [{ op: "set", fields: SETUP_FIELDS }, { op: "flushManagers" }],
+  );
+  add(
+    "flushManagers wraps (no annotations, no scroll sync)",
+    split,
+    { overflow: "wrap" },
+    [
+      { op: "set", fields: SETUP_FIELDS },
+      { op: "flushManagers" },
+      {
+        op: "setOptions",
+        options: { overflow: "scroll", diffStyle: "unified" },
+      },
+      { op: "set", fields: { managersDirty: true } },
+      { op: "flushManagers" },
+      { op: "setOptions", options: { overflow: "scroll" } },
+      { op: "set", fields: { managersDirty: true } },
+      { op: "flushManagers" },
+    ],
+  );
+  add(
+    "flushManagers tears the scroll sync down when it no longer applies",
+    split,
+    {},
+    [
+      { op: "set", fields: SETUP_FIELDS },
+      { op: "flushManagers" },
+      { op: "setOptions", options: { overflow: "wrap" } },
+      { op: "set", fields: { managersDirty: true } },
+      { op: "flushManagers" },
+      snap,
+      {
+        op: "setOptions",
+        options: { overflow: "scroll", diffStyle: "unified" },
+      },
+      { op: "set", fields: { managersDirty: true } },
+      { op: "flushManagers" },
+      snap,
+    ],
+  );
   add("flushManagers on a unified pre", unified, { diffStyle: "unified" }, [
-    { op: "set", fields: { pre: "pre", managersDirty: true, codeDeletions: null, codeAdditions: null } },
+    {
+      op: "set",
+      fields: {
+        pre: "pre",
+        managersDirty: true,
+        codeDeletions: null,
+        codeAdditions: null,
+      },
+    },
     { op: "flushManagers" },
   ]);
   add("flushManagers finds the code columns by itself", split, {}, [
     { op: "set", fields: { pre: "pre", managersDirty: true } },
     { op: "flushManagers" },
   ]);
-  const selected = (start, end, side) => ({ start, end, ...(side ? { side } : {}) });
-  add("setSelectedLines writes through to the interaction manager", split, {
-    enableLineSelection: true, onLineSelected: true, onLineSelectionChange: true,
-  }, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
-    { op: "flushManagers" },
-    { op: "setSelectedLines", range: selected(2, 3, "additions") },
-    { op: "frames", limit: 3, time: 0 },
-    { op: "setSelectedLines", range: selected(1, 1, "deletions"), options: { notify: false, activeLineSide: "deletions" } },
-    { op: "frames", limit: 3, time: 100 },
-    { op: "setSelectedLines", range: null, options: { lineNumberOnly: true } },
-    { op: "frames", limit: 3, time: 200 },
-    snap,
-  ]);
-  add("setSelectedLines is deferred while a refresh is pending", split, {
-    enableLineSelection: true, onLineSelected: true,
-  }, [
-    { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
-    { op: "flushManagers" },
-    { op: "set", fields: { lineStateRefreshPending: true } },
-    { op: "setSelectedLines", range: selected(2, 2, "additions") },
-    { op: "setSelectedLines", range: selected(3, 4, "additions"), options: { notify: false } },
-    snap,
-    { op: "frames", limit: 2, time: 0 },
-    { op: "flushDeferredLineState" },
-    { op: "frames", limit: 3, time: 50 },
-    snap,
-    { op: "flushDeferredLineState" },
-    snap,
-  ]);
-  add("flushDeferredLineState without a deferred write only clears the flag", split, {}, [
-    { op: "set", fields: { lineStateRefreshPending: true } },
-    { op: "flushDeferredLineState" },
-    snap,
-  ]);
+  const selected = (start, end, side) => ({
+    start,
+    end,
+    ...(side ? { side } : {}),
+  });
+  add(
+    "setSelectedLines writes through to the interaction manager",
+    split,
+    {
+      enableLineSelection: true,
+      onLineSelected: true,
+      onLineSelectionChange: true,
+    },
+    [
+      { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
+      { op: "flushManagers" },
+      { op: "setSelectedLines", range: selected(2, 3, "additions") },
+      { op: "frames", limit: 3, time: 0 },
+      {
+        op: "setSelectedLines",
+        range: selected(1, 1, "deletions"),
+        options: { notify: false, activeLineSide: "deletions" },
+      },
+      { op: "frames", limit: 3, time: 100 },
+      {
+        op: "setSelectedLines",
+        range: null,
+        options: { lineNumberOnly: true },
+      },
+      { op: "frames", limit: 3, time: 200 },
+      snap,
+    ],
+  );
+  add(
+    "setSelectedLines is deferred while a refresh is pending",
+    split,
+    {
+      enableLineSelection: true,
+      onLineSelected: true,
+    },
+    [
+      { op: "set", fields: { ...SETUP_FIELDS, renderedData: RENDERED } },
+      { op: "flushManagers" },
+      { op: "set", fields: { lineStateRefreshPending: true } },
+      { op: "setSelectedLines", range: selected(2, 2, "additions") },
+      {
+        op: "setSelectedLines",
+        range: selected(3, 4, "additions"),
+        options: { notify: false },
+      },
+      snap,
+      { op: "frames", limit: 2, time: 0 },
+      { op: "flushDeferredLineState" },
+      { op: "frames", limit: 3, time: 50 },
+      snap,
+      { op: "flushDeferredLineState" },
+      snap,
+    ],
+  );
+  add(
+    "flushDeferredLineState without a deferred write only clears the flag",
+    split,
+    {},
+    [
+      { op: "set", fields: { lineStateRefreshPending: true } },
+      { op: "flushDeferredLineState" },
+      snap,
+    ],
+  );
   add("getHoveredLine reads the interaction manager", split, {}, [
     { op: "query", what: "getHoveredLine" },
   ]);
@@ -743,27 +1013,58 @@ function fuzz(random, count) {
     }
     const optionSpec = () => {
       const spec = {};
-      if (bool(0.4)) spec.theme = pick(["pierre-dark", { dark: "pierre-dark", light: "pierre-light" }, { dark: "pierre-light", light: "pierre-light" }]);
+      if (bool(0.4))
+        spec.theme = pick([
+          "pierre-dark",
+          { dark: "pierre-dark", light: "pierre-light" },
+          { dark: "pierre-light", light: "pierre-light" },
+        ]);
       if (bool(0.5)) spec.themeType = pick(["system", "light", "dark"]);
       if (bool(0.5)) spec.overflow = pick(["scroll", "wrap"]);
       if (bool(0.5)) spec.diffStyle = pick(["split", "unified"]);
-      if (bool(0.4)) spec.lineHoverHighlight = pick(["disabled", "both", "number", "line"]);
-      for (const flag of ["enableGutterUtility", "enableLineSelection", "controlledSelection", "disableFileHeader"]) {
+      if (bool(0.4))
+        spec.lineHoverHighlight = pick(["disabled", "both", "number", "line"]);
+      for (const flag of [
+        "enableGutterUtility",
+        "enableLineSelection",
+        "controlledSelection",
+        "disableFileHeader",
+      ]) {
         if (bool(0.4)) spec[flag] = bool();
       }
-      for (const flag of ["onLineSelected", "onLineSelectionStart", "onLineSelectionChange", "onLineSelectionEnd"]) {
+      for (const flag of [
+        "onLineSelected",
+        "onLineSelectionStart",
+        "onLineSelectionChange",
+        "onLineSelectionEnd",
+      ]) {
         if (bool(0.35)) spec[flag] = true;
       }
       // The two gutter utility APIs exclude each other (the constructor throws
       // on both); the conflict is a handwritten scenario and a rare draw.
-      const gutter = bool(0.03) ? "both" : pick([null, null, "onGutterUtilityClick", "hasRenderGutterUtility"]);
-      if (gutter === "both") spec.onGutterUtilityClick = spec.hasRenderGutterUtility = true;
+      const gutter = bool(0.03)
+        ? "both"
+        : pick([null, null, "onGutterUtilityClick", "hasRenderGutterUtility"]);
+      if (gutter === "both")
+        spec.onGutterUtilityClick = spec.hasRenderGutterUtility = true;
       else if (gutter !== null) spec[gutter] = true;
-      if (bool(0.5)) spec.hunkSeparators = pick(["simple", "metadata", "line-info", "line-info-basic", { fn: "a" }, { fn: "b" }]);
+      if (bool(0.5))
+        spec.hunkSeparators = pick([
+          "simple",
+          "metadata",
+          "line-info",
+          "line-info-basic",
+          { fn: "a" },
+          { fn: "b" },
+        ]);
       return spec;
     };
     const cached = () => ({
-      theme: pick([{ dark: "pierre-dark", light: "pierre-light" }, { dark: "pierre-light", light: "pierre-light" }, "pierre-dark"]),
+      theme: pick([
+        { dark: "pierre-dark", light: "pierre-light" },
+        { dark: "pierre-light", light: "pierre-light" },
+        "pierre-dark",
+      ]),
       themeStyles: pick(["s1", "s2"]),
       themeType: pick(["system", "light", "dark"]),
       baseThemeType: pick([undefined, "light", "dark"]),
@@ -777,7 +1078,9 @@ function fuzz(random, count) {
       ...(bool(0.6) ? { side: pick(["additions", "deletions"]) } : {}),
     });
     // Only the columns this world has (a unified pre has one code column).
-    const columns = split ? ["code-deletions", "code-additions"] : ["code-unified"];
+    const columns = split
+      ? ["code-deletions", "code-additions"]
+      : ["code-unified"];
     const nodeFields = () => {
       const fields = {};
       if (bool(0.5)) fields.pre = pick(["pre", null]);
@@ -790,28 +1093,80 @@ function fuzz(random, count) {
     const stepCount = 10 + random.int(30);
     for (let step = 0; step < stepCount; step++) {
       const roll = random.next();
-      if (roll < 0.1) steps.push({ op: "setOptions", options: bool(0.1) ? null : optionSpec() });
-      else if (roll < 0.18) steps.push({ op: "setThemeType", themeType: pick(["system", "light", "dark"]) });
+      if (roll < 0.1)
+        steps.push({
+          op: "setOptions",
+          options: bool(0.1) ? null : optionSpec(),
+        });
+      else if (roll < 0.18)
+        steps.push({
+          op: "setThemeType",
+          themeType: pick(["system", "light", "dark"]),
+        });
       else if (roll < 0.28) steps.push({ op: "set", fields: nodeFields() });
-      else if (roll < 0.34) steps.push({ op: "set", fields: { fileDiff: bool(0.1) ? null : diffName() } });
+      else if (roll < 0.34)
+        steps.push({
+          op: "set",
+          fields: { fileDiff: bool(0.1) ? null : diffName() },
+        });
       else if (roll < 0.4) {
         steps.push({
           op: "set",
-          fields: { renderedData: bool(0.15) ? null : { fileDiff: diffName(), lineAnnotations: bool(0.2) ? "EMPTY" : annotationName() } },
+          fields: {
+            renderedData: bool(0.15)
+              ? null
+              : {
+                  fileDiff: diffName(),
+                  lineAnnotations: bool(0.2) ? "EMPTY" : annotationName(),
+                },
+          },
         });
       } else if (roll < 0.43) {
         steps.push({
           op: "set",
-          fields: { headerHtml: pick([null, "<h>"]), headerDiff: bool(0.3) ? null : diffName() },
+          fields: {
+            headerHtml: pick([null, "<h>"]),
+            headerDiff: bool(0.3) ? null : diffName(),
+          },
         });
-      } else if (roll < 0.45) steps.push({ op: "set", fields: { appliedThemeCSS: bool(0.2) ? null : cached(), ...(bool(0.7) ? { fileContainer: pick(["pre", null]) } : {}) } });
-      else if (roll < 0.52) steps.push({ op: "setLineAnnotations", annotations: annotationName() });
+      } else if (roll < 0.45)
+        steps.push({
+          op: "set",
+          fields: {
+            appliedThemeCSS: bool(0.2) ? null : cached(),
+            ...(bool(0.7) ? { fileContainer: pick(["pre", null]) } : {}),
+          },
+        });
+      else if (roll < 0.52)
+        steps.push({ op: "setLineAnnotations", annotations: annotationName() });
       else if (roll < 0.62) steps.push({ op: "flushManagers" });
-      else if (roll < 0.7) steps.push({ op: "setSelectedLines", range: bool(0.15) ? null : range(), options: bool(0.4) ? { notify: pick([true, false]), lineNumberOnly: bool(0.3), ...(bool(0.3) ? { activeLineSide: pick(["additions", "deletions"]) } : {}) } : undefined });
-      else if (roll < 0.74) steps.push({ op: "set", fields: { lineStateRefreshPending: bool(0.6) } });
+      else if (roll < 0.7)
+        steps.push({
+          op: "setSelectedLines",
+          range: bool(0.15) ? null : range(),
+          options: bool(0.4)
+            ? {
+                notify: pick([true, false]),
+                lineNumberOnly: bool(0.3),
+                ...(bool(0.3)
+                  ? { activeLineSide: pick(["additions", "deletions"]) }
+                  : {}),
+              }
+            : undefined,
+        });
+      else if (roll < 0.74)
+        steps.push({
+          op: "set",
+          fields: { lineStateRefreshPending: bool(0.6) },
+        });
       else if (roll < 0.77) steps.push({ op: "flushDeferredLineState" });
       else if (roll < 0.8) {
-        const targets = ["pre", ...columns, ...columns.map((name) => name.replace("code-", "gutter-")), ...slotNames(world)];
+        const targets = [
+          "pre",
+          ...columns,
+          ...columns.map((name) => name.replace("code-", "gutter-")),
+          ...slotNames(world),
+        ];
         steps.push({
           op: "resize",
           entries: Array.from({ length: 1 + random.int(3) }, () => ({
@@ -820,10 +1175,26 @@ function fuzz(random, count) {
             inlineSize: random.int(500),
           })),
         });
-      } else if (roll < 0.82) steps.push({ op: "attr", target: "pre", name: "data-has-merge-conflict", value: pick([null, ""]) });
-      else if (roll < 0.83) steps.push({ op: "frames", limit: 1 + random.int(3), time: step * 16 });
+      } else if (roll < 0.82)
+        steps.push({
+          op: "attr",
+          target: "pre",
+          name: "data-has-merge-conflict",
+          value: pick([null, ""]),
+        });
+      else if (roll < 0.83)
+        steps.push({ op: "frames", limit: 1 + random.int(3), time: step * 16 });
       else if (roll < 0.9) {
-        const what = pick(["getLatestAnnotations", "getAnnotationsForDiff", "isNewAnnotations", "getWorkingDiff", "hasThemeChanged", "shouldApplyColumnVariables", "getLineIndex", "getHoveredLine"]);
+        const what = pick([
+          "getLatestAnnotations",
+          "getAnnotationsForDiff",
+          "isNewAnnotations",
+          "getWorkingDiff",
+          "hasThemeChanged",
+          "shouldApplyColumnVariables",
+          "getLineIndex",
+          "getHoveredLine",
+        ]);
         steps.push({
           op: "query",
           what,
@@ -848,11 +1219,23 @@ function fuzz(random, count) {
 
 export async function buildS12aLifecycle(oracle, random) {
   const { FileDiff } = await import(oracle.pierre("components/FileDiff.js"));
-  const { clearRenderQueue } = await import(oracle.pierre("managers/UniversalRenderingManager.js"));
-  const { EMPTY_LINE_ANNOTATIONS } = await import(oracle.pierre("constants.js"));
-  const { parseDiffFromFile } = await import(oracle.pierre("utils/parseDiffFromFile.js"));
+  const { clearRenderQueue } = await import(
+    oracle.pierre("managers/UniversalRenderingManager.js")
+  );
+  const { EMPTY_LINE_ANNOTATIONS } = await import(
+    oracle.pierre("constants.js")
+  );
+  const { parseDiffFromFile } = await import(
+    oracle.pierre("utils/parseDiffFromFile.js")
+  );
   const diffs = sceneInputs(parseDiffFromFile);
-  const api = { FileDiff, clearRenderQueue, EMPTY_LINE_ANNOTATIONS, diffs, annotations: ANNOTATIONS };
+  const api = {
+    FileDiff,
+    clearRenderQueue,
+    EMPTY_LINE_ANNOTATIONS,
+    diffs,
+    annotations: ANNOTATIONS,
+  };
   const scenarios = [...handwritten(), ...fuzz(random, 220)];
   const cases = scenarios.map((scenario) => {
     // JSON round trip: `undefined` fields drop out, as they do in the golden.

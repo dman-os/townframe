@@ -153,7 +153,8 @@ function fromAttrs(tag, attrs, children = []) {
 
 function predicateCases(random, api) {
   const pick = random.pick;
-  const mutateIf = (value, mutate) => (random.next() < 0.4 ? mutate(value) : value);
+  const mutateIf = (value, mutate) =>
+    random.next() < 0.4 ? mutate(value) : value;
   // Replaces exactly one key of a copy with the same key of a fresh value, so
   // every field gets cases where it alone differs.
   const mutateOne = (value, fresh) => {
@@ -272,15 +273,15 @@ function predicateCases(random, api) {
     if (random.next() < 0.6) {
       value.customProperties = {};
       for (const key of ["data-x", "data-y", "data-z"]) {
-        if (random.next() < 0.5) value.customProperties[key] = pick(["p", 1, 2.5]);
+        if (random.next() < 0.5)
+          value.customProperties[key] = pick(["p", 1, 2.5]);
       }
     }
     return value;
   };
   const pres = Array.from({ length: 300 }, () => {
     const left = random.next() < 0.1 ? undefined : pre();
-    const right =
-      random.next() < 0.1 ? undefined : mutateOne(clone(left), pre);
+    const right = random.next() < 0.1 ? undefined : mutateOne(clone(left), pre);
     return {
       left: left ?? null,
       right: right ?? null,
@@ -382,7 +383,10 @@ function optionCases(random, api) {
           });
         }
   }
-  const absent = { absent: true, expected: api.shouldUseTokenTransformer(undefined) };
+  const absent = {
+    absent: true,
+    expected: api.shouldUseTokenTransformer(undefined),
+  };
 
   const fileFor = () => ({ name: "n.ts", contents: "c" });
   const diffFileInput = [];
@@ -419,12 +423,18 @@ function domCases(random, api) {
     hostThemeStyle: api.createHostThemeStyleNode().snapshot(),
   }));
 
-  const styleNodes = ["style", "STYLE", "Style", "div", "styles", "code", "pre"].map(
-    (tag) => ({
-      tag,
-      expected: api.isStyleNode({ tagName: tag.toUpperCase(), nodeName: tag }),
-    }),
-  );
+  const styleNodes = [
+    "style",
+    "STYLE",
+    "Style",
+    "div",
+    "styles",
+    "code",
+    "pre",
+  ].map((tag) => ({
+    tag,
+    expected: api.isStyleNode({ tagName: tag.toUpperCase(), nodeName: tag }),
+  }));
 
   // setPreNodeProperties over fresh and pre-populated `pre` elements.
   const preAttrsPool = [
@@ -505,7 +515,16 @@ function domCases(random, api) {
 
   const hostTheme = withDocument(() => {
     const cases = [];
-    for (const css of ["", "   ", "\n\t", "a{b:c}", " x ", "\u00a0", "\ufeff", "q"]) {
+    for (const css of [
+      "",
+      "   ",
+      "\n\t",
+      "a{b:c}",
+      " x ",
+      "\u00a0",
+      "\ufeff",
+      "q",
+    ]) {
       for (const hasCurrent of [false, true]) {
         const shadowRoot = {
           childNodes: [],
@@ -625,14 +644,22 @@ async function platformCases(random, api) {
     "iPod touch",
     "Android",
   ];
-  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const savedNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
   const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const cases = [];
   try {
     for (let index = 0; index < 160; index++) {
       const info = {
         platform: random.pick(platforms),
-        userAgentDataPlatform: random.pick([undefined, "macOS", "Linux", "Windows"]),
+        userAgentDataPlatform: random.pick([
+          undefined,
+          "macOS",
+          "Linux",
+          "Windows",
+        ]),
         userAgent: random.pick(uas),
         hasSafariPushNotification: random.next() < 0.1,
       };
@@ -691,7 +718,10 @@ function scrollbarCases(api) {
     { connected: true, offsetHeight: 99, clientHeight: 1 },
     { connected: false, offsetHeight: 0, clientHeight: 0 },
   ];
-  const savedHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const savedHTMLElement = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "HTMLElement",
+  );
   const savedDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   class FakeHTMLElement {}
   Object.defineProperty(globalThis, "HTMLElement", {
@@ -714,8 +744,12 @@ function scrollbarCases(api) {
         host,
         appendChild(node) {
           probes.push(node.snapshot());
-          Object.defineProperty(node, "offsetHeight", { value: step.offsetHeight });
-          Object.defineProperty(node, "clientHeight", { value: step.clientHeight });
+          Object.defineProperty(node, "offsetHeight", {
+            value: step.offsetHeight,
+          });
+          Object.defineProperty(node, "clientHeight", {
+            value: step.clientHeight,
+          });
         },
       };
       const value = api.getMeasuredScrollbarGutter(shadowRoot);
