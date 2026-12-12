@@ -7,6 +7,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::datum::Universe;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DatumKinds;
@@ -32,13 +33,13 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::Standing;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Nodule;
-use big_cartridges_core::Version;
 use big_cartridges_core::config::Component;
 use big_cartridges_core::protocol::CartridgesError;
 use big_cartridges_core::protocol::GetCartridge;
 use big_cartridges_core::protocol::GetPublisher;
 use big_cartridges_core::protocol::InstallCartridge;
 use big_cartridges_core::protocol::ListCartridgeInstalls;
+use big_cartridges_core::protocol::ListCartridges;
 use big_cartridges_core::protocol::PublishCartridgeVersion;
 use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::StageCartridgeVersion;
@@ -51,15 +52,13 @@ use intxt_core::client::IntxtError;
 use intxt_core::generic::Body;
 use intxt_core::generic::Intxt;
 use intxt_core::generic::Title;
+use serde_json::Value;
 use service_client_core_rs::Client;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
-
-/// The version intxt's records are published under. A version label is immutable in the registry,
-/// so a change to the records needs a new one.
-const VERSION: &str = "0.1.0";
+use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -109,57 +108,49 @@ impl<H: HttpTransport + Clone> Native<H> {
     /// it and enables it. Cabinet refuses a write of a record whose schema no enabled cartridge
     /// brings (`UnknownSchema`), so this comes before the first [`Self::create`].
     ///
-    /// Safe to repeat: an installed cartridge is not republished, and enabling is idempotent.
+    /// Safe to repeat: when the node already has this build's records installed and enabled it
+    /// writes nothing. A node that installed another build's records is moved to this build's.
     pub async fn install(&self) -> Result<CartridgeId, Error> {
+        self.install_records(&UNIVERSE).await
+    }
+
+    /// [`Self::install`] for `records`, which a test gives an earlier build's.
+    async fn install_records(&self, records: &Universe) -> Result<CartridgeId, Error> {
         let client = self.client();
         let root = RequestContext::root;
-        let (id, enabled) = self.records().await?;
+        let (mut staging, mut enabled) = self.records(records).await?;
+        let id = staging.id.clone();
         if enabled.is_none() {
-            let version: Version = VERSION.parse().expect("a semver label");
-            let bundle = Bundle::new(&UNIVERSE, Vec::new());
-            let lexicons = bundle
-                .lexicons()
-                .expect("intxt's records are lexicon-aligned")
+            let held = client
+                .call(root(), ListCartridges {})
+                .await?
+                .cartridges
                 .into_iter()
-                .map(|lexicon| {
-                    let nsid = lexicon.id.parse().expect("a record id is an NSID");
-                    let file =
-                        serde_json::from_value(lexicon.file).expect("a Lexicon is an object");
-                    (nsid, file)
-                })
-                .collect();
-            // Only Body declares a storage form: its order is a collaborative list.
-            let body = bundle.document("Body").expect("Body is declared");
-            let sidecars = [(
-                Body::ID.parse().expect("a record id is an NSID"),
-                serde_json::from_value(body.into()).expect("a schema is an object"),
-            )]
-            .into();
-            let staged = client
-                .call(
-                    root(),
-                    StageCartridgeVersion {
-                        id: id.clone(),
-                        version: version.clone(),
-                        lexicons,
-                        sidecars,
-                        components: Default::default(),
-                    },
-                )
-                .await;
-            match staged {
-                Ok(mut envelope) => {
+                .find(|record| record.id == id);
+            let versions = || held.iter().flat_map(|record| &record.versions);
+            // An earlier install may have published this build and failed before installing it.
+            let published = versions()
+                .find(|held| held.version.0.build == staging.version.0.build)
+                .map(|held| held.version.clone());
+            let version = match published {
+                Some(version) => version,
+                None => {
+                    // The registry orders versions by precedence, which ignores the build, so
+                    // this one goes a patch after the highest it has held.
+                    if let Some(highest) = versions().map(|held| held.version.0.patch).max() {
+                        staging.version.0.patch = highest + 1;
+                    }
+                    let version = staging.version.clone();
+                    let mut envelope = client.call(root(), staging).await?;
                     envelope.authority = Some("org.example.intxt".into());
                     envelope.name = Some("intxt".into());
                     envelope.nodule = Some(Nodule::default());
                     client
                         .call(root(), PublishCartridgeVersion { envelope })
                         .await?;
+                    version
                 }
-                // An earlier install published and then failed before installing.
-                Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
-                Err(error) => return Err(error.into()),
-            }
+            };
             let doc_id = client
                 .call(root(), GetCartridge { id: id.clone() })
                 .await?
@@ -194,14 +185,18 @@ impl<H: HttpTransport + Clone> Native<H> {
                 )
                 .await?
                 .heads;
-            client
+            // Whether the records stay enabled across a new pin is the node's to answer.
+            enabled = client
                 .call(
                     root(),
                     InstallCartridge {
                         cartridge: version_pin(doc_id, &version, heads),
                     },
                 )
-                .await?;
+                .await?
+                .install
+                .nodule
+                .map(|nodule| nodule.enabled);
         }
         if enabled == Some(true) {
             return Ok(id);
@@ -219,22 +214,88 @@ impl<H: HttpTransport + Clone> Native<H> {
         Ok(id)
     }
 
-    /// The id intxt's cartridge has on this node, and whether its records are installed (`Some`) and
-    /// enabled.
-    async fn records(&self) -> Result<(CartridgeId, Option<bool>), Error> {
+    /// What this node would be asked to stage for `records`, and whether it has that build
+    /// installed (`Some`) and enabled. Another build's install is `None`.
+    ///
+    /// The staging names intxt's cartridge under the node's own publisher and carries every
+    /// record's Lexicon, which states what a value is, and a sidecar for each record that declares
+    /// how the node stores it (`body.order` as a list, so concurrent appends merge). A record that
+    /// declares no storage form needs none: every position keeps the plain JSON kind its Lexicon
+    /// states.
+    ///
+    /// Its version is `0.1.0+<build>`. A published version never changes content, so the build
+    /// names what is published (the first 16 hex of the BLAKE3 over the Lexicons and sidecars): a
+    /// build with other records is another version without anybody raising a label.
+    async fn records(
+        &self,
+        records: &Universe,
+    ) -> Result<(StageCartridgeVersion, Option<bool>), Error> {
+        fn declares_storage(value: &Value) -> bool {
+            match value {
+                Value::Object(map) => {
+                    map.contains_key("x-automerge") || map.values().any(declares_storage)
+                }
+                Value::Array(items) => items.iter().any(declares_storage),
+                _ => false,
+            }
+        }
         let client = self.client();
         let publisher = client
             .call(RequestContext::root(), GetPublisher {})
             .await?
             .publisher;
-        let id = CartridgeId::new(&publisher, "intxt").expect("`intxt` is a cartridge name");
+        let bundle = Bundle::new(records, Vec::new());
+        let nsid = |id: &str| id.parse().expect("a record id is an NSID");
+        let object = |value: Value| serde_json::from_value(value).expect("a schema is an object");
+        let lexicons: BTreeMap<_, _> = bundle
+            .lexicons()
+            .expect("intxt's records are lexicon-aligned")
+            .into_iter()
+            .map(|lexicon| (nsid(&lexicon.id), object(lexicon.file)))
+            .collect();
+        let sidecars: BTreeMap<_, _> = records
+            .datums
+            .iter()
+            .filter_map(|datum| {
+                let document = Value::from(
+                    bundle
+                        .document(&datum.name)
+                        .expect("every declared record renders its document"),
+                );
+                declares_storage(&document).then(|| (nsid(&datum.id), object(document)))
+            })
+            .collect();
+        let published = serde_json::to_vec(&(&lexicons, &sidecars)).expect("schemas serialize");
+        let build = &blake3::hash(&published).to_hex()[..16];
+        let staging = StageCartridgeVersion {
+            id: CartridgeId::new(&publisher, "intxt").expect("`intxt` is a cartridge name"),
+            version: format!("0.1.0+{build}")
+                .parse()
+                .expect("a hex build makes a semver label"),
+            lexicons,
+            sidecars,
+            components: Default::default(),
+        };
         let installs = client
             .call(RequestContext::root(), ListCartridgeInstalls {})
             .await?
             .installs;
+        // An install pins `org.example.daybook.cartridge/<version>`, and the version ends in the
+        // build.
+        let pinned = format!("+{build}");
         let enabled = installs
             .iter()
-            .find(|record| record.cartridge_id == id)
+            .find(|record| {
+                record.cartridge_id == staging.id
+                    && record
+                        .install
+                        .cartridge
+                        .location()
+                        .reference()
+                        .key()
+                        .slot_bytes()
+                        .ends_with(pinned.as_bytes())
+            })
             .map(|record| {
                 record
                     .install
@@ -242,7 +303,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                     .as_ref()
                     .is_some_and(|nodule| nodule.enabled)
             });
-        Ok((id, enabled))
+        Ok((staging, enabled))
     }
 
     /// One attempt at a new intxt: a root drawer, an index document the drawer owns, and the index's
@@ -259,7 +320,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         title: Title,
         command: CommandId,
     ) -> Result<(DrawerRef, DocId), Error> {
-        if self.records().await?.1 != Some(true) {
+        if self.records(&UNIVERSE).await?.1 != Some(true) {
             return Err(Error::NotInstalled);
         }
         let client = self.client();

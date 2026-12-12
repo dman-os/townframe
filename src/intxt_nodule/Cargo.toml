@@ -19,6 +19,7 @@ service_client_core_rs.workspace = true
 service_core_rs.workspace = true
 #
 # external
+blake3.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
