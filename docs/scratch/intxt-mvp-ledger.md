@@ -72,6 +72,20 @@ Use disposable data and fresh profiles. Never put actual secrets, invite links o
 
 `DocScope.drawers` and `Predicate::InDrawer` encode the drawer **key** in a `DocId` slot, as in Lab. Passing the descriptor for this scope yielded `Denied`. Only use that encoding at the Docs boundary; do not use it as a document reference.
 
+### Retry gate — blocked at Cabinet
+
+A successful allocation followed by a dropped HTTP response is reproducible on the release base. `wip/intxt/cabinet-allocation-repro` at `338593766` is a local **failing** test commit based on `7accec269`, separate from the integration tip. On that branch run:
+
+```sh
+cargo nextest run -p intxt_nodule --no-fail-fast -E 'test(idempotency_key) | test(lost_allocation_reply)'
+```
+
+- `lost_allocation_reply_create_drawer`: one new drawer before replay; **two** after a fresh caller repeats the same request and `Idempotency-Key` on the same node.
+- `lost_allocation_reply_put_doc`: one owned document before replay; **two** after replay with the same handle, drawer, `doc: None` and header.
+- `idempotency_key_reopens_one_intxt`: two distinct keys with the same title correctly create two roots. Repeating the first key via the native sequence leaves **three** roots: `WriteDatums` refuses `CommandReused` because both allocations have already run again and the write targets another document.
+
+`src/big_cabinet/keyline_drawers/host_service.rs` passes the add request to `host.rs::add_doc`, which founds a new document for `None`; there is no allocation command in either request. The integration tip does **not** replay. It reports an indeterminate allocation; a partial root, possibly with an unmarked document, can remain. Neither is a published intxt. Keep `create_once` private. Nodules needs to supply node-local replay of both allocations (including after a lost response and rejecting changed input), or one equivalent collection operation. Re-run these tests against that contract before exposing create. No client-side ledger, title lookup or blind cleanup.
+
 ## Coordination before submission
 
 - **Nodules:** clarify collection-level add/remove guarantees, owned-create retry, Relay-only child links, retention and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.

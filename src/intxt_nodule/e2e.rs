@@ -19,6 +19,8 @@ use intxt_core::client::Index;
 use intxt_core::client::IntxtError;
 use intxt_core::generic::Body;
 
+mod retries;
+
 fn title() -> Title {
     Title {
         title: "Port the sync".into(),
