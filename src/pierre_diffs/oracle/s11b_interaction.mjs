@@ -31,7 +31,9 @@ function parseSelector(selector) {
   // Commas inside `[...]` (a split-view line index) do not separate selectors.
   return selector.split(/,(?![^[]*\])/).map((part) => {
     const conditions = [];
-    for (const match of part.trim().matchAll(/\[([a-z-]+)(?:([\^*]?=)"([^"]*)")?\]/g)) {
+    for (const match of part
+      .trim()
+      .matchAll(/\[([a-z-]+)(?:([\^*]?=)"([^"]*)")?\]/g)) {
       conditions.push({ name: match[1], operator: match[2], value: match[3] });
     }
     return conditions;
@@ -45,7 +47,9 @@ function matches(element, parsed) {
       if (actual === null) return false;
       if (operator === undefined) return true;
       if (operator === "=") return actual === value;
-      return operator === "*=" ? actual.includes(value) : actual.startsWith(value);
+      return operator === "*="
+        ? actual.includes(value)
+        : actual.startsWith(value);
     }),
   );
 }
@@ -93,7 +97,9 @@ export class FakeNode extends FakeHTMLElement {
   }
   get dataset() {
     return Object.fromEntries(
-      this.attrs.filter(([key]) => key.startsWith("data-")).map(([key]) => [key.slice(5), ""]),
+      this.attrs
+        .filter(([key]) => key.startsWith("data-"))
+        .map(([key]) => [key.slice(5), ""]),
     );
   }
   get scrollLeft() {
@@ -104,8 +110,10 @@ export class FakeNode extends FakeHTMLElement {
   }
   get style() {
     return {
-      setProperty: (property, value) => ctx.emit("style.set", ctx.nm(this), property, value),
-      removeProperty: (property) => ctx.emit("style.remove", ctx.nm(this), property),
+      setProperty: (property, value) =>
+        ctx.emit("style.set", ctx.nm(this), property, value),
+      removeProperty: (property) =>
+        ctx.emit("style.remove", ctx.nm(this), property),
     };
   }
   scrollTo({ left }) {
@@ -135,7 +143,9 @@ export class FakeNode extends FakeHTMLElement {
   }
   detachQuietly() {
     if (this.parentNode) {
-      this.parentNode.childNodes = this.parentNode.childNodes.filter((n) => n !== this);
+      this.parentNode.childNodes = this.parentNode.childNodes.filter(
+        (n) => n !== this,
+      );
       this.parentNode = null;
     }
   }
@@ -156,7 +166,8 @@ export class FakeNode extends FakeHTMLElement {
   }
   closest(selector) {
     const parsed = parseSelector(selector);
-    for (let node = this; node; node = node.parentNode) if (matches(node, parsed)) return node;
+    for (let node = this; node; node = node.parentNode)
+      if (matches(node, parsed)) return node;
     return null;
   }
   querySelectorAll(selector) {
@@ -221,7 +232,8 @@ function parseHtml(html) {
       continue;
     }
     const tag = /^<([a-zA-Z][a-zA-Z0-9]*)/.exec(text)[1];
-    const node = tag.toLowerCase() === "button" ? new FakeButton() : new FakeNode(tag);
+    const node =
+      tag.toLowerCase() === "button" ? new FakeButton() : new FakeNode(tag);
     node.internal = true;
     ctx.created.push(node);
     for (const attr of text.matchAll(/\s([a-zA-Z-]+)(?:="([^"]*)")?/g)) {
@@ -245,7 +257,8 @@ export function makeWorld(spec, rec) {
   const byName = new Map();
   const nm = (node) => {
     if (node.label !== undefined) return node.label;
-    if (node.getAttribute("data-gutter-utility-slot") !== null) return "$container";
+    if (node.getAttribute("data-gutter-utility-slot") !== null)
+      return "$container";
     if (node.tagName === "SLOT") return "$slot";
     if (node instanceof FakeButton) return "$button";
     return "$temp";
@@ -255,7 +268,8 @@ export function makeWorld(spec, rec) {
     const element = new FakeNode(description.tag);
     element.label = description.name;
     byName.set(description.name, element);
-    for (const [key, value] of description.attrs ?? []) element.attrs.push([key, value]);
+    for (const [key, value] of description.attrs ?? [])
+      element.attrs.push([key, value]);
     if (parent) {
       element.parentNode = parent;
       parent.childNodes.push(element);
@@ -290,10 +304,20 @@ export function makeWorld(spec, rec) {
       documentListeners.delete(type);
     },
   };
-  if (spec.hitTestAvailable !== false) fakeDocument.elementFromPoint = elementFromPoint;
+  if (spec.hitTestAvailable !== false)
+    fakeDocument.elementFromPoint = elementFromPoint;
 
   ctx = { emit, nm, rootNode, preListeners, created: [] };
-  return { byName, nm, emit, state, fakeDocument, preListeners, documentListeners, roots };
+  return {
+    byName,
+    nm,
+    emit,
+    state,
+    fakeDocument,
+    preListeners,
+    documentListeners,
+    roots,
+  };
 }
 
 // ---- running one scenario -------------------------------------------------------
@@ -332,7 +356,11 @@ function runScenario(api, scenario) {
   const saved = new Map();
   for (const [key, value] of Object.entries(globals)) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      writable: true,
+      value,
+    });
   }
   const savedError = console.error;
   console.error = () => {};
@@ -391,7 +419,8 @@ function runScenario(api, scenario) {
       if (spec[flag]) options[name] = line(name);
     }
     if (spec.onGutterUtilityClick) {
-      options.onGutterUtilityClick = (range) => rec("onGutterUtilityClick", rangeOut(range));
+      options.onGutterUtilityClick = (range) =>
+        rec("onGutterUtilityClick", rangeOut(range));
     }
     for (const name of [
       "onLineSelected",
@@ -403,10 +432,16 @@ function runScenario(api, scenario) {
     }
     if (spec.onHunkExpand) {
       options.onHunkExpand = (hunkIndex, direction, override) =>
-        rec("onHunkExpand", hunkIndex, direction, override === Number.POSITIVE_INFINITY ? "inf" : (override ?? null));
+        rec(
+          "onHunkExpand",
+          hunkIndex,
+          direction,
+          override === Number.POSITIVE_INFINITY ? "inf" : (override ?? null),
+        );
     }
     if (spec.lineIndex != null) {
-      options.getLineIndex = (lineNumber, side) => spec.lineIndex[`${side}:${lineNumber}`];
+      options.getLineIndex = (lineNumber, side) =>
+        spec.lineIndex[`${side}:${lineNumber}`];
     }
     return options;
   }
@@ -441,7 +476,10 @@ function runScenario(api, scenario) {
             const base = buildOptions(spec);
             manager.setOptions(
               pluckInteractionOptions(
-                { ...base, ...(render ? { renderGutterUtility: () => null } : {}) },
+                {
+                  ...base,
+                  ...(render ? { renderGutterUtility: () => null } : {}),
+                },
                 base.onHunkExpand,
                 base.getLineIndex,
               ),
@@ -471,7 +509,8 @@ function runScenario(api, scenario) {
             break;
           case "attr": {
             const node = el(step.target);
-            if (step.value == null) node.attrs = node.attrs.filter(([k]) => k !== step.name);
+            if (step.value == null)
+              node.attrs = node.attrs.filter(([k]) => k !== step.name);
             else {
               const found = node.attrs.find(([k]) => k === step.name);
               if (found) found[1] = step.value;
@@ -481,13 +520,18 @@ function runScenario(api, scenario) {
           }
           case "frames": {
             let rounds = 0;
-            while (rounds < step.limit && runRound(step.time + 16 * (rounds + 1))) rounds++;
+            while (
+              rounds < step.limit &&
+              runRound(step.time + 16 * (rounds + 1))
+            )
+              rounds++;
             break;
           }
           case "event": {
             const target = el(step.target);
             const path = [];
-            for (let node = target; node; node = node.parentNode) path.push(node);
+            for (let node = target; node; node = node.parentNode)
+              path.push(node);
             path.push({ shadowRoot: true }, { document: true });
             let prevented = false;
             let stopped = false;
@@ -512,9 +556,12 @@ function runScenario(api, scenario) {
               pointerdown: () => manager.handlePointerDown(event),
               pointermove: () => manager.handlePointerMove(event),
               pointerleave: () => manager.handlePointerLeave(event),
-              "document:pointermove": () => manager.handleDocumentPointerMove(event),
-              "document:pointerup": () => manager.handleDocumentPointerUp(event),
-              "document:pointercancel": () => manager.handleDocumentPointerCancel(event),
+              "document:pointermove": () =>
+                manager.handleDocumentPointerMove(event),
+              "document:pointerup": () =>
+                manager.handleDocumentPointerUp(event),
+              "document:pointercancel": () =>
+                manager.handleDocumentPointerCancel(event),
             };
             const isDocument = step.type.startsWith("document:");
             const registered = isDocument
@@ -560,35 +607,67 @@ export function fileFixture(lineCount, annotated = []) {
   for (let index = 0; index < lineCount; index++) {
     const lineNumber = index + 1;
     gutterRows.push(
-      node("div", [
-        ["data-column-number", `${lineNumber}`],
-        ["data-line-index", `${index}`],
-        ["data-line-type", "context"],
-      ], [node("span", [], [], `gnum${lineNumber}`)], `g${lineNumber}`),
+      node(
+        "div",
+        [
+          ["data-column-number", `${lineNumber}`],
+          ["data-line-index", `${index}`],
+          ["data-line-type", "context"],
+        ],
+        [node("span", [], [], `gnum${lineNumber}`)],
+        `g${lineNumber}`,
+      ),
     );
     contentRows.push(
-      node("div", [
-        ["data-line", `${lineNumber}`],
-        ["data-line-index", `${index}`],
-        ["data-line-type", "context"],
-      ], [node("span", [["data-char", "0"]], [], `tok${lineNumber}`)], `c${lineNumber}`),
+      node(
+        "div",
+        [
+          ["data-line", `${lineNumber}`],
+          ["data-line-index", `${index}`],
+          ["data-line-type", "context"],
+        ],
+        [node("span", [["data-char", "0"]], [], `tok${lineNumber}`)],
+        `c${lineNumber}`,
+      ),
     );
     if (annotated.includes(lineNumber)) {
-      gutterRows.push(node("div", [["data-gutter-buffer", "annotation"]], [], `gbuf${lineNumber}`));
+      gutterRows.push(
+        node(
+          "div",
+          [["data-gutter-buffer", "annotation"]],
+          [],
+          `gbuf${lineNumber}`,
+        ),
+      );
       const slotName = `annotation-${lineNumber}`;
       contentRows.push(
-        node("div", [["data-line-annotation", `${lineNumber},${lineNumber}`]], [
-          node("slot", [["name", slotName]], [], `slot${lineNumber}`),
-        ], `a${lineNumber}`),
+        node(
+          "div",
+          [["data-line-annotation", `${lineNumber},${lineNumber}`]],
+          [node("slot", [["name", slotName]], [], `slot${lineNumber}`)],
+          `a${lineNumber}`,
+        ),
       );
-      light.push(node("div", [["slot", slotName]], [node("span", [], [], `lc${lineNumber}`)], `light${lineNumber}`));
+      light.push(
+        node(
+          "div",
+          [["slot", slotName]],
+          [node("span", [], [], `lc${lineNumber}`)],
+          `light${lineNumber}`,
+        ),
+      );
       slots[`light${lineNumber}`] = `slot${lineNumber}`;
     }
   }
-  const code = node("div", [["data-code", ""]], [
-    node("div", [["data-gutter", ""]], gutterRows, "gutter"),
-    node("div", [["data-content", ""]], contentRows, "content"),
-  ], "code");
+  const code = node(
+    "div",
+    [["data-code", ""]],
+    [
+      node("div", [["data-gutter", ""]], gutterRows, "gutter"),
+      node("div", [["data-content", ""]], contentRows, "content"),
+    ],
+    "code",
+  );
   return { tree: [node("pre", [], [code], "pre"), ...light], slots };
 }
 
@@ -609,36 +688,133 @@ export function diffFixture(split, rows) {
     const gutterRows = [];
     const contentRows = [];
     list.forEach((row, position) => {
-      const lineNumber = kind === "deletions" ? row.del : kind === "additions" ? row.add : (row.add ?? row.del);
-      const lineType = row.type === "add" ? "change-addition" : row.type === "del" ? "change-deletion" : "context";
+      const lineNumber =
+        kind === "deletions"
+          ? row.del
+          : kind === "additions"
+            ? row.add
+            : (row.add ?? row.del);
+      const lineType =
+        row.type === "add"
+          ? "change-addition"
+          : row.type === "del"
+            ? "change-deletion"
+            : "context";
       const index = `${row.unified ?? rows.indexOf(row)},${position}`;
       const tag = `${kind[0]}${lineNumber}`;
-      gutterRows.push(node("div", [["data-column-number", `${lineNumber}`], ["data-line-index", index], ["data-line-type", lineType]], [node("span", [], [], `gnum-${tag}`)], `g-${tag}`));
-      contentRows.push(node("div", [["data-line", `${lineNumber}`], ["data-line-index", index], ["data-line-type", lineType]], [node("span", [["data-char", "0"]], [], `tok-${tag}`)], `c-${tag}`));
+      gutterRows.push(
+        node(
+          "div",
+          [
+            ["data-column-number", `${lineNumber}`],
+            ["data-line-index", index],
+            ["data-line-type", lineType],
+          ],
+          [node("span", [], [], `gnum-${tag}`)],
+          `g-${tag}`,
+        ),
+      );
+      contentRows.push(
+        node(
+          "div",
+          [
+            ["data-line", `${lineNumber}`],
+            ["data-line-index", index],
+            ["data-line-type", lineType],
+          ],
+          [node("span", [["data-char", "0"]], [], `tok-${tag}`)],
+          `c-${tag}`,
+        ),
+      );
       if (row.annotation) {
         const slotName = `annotation-${kind === "unified" ? (row.add != null ? "additions" : "deletions") : kind}-${lineNumber}`;
-        gutterRows.push(node("div", [["data-gutter-buffer", "annotation"]], [], `gbuf-${tag}`));
-        contentRows.push(node("div", [["data-line-annotation", `${lineNumber},${lineNumber}`]], [node("slot", [["name", slotName]], [], `slot-${tag}`)], `a-${tag}`));
-        light.push(node("div", [["slot", slotName]], [node("span", [], [], `lc-${tag}`)], `light-${tag}`));
+        gutterRows.push(
+          node(
+            "div",
+            [["data-gutter-buffer", "annotation"]],
+            [],
+            `gbuf-${tag}`,
+          ),
+        );
+        contentRows.push(
+          node(
+            "div",
+            [["data-line-annotation", `${lineNumber},${lineNumber}`]],
+            [node("slot", [["name", slotName]], [], `slot-${tag}`)],
+            `a-${tag}`,
+          ),
+        );
+        light.push(
+          node(
+            "div",
+            [["slot", slotName]],
+            [node("span", [], [], `lc-${tag}`)],
+            `light-${tag}`,
+          ),
+        );
         slots[`light-${tag}`] = `slot-${tag}`;
       }
     });
-    const attrs = [["data-code", ""], [`data-${kind}`, ""]];
-    return node("code", attrs, [
-      node("div", [["data-gutter", ""]], gutterRows, `gutter-${kind}`),
-      node("div", [["data-content", ""]], contentRows, `content-${kind}`),
-    ], `code-${kind}`);
+    const attrs = [
+      ["data-code", ""],
+      [`data-${kind}`, ""],
+    ];
+    return node(
+      "code",
+      attrs,
+      [
+        node("div", [["data-gutter", ""]], gutterRows, `gutter-${kind}`),
+        node("div", [["data-content", ""]], contentRows, `content-${kind}`),
+      ],
+      `code-${kind}`,
+    );
   });
-  const separator = node("div", [["data-separator", ""], ["data-expand-index", "3"]], [
-    node("div", [["data-unmodified-lines", ""]], [
-      node("button", [["data-expand-button", ""], ["data-expand-up", ""]], [node("svg", [], [], "sep-svg")], "sep-up"),
-      node("button", [["data-expand-button", ""], ["data-expand-all-button", ""]], [], "sep-all"),
-    ], "sep-lines"),
-  ], "sep");
+  const separator = node(
+    "div",
+    [
+      ["data-separator", ""],
+      ["data-expand-index", "3"],
+    ],
+    [
+      node(
+        "div",
+        [["data-unmodified-lines", ""]],
+        [
+          node(
+            "button",
+            [
+              ["data-expand-button", ""],
+              ["data-expand-up", ""],
+            ],
+            [node("svg", [], [], "sep-svg")],
+            "sep-up",
+          ),
+          node(
+            "button",
+            [
+              ["data-expand-button", ""],
+              ["data-expand-all-button", ""],
+            ],
+            [],
+            "sep-all",
+          ),
+        ],
+        "sep-lines",
+      ),
+    ],
+    "sep",
+  );
   // The separator row exists in both columns of the first code element.
   codes[0].children.at(-1).children.push(separator);
-  codes[0].children[0].children.push(node("div", [["data-separator", ""]], [], "gsep"));
-  const pre = node("pre", [["data-diff-type", split ? "split" : "single"]], codes, "pre");
+  codes[0].children[0].children.push(
+    node("div", [["data-separator", ""]], [], "gsep"),
+  );
+  const pre = node(
+    "pre",
+    [["data-diff-type", split ? "split" : "single"]],
+    codes,
+    "pre",
+  );
   return { tree: [pre, ...light], slots };
 }
 
@@ -657,14 +833,21 @@ function lineIndexTable(rows, split) {
     for (const side of ["additions", "deletions", "undefined"]) {
       const key = side === "deletions" ? "del" : "add";
       let row = rows.find((candidate) => candidate[key] === lineNumber);
-      if (row === undefined) row = rows.find((candidate) => candidate.add === lineNumber || candidate.del === lineNumber);
+      if (row === undefined)
+        row = rows.find(
+          (candidate) =>
+            candidate.add === lineNumber || candidate.del === lineNumber,
+        );
       if (row === undefined) {
         if (lineNumber === 8) continue;
         row = rows.at(-1);
       }
       const { unified, delPos, addPos } = place(row);
       const splitIndex = side === "deletions" ? delPos : addPos;
-      table[`${side}:${lineNumber}`] = [unified, split ? Math.max(splitIndex, 0) : unified];
+      table[`${side}:${lineNumber}`] = [
+        unified,
+        split ? Math.max(splitIndex, 0) : unified,
+      ];
     }
   }
   return table;
@@ -730,210 +913,395 @@ function handwritten() {
     ev("click", "gutter"),
     { op: "cleanUp" },
   ]);
-  add("file: line selection by number, shift extend, drag, release", "file", file, all, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g2", { pointerId: 7 }),
-    ev("document:pointermove", "c4", { pointerId: 7 }),
-    ev("document:pointermove", "c5", { pointerId: 8 }),
-    ev("document:pointerup", "c5", { pointerId: 7 }),
-    { op: "frames", limit: 5, time: 0 },
-    { op: "getSelection" },
-    ev("pointerdown", "g7", { pointerId: 2, shiftKey: true }),
-    ev("document:pointerup", "g7", { pointerId: 2 }),
-    { op: "frames", limit: 5, time: 100 },
-    { op: "getSelection" },
-    ev("pointerdown", "g1", { pointerId: 3, shiftKey: true }),
-    ev("document:pointercancel", "g1", { pointerId: 3 }),
-    { op: "getSelection" },
-    { op: "cleanUp" },
-  ]);
-  add("file: single line then click again unselects, drag turns into a select", "file", file, all, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g2", { pointerId: 1 }),
-    ev("document:pointerup", "g2", { pointerId: 1 }),
-    { op: "frames", limit: 3, time: 0 },
-    ev("pointerdown", "g2", { pointerId: 1 }),
-    ev("document:pointerup", "g2", { pointerId: 1 }),
-    { op: "frames", limit: 3, time: 50 },
-    ev("pointerdown", "g2", { pointerId: 1 }),
-    ev("pointerdown", "g2", { pointerId: 1 }),
-    ev("document:pointerup", "g2", { pointerId: 1 }),
-    ev("pointerdown", "g2", { pointerId: 4 }),
-    ev("document:pointermove", "g2", { pointerId: 4 }),
-    ev("document:pointermove", "g3", { pointerId: 4 }),
-    ev("document:pointerup", "g3", { pointerId: 4 }),
-    { op: "frames", limit: 3, time: 100 },
-    { op: "cleanUp" },
-  ]);
-  add("file: touch tap on a gutter row reveals the utility, content drag does not", "file", file, all, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "c3", { pointerType: "touch" }),
-    ev("document:pointerup", "c3", { pointerType: "touch" }),
-    ev("pointerdown", "g5", { pointerType: "touch", pointerId: 9 }),
-    ev("document:pointerup", "g5", { pointerType: "touch", pointerId: 9 }),
-    ev("pointerdown", "c6", { pointerType: "mouse", button: 2 }),
-    ev("pointerdown", "g6", { pointerType: "pen", pointerId: 3 }),
-    ev("document:pointerup", "g6", { pointerType: "pen", pointerId: 3 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "cleanUp" },
-  ]);
-  add("file: set selection with notify, style and dirty paths", "file", file, all, [
-    { op: "setup", pre: "pre" },
-    { op: "setSelection", range: { start: 2, end: 5 } },
-    { op: "setSelection", range: { start: 2, end: 5 } },
-    { op: "setSelection", range: { start: 2, end: 5 }, options: { lineNumberOnly: true } },
-    { op: "setSelection", range: { start: 5, end: 2 }, options: { notify: false } },
-    { op: "setSelection", range: { start: 3, end: 3 } },
-    { op: "setSelection", range: null },
-    { op: "setSelectionDirty" },
-    { op: "isSelectionDirty" },
-    { op: "setSelection", range: null },
-    { op: "isSelectionDirty" },
-    { op: "setSelection", range: { start: 1, end: 8 } },
-    { op: "cleanUp" },
-    { op: "setSelection", range: { start: 1, end: 2 } },
-  ]);
+  add(
+    "file: line selection by number, shift extend, drag, release",
+    "file",
+    file,
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g2", { pointerId: 7 }),
+      ev("document:pointermove", "c4", { pointerId: 7 }),
+      ev("document:pointermove", "c5", { pointerId: 8 }),
+      ev("document:pointerup", "c5", { pointerId: 7 }),
+      { op: "frames", limit: 5, time: 0 },
+      { op: "getSelection" },
+      ev("pointerdown", "g7", { pointerId: 2, shiftKey: true }),
+      ev("document:pointerup", "g7", { pointerId: 2 }),
+      { op: "frames", limit: 5, time: 100 },
+      { op: "getSelection" },
+      ev("pointerdown", "g1", { pointerId: 3, shiftKey: true }),
+      ev("document:pointercancel", "g1", { pointerId: 3 }),
+      { op: "getSelection" },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: single line then click again unselects, drag turns into a select",
+    "file",
+    file,
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g2", { pointerId: 1 }),
+      ev("document:pointerup", "g2", { pointerId: 1 }),
+      { op: "frames", limit: 3, time: 0 },
+      ev("pointerdown", "g2", { pointerId: 1 }),
+      ev("document:pointerup", "g2", { pointerId: 1 }),
+      { op: "frames", limit: 3, time: 50 },
+      ev("pointerdown", "g2", { pointerId: 1 }),
+      ev("pointerdown", "g2", { pointerId: 1 }),
+      ev("document:pointerup", "g2", { pointerId: 1 }),
+      ev("pointerdown", "g2", { pointerId: 4 }),
+      ev("document:pointermove", "g2", { pointerId: 4 }),
+      ev("document:pointermove", "g3", { pointerId: 4 }),
+      ev("document:pointerup", "g3", { pointerId: 4 }),
+      { op: "frames", limit: 3, time: 100 },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: touch tap on a gutter row reveals the utility, content drag does not",
+    "file",
+    file,
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "c3", { pointerType: "touch" }),
+      ev("document:pointerup", "c3", { pointerType: "touch" }),
+      ev("pointerdown", "g5", { pointerType: "touch", pointerId: 9 }),
+      ev("document:pointerup", "g5", { pointerType: "touch", pointerId: 9 }),
+      ev("pointerdown", "c6", { pointerType: "mouse", button: 2 }),
+      ev("pointerdown", "g6", { pointerType: "pen", pointerId: 3 }),
+      ev("document:pointerup", "g6", { pointerType: "pen", pointerId: 3 }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: set selection with notify, style and dirty paths",
+    "file",
+    file,
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      { op: "setSelection", range: { start: 2, end: 5 } },
+      { op: "setSelection", range: { start: 2, end: 5 } },
+      {
+        op: "setSelection",
+        range: { start: 2, end: 5 },
+        options: { lineNumberOnly: true },
+      },
+      {
+        op: "setSelection",
+        range: { start: 5, end: 2 },
+        options: { notify: false },
+      },
+      { op: "setSelection", range: { start: 3, end: 3 } },
+      { op: "setSelection", range: null },
+      { op: "setSelectionDirty" },
+      { op: "isSelectionDirty" },
+      { op: "setSelection", range: null },
+      { op: "isSelectionDirty" },
+      { op: "setSelection", range: { start: 1, end: 8 } },
+      { op: "cleanUp" },
+      { op: "setSelection", range: { start: 1, end: 2 } },
+    ],
+  );
   add("file: annotation rows inside a selection", "file", file, all, [
     { op: "setup", pre: "pre" },
     { op: "setSelection", range: { start: 2, end: 4 } },
     { op: "setSelection", range: { start: 3, end: 3 } },
     { op: "setSelection", range: { start: 3, end: 5 } },
     { op: "setSelection", range: { start: 1, end: 3 } },
-    { op: "setSelection", range: { start: 3, end: 3 }, options: { lineNumberOnly: true } },
+    {
+      op: "setSelection",
+      range: { start: 3, end: 3 },
+      options: { lineNumberOnly: true },
+    },
     { op: "cleanUp" },
   ]);
-  add("file: touch drag follows coordinates, annotations and slotted content", "file", { ...file, hits: { "10,10": "c5", "11,11": "tok6", "12,12": "a3", "13,13": "lc3", "14,14": "gbuf3", "15,15": "pre", "16,16": null } }, all, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g2", { pointerType: "touch", pointerId: 5 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 10, clientY: 10 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 11, clientY: 11 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 12, clientY: 12 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 13, clientY: 13 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 14, clientY: 14 }),
-    ev("document:pointermove", "g2", { pointerType: "touch", pointerId: 5, clientX: 15, clientY: 15 }),
-    ev("document:pointermove", "g8", { pointerType: "touch", pointerId: 5, clientX: 16, clientY: 16 }),
-    ev("document:pointermove", "g8", { pointerType: "touch", pointerId: 5 }),
-    ev("document:pointerup", "g8", { pointerType: "touch", pointerId: 5, clientX: 10, clientY: 10 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "cleanUp" },
-  ]);
-  add("file: drag falls back to the event path without hit testing", "file", { ...file, hitTestAvailable: false }, all, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g2", { pointerId: 5 }),
-    ev("document:pointermove", "c6", { pointerId: 5, clientX: 1, clientY: 1 }),
-    ev("document:pointerup", "c6", { pointerId: 5, clientX: 1, clientY: 1 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "cleanUp" },
-  ]);
-  add("file: gutter utility drag selects and notifies with line selection off", "file", file, {
-    enableGutterUtility: true,
-    onGutterUtilityClick: true,
-    onLineSelected: true,
-    onLineSelectionStart: true,
-    onLineSelectionChange: true,
-    onLineSelectionEnd: true,
-  }, [
-    { op: "setup", pre: "pre" },
-    ev("pointermove", "c4"),
-    ev("pointerdown", "$button"),
-    ev("pointerdown", "g4", { pointerId: 3 }),
-    ev("document:pointerup", "g4", { pointerId: 3 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "cleanUp" },
-  ]);
-  add("file: custom gutter utility slot", "file", file, {
-    enableGutterUtility: true,
-    usesCustomGutterUtility: true,
-    hasRenderGutterUtility: true,
-    onLineClick: true,
-  }, [
-    { op: "setup", pre: "pre" },
-    ev("pointermove", "c2"),
-    ev("pointermove", "c3"),
-    { op: "setOptions", options: { enableGutterUtility: true, usesCustomGutterUtility: false, onLineClick: true } },
-    { op: "setup", pre: "pre" },
-    ev("pointermove", "c4"),
-    { op: "setOptions", options: { onLineClick: true } },
-    { op: "setup", pre: "pre" },
-    { op: "setOptions", options: {} },
-    { op: "setup", pre: "pre" },
-    { op: "cleanUp" },
-  ]);
-  add("both gutter utility APIs throw", "file", file, {
-    enableGutterUtility: true,
-    onGutterUtilityClick: true,
-    hasRenderGutterUtility: true,
-  }, [{ op: "setup", pre: "pre" }]);
+  add(
+    "file: touch drag follows coordinates, annotations and slotted content",
+    "file",
+    {
+      ...file,
+      hits: {
+        "10,10": "c5",
+        "11,11": "tok6",
+        "12,12": "a3",
+        "13,13": "lc3",
+        "14,14": "gbuf3",
+        "15,15": "pre",
+        "16,16": null,
+      },
+    },
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g2", { pointerType: "touch", pointerId: 5 }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 10,
+        clientY: 10,
+      }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 11,
+        clientY: 11,
+      }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 12,
+        clientY: 12,
+      }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 13,
+        clientY: 13,
+      }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 14,
+        clientY: 14,
+      }),
+      ev("document:pointermove", "g2", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 15,
+        clientY: 15,
+      }),
+      ev("document:pointermove", "g8", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 16,
+        clientY: 16,
+      }),
+      ev("document:pointermove", "g8", { pointerType: "touch", pointerId: 5 }),
+      ev("document:pointerup", "g8", {
+        pointerType: "touch",
+        pointerId: 5,
+        clientX: 10,
+        clientY: 10,
+      }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: drag falls back to the event path without hit testing",
+    "file",
+    { ...file, hitTestAvailable: false },
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g2", { pointerId: 5 }),
+      ev("document:pointermove", "c6", {
+        pointerId: 5,
+        clientX: 1,
+        clientY: 1,
+      }),
+      ev("document:pointerup", "c6", { pointerId: 5, clientX: 1, clientY: 1 }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: gutter utility drag selects and notifies with line selection off",
+    "file",
+    file,
+    {
+      enableGutterUtility: true,
+      onGutterUtilityClick: true,
+      onLineSelected: true,
+      onLineSelectionStart: true,
+      onLineSelectionChange: true,
+      onLineSelectionEnd: true,
+    },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointermove", "c4"),
+      ev("pointerdown", "$button"),
+      ev("pointerdown", "g4", { pointerId: 3 }),
+      ev("document:pointerup", "g4", { pointerId: 3 }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "file: custom gutter utility slot",
+    "file",
+    file,
+    {
+      enableGutterUtility: true,
+      usesCustomGutterUtility: true,
+      hasRenderGutterUtility: true,
+      onLineClick: true,
+    },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointermove", "c2"),
+      ev("pointermove", "c3"),
+      {
+        op: "setOptions",
+        options: {
+          enableGutterUtility: true,
+          usesCustomGutterUtility: false,
+          onLineClick: true,
+        },
+      },
+      { op: "setup", pre: "pre" },
+      ev("pointermove", "c4"),
+      { op: "setOptions", options: { onLineClick: true } },
+      { op: "setup", pre: "pre" },
+      { op: "setOptions", options: {} },
+      { op: "setup", pre: "pre" },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "both gutter utility APIs throw",
+    "file",
+    file,
+    {
+      enableGutterUtility: true,
+      onGutterUtilityClick: true,
+      hasRenderGutterUtility: true,
+    },
+    [{ op: "setup", pre: "pre" }],
+  );
 
   const table = lineIndexTable(DIFF_ROWS, false);
   const splitTable = lineIndexTable(DIFF_ROWS, true);
-  add("diff unified: hover, side and line type, hunk expand clicks", "diff", { ...unified, hits: {} }, { ...all, lineIndex: table }, [
-    { op: "setup", pre: "pre" },
-    ev("pointermove", "c-u3"),
-    ev("pointermove", "tok-u4"),
-    ev("pointermove", "g-u4"),
-    { op: "getHoveredLine" },
-    ev("click", "c-u3"),
-    ev("click", "g-u4"),
-    ev("click", "sep-up"),
-    ev("click", "sep-up", { shiftKey: true }),
-    ev("click", "sep-all"),
-    ev("click", "sep-lines"),
-    ev("click", "sep"),
-    ev("pointerleave", "pre"),
-    { op: "cleanUp" },
-  ]);
-  add("diff unified: selection across change rows", "diff", { ...unified, hits: {} }, { ...all, lineIndex: table }, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g-u2", { pointerId: 1 }),
-    ev("document:pointermove", "g-u3", { pointerId: 1 }),
-    ev("document:pointermove", "g-u4", { pointerId: 1 }),
-    ev("document:pointerup", "g-u4", { pointerId: 1 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "getSelection" },
-    { op: "setSelection", range: { start: 2, end: 4, side: "deletions", endSide: "additions" } },
-    { op: "setSelection", range: { start: 1, end: 6, side: "additions" }, options: { activeLineSide: "additions" } },
-    { op: "cleanUp" },
-  ]);
-  add("diff split: columns, sides, row indexes", "diff", { ...split, hits: {} }, { ...all, lineIndex: splitTable }, [
-    { op: "setup", pre: "pre" },
-    ev("pointermove", "c-d3"),
-    ev("pointermove", "c-a3"),
-    { op: "getHoveredLine" },
-    ev("pointerdown", "g-d3", { pointerId: 1 }),
-    ev("document:pointermove", "g-a4", { pointerId: 1 }),
-    ev("document:pointerup", "g-a4", { pointerId: 1 }),
-    { op: "frames", limit: 3, time: 0 },
-    ev("pointerdown", "g-a5", { pointerId: 2, shiftKey: true }),
-    ev("document:pointerup", "g-a5", { pointerId: 2 }),
-    { op: "frames", limit: 3, time: 50 },
-    { op: "setSelection", range: { start: 3, end: 4, side: "additions" }, options: { activeLineSide: "additions" } },
-    { op: "setSelection", range: { start: 3, end: 3, side: "deletions" }, options: { activeLineSide: "deletions" } },
-    { op: "setSelection", range: { start: 4, end: 5, side: "deletions" } },
-    // The same range with only the highlighted side changed is a style change.
-    { op: "setSelection", range: { start: 4, end: 5, side: "deletions" }, options: { activeLineSide: "deletions" } },
-    { op: "setSelection", range: { start: 4, end: 5, side: "deletions" }, options: { activeLineSide: "additions" } },
-    { op: "setSelection", range: { start: 4, end: 5, side: "deletions" }, options: { activeLineSide: "additions" } },
-    { op: "cleanUp" },
-  ]);
-  add("diff split: controlled selection holds a proposal until committed", "diff", { ...split, hits: {} }, { ...all, controlledSelection: true, lineIndex: splitTable }, [
-    { op: "setup", pre: "pre" },
-    ev("pointerdown", "g-a3", { pointerId: 1 }),
-    ev("document:pointermove", "g-a5", { pointerId: 1 }),
-    ev("document:pointerup", "g-a5", { pointerId: 1 }),
-    { op: "frames", limit: 3, time: 0 },
-    { op: "getSelection" },
-    { op: "setSelection", range: { start: 3, end: 5, side: "additions" } },
-    { op: "cleanUp" },
-  ]);
-  add("render throws on an unknown row, retried after the DOM is fixed", "file", file, all, [
-    { op: "setup", pre: "pre" },
-    { op: "setSelection", range: { start: 50, end: 60 } },
-    { op: "setSelection", range: { start: 2, end: 3 } },
-    { op: "attr", target: "gutter", name: "data-removed", value: "1" },
-    { op: "setSelectionDirty" },
-    { op: "setSelection", range: { start: 2, end: 3 } },
-  ]);
+  add(
+    "diff unified: hover, side and line type, hunk expand clicks",
+    "diff",
+    { ...unified, hits: {} },
+    { ...all, lineIndex: table },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointermove", "c-u3"),
+      ev("pointermove", "tok-u4"),
+      ev("pointermove", "g-u4"),
+      { op: "getHoveredLine" },
+      ev("click", "c-u3"),
+      ev("click", "g-u4"),
+      ev("click", "sep-up"),
+      ev("click", "sep-up", { shiftKey: true }),
+      ev("click", "sep-all"),
+      ev("click", "sep-lines"),
+      ev("click", "sep"),
+      ev("pointerleave", "pre"),
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "diff unified: selection across change rows",
+    "diff",
+    { ...unified, hits: {} },
+    { ...all, lineIndex: table },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g-u2", { pointerId: 1 }),
+      ev("document:pointermove", "g-u3", { pointerId: 1 }),
+      ev("document:pointermove", "g-u4", { pointerId: 1 }),
+      ev("document:pointerup", "g-u4", { pointerId: 1 }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "getSelection" },
+      {
+        op: "setSelection",
+        range: { start: 2, end: 4, side: "deletions", endSide: "additions" },
+      },
+      {
+        op: "setSelection",
+        range: { start: 1, end: 6, side: "additions" },
+        options: { activeLineSide: "additions" },
+      },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "diff split: columns, sides, row indexes",
+    "diff",
+    { ...split, hits: {} },
+    { ...all, lineIndex: splitTable },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointermove", "c-d3"),
+      ev("pointermove", "c-a3"),
+      { op: "getHoveredLine" },
+      ev("pointerdown", "g-d3", { pointerId: 1 }),
+      ev("document:pointermove", "g-a4", { pointerId: 1 }),
+      ev("document:pointerup", "g-a4", { pointerId: 1 }),
+      { op: "frames", limit: 3, time: 0 },
+      ev("pointerdown", "g-a5", { pointerId: 2, shiftKey: true }),
+      ev("document:pointerup", "g-a5", { pointerId: 2 }),
+      { op: "frames", limit: 3, time: 50 },
+      {
+        op: "setSelection",
+        range: { start: 3, end: 4, side: "additions" },
+        options: { activeLineSide: "additions" },
+      },
+      {
+        op: "setSelection",
+        range: { start: 3, end: 3, side: "deletions" },
+        options: { activeLineSide: "deletions" },
+      },
+      { op: "setSelection", range: { start: 4, end: 5, side: "deletions" } },
+      // The same range with only the highlighted side changed is a style change.
+      {
+        op: "setSelection",
+        range: { start: 4, end: 5, side: "deletions" },
+        options: { activeLineSide: "deletions" },
+      },
+      {
+        op: "setSelection",
+        range: { start: 4, end: 5, side: "deletions" },
+        options: { activeLineSide: "additions" },
+      },
+      {
+        op: "setSelection",
+        range: { start: 4, end: 5, side: "deletions" },
+        options: { activeLineSide: "additions" },
+      },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "diff split: controlled selection holds a proposal until committed",
+    "diff",
+    { ...split, hits: {} },
+    { ...all, controlledSelection: true, lineIndex: splitTable },
+    [
+      { op: "setup", pre: "pre" },
+      ev("pointerdown", "g-a3", { pointerId: 1 }),
+      ev("document:pointermove", "g-a5", { pointerId: 1 }),
+      ev("document:pointerup", "g-a5", { pointerId: 1 }),
+      { op: "frames", limit: 3, time: 0 },
+      { op: "getSelection" },
+      { op: "setSelection", range: { start: 3, end: 5, side: "additions" } },
+      { op: "cleanUp" },
+    ],
+  );
+  add(
+    "render throws on an unknown row, retried after the DOM is fixed",
+    "file",
+    file,
+    all,
+    [
+      { op: "setup", pre: "pre" },
+      { op: "setSelection", range: { start: 50, end: 60 } },
+      { op: "setSelection", range: { start: 2, end: 3 } },
+      { op: "attr", target: "gutter", name: "data-removed", value: "1" },
+      { op: "setSelectionDirty" },
+      { op: "setSelection", range: { start: 2, end: 3 } },
+    ],
+  );
   return scenarios;
 }
 
@@ -956,12 +1324,19 @@ function fuzz(random, count) {
     world.tree.forEach(collect);
     const gutterNames = names.filter((name) => /^g/.test(name));
     const hits = {};
-    for (let n = 0; n < 6; n++) hits[`${n},${n}`] = random.pick([...names, null]);
+    for (let n = 0; n < 6; n++)
+      hits[`${n},${n}`] = random.pick([...names, null]);
     world.hits = hits;
     if (random.next() < 0.15) world.hitTestAvailable = false;
     const optionSpec = () => {
       const spec = {};
-      if (random.next() < 0.6) spec.lineHoverHighlight = random.pick(["disabled", "both", "number", "line"]);
+      if (random.next() < 0.6)
+        spec.lineHoverHighlight = random.pick([
+          "disabled",
+          "both",
+          "number",
+          "line",
+        ]);
       for (const flag of [
         "enableGutterUtility",
         "enableLineSelection",
@@ -979,7 +1354,11 @@ function fuzz(random, count) {
         if (random.next() < 0.55) spec[flag] = true;
       }
       if (random.next() < 0.3) spec.onGutterUtilityClick = true;
-      if (spec.enableGutterUtility && !spec.onGutterUtilityClick && random.next() < 0.3) {
+      if (
+        spec.enableGutterUtility &&
+        !spec.onGutterUtilityClick &&
+        random.next() < 0.3
+      ) {
         spec.hasRenderGutterUtility = true;
         spec.usesCustomGutterUtility = true;
       }
@@ -1006,17 +1385,54 @@ function fuzz(random, count) {
       } else if (roll < 0.35) {
         steps.push(ev("click", target, common));
       } else if (roll < 0.5) {
-        steps.push(ev("pointerdown", random.next() < 0.7 ? random.pick(gutterNames) : target, common));
+        steps.push(
+          ev(
+            "pointerdown",
+            random.next() < 0.7 ? random.pick(gutterNames) : target,
+            common,
+          ),
+        );
       } else if (roll < 0.64) {
-        steps.push(ev(random.pick(["document:pointermove", "document:pointerup", "document:pointercancel", "document:pointermove"]), target, common));
+        steps.push(
+          ev(
+            random.pick([
+              "document:pointermove",
+              "document:pointerup",
+              "document:pointercancel",
+              "document:pointermove",
+            ]),
+            target,
+            common,
+          ),
+        );
       } else if (roll < 0.68) {
         steps.push(ev("pointerleave", "pre", common));
       } else if (roll < 0.78) {
         const start = 1 + random.int(8);
         steps.push({
           op: "setSelection",
-          range: random.next() < 0.15 ? null : { start, end: 1 + random.int(8), ...(table && random.next() < 0.5 ? { side: random.pick(["additions", "deletions"]) } : {}) },
-          options: random.next() < 0.4 ? { notify: random.pick([true, false]), lineNumberOnly: random.next() < 0.3, ...(random.next() < 0.3 ? { activeLineSide: random.pick(["additions", "deletions"]) } : {}) } : undefined,
+          range:
+            random.next() < 0.15
+              ? null
+              : {
+                  start,
+                  end: 1 + random.int(8),
+                  ...(table && random.next() < 0.5
+                    ? { side: random.pick(["additions", "deletions"]) }
+                    : {}),
+                },
+          options:
+            random.next() < 0.4
+              ? {
+                  notify: random.pick([true, false]),
+                  lineNumberOnly: random.next() < 0.3,
+                  ...(random.next() < 0.3
+                    ? {
+                        activeLineSide: random.pick(["additions", "deletions"]),
+                      }
+                    : {}),
+                }
+              : undefined,
         });
       } else if (roll < 0.84) {
         steps.push({ op: "frames", limit: 1 + random.int(4), time: step * 16 });
@@ -1024,7 +1440,14 @@ function fuzz(random, count) {
         steps.push({ op: "setOptions", options: optionSpec() });
         steps.push({ op: "setup", pre: "pre" });
       } else if (roll < 0.92) {
-        steps.push(random.pick([{ op: "getSelection" }, { op: "getHoveredLine" }, { op: "isSelectionDirty" }, { op: "setSelectionDirty" }]));
+        steps.push(
+          random.pick([
+            { op: "getSelection" },
+            { op: "getHoveredLine" },
+            { op: "isSelectionDirty" },
+            { op: "setSelectionDirty" },
+          ]),
+        );
       } else if (roll < 0.96) {
         steps.push({ op: "cleanUp" });
       } else {
@@ -1082,7 +1505,12 @@ export async function buildS11bInteraction(oracle, random) {
   };
   const selections = Array.from({ length: 200 }, () => {
     const left = random.next() < 0.1 ? undefined : selection();
-    const right = random.next() < 0.1 ? undefined : random.next() < 0.5 ? clone(left) : selection();
+    const right =
+      random.next() < 0.1
+        ? undefined
+        : random.next() < 0.5
+          ? clone(left)
+          : selection();
     return {
       left: left ?? null,
       right: right ?? null,
@@ -1091,7 +1519,10 @@ export async function buildS11bInteraction(oracle, random) {
   });
   const points = Array.from({ length: 80 }, () => {
     const left = { lineNumber: pick([1, 2]), side: side() };
-    const right = random.next() < 0.5 ? { ...left } : { lineNumber: pick([1, 2]), side: side() };
+    const right =
+      random.next() < 0.5
+        ? { ...left }
+        : { lineNumber: pick([1, 2]), side: side() };
     return {
       left: { lineNumber: left.lineNumber, side: left.side ?? null },
       right: { lineNumber: right.lineNumber, side: right.side ?? null },
@@ -1113,7 +1544,8 @@ export async function buildS11bInteraction(oracle, random) {
     const path = Array.from({ length: random.int(4) }, () => {
       const attrs = [];
       for (const entry of attrPool) {
-        if (random.next() < 0.18 && !attrs.some(([key]) => key === entry[0])) attrs.push(entry);
+        if (random.next() < 0.18 && !attrs.some(([key]) => key === entry[0]))
+          attrs.push(entry);
       }
       return attrs;
     });
@@ -1124,9 +1556,16 @@ export async function buildS11bInteraction(oracle, random) {
       return node;
     });
     const saved = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
-    Object.defineProperty(globalThis, "HTMLElement", { configurable: true, writable: true, value: FakeHTMLElement });
+    Object.defineProperty(globalThis, "HTMLElement", {
+      configurable: true,
+      writable: true,
+      value: FakeHTMLElement,
+    });
     try {
-      return { path, expected: isGutterUtilityPath([...elements, { document: true }]) };
+      return {
+        path,
+        expected: isGutterUtilityPath([...elements, { document: true }]),
+      };
     } finally {
       if (saved === undefined) delete globalThis.HTMLElement;
       else Object.defineProperty(globalThis, "HTMLElement", saved);

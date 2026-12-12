@@ -119,7 +119,8 @@ function randomSpec(random) {
   if (separators !== undefined) spec.hunkSeparators = separators;
   if (random.next() < chance * 0.5) {
     const parse = {};
-    if (random.next() < 0.5) parse.disableLineMatching = random.pick([true, false]);
+    if (random.next() < 0.5)
+      parse.disableLineMatching = random.pick([true, false]);
     if (random.next() < 0.5) parse.context = random.pick([1, 3]);
     if (random.next() < 0.5) parse.ignoreWhitespace = true;
     spec.parseDiffOptions = parse;
@@ -149,8 +150,10 @@ export function buildOptions(spec, functions) {
     return functions.get(key);
   };
   const options = {};
-  for (const field of PLAIN_FIELDS) if (spec[field] !== undefined) options[field] = spec[field];
-  for (const field of CALLBACK_FIELDS) if (spec[field] !== undefined) options[field] = fn(field, spec[field]);
+  for (const field of PLAIN_FIELDS)
+    if (spec[field] !== undefined) options[field] = spec[field];
+  for (const field of CALLBACK_FIELDS)
+    if (spec[field] !== undefined) options[field] = fn(field, spec[field]);
   if (spec.theme !== undefined) options.theme = clone(spec.theme);
   if (spec.hunkSeparators !== undefined) {
     options.hunkSeparators =
@@ -158,7 +161,8 @@ export function buildOptions(spec, functions) {
         ? spec.hunkSeparators
         : fn("hunkSeparators", spec.hunkSeparators.fn);
   }
-  if (spec.parseDiffOptions !== undefined) options.parseDiffOptions = clone(spec.parseDiffOptions);
+  if (spec.parseDiffOptions !== undefined)
+    options.parseDiffOptions = clone(spec.parseDiffOptions);
   if (spec.loadDiffFiles) options.loadDiffFiles = fn("loadDiffFiles", "a");
   return options;
 }
@@ -166,13 +170,17 @@ export function buildOptions(spec, functions) {
 function jsonable(value) {
   // Functions become `true`, `undefined` entries drop out.
   return JSON.parse(
-    JSON.stringify(value, (_, entry) => (typeof entry === "function" ? true : entry)),
+    JSON.stringify(value, (_, entry) =>
+      typeof entry === "function" ? true : entry,
+    ),
   );
 }
 
 export async function buildS12aOptions(oracle, random, diffs) {
   const { FileDiff } = await import(oracle.pierre("components/FileDiff.js"));
-  const { areOptionsEqual } = await import(oracle.pierre("utils/areOptionsEqual.js"));
+  const { areOptionsEqual } = await import(
+    oracle.pierre("utils/areOptionsEqual.js")
+  );
   const functions = new Map();
 
   const derived = [];
@@ -212,9 +220,16 @@ export async function buildS12aOptions(oracle, random, diffs) {
   const equality = [];
   for (let index = 0; index < 400; index++) {
     const left = random.next() < 0.05 ? undefined : randomSpec(random);
-    const right = random.next() < 0.05 ? undefined : left === undefined ? randomSpec(random) : mutateSpec(random, left);
-    const optionsLeft = left === undefined ? undefined : buildOptions(left, functions);
-    const optionsRight = right === undefined ? undefined : buildOptions(right, functions);
+    const right =
+      random.next() < 0.05
+        ? undefined
+        : left === undefined
+          ? randomSpec(random)
+          : mutateSpec(random, left);
+    const optionsLeft =
+      left === undefined ? undefined : buildOptions(left, functions);
+    const optionsRight =
+      right === undefined ? undefined : buildOptions(right, functions);
     equality.push({
       left: left ?? null,
       right: right ?? null,
@@ -240,7 +255,8 @@ export async function buildS12aOptions(oracle, random, diffs) {
     }
     return { rows };
   });
-  const noDiff = instance.getLineIndexForDiff(undefined, 1, "additions") ?? null;
+  const noDiff =
+    instance.getLineIndexForDiff(undefined, 1, "additions") ?? null;
 
   return { derived, defaultTheme, equality, diffs, lineIndex, noDiff };
 }
