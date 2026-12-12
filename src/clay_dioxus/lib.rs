@@ -15,6 +15,7 @@ use clay_surface::ElementCommand;
 use clay_surface::ElementHandles;
 use clay_surface::ElementRead;
 use clay_surface::EventResponse;
+use clay_surface::MountTemplate;
 use clay_surface::Mutation;
 use clay_surface::NodeId;
 use clay_surface::PresentationError;
@@ -293,11 +294,12 @@ impl NativeComponents {
     pub fn publish_surface(
         &self,
         owner: &Instance,
+        binding: &str,
         mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> Result<(ComponentRef, RenderGuard), AccessError> {
         let reference = self.host.publish_component(owner)?;
-        let guard = self.attach_surface(owner, reference, mount_surface);
+        let guard = self.attach_surface(owner, binding, reference, mount_surface);
         Ok((reference, guard))
     }
 
@@ -310,10 +312,12 @@ impl NativeComponents {
     pub fn attach_surface(
         &self,
         owner: &Instance,
+        binding: &str,
         reference: ComponentRef,
         mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> RenderGuard {
+        let template = MountTemplate::new(&owner.name, binding);
         let factory = SurfaceFactory(Rc::new(mount_surface));
         let owner = owner.clone();
         self.retain(
@@ -321,6 +325,7 @@ impl NativeComponents {
             Rc::new(move |mount| {
                 rsx! {
                     MountedSurface {
+                        template,
                         mount: SharedMount(Arc::clone(mount)),
                         owner: owner.clone(),
                         factory: factory.clone(),
@@ -384,13 +389,21 @@ impl RendererRegistry for NativeComponents {
     fn publish<F>(
         &self,
         owner: &Instance,
+        binding: &str,
         render: F,
     ) -> Result<(ComponentRef, RenderGuard), AccessError>
     where
         F: Fn() -> Element + 'static,
     {
         let reference = self.host.publish_component(owner)?;
-        let guard = self.retain(reference, Rc::new(move |_mount| render()));
+        let template = MountTemplate::new(&owner.name, binding);
+        let guard = self.retain(
+            reference,
+            Rc::new(move |_mount| {
+                use_context_provider(|| NativeMount);
+                render_mount(template, None, render())
+            }),
+        );
         Ok((reference, guard))
     }
 }
@@ -480,7 +493,7 @@ fn MountedComponent(
     // only after the close returns, so a render in that window finds the mount live and the
     // renderer gone: it shows what a withdrawn component shows.
     match render {
-        Some(render) => rsx! { NativeMount { render, mount } },
+        Some(render) => rsx! { RenderedMount { render, mount } },
         None => rsx! { p { "Component withdrawn." } },
     }
 }
@@ -549,7 +562,12 @@ async fn drain_element_commands(
 }
 
 #[component]
-fn MountedSurface(mount: SharedMount, owner: Instance, factory: SurfaceFactory) -> Element {
+fn MountedSurface(
+    template: MountTemplate,
+    mount: SharedMount,
+    owner: Instance,
+    factory: SurfaceFactory,
+) -> Element {
     let path = use_hook(|| try_consume_context::<MountPath>().unwrap_or_default());
     let writer = use_hook(|| {
         let mut writer = SurfaceWriter::new(Arc::clone(&mount.0));
@@ -661,85 +679,40 @@ fn MountedSurface(mount: SharedMount, owner: Instance, factory: SurfaceFactory) 
         &handles,
         nested,
     );
-    rsx! {
-        ShadowMount { sheet: tree.stylesheet().to_owned(), {content} }
-    }
+    let sheet = tree.stylesheet().to_owned();
+    drop(tree);
+    render_mount(template, Some(sheet), content)
 }
 
-/// The root every mount renders into, a wasm guest's surface and a natively linked micro's
-/// alike, so no micro puts a `<style>` element into the host document (a CSP without
-/// `'unsafe-inline'` in `style-src-elem`, the web shell's, refuses one) and every micro gets the
-/// same cascade.
-///
-/// `data-dioxus-shadow` asks the Dioxus interpreter to attach a shadow root to the element and
-/// place its children inside, so a micro's stylesheet and `:host` rules apply to this mount only.
-/// The sheet reaches that root as the `data-dioxus-shadow-sheet` attribute, which the interpreter
-/// adopts as a constructable sheet after the host document's own sheets (the kit's, adopted as
-/// `@layer host`). A renderer without shadow roots (Blitz, which provides
-/// [`LightDomStylesheets`]) gets the sheet as a light-DOM `<style>` ahead of the content
-/// instead. The wrapper is kept out of layout by the kit's reset layer (`[data-dioxus-shadow]
-/// { display: contents }`), not by an inline style.
-#[component]
-fn ShadowMount(sheet: String, children: Element) -> Element {
-    let light_dom = use_hook(|| try_consume_context::<LightDomStylesheets>().is_some());
-    let user_sheet = use_hook(try_consume_context::<UserStylesheet>);
-    let mut sheet = sheet;
-    // The end user's theme follows the micro's own sheet, in `@layer user`: the kit's document
-    // sheets are adopted into this root as `@layer host`, which the fork's interpreter declares
-    // ahead of `user`, so a theme outranks the kit and every host-wide rule. The micro's own
-    // unlayered rules still outrank a layered theme, which is what lets a micro that previews
-    // a draft theme (the theme lab) see the draft and not the applied sheet. Reading the signal
-    // here subscribes this mount, so applying a theme restyles it live.
-    if let Some(UserStylesheet(user)) = user_sheet {
-        let user = user.read();
-        if !user.is_empty() {
-            sheet.push_str("\n@layer user {\n");
-            sheet.push_str(&user);
-            sheet.push_str("\n}");
-        }
+// A guest's retained tree already owns its sanitized sheet. A native presentation
+// produces its sheet further down the tree, inside the very same mount.
+fn render_mount(template: MountTemplate, sheet: Option<String>, content: Element) -> Element {
+    if try_consume_context::<LightDomStylesheets>().is_none() {
+        return template.render(sheet, content);
     }
-    let light_dom = light_dom && !sheet.is_empty();
     rsx! {
-        div {
-            "data-dioxus-shadow": "",
-            "data-dioxus-shadow-sheet": if !light_dom { sheet.clone() },
-            if light_dom {
-                style { "{sheet}" }
+        div { "data-ct-mount": "",
+            if let Some(css) = sheet.filter(|css| !css.is_empty()) {
+                style { "{css}" }
             }
-            {children}
+            {content}
         }
     }
 }
 
-/// The stylesheet of one natively linked micro's mount: the micro sets it through
-/// [`use_mount_stylesheet`] (the native counterpart of a guest's `document::Style`), and the
-/// mount's [`ShadowMount`] adopts it. Shared by every presentation of the micro, one per mount.
 #[derive(Clone, Copy)]
-struct NativeMountSheet(Signal<String>);
+struct NativeMount;
 
-/// Set the calling native micro's stylesheet for its mount, replacing the previous one. Returns
-/// `false`, having done nothing, outside a natively linked micro's mount (a guest sets its sheet
-/// through `document::Style`, which its engine forwards to the host's mount). The write happens
-/// during render so the first paint already has the sheet; it is a no-op when the text is
-/// unchanged, so a micro that renders the same sheet on every render does not loop.
-pub fn use_mount_stylesheet(css: &str) -> bool {
-    let Some(NativeMountSheet(mut sheet)) = try_consume_context::<NativeMountSheet>() else {
-        return false;
-    };
-    if *sheet.peek() != css {
-        sheet.set(css.to_owned());
-    }
-    true
-}
-
-/// A natively linked micro's render, inside its mount's shadow root and under the context
-/// [`use_mount_stylesheet`] writes to.
-#[expect(non_snake_case, reason = "Dioxus component naming")]
-fn NativeMount(props: RenderedMountProps) -> Element {
-    let sheet = use_signal(String::new);
-    use_context_provider(|| NativeMountSheet(sheet));
-    let content = rsx! { RenderedMount { render: props.render, mount: props.mount } };
-    rsx! { ShadowMount { sheet: sheet.read().clone(), {content} } }
+/// Return a declarative style node only inside an in-process presentation. The
+/// interpreter installs its text on connection, before paint, without a signal
+/// write from a child to its rendering ancestor or an inline browser style.
+pub fn mount_stylesheet(css: &str) -> Option<Element> {
+    try_consume_context::<NativeMount>()?;
+    Some(if try_consume_context::<LightDomStylesheets>().is_some() {
+        rsx! { style { "{css}" } }
+    } else {
+        rsx! { ct-style { hidden: true, "data-ct-sheet": "{css}" } }
+    })
 }
 
 /// Provided by a host whose renderer has no shadow roots (Blitz): a mount's stylesheet is then
@@ -748,14 +721,21 @@ fn NativeMount(props: RenderedMountProps) -> Element {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LightDomStylesheets;
 
-/// Provided by a host that has an end-user theme: the CSS every mount adopts after its own
-/// sheet, in `@layer user` (see `MountedSurface`). The provider owns the rule that theme CSS may
-/// not make the host fetch: what it publishes here has been refused or sanitized once, at the
-/// change, because a mount reads it on every render.
 pub use clay_surface::refuse_fetching_stylesheet;
 
-#[derive(Clone, Copy, PartialEq)]
-pub struct UserStylesheet(pub ReadSignal<String>);
+/// Render once at the shell. The browser shares one constructable sheet across
+/// all mounts; a light-DOM renderer already has a single document cascade.
+#[component]
+pub fn UserStylesheet(css: Rc<str>) -> Element {
+    if try_consume_context::<LightDomStylesheets>().is_some() {
+        if css.is_empty() {
+            return VNode::empty();
+        }
+        rsx! { style { "@layer user {{\n{css}\n}}" } }
+    } else {
+        rsx! { ct-style { hidden: true, "data-ct-user-sheet": "{css}" } }
+    }
+}
 
 #[cfg(test)]
 mod tests;

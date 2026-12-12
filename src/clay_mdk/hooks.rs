@@ -99,12 +99,13 @@ pub fn PresentationSlot(props: PresentationSlotProps) -> Element {
 /// `document::Style` that works in every backend: in-process the text becomes the mount's
 /// adopted sheet (a `<style>` in the host document would be refused by a strict CSP and would
 /// leak into every other micro), and in a guest it is a `document::Style` that the engine
-/// forwards to the host's mount. The latest rendered sheet wins; it renders nothing.
+/// forwards to the host's mount. The latest rendered sheet wins. In a browser the native
+/// node is hidden and publishes the CSS on connection, before the first paint.
 #[component]
 pub fn Stylesheet(#[props(into)] css: std::borrow::Cow<'static, str>) -> Element {
     #[cfg(feature = "in_process")]
-    if clay_dioxus::use_mount_stylesheet(&css) {
-        return VNode::empty();
+    if let Some(style) = clay_dioxus::mount_stylesheet(&css) {
+        return style;
     }
     // `document::Style` creates its head element once per mount, so a changed sheet remounts it
     // through its key, which is the sheet's hash.
