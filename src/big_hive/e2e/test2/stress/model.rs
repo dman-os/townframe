@@ -60,6 +60,35 @@ pub(super) struct Acl {
     /// Every (document, node) that ever held a reader's power. A node in this set with no power
     /// now has lost its access, and is never regranted: that keeps "after its revocation" exact.
     pub(super) ever: BTreeSet<(usize, usize)>,
+    /// Every (group, node) the owner removed and has not re-added at the same power. The group
+    /// delegation that reached the node is revoked by a certificate whose `retain` names no
+    /// document (a revocation about a group is issued over the group, not over each document it
+    /// governs), so the hive judges the node's content on every document the group governs by a
+    /// watermark it does not have: `Standing::Unnamed`, all of it withheld. A document the group
+    /// governs and that was founded *after* the removal is in that set too, because the group's
+    /// closure still holds the dead delegation. That is the fail-closed rule as it stands (the
+    /// open question is whether a removal that predates a document's founding should cut it at
+    /// all); the model follows the rule so the settle judges the hive against documented
+    /// behaviour instead of against an ideal.
+    pub(super) removed: BTreeSet<(usize, usize)>,
+    /// The power the removal took away, per (group, node). A re-add at the same power re-issues
+    /// the identical delegation and cites the revocation it is issued past, which heals it; a
+    /// re-add at another power is a different delegation and heals nothing (documented residual).
+    pub(super) removed_power: BTreeMap<(usize, usize), Power>,
+}
+
+/// How the keyline judges `node`'s content on a document when `node` is not an editor of it now.
+/// The three cases of `big_hive::backend::Standing` the content layer can act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// Holds `Edit` now: everything it wrote applies.
+    Editor,
+    /// Held `Edit` and lost it through a certificate that names the document's heads: content
+    /// before the watermark applies, content after it (or the revoker had not seen) does not.
+    Named,
+    /// Held `Edit` and lost it through a certificate that names no watermark for the document
+    /// (a group removal, a cascade): none of its content applies.
+    Unnamed,
 }
 
 impl Acl {
@@ -91,6 +120,18 @@ impl Acl {
 
     pub(super) fn lost(&self, doc: usize, node: usize) -> bool {
         self.ever.contains(&(doc, node)) && self.effective(doc, node).is_none()
+    }
+
+    /// The standing the hive gives `node`'s content on `doc`: `Edit` now, a named watermark, or
+    /// none named (see [`Acl::removed`]).
+    pub(super) fn cut(&self, doc: usize, node: usize) -> Cut {
+        if self.may_edit(doc, node) {
+            return Cut::Editor;
+        }
+        match self.docs[doc].group {
+            Some(group) if self.removed.contains(&(group, node)) => Cut::Unnamed,
+            _ => Cut::Named,
+        }
     }
 
     pub(super) fn lost_pairs(&self) -> Vec<(usize, usize)> {
@@ -149,9 +190,17 @@ impl Acl {
             }
             AclOp::GroupAdd { group, node, power } => {
                 self.groups[group].members.insert(node, power);
+                // a same-power re-add re-issues the identical delegation past the revocation, so
+                // the hive exempts it and everything the node wrote before the removal applies
+                if self.removed_power.get(&(group, node)) == Some(&power) {
+                    self.removed.remove(&(group, node));
+                }
             }
             AclOp::GroupRemove { group, node } => {
-                self.groups[group].members.remove(&node);
+                if let Some(power) = self.groups[group].members.remove(&node) {
+                    self.removed_power.insert((group, node), power);
+                    self.removed.insert((group, node));
+                }
             }
         }
         self.note_readers();
@@ -199,10 +248,15 @@ impl Ledger {
     /// if its revoker had seen it when it revoked (`retained`: what the owner held then), and a
     /// held-back change stalls its descendants, honest ones included. A write's ancestry is what
     /// its writer's copy held when it made it (`pre`), so a token is withheld when its writer was
-    /// revoked and the owner had not seen it, or when anything its writer's copy held was
-    /// withheld. Tokens are numbered in the order they were made, so one pass in that order sees
-    /// every ancestor before its descendants.
-    pub(super) fn withheld(&self, revoked: impl Fn(usize) -> bool) -> BTreeSet<String> {
+    /// cut and the owner had not seen it, or when anything its writer's copy held was withheld.
+    /// Tokens are numbered in the order they were made, so one pass in that order sees every
+    /// ancestor before its descendants.
+    ///
+    /// `cut` says which of the two rules applies: a named watermark keeps what the owner held at
+    /// the revocation (and only that), while a revocation that names no watermark keeps nothing
+    /// from that author, retained or not. Treating an unnamed cut as if its watermark were the
+    /// owner's copy excused content the hive cuts by design, and the settle then waited for it.
+    pub(super) fn withheld(&self, cut: impl Fn(usize) -> Cut) -> BTreeSet<String> {
         let mut ordered: Vec<(&String, &usize)> = self.tokens.iter().collect();
         ordered.sort_by_key(|(token, _)| {
             token[1..]
@@ -211,11 +265,14 @@ impl Ledger {
         });
         let mut withheld = BTreeSet::new();
         for (token, &writer) in ordered {
-            let unseen = revoked(writer)
-                && self
+            let unseen = match cut(writer) {
+                Cut::Editor => false,
+                Cut::Unnamed => true,
+                Cut::Named => self
                     .retained
                     .get(&writer)
-                    .is_none_or(|seen| !seen.contains(token));
+                    .is_none_or(|seen| !seen.contains(token)),
+            };
             let stalled = self
                 .pre
                 .get(token)
