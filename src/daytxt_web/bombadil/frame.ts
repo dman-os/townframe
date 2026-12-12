@@ -121,24 +121,28 @@ export function readFrame(document: Document, window: Window): Frame {
     backs: buttonsNamed("Back")
       .filter((button) => !(button as HTMLButtonElement).disabled)
       .map((button) => {
-      const { left, top, right, bottom } = button.getBoundingClientRect();
-      return { left, top, right, bottom };
-    }),
-    navigation: buttonsNamed("Back", "Forward", "Open sidebar", "Hide sidebar").map(
-      (button) => ({
-        name: nameOf(button),
-        enabled: !(button as HTMLButtonElement).disabled,
+        const { left, top, right, bottom } = button.getBoundingClientRect();
+        return { left, top, right, bottom };
       }),
-    ),
+    navigation: buttonsNamed(
+      "Back",
+      "Forward",
+      "Open sidebar",
+      "Hide sidebar",
+    ).map((button) => ({
+      name: nameOf(button),
+      enabled: !(button as HTMLButtonElement).disabled,
+    })),
     dialogs: all('[role="dialog"]').map((dialog) => {
       const name = nameOf(dialog);
       return {
         name,
         hasDismiss: buttonsNamed(`Dismiss ${name}`).length > 0,
-        hasSidebarNavigation: deepQueryAll(
-          dialog,
-          'nav[aria-label="Sidebar"], [role="navigation"][aria-label="Sidebar"]',
-        ).length > 0,
+        hasSidebarNavigation:
+          deepQueryAll(
+            dialog,
+            'nav[aria-label="Sidebar"], [role="navigation"][aria-label="Sidebar"]',
+          ).length > 0,
         isEmpty: dialog.children.length === 0,
       };
     }),
