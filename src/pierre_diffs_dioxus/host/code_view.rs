@@ -236,11 +236,7 @@ impl DioxusHost {
         let root = document.create_element("div");
         match scroll {
             ScrollMode::Own { height } => {
-                document.set_attribute(
-                    root,
-                    "style",
-                    &format!("overflow-y:auto;height:{height};"),
-                );
+                document.set_attribute(root, "style", &format!("overflow-y:auto;height:{height};"));
                 // A scroll container the keyboard can reach (the viewer would make it a
                 // script-only tab stop): without one its arrow and page keys do nothing.
                 document.set_attribute(root, "tabindex", "0");

@@ -528,10 +528,7 @@ where
     /// `FileDiff` owns a manager and registers its split columns' listeners through the one
     /// host, which cannot tell the managers apart: it asks which item a scroll event's node
     /// belongs to.
-    pub fn scroll_sync_manager_of(
-        &self,
-        element: NodeKey,
-    ) -> Option<Rc<ScrollSyncManager<Host>>> {
+    pub fn scroll_sync_manager_of(&self, element: NodeKey) -> Option<Rc<ScrollSyncManager<Host>>> {
         let (first_index, last_index) = {
             let state = self.state.borrow();
             (

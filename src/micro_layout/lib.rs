@@ -48,8 +48,9 @@ async fn activate(context: Context) -> Result<(), Error> {
         .require(SHELL_NAVIGATION_RACK)
         .expect("a required binding is always resolved")
         .clone();
-    context
-        .publish::<LayoutView>(move || view(panels.clone(), config.clone(), navigation_rack.clone()))?;
+    context.publish::<LayoutView>(move || {
+        view(panels.clone(), config.clone(), navigation_rack.clone())
+    })?;
     Ok(())
 }
 
@@ -81,73 +82,71 @@ fn view(
         FacetState::Absent => LayoutConfig::default(),
         FacetState::Present(arrangement) => arrangement,
     };
-    framed(
-        rsx! {
-            div { "part": "layout-toggles", role: "toolbar", "aria-label": "Panels",
-                for row in rows.iter() {
-                    {
-                        let shown = arrangement.visible.contains(&row.key);
-                        let label = if shown {
-                            format!("Hide {} panel", row.value.title)
-                        } else {
-                            format!("Show {} panel", row.value.title)
-                        };
-                        let key = row.key.clone();
-                        let arrangement = arrangement.clone();
-                        let config = config.clone();
-                        rsx! {
-                            Button {
-                                key: "toggle-{row.key}",
-                                variant: ButtonVariant::Outline,
-                                label: label.clone(),
-                                pressed: Some(shown),
-                                onclick: move |()| {
-                                    let mut next = arrangement.clone();
-                                    if shown {
-                                        next.visible.retain(|id| *id != key);
-                                    } else {
-                                        next.visible.push(key.clone());
-                                    }
-                                    failure.set(config.write(next).err().map(|error| format!("Write failed: {error}")));
-                                },
-                                "{label}"
-                            }
+    framed(rsx! {
+        div { "part": "layout-toggles", role: "toolbar", "aria-label": "Panels",
+            for row in rows.iter() {
+                {
+                    let shown = arrangement.visible.contains(&row.key);
+                    let label = if shown {
+                        format!("Hide {} panel", row.value.title)
+                    } else {
+                        format!("Show {} panel", row.value.title)
+                    };
+                    let key = row.key.clone();
+                    let arrangement = arrangement.clone();
+                    let config = config.clone();
+                    rsx! {
+                        Button {
+                            key: "toggle-{row.key}",
+                            variant: ButtonVariant::Outline,
+                            label: label.clone(),
+                            pressed: Some(shown),
+                            onclick: move |()| {
+                                let mut next = arrangement.clone();
+                                if shown {
+                                    next.visible.retain(|id| *id != key);
+                                } else {
+                                    next.visible.push(key.clone());
+                                }
+                                failure.set(config.write(next).err().map(|error| format!("Write failed: {error}")));
+                            },
+                            "{label}"
                         }
                     }
                 }
             }
-            if let Some(problem) = failure() {
-                p { "part": "layout-problem", role: "alert", "{problem}" }
-            }
-            for id in arrangement.visible.iter() {
-                {
-                    let row = rows.iter().find(|row| row.key == *id);
-                    let title = row.map_or(id.as_str(), |row| row.value.title.as_str());
-                    rsx! {
-                        section {
-                            key: "panel-{id}",
-                            "part": "layout-slot",
-                            "aria-label": "{title} panel",
-                            Card {
-                                CardContent {
-                                    match row {
-                                        Some(row) => rsx! {
-                                            PresentationSlot {
-                                                reference: row.links[row.value.content.index()].clone(),
-                                            }
-                                        },
-                                        None => rsx! {
-                                            p { role: "status", "Panel {id} is not installed." }
-                                        },
-                                    }
+        }
+        if let Some(problem) = failure() {
+            p { "part": "layout-problem", role: "alert", "{problem}" }
+        }
+        for id in arrangement.visible.iter() {
+            {
+                let row = rows.iter().find(|row| row.key == *id);
+                let title = row.map_or(id.as_str(), |row| row.value.title.as_str());
+                rsx! {
+                    section {
+                        key: "panel-{id}",
+                        "part": "layout-slot",
+                        "aria-label": "{title} panel",
+                        Card {
+                            CardContent {
+                                match row {
+                                    Some(row) => rsx! {
+                                        PresentationSlot {
+                                            reference: row.links[row.value.content.index()].clone(),
+                                        }
+                                    },
+                                    None => rsx! {
+                                        p { role: "status", "Panel {id} is not installed." }
+                                    },
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-    )
+        }
+    })
 }
 
 /// The layout's frame: the app bar, then `body`, under the shell's navigation rack that

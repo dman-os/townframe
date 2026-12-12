@@ -3,12 +3,12 @@ use clay_collection::Stamped;
 use clay_dioxus::NativeComponents;
 use clay_guest_session::capabilities::RowAttachment;
 use clay_host::StartError;
-use clay_mdk::Nsid;
 use clay_mdk::Capability;
 use clay_mdk::CollectionDecl;
 use clay_mdk::ComponentDecl;
 use clay_mdk::Endpoint;
 use clay_mdk::Error;
+use clay_mdk::Nsid;
 use clay_mdk::host::factory;
 use micro_settings_manifest::SECTIONS;
 use micro_settings_manifest::Section;
@@ -201,7 +201,10 @@ fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
         "which-row"
     );
     // The navigation rack no longer implements its contract, so nothing supplies it.
-    assert_eq!(resolved[1][micro_shell_manifest::NAVIGATION_RACK].provider, None);
+    assert_eq!(
+        resolved[1][micro_shell_manifest::NAVIGATION_RACK].provider,
+        None
+    );
 }
 
 /// The shell (eager), Settings (on demand) and Sample (eager) as the desktop links them, plus a
@@ -1778,7 +1781,9 @@ async fn an_untouched_declared_collection_reads_known_empty_without_starting_its
             runtime.shell(),
             runtime.supervisor.activator(),
             &runtime
-                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(SOURCES)))
+                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
+                    SOURCES,
+                )))
                 .expect("the editor's manifest declared the collection"),
         )
         .unwrap();

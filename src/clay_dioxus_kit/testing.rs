@@ -810,9 +810,8 @@ impl Page {
             .into_iter()
             .filter(|child| matches!(self.dom.nodes[child.0].kind, Kind::Element { .. }))
             .map(|child| {
-                self.part_name(child).unwrap_or_else(|| {
-                    panic!("{} is a child without a part", self.describe(child))
-                })
+                self.part_name(child)
+                    .unwrap_or_else(|| panic!("{} is a child without a part", self.describe(child)))
             })
             .collect()
     }

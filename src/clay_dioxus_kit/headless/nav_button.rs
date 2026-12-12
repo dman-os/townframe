@@ -152,7 +152,11 @@ mod tests {
     fn the_button_names_its_vocabulary_and_draws_its_glyph_from_parts() {
         for (kind, data_kind, glyph) in [
             (NavButtonKind::Sidebar, "sidebar", vec!["nav-button-bars"]),
-            (NavButtonKind::HideSidebar, "sidebar", vec!["nav-button-bars"]),
+            (
+                NavButtonKind::HideSidebar,
+                "sidebar",
+                vec!["nav-button-bars"],
+            ),
             (NavButtonKind::Back, "back", vec!["nav-button-glyph"]),
             (NavButtonKind::Forward, "forward", vec!["nav-button-glyph"]),
         ] {

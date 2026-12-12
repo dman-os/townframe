@@ -93,7 +93,10 @@ pub fn declared_rows(
             })?;
         let mut body = Vec::new();
         let encoded = cbor(&contribution.value).map_err(|reason| {
-            format!("contribution {:?} has invalid link: {reason}", contribution.id)
+            format!(
+                "contribution {:?} has invalid link: {reason}",
+                contribution.id
+            )
         })?;
         ciborium::into_writer(&encoded, &mut body).expect("CBOR encoding of an in-memory value");
         let mut key = Vec::new();
@@ -129,14 +132,11 @@ fn cbor(json: &serde_json::Value) -> Result<Value, String> {
         Json::Object(members) => {
             if members.get("$type").and_then(Json::as_str) == Some(LINK_TYPE) {
                 if members.len() != 2 {
-                    return Err(format!(
-                        "`{LINK_TYPE}` must carry only `$type` and `index`"
-                    ));
+                    return Err(format!("`{LINK_TYPE}` must carry only `$type` and `index`"));
                 }
-                let index = members
-                    .get("index")
-                    .and_then(Json::as_u64)
-                    .ok_or_else(|| format!("`{LINK_TYPE}` requires a non-negative integer `index`"))?;
+                let index = members.get("index").and_then(Json::as_u64).ok_or_else(|| {
+                    format!("`{LINK_TYPE}` requires a non-negative integer `index`")
+                })?;
                 return Ok(Value::Tag(
                     CAPABILITY_ATTACHMENT_TAG,
                     Box::new(Value::Integer(index.into())),

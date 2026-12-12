@@ -1108,9 +1108,15 @@ fn a_viewer_low_in_the_document_renders_its_visible_part_then_follows_the_docume
     assert_eq!(page.rig.state.view.get_scroll_top(), 5_000.0);
     let rendered = page.rig.page();
     assert!(!rendered.contains("f0_1 = 1"), "the window left the top");
-    assert!(!page.rig.shells().is_empty(), "something renders at the new position");
+    assert!(
+        !page.rig.shells().is_empty(),
+        "something renders at the new position"
+    );
     let slab = *page.rig.state.slab.peek();
-    assert!(slab.spacer_height.is_some_and(|height| height > 4_000.0), "{slab:?}");
+    assert!(
+        slab.spacer_height.is_some_and(|height| height > 4_000.0),
+        "{slab:?}"
+    );
 }
 
 #[test]

@@ -19,9 +19,9 @@ use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::PanelPage;
-use clay_dioxus_kit::use_pane_rack;
 use clay_dioxus_kit::Renderer;
 use clay_dioxus_kit::Status as Tone;
+use clay_dioxus_kit::use_pane_rack;
 use clay_dioxus_specimens::AlertSpecimens;
 use clay_dioxus_specimens::AppBarSpecimens;
 use clay_dioxus_specimens::ButtonSpecimens;
@@ -117,7 +117,9 @@ fn view(host: Host) -> Element {
     let applied_css = match &*applied.read() {
         Some(Ok(sheet)) => sheet.css.clone(),
         Some(Err(error)) => {
-            return page(rsx! { p { role: "alert", "The host's theme could not be read: {error}" } });
+            return page(
+                rsx! { p { role: "alert", "The host's theme could not be read: {error}" } },
+            );
         }
         None => {
             return page(rsx! { p { role: "status", "Loading the theme…" } });
@@ -163,71 +165,69 @@ fn view(host: Host) -> Element {
     use_context_provider(|| Signal::new(BTreeMap::<String, Rc<MountedData>>::new()));
     use_context_provider(|| Renderer::Browser);
 
-    page(
-        rsx! {
-            // The draft is this micro's stylesheet while it previews, which the host adopts for
-            // this mount alone. It follows the lab's own rules in the one stylesheet a micro has.
-            Stylesheet { css: format!("{STYLES}\n{preview_css}") }
-            div { class: "ct-theme-lab",
-                Navigator { selection }
-                Canvas { selection: selection(), frame, scheme }
-                aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
-                    section { "part": "theme-lab-editor", "aria-label": "Theme CSS",
-                        label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
-                        textarea {
-                            id: "theme-css",
-                            "part": "theme-lab-field",
-                            spellcheck: "false",
-                            rows: "14",
-                            value: "{text}",
-                            oninput: move |event| {
-                                draft.set(Some(event.value()));
+    page(rsx! {
+        // The draft is this micro's stylesheet while it previews, which the host adopts for
+        // this mount alone. It follows the lab's own rules in the one stylesheet a micro has.
+        Stylesheet { css: format!("{STYLES}\n{preview_css}") }
+        div { class: "ct-theme-lab",
+            Navigator { selection }
+            Canvas { selection: selection(), frame, scheme }
+            aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
+                section { "part": "theme-lab-editor", "aria-label": "Theme CSS",
+                    label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
+                    textarea {
+                        id: "theme-css",
+                        "part": "theme-lab-field",
+                        spellcheck: "false",
+                        rows: "14",
+                        value: "{text}",
+                        oninput: move |event| {
+                            draft.set(Some(event.value()));
+                            status.set(Status::Idle);
+                        },
+                    }
+                    div { "part": "theme-lab-actions",
+                        Button {
+                            variant: ButtonVariant::Outline,
+                            label: "Apply theme".to_owned(),
+                            disabled: !dirty || applying(),
+                            onclick: apply,
+                            "Apply"
+                        }
+                        Button {
+                            variant: ButtonVariant::Outline,
+                            label: "Revert to the applied theme".to_owned(),
+                            disabled: !dirty,
+                            onclick: move |()| {
+                                draft.set(None);
                                 status.set(Status::Idle);
                             },
+                            "Revert"
                         }
-                        div { "part": "theme-lab-actions",
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                label: "Apply theme".to_owned(),
-                                disabled: !dirty || applying(),
-                                onclick: apply,
-                                "Apply"
-                            }
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                label: "Revert to the applied theme".to_owned(),
-                                disabled: !dirty,
-                                onclick: move |()| {
-                                    draft.set(None);
-                                    status.set(Status::Idle);
+                        label { "part": "theme-lab-toggle",
+                            input {
+                                r#type: "checkbox",
+                                checked: preview(),
+                                onchange: move |event| {
+                                    preview.set(event.checked());
                                 },
-                                "Revert"
                             }
-                            label { "part": "theme-lab-toggle",
-                                input {
-                                    r#type: "checkbox",
-                                    checked: preview(),
-                                    onchange: move |event| {
-                                        preview.set(event.checked());
-                                    },
-                                }
-                                "Preview the draft here"
-                            }
+                            "Preview the draft here"
                         }
-                        match status() {
-                            Status::Idle => rsx! {},
-                            Status::Applied => rsx! {
-                                Alert { status: Tone::Success, "Applied to the whole app." }
-                            },
-                            Status::Failed(reason) => rsx! {
-                                Alert { status: Tone::Danger, "Not applied: {reason}" }
-                            },
-                        }
+                    }
+                    match status() {
+                        Status::Idle => rsx! {},
+                        Status::Applied => rsx! {
+                            Alert { status: Tone::Success, "Applied to the whole app." }
+                        },
+                        Status::Failed(reason) => rsx! {
+                            Alert { status: Tone::Danger, "Not applied: {reason}" }
+                        },
                     }
                 }
             }
-        },
-    )
+        }
+    })
 }
 
 /// The lab's frame: the app bar, then `body`, under the shell's navigation rack that

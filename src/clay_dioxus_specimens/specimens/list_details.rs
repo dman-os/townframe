@@ -1,8 +1,7 @@
 use crate::foundations::FoundationSection;
-use crate::specimens::Frame;
 use crate::specimens::COMPACT_PX;
 use crate::specimens::EXPANDED_PX;
-use clay_dioxus_kit::use_list_details;
+use crate::specimens::Frame;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::ListDetails;
 use clay_dioxus_kit::ListRow;
@@ -11,6 +10,7 @@ use clay_dioxus_kit::NavButtonKind;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Split;
 use clay_dioxus_kit::WidthClass;
+use clay_dioxus_kit::use_list_details;
 use dioxus::prelude::*;
 
 /// `ListDetails`: one pane at a time on a compact host (the details cover the list), both side by

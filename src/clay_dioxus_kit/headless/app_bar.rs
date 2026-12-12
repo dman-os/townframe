@@ -66,7 +66,11 @@ mod tests {
     #[test]
     fn the_bar_names_its_parts_in_order_and_says_whether_it_has_a_leading_slot() {
         for (with_slots, state, parts) in [
-            (true, "leading", vec!["app-bar-leading", "app-bar-title", "app-bar-trailing"]),
+            (
+                true,
+                "leading",
+                vec!["app-bar-leading", "app-bar-title", "app-bar-trailing"],
+            ),
             (false, "bare", vec!["app-bar-title"]),
         ] {
             let page = Page::with_props(app, with_slots);

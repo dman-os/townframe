@@ -167,7 +167,10 @@ mod tests {
         assert_eq!(page.attr(button, "type").as_deref(), Some("button"));
         let label = page.children(button)[0];
         assert_eq!(page.attr(label, "part").as_deref(), Some("button-label"));
-        assert_eq!(page.attr(button, "part").as_deref(), Some("button variant-primary size-md"));
+        assert_eq!(
+            page.attr(button, "part").as_deref(),
+            Some("button variant-primary size-md")
+        );
         page.assert_axes_mirrored(button);
         // Nothing but vocabulary: no state a plain button does not have.
         assert_eq!(page.attr(button, "aria-pressed"), None);

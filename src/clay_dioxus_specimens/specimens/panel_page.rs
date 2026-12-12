@@ -1,7 +1,7 @@
 use crate::foundations::FoundationSection;
-use crate::specimens::Frame;
 use crate::specimens::COMPACT_PX;
 use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;

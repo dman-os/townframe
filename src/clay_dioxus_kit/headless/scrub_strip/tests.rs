@@ -797,7 +797,13 @@ mod rendered {
         // Every child is a part (`parts` fails on one that is not), in paint order.
         assert_eq!(
             page.parts(root),
-            ["scrub-strip-scrim", "scrub-strip-marker", "scrub-strip-bubble", "scrub-strip-grab-band", "scrub-strip-status"]
+            [
+                "scrub-strip-scrim",
+                "scrub-strip-marker",
+                "scrub-strip-bubble",
+                "scrub-strip-grab-band",
+                "scrub-strip-status"
+            ]
         );
         for property in [
             "--ct-strip-cell",
@@ -817,7 +823,10 @@ mod rendered {
             page.custom_property(marker, "--ct-strip-push").as_deref(),
             Some("0px")
         );
-        assert_eq!(page.parts(marker), ["scrub-strip-tick", "scrub-strip-label"]);
+        assert_eq!(
+            page.parts(marker),
+            ["scrub-strip-tick", "scrub-strip-label"]
+        );
     }
 
     #[test]
@@ -932,7 +941,10 @@ mod rendered {
         );
         // The bubble is always mounted; the stylesheet shows it while engaged.
         let parts = page.parts(root);
-        assert!(parts.contains(&"scrub-strip-bubble".to_string()), "{parts:?}");
+        assert!(
+            parts.contains(&"scrub-strip-bubble".to_string()),
+            "{parts:?}"
+        );
         page.pointer_at(root, "pointerup", (1050.0, 430.0));
         assert_eq!(page.attr(root, "data-state").as_deref(), Some("idle"));
         assert_eq!(

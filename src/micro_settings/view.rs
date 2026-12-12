@@ -34,7 +34,9 @@ pub struct SettingsListProps {
 
 #[expect(non_snake_case, reason = "Dioxus component naming")]
 pub fn SettingsList(props: SettingsListProps) -> Element {
-    use_pane_rack(rsx! { PresentationSlot { reference: props.micro.shell.navigation_rack.clone() } });
+    use_pane_rack(
+        rsx! { PresentationSlot { reference: props.micro.shell.navigation_rack.clone() } },
+    );
     let preferences = props.micro.preferences(&use_facet(&props.micro.config));
     let mut receipt = use_signal(|| None::<OperationReceipt>);
     let mut error = use_signal(|| None::<String>);
@@ -158,7 +160,9 @@ pub struct SettingsSectionProps {
 
 #[expect(non_snake_case, reason = "Dioxus component naming")]
 pub fn SettingsSection(props: SettingsSectionProps) -> Element {
-    use_pane_rack(rsx! { PresentationSlot { reference: props.micro.shell.navigation_rack.clone() } });
+    use_pane_rack(
+        rsx! { PresentationSlot { reference: props.micro.shell.navigation_rack.clone() } },
+    );
     let rows = use_rows(&props.micro.sections);
     let opened = props.micro.shell.opened.clone();
     let open = use_resource(move || {
