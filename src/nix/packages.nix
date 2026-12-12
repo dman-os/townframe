@@ -64,8 +64,8 @@
       # FIXME: consider extracting this from the cargo.toml file
       git = repo: rev: "git+https://github.com/dman-os/${repo}?rev=${rev}#${rev}";
       outputHashes = {
-        ${git "dioxus" "3976ee132f673c2df7dbbcdca555f0ade389ffd5"} =
-          "sha256-mdQsOWR7gIX/etU/ZLn8r6BWCrLoaxHALNJOwVJqNEc=";
+        ${git "dioxus" "9f6e5997000d2963bf691f7b98ffd7488de01045"} =
+          "sha256-962ZaHBhqvI6OwIj3tCTnIxU/OzVrIVH8I0nIJKTwHc=";
         ${git "iroh-blobs" "b3d641036c807b30d9fc62fd22a83801a38386d3"} =
           "sha256-9S3fDD2eMHVECWvnX32I+RnPUNd2lRp3S6+TPZRBYGw=";
         ${git "wasmtime" "a24366c874177c2beecd96c7dfae6754c847d361"} =

@@ -3602,7 +3602,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "const-serialize"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "const-serialize-macro",
  "dioxus-const-vec",
@@ -3612,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "const-serialize-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4772,7 +4772,7 @@ dependencies = [
 [[package]]
 name = "dioxus"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-asset-resolver",
  "dioxus-cli-config",
@@ -4800,7 +4800,7 @@ dependencies = [
 [[package]]
 name = "dioxus-asset-resolver"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-cli-config",
  "http",
@@ -4820,7 +4820,7 @@ dependencies = [
 [[package]]
 name = "dioxus-cli-config"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "wasm-bindgen",
 ]
@@ -4828,22 +4828,22 @@ dependencies = [
 [[package]]
 name = "dioxus-config-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 
 [[package]]
 name = "dioxus-config-macros"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 
 [[package]]
 name = "dioxus-const-vec"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 
 [[package]]
 name = "dioxus-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "anyhow",
  "const_format",
@@ -4868,7 +4868,7 @@ dependencies = [
 [[package]]
 name = "dioxus-core-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "convert_case 0.8.0",
  "dioxus-rsx",
@@ -4880,7 +4880,7 @@ dependencies = [
 [[package]]
 name = "dioxus-core-template"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-const-vec",
  "serde",
@@ -4890,12 +4890,12 @@ dependencies = [
 [[package]]
 name = "dioxus-core-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 
 [[package]]
 name = "dioxus-desktop"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4952,7 +4952,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-cli-config",
  "dioxus-core",
@@ -4969,7 +4969,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "serde",
@@ -4979,7 +4979,7 @@ dependencies = [
 [[package]]
 name = "dioxus-document"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "dioxus-core-macro",
@@ -4997,7 +4997,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5055,7 +5055,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -5082,7 +5082,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "const_format",
  "convert_case 0.8.0",
@@ -5095,7 +5095,7 @@ dependencies = [
 [[package]]
 name = "dioxus-history"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "tracing",
@@ -5104,7 +5104,7 @@ dependencies = [
 [[package]]
 name = "dioxus-hooks"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "dioxus-signals",
@@ -5119,7 +5119,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5145,7 +5145,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html-internal-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "convert_case 0.8.0",
  "proc-macro2",
@@ -5156,7 +5156,7 @@ dependencies = [
 [[package]]
 name = "dioxus-interpreter-js"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "dioxus-core-types",
@@ -5175,7 +5175,7 @@ dependencies = [
 [[package]]
 name = "dioxus-logger"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-cli-config",
  "tracing",
@@ -5186,7 +5186,7 @@ dependencies = [
 [[package]]
 name = "dioxus-native"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "android-activity",
  "anyrender 0.14.0",
@@ -5221,7 +5221,7 @@ dependencies = [
 [[package]]
 name = "dioxus-native-dom"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "blitz-dom",
  "blitz-traits",
@@ -5235,7 +5235,7 @@ dependencies = [
 [[package]]
 name = "dioxus-rsx"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core-template",
  "proc-macro2",
@@ -5248,7 +5248,7 @@ dependencies = [
 [[package]]
 name = "dioxus-signals"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "futures-channel",
@@ -5263,7 +5263,7 @@ dependencies = [
 [[package]]
 name = "dioxus-ssr"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "askama_escape",
  "dioxus-core",
@@ -5274,7 +5274,7 @@ dependencies = [
 [[package]]
 name = "dioxus-stores"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-core",
  "dioxus-signals",
@@ -5285,7 +5285,7 @@ dependencies = [
 [[package]]
 name = "dioxus-stores-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "convert_case 0.8.0",
  "proc-macro2",
@@ -5296,7 +5296,7 @@ dependencies = [
 [[package]]
 name = "dioxus-web"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dioxus-cli-config",
  "dioxus-core",
@@ -6462,7 +6462,7 @@ dependencies = [
 [[package]]
 name = "generational-box"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "parking_lot",
  "tracing",
@@ -8711,7 +8711,7 @@ dependencies = [
 [[package]]
 name = "lazy-js-bundle"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 
 [[package]]
 name = "lazy_static"
@@ -9090,7 +9090,7 @@ dependencies = [
 [[package]]
 name = "manganis"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "const-serialize",
  "jni 0.21.1",
@@ -9104,7 +9104,7 @@ dependencies = [
 [[package]]
 name = "manganis-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "const-serialize",
  "dioxus-cli-config",
@@ -9116,7 +9116,7 @@ dependencies = [
 [[package]]
 name = "manganis-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "dunce",
  "macro-string",
@@ -14447,7 +14447,7 @@ dependencies = [
 [[package]]
 name = "subsecond"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "js-sys",
  "libc",
@@ -14465,7 +14465,7 @@ dependencies = [
 [[package]]
 name = "subsecond-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=3976ee132f673c2df7dbbcdca555f0ade389ffd5#3976ee132f673c2df7dbbcdca555f0ade389ffd5"
+source = "git+https://github.com/dman-os/dioxus?rev=9f6e5997000d2963bf691f7b98ffd7488de01045#9f6e5997000d2963bf691f7b98ffd7488de01045"
 dependencies = [
  "serde",
 ]
