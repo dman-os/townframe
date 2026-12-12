@@ -35,7 +35,7 @@ export type Frame = {
 /// Playwright pin can serialise it into a page with `page.evaluate`, as Bombadil runs it.
 ///
 /// Every Clay presentation (a guest's panel, the layout's app bar with the shell's
-/// navigation rack) mounts inside a `data-dioxus-shadow` root, which neither
+/// navigation rack) mounts inside a generated element's shadow root, which neither
 /// `document.querySelectorAll` nor `closest` crosses. A hidden sidebar's only way back is that
 /// button, living in the layout's shadow root, so a reading that stopped at the document edge saw
 /// "no navigation" for a screen that had it. All queries and ancestor walks therefore go
