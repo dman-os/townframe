@@ -19,6 +19,7 @@ use intxt_core::client::Index;
 use intxt_core::client::IntxtError;
 use intxt_core::generic::Body;
 
+mod allocation;
 mod retries;
 
 fn title() -> Title {

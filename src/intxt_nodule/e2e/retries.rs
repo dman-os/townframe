@@ -5,9 +5,9 @@ use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
 use std::cell::Cell;
 
-struct LoseReply {
-    node: NodeCaller,
-    once: Cell<Option<&'static str>>,
+pub(super) struct LoseReply {
+    pub(super) node: NodeCaller,
+    pub(super) once: Cell<Option<&'static str>>,
 }
 
 impl HttpTransport for LoseReply {
