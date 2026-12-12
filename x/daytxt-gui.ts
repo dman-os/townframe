@@ -71,7 +71,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-async function freePort(): Promise<number> {
+function freePort(): number {
   const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
   const { port } = listener.addr as Deno.NetAddr;
   listener.close();
@@ -79,7 +79,7 @@ async function freePort(): Promise<number> {
 }
 
 async function main(): Promise<number> {
-  const port = flags.port ? Number(flags.port) : await freePort();
+  const port = flags.port ? Number(flags.port) : freePort();
   const base = `http://127.0.0.1:${port}`;
 
   // The serve process is the one `x/daytxt-web.ts` already is: it builds, then serves. Its output
@@ -144,14 +144,19 @@ async function main(): Promise<number> {
     fullPage: flags["full-page"],
   };
   if (driverOptions.theme) driverOptions.theme = resolve(driverOptions.theme);
-  if (driverOptions.script) driverOptions.script = resolve(driverOptions.script);
+  if (driverOptions.script) {
+    driverOptions.script = resolve(driverOptions.script);
+  }
   if (driverOptions.out) {
     await Deno.mkdir(driverOptions.out.replace(/\/[^/]*$/, ""), {
       recursive: true,
     });
   }
   const driver = new Deno.Command("node", {
-    args: [root.join("src/daytxt_web/gui/driver.ts").toString(), JSON.stringify(driverOptions)],
+    args: [
+      root.join("src/daytxt_web/gui/driver.ts").toString(),
+      JSON.stringify(driverOptions),
+    ],
     cwd: root.join("src/daytxt_web").toString(),
     stdout: "inherit",
     stderr: "inherit",
