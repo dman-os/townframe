@@ -9,6 +9,12 @@ workspace = true
 [lib]
 path = "lib.rs"
 
+# `#[macros::datum]` emits an open vocabulary's JSON Schema under the `schemars` feature of the
+# crate it is used in, and a vocabulary crate always needs its schemas.
+[features]
+default = ["schemars"]
+schemars = []
+
 [dependencies]
 #
 # internal
@@ -17,6 +23,7 @@ macros.workspace = true
 service_client_core_rs.workspace = true
 service_core_rs.workspace = true
 
+jiff.workspace = true
 schemars = "1.2"
 serde.workspace = true
 serde_json.workspace = true
