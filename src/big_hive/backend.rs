@@ -214,11 +214,33 @@ enum Standing {
     Cut(Vec<Vec<CommitId>>),
 }
 
+/// Where a watermark head lands on the stored tree. A head the tree cannot place is not a
+/// verdict about the author: it says the revoker recorded content this replica has not seen, and
+/// the walk below then retains only the head itself, not what precedes it. That distinction is
+/// invisible in the verdict, so it is recorded here for measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeadResolution {
+    /// A loose commit the tree holds.
+    Commit,
+    /// A fragment's own head.
+    FragmentHead,
+    /// A fragment's boundary: a node the fragment depends on but does not contain.
+    Boundary,
+    /// A commit a fragment absorbed; its ancestors inside that fragment are not nodes of the
+    /// tree, so the walk below cannot reach them.
+    Checkpoint,
+    /// Nothing the tree holds: the head was recorded against content this replica lacks.
+    Unknown,
+}
+
 /// The verdicts on a document's authors, with what a watermark needs to be read against.
 struct Admission {
     standings: BTreeMap<[u8; 32], Standing>,
     /// For each author `Cut` by watermarks, the commits that precede each of them.
     reach: BTreeMap<[u8; 32], Vec<BTreeSet<CommitId>>>,
+    /// For each author `Cut` by watermarks, how each of their watermark heads landed on the
+    /// tree, in the same shape as `reach`.
+    resolutions: BTreeMap<[u8; 32], Vec<Vec<HeadResolution>>>,
 }
 
 impl Admission {
@@ -258,6 +280,24 @@ impl Admission {
                 absorbed.entry(*checkpoint).or_default().push(fragment);
             }
         }
+        let boundaries: BTreeSet<CommitId> = skeleton
+            .fragments
+            .iter()
+            .flat_map(|fragment| fragment.parents.iter().copied())
+            .collect();
+        let classify = |id: CommitId| {
+            if commits.contains_key(&id) {
+                HeadResolution::Commit
+            } else if fragments.contains_key(&id) {
+                HeadResolution::FragmentHead
+            } else if boundaries.contains(&id) {
+                HeadResolution::Boundary
+            } else if absorbed.contains_key(&Checkpoint::new(id)) {
+                HeadResolution::Checkpoint
+            } else {
+                HeadResolution::Unknown
+            }
+        };
         for (author, standing) in &self.standings {
             let Standing::Cut(cuts) = standing else {
                 continue;
@@ -288,7 +328,12 @@ impl Admission {
                     reached
                 })
                 .collect();
+            let resolutions = cuts
+                .iter()
+                .map(|heads| heads.iter().copied().map(classify).collect())
+                .collect();
             self.reach.insert(*author, reach);
+            self.resolutions.insert(*author, resolutions);
         }
     }
 
@@ -441,6 +486,7 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                     .map(|author| (author, Standing::Editor))
                     .collect(),
                 reach: BTreeMap::new(),
+                resolutions: BTreeMap::new(),
             };
         }
         let mut closure = None;
@@ -548,6 +594,9 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                         continue;
                     }
                     covered = true;
+                    tracing::debug!(target: "canary_history", ?document, author = ?id,
+                        subject = ?delegation.subject, delegation = ?revocation.revoke,
+                        heads = ?revocation.retain.get(&document), "signed cut");
                     match revocation.retain.get(&document) {
                         Some(heads) => cuts.push(
                             heads
@@ -586,6 +635,7 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
         Admission {
             standings,
             reach: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
         }
     }
 
@@ -854,6 +904,58 @@ where
             admission.resolve(&skeleton);
         }
         let total = items.len();
+        // INSTR: a direct rejection. A served change can also be absent from Automerge
+        // because a dependency was not served; correlate these heads with the draft graph.
+        if tracing::enabled!(target: "canary_history", tracing::Level::DEBUG)
+            && items
+                .iter()
+                .any(|(author, sealed)| !admission.admits(author, sealed.head))
+        {
+            let verdicts: Vec<String> = items
+                .iter()
+                .map(|(author, sealed)| {
+                    let key: String = author
+                        .iter()
+                        .take(8)
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                    format!(
+                        "{key} {} {:?} {:?} {}",
+                        sealed.head,
+                        sealed.kind,
+                        admission.standings.get(author),
+                        if admission.admits(author, sealed.head) {
+                            "served"
+                        } else {
+                            "WITHHELD"
+                        }
+                    )
+                })
+                .collect();
+            // Which of those verdicts rest on a watermark the tree cannot place. A head that
+            // resolves as `Checkpoint` reaches only the covering fragment's boundary, and an
+            // `Unknown` one reaches nothing before itself, so both withhold content the signer
+            // recorded; a `Cut` verdict with every head on a commit or fragment head is a plain
+            // application of the policy. Without this the two look identical in `verdicts`.
+            let resolved: Vec<String> = admission
+                .resolutions
+                .iter()
+                .map(|(author, resolutions)| {
+                    let key: String = author
+                        .iter()
+                        .take(8)
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                    format!("{key} {resolutions:?}")
+                })
+                .collect();
+            tracing::debug!(target: "canary_history", ?doc, document = ?names.keyhive, rev = ?unseen.rev,
+                "INSTR stored items a reader is not served: {verdicts:?}"
+            );
+            tracing::debug!(target: "canary_history", ?doc, document = ?names.keyhive, rev = ?unseen.rev,
+                "INSTR how each cut author's watermark heads landed on the tree: {resolved:?}"
+            );
+        }
         let sealed: Vec<_> = items
             .into_iter()
             .filter(|(author, sealed)| admission.admits(author, sealed.head))
@@ -935,3 +1037,6 @@ where
         self.executor.committed(*written, parts_rev)
     }
 }
+
+#[cfg(test)]
+mod tests;
