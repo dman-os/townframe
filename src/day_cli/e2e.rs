@@ -510,6 +510,11 @@ mod library {
             format!("{error:#}").contains("stayed held by another process"),
             "{error:#}"
         );
+        // The error names what the holder was waited on to do.
+        assert!(
+            format!("{error:#}").contains("did not serve its socket"),
+            "{error:#}"
+        );
         // Releasing the lock lets the thread that was waiting on it finish.
         drop(booting);
     }

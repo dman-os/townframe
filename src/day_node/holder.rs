@@ -568,12 +568,17 @@ impl NodeDir {
                 }
                 Err(held) => held,
             };
-            let attached = tokio::time::timeout_at(give_up, self.attach(&held))
+            // What the deadline cut short goes in the error: a holder that never served, one that
+            // served and did not answer, and one that did not let go are three different faults.
+            let waiting_for = std::sync::Mutex::new("serve its socket");
+            let attached = tokio::time::timeout_at(give_up, self.attach(&held, &waiting_for))
                 .await
                 .map_err(|_| {
                     eyre::eyre!(
-                        "the node at {} stayed held by another process for {deadline:?}",
-                        self.root().display()
+                        "the node at {} stayed held by another process for {deadline:?}: {held} \
+                         did not {}",
+                        self.root().display(),
+                        waiting_for.lock().expect("nothing panics holding it")
                     )
                 })??;
             if let Some(attached) = attached {
@@ -584,7 +589,15 @@ impl NodeDir {
 
     /// Becomes a client of the process that holds the node, or returns `None` once that process
     /// has let go of the node, which is then free to take.
-    async fn attach(&self, held: &LockHeld) -> Res<Option<Attached>> {
+    ///
+    /// `waiting_for` is kept at what the holder is being waited on to do, for the caller's error
+    /// when its deadline passes.
+    async fn attach(
+        &self,
+        held: &LockHeld,
+        waiting_for: &std::sync::Mutex<&'static str>,
+    ) -> Res<Option<Attached>> {
+        let wait_for = |what| *waiting_for.lock().expect("nothing panics holding it") = what;
         // The holder's socket is up once its boot lock is released.
         let waiting = self.clone();
         tokio::task::spawn_blocking(move || waiting.wait_until_serving())
@@ -599,6 +612,7 @@ impl NodeDir {
         // anything else, proves the holder accepted it by having it answer a request (a
         // connect alone can sit in the backlog of a listener about to close), and makes
         // every call over it. A refusal or a reset means the holder is on its way out.
+        wait_for("answer on its socket");
         let http = reqwest::Client::builder()
             .unix_socket(socket.as_path())
             .pool_max_idle_per_host(1)
@@ -641,6 +655,7 @@ impl NodeDir {
         }
         // No socket: the holder is shutting down, or it was only a process probing the lock.
         // Either way the lock is the signal, so wait for it to be free and try again.
+        wait_for("let go of the node");
         let waiting = self.clone();
         tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
             .await
