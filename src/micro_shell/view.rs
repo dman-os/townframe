@@ -315,47 +315,34 @@ fn details_pane(
 struct AppliedTheme {
     /// The CSS the facet held when it was last checked.
     raw: String,
-    /// `raw` in `@layer user`, or empty when it is empty or was refused: the frame's copy.
-    layered: Rc<str>,
+    /// The accepted CSS or an empty sheet when absent or refused.
+    accepted: Rc<str>,
 }
 
-/// Applies the end user's theme (see [`Shell::set_theme`]) host-wide and live: returns the
-/// `@layer user` sheet the frame adds to its own mount's stylesheet (the frame is a mount like
-/// any other, so no `<style>` reaches the host's document), and provides every mount below it the same
-/// CSS as [`UserStylesheet`], which a mount adopts as the last layer of its shadow root. The
-/// facet is document-backed and so can arrive from another device, so what it holds is
-/// checked again here, once per change rather than per render, and a sheet that could make the
-/// host fetch is not applied.
+/// A theme can arrive from another device. Check it once per change before
+/// supplying the shell's single shared sheet, including on reload.
 fn use_theme(shell: &Shell) -> Rc<str> {
     let snapshot = use_facet(&shell.theme);
     let raw = match &snapshot.state {
         FacetState::Present(sheet) => sheet.css.as_str(),
         FacetState::Loading | FacetState::Absent => "",
     };
-    let mut mounts = use_signal(String::new);
-    use_context_provider(|| UserStylesheet(mounts.into()));
     let applied = use_hook(|| {
         Rc::new(std::cell::RefCell::new(AppliedTheme {
             raw: String::new(),
-            layered: Rc::from(""),
+            accepted: Rc::from(""),
         }))
     });
     let mut applied = applied.borrow_mut();
     if applied.raw != raw {
-        let accepted = clay_mdk::host::refuse_fetching_stylesheet(raw).is_ok() && !raw.is_empty();
         applied.raw = raw.to_owned();
-        applied.layered = if accepted {
-            Rc::from(format!("@layer user {{\n{raw}\n}}"))
+        applied.accepted = if clay_mdk::host::refuse_fetching_stylesheet(raw).is_ok() {
+            Rc::from(raw)
         } else {
             Rc::from("")
         };
-        mounts.set(if accepted {
-            raw.to_owned()
-        } else {
-            String::new()
-        });
     }
-    Rc::clone(&applied.layered)
+    Rc::clone(&applied.accepted)
 }
 
 /// The frame's two splits: the sidebar against the content, and, inside the content pane, the
@@ -386,13 +373,6 @@ fn splits(
 fn Frame(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
     let theme = use_theme(&shell);
-    // The frame's own sheet, then the theme in `@layer user`. No mount is above the frame to
-    // supply the theme (the frame is where it comes from), so the frame's mount takes it here.
-    let own_sheet = if theme.is_empty() {
-        std::borrow::Cow::Borrowed(STYLES)
-    } else {
-        std::borrow::Cow::Owned(format!("{STYLES}\n{theme}"))
-    };
     let width_px = *host.width.read();
     let width = WidthClass::from_px(width_px);
     let state = use_state(&shell);
@@ -493,7 +473,8 @@ fn Frame(shell: Shell) -> Element {
 
     rsx! {
         div { class: "ct-shell",
-            Stylesheet { css: own_sheet }
+            Stylesheet { css: STYLES }
+            UserStylesheet { css: theme }
             if let Some(problem) = failure() {
                 p { role: "alert", "{problem}" }
             }

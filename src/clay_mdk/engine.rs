@@ -190,11 +190,12 @@ impl<E: Engine> Factory<CapabilityPublication> for GuestFactory<E> {
                     .component()
                     .expect("a presentation publication has a component");
                 let mounted = runtime.clone();
-                let name = name.clone();
+                let mounted_name = name.clone();
                 surfaces.push(resources.components.attach_surface(
                     &instance,
+                    name,
                     component,
-                    move |_mount, writer| E::mount(&mounted, &name, Arc::new(writer)),
+                    move |_mount, writer| E::mount(&mounted, &mounted_name, Arc::new(writer)),
                 ));
             }
             Ok(Initialized {

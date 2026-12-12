@@ -790,7 +790,7 @@
     min-width: 100%;
     min-height: 100%;
   }
-  [data-dioxus-shadow] {
+  [data-ct-mount] {
     display: contents;
   }
   *, *::before, *::after {

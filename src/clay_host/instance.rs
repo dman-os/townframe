@@ -101,8 +101,9 @@ pub trait RendererRegistry: Clone {
 
     fn for_host(host: &Host) -> Self;
 
-    /// Publish `render` as a component owned by `owner`. The implementor must route the
-    /// capability check through [`Host::publish_component`] so revocation stays authoritative.
+    /// Publish `render` under the owner's manifest-local `binding`. The renderer can use
+    /// the stable pair for presentation identity; it must still route the capability
+    /// check through [`Host::publish_component`] so revocation stays authoritative.
     /// Owns the registered render factory: dropping it unregisters the factory and drops what
     /// it captured. The publishing incarnation holds it until its close.
     type Guard: 'static;
@@ -110,6 +111,7 @@ pub trait RendererRegistry: Clone {
     fn publish<F>(
         &self,
         owner: &Instance,
+        binding: &str,
         render: F,
     ) -> Result<(ComponentRef, Self::Guard), AccessError>
     where
