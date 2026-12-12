@@ -545,6 +545,10 @@ impl NodeDir {
     /// if none does, by booting it here as `role` over `schemas`. Finding the node held by a
     /// process that is still booting waits for its socket, and finding it held by one that is
     /// shutting down waits for the lock, both bounded by `deadline`.
+    ///
+    /// The deadline covers the time spent waiting on another process and nothing else. This
+    /// process's own boot is not bounded: cutting it short would drop a half-booted node, and a
+    /// slow boot on a loaded machine is not a node held by someone else.
     pub async fn find_or_hold(
         &self,
         role: LockRole,
@@ -552,22 +556,7 @@ impl NodeDir {
         deadline: std::time::Duration,
     ) -> Res<Reached> {
         let found = self.probe_socket().await?;
-        tokio::time::timeout(deadline, self.acquire(role, schemas, found))
-            .await
-            .map_err(|_| {
-                eyre::eyre!(
-                    "the node at {} stayed held by another process for {deadline:?}",
-                    self.root().display()
-                )
-            })?
-    }
-
-    async fn acquire(
-        &self,
-        role: LockRole,
-        schemas: Arc<big_cabinet::SchemaRepo>,
-        found: SocketState,
-    ) -> Res<Reached> {
+        let give_up = tokio::time::Instant::now() + deadline;
         loop {
             let held = match self.try_lock(role)? {
                 Ok(lock) => {
@@ -579,53 +568,84 @@ impl NodeDir {
                 }
                 Err(held) => held,
             };
-            // The holder's socket is up once its boot lock is released.
-            let waiting = self.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_until_serving())
+            let attached = tokio::time::timeout_at(give_up, self.attach(&held))
                 .await
-                .expect(ERROR_TOKIO)?;
-            let socket = match &held.socket {
-                Some(socket) => socket.clone(),
-                None => self.socket_path()?,
-            };
-            // A holder that has finished its own command closes its socket and exits once the
-            // connections it accepted have ended. So this client opens one connection before
-            // anything else, proves the holder accepted it by having it answer a request (a
-            // connect alone can sit in the backlog of a listener about to close), and makes
-            // every call over it. A refusal or a reset means the holder is on its way out.
-            let http = reqwest::Client::builder()
-                .unix_socket(socket.as_path())
-                .pool_max_idle_per_host(1)
-                .pool_idle_timeout(None)
-                .build()?;
-            match http
-                .get(format!(
-                    "http://localhost/xrpc/{}",
-                    big_node_core::GET_NODE_INFO
-                ))
-                .send()
-                .await
-            {
-                Ok(_) => {
-                    return Ok(Reached::Attached(Attached {
-                        http,
-                        role: held.role,
-                        fd_socket: self.fd_socket_path()?,
-                    }));
-                }
-                Err(error) if error.is_connect() => {}
-                Err(error) => {
-                    return Err(error)
-                        .wrap_err_with(|| format!("connecting to {}", socket.display()));
-                }
+                .map_err(|_| {
+                    eyre::eyre!(
+                        "the node at {} stayed held by another process for {deadline:?}",
+                        self.root().display()
+                    )
+                })??;
+            if let Some(attached) = attached {
+                return Ok(Reached::Attached(attached));
             }
-            // No socket: the holder is shutting down, or it was only a process probing the lock.
-            // Either way the lock is the signal, so wait for it to be free and try again.
-            let waiting = self.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
-                .await
-                .expect(ERROR_TOKIO)?;
         }
+    }
+
+    /// Becomes a client of the process that holds the node, or returns `None` once that process
+    /// has let go of the node, which is then free to take.
+    async fn attach(&self, held: &LockHeld) -> Res<Option<Attached>> {
+        // The holder's socket is up once its boot lock is released.
+        let waiting = self.clone();
+        tokio::task::spawn_blocking(move || waiting.wait_until_serving())
+            .await
+            .expect(ERROR_TOKIO)?;
+        let socket = match &held.socket {
+            Some(socket) => socket.clone(),
+            None => self.socket_path()?,
+        };
+        // A holder that has finished its own command closes its socket and exits once the
+        // connections it accepted have ended. So this client opens one connection before
+        // anything else, proves the holder accepted it by having it answer a request (a
+        // connect alone can sit in the backlog of a listener about to close), and makes
+        // every call over it. A refusal or a reset means the holder is on its way out.
+        let http = reqwest::Client::builder()
+            .unix_socket(socket.as_path())
+            .pool_max_idle_per_host(1)
+            .pool_idle_timeout(None)
+            .build()?;
+        match http
+            .get(format!(
+                "http://localhost/xrpc/{}",
+                big_node_core::GET_NODE_INFO
+            ))
+            .send()
+            .await
+        {
+            Ok(_) => {
+                return Ok(Some(Attached {
+                    http,
+                    role: held.role,
+                    fd_socket: self.fd_socket_path()?,
+                }));
+            }
+            Err(error) if error.is_connect() => {}
+            // The connection was made and then closed under the request: it was still in the
+            // backlog when the holder closed its listener, which resets it. That arrives as a
+            // failed request with the reset as its cause, not as a failed connect.
+            Err(error)
+                if std::iter::successors(
+                    Some(&error as &(dyn std::error::Error + 'static)),
+                    |error| error.source(),
+                )
+                .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .any(|cause| {
+                    matches!(
+                        cause.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    )
+                }) => {}
+            Err(error) => {
+                return Err(error).wrap_err_with(|| format!("connecting to {}", socket.display()));
+            }
+        }
+        // No socket: the holder is shutting down, or it was only a process probing the lock.
+        // Either way the lock is the signal, so wait for it to be free and try again.
+        let waiting = self.clone();
+        tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
+            .await
+            .expect(ERROR_TOKIO)?;
+        Ok(None)
     }
 }
 
