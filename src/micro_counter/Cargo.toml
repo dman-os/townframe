@@ -16,7 +16,7 @@ micro_counter_manifest = { workspace = true }
 
 #
 # ui
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "3976ee132f673c2df7dbbcdca555f0ade389ffd5", default-features = false, features = ["macro", "signals", "hooks", "html"] }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "9f6e5997000d2963bf691f7b98ffd7488de01045", default-features = false, features = ["macro", "signals", "hooks", "html"] }
 
 # One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
 # other target links the in-process backend (the browser shell hosts native micros on

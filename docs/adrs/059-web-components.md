@@ -142,8 +142,14 @@ Two kinds of nesting exist and they take different forms.
 - **The interpreter's child rule changes.** Today every child of a shadow host is moved into its root, so a host's light
   DOM is always empty and a slot can never be filled. The rule becomes: a child that carries a `slot` attribute stays
   in the host's light DOM; every other child is shadow content. A default-slot child is written `slot=""`. Events from
-  slotted content bubble through the slot to the host as the platform defines, and the one document-level listener the
-  interpreter already uses sees them through `composedPath()` (the root is open for that reason).
+  slotted content bubble through the slot to the host as the platform defines, and the interpreter's delegated listener
+  sees them through `composedPath()` (the root is open for that reason).
+- **Delegation follows the root.** A bubbling listener is delegated to the root that holds the element, not to the
+  document alone: a shadow root hides every event that is not composed (`change`, `submit`, `reset`, `invalid`, `select`,
+  `scroll`) from the roots outside it, so a mount that delegated only to the document would never hear a checkbox or a
+  select inside it. Each mount's root therefore carries the interpreter's delegated listeners while it is connected, and
+  an event that starts inside a root is handled once, by the innermost root the interpreter delegates to; a root it does
+  not own (a foreign shadow root) leaves the event to the next one out.
 - Slotted light children are Dioxus nodes of the *parent's* tree, so the parent's signals and event handlers keep
   working with no wire crossing, and the child cannot read them (a slot assigns nodes for rendering; it does not hand the
   child a reference).

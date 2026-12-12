@@ -45,8 +45,11 @@ test("the shell and theme lab share one live theme but not the guest draft", asy
   await apply.click();
   await expect(shell).toHaveCSS("--frame-probe", "applied");
   await expect(editor).toHaveCSS("--lab-probe", "applied");
-  await preview.check();
+  // The checkbox is a guest `change`, which a shadow root hides from the document: only the
+  // mount's own root hears it. With the preview off the lab shows the applied theme, not the draft.
   await editor.fill(css("draft"));
+  await expect(editor).toHaveCSS("--lab-probe", "applied");
+  await preview.check();
   await expect(editor).toHaveCSS("--lab-probe", "draft");
   await expect(shell).toHaveCSS("--frame-probe", "applied");
   await editor.fill("");
