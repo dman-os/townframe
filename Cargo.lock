@@ -7793,6 +7793,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "big_cabinet_core",
+ "blake3",
  "jiff",
  "macros",
  "schemars",

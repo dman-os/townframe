@@ -1,5 +1,9 @@
 //! Discover the index within a fresh Cabinet listing, without following child drawers.
 
+mod record;
+
+pub use record::Recorder;
+
 use crate::generic::Body;
 use crate::generic::Intxt;
 use crate::generic::Title;

@@ -23,6 +23,7 @@ macros.workspace = true
 service_client_core_rs.workspace = true
 service_core_rs.workspace = true
 
+blake3.workspace = true
 jiff.workspace = true
 schemars = "1.2"
 serde.workspace = true

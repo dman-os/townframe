@@ -3,6 +3,7 @@ use big_cabinet_core::doc::ListDatums;
 use big_ndk_testing::NodeCaller;
 use big_ndk_testing::TestNode;
 
+mod record;
 mod retries;
 
 fn title() -> Title {
