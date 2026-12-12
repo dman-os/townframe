@@ -2271,8 +2271,33 @@ impl Cluster {
                             .agent_access_on(self.id(*node), Identifier::from(id))
                             .await;
                         let diag = self.stuck_diag(*node, doc).await;
+                        // INSTR: the document's own identifier and the writers of the missing
+                        // writes. `INSTR stored items` names the backend's document index, a
+                        // different number, so without this the withheld ancestor cannot be
+                        // matched to the settle's complaint.
+                        tracing::debug!(target: "canary_history", doc, node, ?id, ?lacking,
+                            applied = ?obs.tokens, heads = ?obs.heads, "missing at settle");
+                        let verdicts: Vec<String> = lacking
+                            .iter()
+                            .map(|token| {
+                                let writer = *ledger
+                                    .tokens
+                                    .get(**token)
+                                    .expect("a token has a writer");
+                                let retained = ledger
+                                    .retained
+                                    .get(&writer)
+                                    .is_some_and(|seen| seen.contains(**token));
+                                format!(
+                                    "{token} by {writer}: may_edit={} held_before={} lost={} retained={retained}",
+                                    self.acl.may_edit(doc, writer),
+                                    self.acl.ever.contains(&(doc, writer)),
+                                    self.acl.lost(doc, writer)
+                                )
+                            })
+                            .collect();
                         pending.push(format!(
-                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
+                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?}; model {verdicts:?})",
                             self.who(owner).doc_head_state(&id).await
                         ));
                     }
