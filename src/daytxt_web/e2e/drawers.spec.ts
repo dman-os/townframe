@@ -1209,6 +1209,46 @@ test("three isolated browser origins create, invite, admit, sync notes, survive 
         `${JSON.stringify(report, null, 2)}\n`,
       );
     }
+  } catch (error) {
+    // The first rejected visibility assertion alone cannot tell a stalled writer
+    // from one lagging member. Capture all three at failure, before teardown.
+    // Never attach a DOM dump, console messages, note text or invite links.
+    const observations = await Promise.allSettled(
+      [owner, peer, control].map(async (actor) => {
+        if (!actor) return null;
+        const { page } = actor;
+        const note = page.getByRole("textbox", { name: "Note 1", exact: true });
+        return {
+          actor: actor.name,
+          traffic: actor.readWs(),
+          errors: actor.failures.length,
+          node: await page.locator("html").getAttribute("data-daytxt-node"),
+          version: await note.evaluateAll((fields) =>
+            fields.map(
+              (field) =>
+                /^v[1-6]\b/.exec((field as HTMLTextAreaElement).value)?.[0] ??
+                "other",
+            ),
+          ),
+          saved: await page
+            .getByText("Saved on this device", { exact: true })
+            .count(),
+          stale: await page
+            .getByText("Not following changes", { exact: true })
+            .count(),
+          alerts: await page.getByRole("alert").count(),
+        };
+      }),
+    );
+    console.error(
+      "Drawer state at failure:",
+      JSON.stringify(
+        observations.map((o) =>
+          o.status === "fulfilled" ? o.value : "unavailable",
+        ),
+      ),
+    );
+    throw error;
   } finally {
     await Promise.all([owner?.close(), peer?.close(), control?.close()]);
     await Promise.all([peerServer.close(), controlServer.close()]);
