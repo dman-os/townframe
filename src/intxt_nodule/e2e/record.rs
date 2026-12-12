@@ -1,0 +1,343 @@
+//! The recorder against a real node: a batch becomes the work datums in the capture drawer, a
+//! replay of the same batch writes nothing new, and a continuation appends to the op log.
+
+use super::installed;
+use big_cabinet_core::ActorUrl;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::authority::ResolveActor;
+use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::views::DrawerView;
+use big_ndk_testing::TestNode;
+use intxt_core::capture::Batch;
+use intxt_core::capture::RecordedIds;
+use intxt_core::client::Recorder;
+use intxt_core::work;
+use serde_json::Value;
+use serde_json::json;
+
+/// The node's capture drawer and the operator's actor URL (`gitClone.machine`), as the CLI finds
+/// them: a drawer the operator's realm owns, and the actor a minted handle is bound to.
+async fn capture_drawer(node: &TestNode) -> (big_cabinet_core::drawer::node::DrawerId, ActorUrl) {
+    let drawer = node
+        .caller()
+        .call(CreateDrawer {
+            capability: None,
+            accepts: None,
+        })
+        .await
+        .unwrap();
+    let operator = node
+        .caller()
+        .call(MintDocCapability {
+            capability: None,
+            scope: DocScope::default(),
+            rights: Rights::USE,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .subject
+        .expect("the operator's handle has an actor");
+    let machine: ActorUrl = node
+        .caller()
+        .call(ResolveActor { actor_id: operator })
+        .await
+        .unwrap()
+        .url
+        .parse()
+        .unwrap();
+    (drawer.drawer, machine)
+}
+
+/// The accepted value of `tag/slot` in `doc`, read as the operator.
+async fn read_datum(node: &TestNode, doc: &DocId, tag: &str, slot: &str) -> Value {
+    let key = DatumKey::from_text(tag, slot).unwrap();
+    let capability = node
+        .caller()
+        .call(MintDocCapability {
+            capability: None,
+            scope: DocScope {
+                read: DocScope::read_all([doc.clone()]),
+                ..DocScope::default()
+            },
+            rights: Rights::USE,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .capability_id;
+    let mut read = node
+        .caller()
+        .call(ReadDatums {
+            capability,
+            doc_id: doc.clone(),
+            at: At::Current,
+            datums: Some([key.clone()].into()),
+            optimistic: false,
+        })
+        .await
+        .unwrap();
+    match read.datums.remove(&key).unwrap() {
+        DatumRead::Accepted { value, .. } => value,
+        other => panic!("{tag}/{slot} in {doc} is not accepted: {other:?}"),
+    }
+}
+
+fn batch(value: Value) -> Batch {
+    serde_json::from_value(value).unwrap()
+}
+
+fn doc(text: &str) -> Result<DocId, String> {
+    text.parse::<DocId>().map_err(|error| error.to_string())
+}
+
+/// A session with one turn holding the tool call `t1`, and a worktree whose first op is that
+/// call's edit, beside a commit and a ref.
+fn first_batch() -> Batch {
+    batch(json!({
+        "session": {
+            "sessionId": "s1",
+            "imported": {
+                "session": {"harness": "acp", "sessionId": "s1", "cwd": "/repo"},
+                "turns": {
+                    "turn-1": {
+                        "seq": 0, "at": "2026-12-13T10:00:00Z",
+                        "messages": [
+                            {"id": "m1", "seq": 0, "at": "2026-12-13T10:00:00Z",
+                             "kind": "userMessage", "text": "edit a.txt"}
+                        ],
+                        "toolCalls": [
+                            {"id": "t1", "seq": 0, "title": "edit a.txt",
+                             "kind": "edit", "status": "completed"}
+                        ]
+                    }
+                }
+            },
+            "subagents": []
+        },
+        "worktrees": [{
+            "identity": {
+                "root": "/repo", "clonePath": "/repo/.git",
+                "cloneId": "clone-1", "worktreeId": "worktree-1",
+                "remotes": ["git@example.com:org/repo.git"],
+                "roots": ["1111111111111111111111111111111111111111"]
+            },
+            "docs": {},
+            "nextSeq": 0,
+            "ops": [{
+                "at": "2026-12-13T10:00:01Z", "kind": "edit",
+                "cause": {"turn": "turn-1", "toolUseId": "t1"},
+                "changes": [
+                    {"path": "a.txt", "kind": "modified",
+                     "blob": "2222222222222222222222222222222222222222"}
+                ]
+            }],
+            "commits": {
+                "1111111111111111111111111111111111111111": {
+                    "parents": [],
+                    "author": {"name": "Ada", "email": "ada@example.com", "at": "2026-12-13T09:00:00Z"},
+                    "committer": {"name": "Ada", "email": "ada@example.com", "at": "2026-12-13T09:00:00Z"},
+                    "message": "first", "files": [{"path": "a.txt", "status": "added"}]
+                }
+            },
+            "refs": {"refs/heads/main": {"target": "1111111111111111111111111111111111111111"}},
+            "reflogGap": false
+        }],
+        "uncausedToolCalls": 0
+    }))
+}
+
+#[tokio::test]
+async fn a_batch_becomes_the_work_datums_and_a_replay_writes_nothing_new() {
+    let node = installed().await;
+    let (drawer, machine) = capture_drawer(&node).await;
+    let batch = first_batch();
+
+    let recorded = Recorder::new(node.caller(), drawer, machine.clone(), "base-1".into())
+        .record(&batch)
+        .await
+        .unwrap();
+    let session = doc(recorded.session.as_deref().unwrap()).unwrap();
+    let worktree = recorded.worktrees.get("/repo").unwrap();
+    assert_eq!(worktree.next_seq, 1);
+    let worktree_doc = doc(worktree.docs.worktree.as_deref().unwrap()).unwrap();
+    let clone_doc = doc(worktree.docs.clone.as_deref().unwrap()).unwrap();
+    let repo_doc = doc(worktree.docs.repo.as_deref().unwrap()).unwrap();
+
+    // The session holds the turn; the worktree datum lists one op log; the op is caused by the
+    // call, named as a location in the session's turn.
+    let turn = read_datum(&node, &session, work::PromptTurn::ID, "turn-1").await;
+    assert_eq!(turn["toolCalls"][0]["id"], "t1");
+    let datum = read_datum(&node, &worktree_doc, work::Worktree::ID, "main").await;
+    let logs = datum["opLogs"].as_array().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["from"], 0);
+    let log_doc = doc(logs[0]["doc"].as_str().unwrap()).unwrap();
+    let op = read_datum(&node, &log_doc, work::WorktreeOp::ID, "0").await;
+    assert_eq!(
+        op["files"]["a.txt"],
+        "2222222222222222222222222222222222222222"
+    );
+    let cause = &op["cause"];
+    assert!(cause.is_string(), "the op names its cause: {op}");
+    let cause_text = cause.as_str().unwrap();
+    assert!(
+        cause_text.contains(&session.to_string()) && cause_text.contains("turn-1"),
+        "the cause points at the session's turn: {cause}"
+    );
+    // The commit is in the repository document, the ref in the clone's.
+    let commit = read_datum(
+        &node,
+        &repo_doc,
+        work::GitCommit::ID,
+        "1111111111111111111111111111111111111111",
+    )
+    .await;
+    assert_eq!(commit["message"], "first");
+    let reference = read_datum(
+        &node,
+        &clone_doc,
+        work::GitRef::ID,
+        "clone-1/refs/heads/main",
+    )
+    .await;
+    assert_eq!(
+        reference["target"],
+        "1111111111111111111111111111111111111111"
+    );
+
+    // The same batch under the same command base replays: the same documents, no new ones.
+    let again = Recorder::new(node.caller(), drawer, machine, "base-1".into())
+        .record(&batch)
+        .await
+        .unwrap();
+    assert_eq!(again, recorded);
+    let listed = node
+        .caller()
+        .call(ListDrawers { capability: None })
+        .await
+        .unwrap();
+    let view: &DrawerView = listed
+        .drawers
+        .iter()
+        .find(|v| v.drawer.drawer == drawer)
+        .unwrap();
+    // session, repo, clone, worktree, one op log: five documents, still.
+    assert_eq!(view.docs.len(), 5, "{:?}", view.docs);
+}
+
+#[tokio::test]
+async fn a_continuation_appends_to_the_op_log() {
+    let node = installed().await;
+    let (drawer, machine) = capture_drawer(&node).await;
+    let first = Recorder::new(node.caller(), drawer, machine.clone(), "base-1".into())
+        .record(&first_batch())
+        .await
+        .unwrap();
+    let worktree = first.worktrees.get("/repo").unwrap();
+
+    // The next invocation carries the documents the first answered and the next sequence number.
+    let mut second = first_batch();
+    second.session.doc = first.session.clone();
+    second.session.imported.turns.clear();
+    second.session.imported.session = None;
+    let wt = &mut second.worktrees[0];
+    wt.docs = worktree.docs.clone();
+    wt.next_seq = worktree.next_seq;
+    wt.ops = vec![
+        serde_json::from_value(json!({
+            "at": "2026-12-13T10:05:00Z", "kind": "edit",
+            "changes": [{"path": "b.txt", "kind": "added",
+                         "blob": "3333333333333333333333333333333333333333"}]
+        }))
+        .unwrap(),
+    ];
+    wt.commits.clear();
+    wt.refs.clear();
+
+    let recorded = Recorder::new(node.caller(), drawer, machine, "base-2".into())
+        .record(&second)
+        .await
+        .unwrap();
+    let worktree = recorded.worktrees.get("/repo").unwrap();
+    assert_eq!(worktree.next_seq, 2);
+    assert_eq!(worktree.docs, first.worktrees.get("/repo").unwrap().docs);
+    let worktree_doc = doc(worktree.docs.worktree.as_deref().unwrap()).unwrap();
+    let datum = read_datum(&node, &worktree_doc, work::Worktree::ID, "main").await;
+    let logs = datum["opLogs"].as_array().unwrap();
+    assert_eq!(logs.len(), 1, "both ops share the first log: {datum}");
+    let log_doc = doc(logs[0]["doc"].as_str().unwrap()).unwrap();
+    let op = read_datum(&node, &log_doc, work::WorktreeOp::ID, "1").await;
+    assert_eq!(
+        op["files"]["b.txt"],
+        "3333333333333333333333333333333333333333"
+    );
+    assert!(
+        op["cause"].is_null(),
+        "an edit outside any window has no cause"
+    );
+}
+
+/// An op recorded without its cause (the transcript had not shown the call yet) is given one by a
+/// later batch's backfill, rewritten in its log.
+#[tokio::test]
+async fn a_backfill_sets_the_cause_on_an_op_recorded_without_one() {
+    let node = installed().await;
+    let (drawer, machine) = capture_drawer(&node).await;
+
+    // The first batch's op has no turn in its cause, and the session has no turn yet.
+    let mut first = first_batch();
+    first.session.imported.turns.clear();
+    first.worktrees[0].ops[0].cause = Some(intxt_core::capture::Cause {
+        agent_id: None,
+        turn: None,
+        tool_use_id: "t1".into(),
+        extra: Default::default(),
+    });
+    let recorded = Recorder::new(node.caller(), drawer, machine.clone(), "base-1".into())
+        .record(&first)
+        .await
+        .unwrap();
+    let worktree = recorded.worktrees.get("/repo").unwrap();
+    let worktree_doc = doc(worktree.docs.worktree.as_deref().unwrap()).unwrap();
+    let datum = read_datum(&node, &worktree_doc, work::Worktree::ID, "main").await;
+    let log_doc = doc(datum["opLogs"][0]["doc"].as_str().unwrap()).unwrap();
+    let op = read_datum(&node, &log_doc, work::WorktreeOp::ID, "0").await;
+    assert!(op["cause"].is_null(), "recorded without a cause: {op}");
+
+    // The next batch shows the turn and backfills the cause of op 0.
+    let mut second = first_batch();
+    second.session.doc = recorded.session.clone();
+    let wt = &mut second.worktrees[0];
+    wt.docs = worktree.docs.clone();
+    wt.next_seq = worktree.next_seq;
+    wt.ops.clear();
+    wt.commits.clear();
+    wt.refs.clear();
+    wt.cause_backfills = vec![intxt_core::capture::CauseBackfill {
+        seq: 0,
+        cause: intxt_core::capture::Cause {
+            agent_id: None,
+            turn: Some("turn-1".into()),
+            tool_use_id: "t1".into(),
+            extra: Default::default(),
+        },
+        extra: Default::default(),
+    }];
+    let recorded = Recorder::new(node.caller(), drawer, machine, "base-2".into())
+        .record(&second)
+        .await
+        .unwrap();
+    assert_eq!(recorded.worktrees.get("/repo").unwrap().next_seq, 1);
+    let op = read_datum(&node, &log_doc, work::WorktreeOp::ID, "0").await;
+    assert!(op["cause"].is_string(), "the backfill set the cause: {op}");
+}

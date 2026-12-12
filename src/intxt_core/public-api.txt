@@ -34,6 +34,7 @@ pub struct intxt_core::client::Index  { title: Title, body: Body }
 pub struct intxt_core::generic::Body  { order: Vec < DatumReference >, extra: Extra }
 pub struct intxt_core::generic::Intxt  { empty: Option < bool >, extra: Extra }
 pub struct intxt_core::generic::Title  { title: String, description: Option < String >, extra: Extra }
+pub use intxt_core::client::record :: Recorder
 pub use intxt_core::work::entry :: Commits
 pub use intxt_core::work::entry :: GitCommitEntry
 pub use intxt_core::work::entry :: GitRefEntry
