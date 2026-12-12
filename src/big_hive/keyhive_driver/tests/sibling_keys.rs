@@ -193,12 +193,22 @@ async fn an_authorized_sibling_opens_content_whose_key_only_another_holds() {
 /// predecessor has no key (`NoKeyForPredecessor`), and B has none until it may use A's.
 #[tokio::test]
 async fn an_authorized_sibling_seals_a_write_on_heads_only_another_read() {
-    let world = World::on(fresh_db().await).await;
+    // Under browser exclusion, a writer queued before the embedder's realm lookup
+    // cannot proceed if sibling discovery still holds its own read snapshot.
+    let runtime = sqlite_rs::SqliteRuntime::new(sqlite_rs::RuntimeConfig {
+        web_rules: true,
+        workers: 2,
+        ..Default::default()
+    });
+    let db = runtime.ephemeral(crate::MIGRATIONS).unwrap();
+    crate::executor::suite::migrate(&db).await;
+    let world = World::on(db).await;
     let b = world.add_individual().await;
     let (pair, for_b) = pair_with(&world, b, Some(Power::Edit)).await;
     driven(&world, quick(), async |a_handle, _notices| {
         joined(&a_handle, &pair.scene).await;
         let b_handle = join_as(&a_handle, b, &for_b).await;
+        world.keys.writer_before_kek(&world.db);
         let on_a = child_of(&[pair.a.head], 9);
         assert!(
             b_handle

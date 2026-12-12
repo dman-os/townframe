@@ -122,9 +122,15 @@ pub(crate) struct Scene {
 pub(crate) struct Keys(
     std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>,
     std::sync::atomic::AtomicBool,
+    std::sync::OnceLock<sqlite_rs::Database>,
 );
 
 impl Keys {
+    /// Require a writer to be able to pass before the embedder answers a key lookup.
+    /// A real realm lookup reads the same database and can queue behind such a writer.
+    pub(crate) fn writer_before_kek(&self, db: &sqlite_rs::Database) {
+        assert!(self.2.set(db.clone()).is_ok());
+    }
     /// From now on a key takes a turn of the executor to fetch, as a keyring's does in production
     /// (the default is a key that is ready at once, so no other task runs while it is asked for).
     pub(crate) fn yield_at_signer(&self) {
@@ -159,11 +165,14 @@ impl Individuals<MemorySigner> for Keys {
             .lock()
             .expect("never held across a panic")
             .contains_key(&who);
-        futures::future::ready(
+        async move {
+            if let Some(db) = self.2.get() {
+                db.begin_write().await.unwrap().rollback().await.unwrap();
+            }
             known
                 .then(|| Arc::new(kek()) as Arc<dyn keyhive_sqlite::KekSource>)
-                .ok_or(KeyUnavailable),
-        )
+                .ok_or(KeyUnavailable)
+        }
         .boxed()
     }
 }
