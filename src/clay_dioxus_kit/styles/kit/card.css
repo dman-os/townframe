@@ -20,7 +20,8 @@
 /* The default is tonal: the card separates itself by fill, one step up the surface ladder, not by an
    edge or a shadow (ADR 057 section 3). A tonal card inside a tonal card takes the next step, and a
    third level is plain; none of them adds an edge. */
-.ct-card[data-variant="tonal"]:not([data-status]) .ct-card[data-variant="tonal"]:not([data-status]) {
+.ct-card[data-variant="tonal"]:not([data-status])
+.ct-card[data-variant="tonal"]:not([data-status]) {
   background: var(--ct-color-surface-raised);
 }
 

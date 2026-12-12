@@ -69,7 +69,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ct-drawer > [part~="drawer-scrim"],
-.ct-sheet > [part~="sheet-scrim"] {
+  .ct-sheet > [part~="sheet-scrim"] {
     animation: none;
   }
 }

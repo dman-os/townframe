@@ -62,7 +62,10 @@
       "required": ["binding", "contract"],
       "properties": {
         "binding": { "type": "string" },
-        "contract": { "type": "string", "description": "An NSID, or `nsid#def`." },
+        "contract": {
+          "type": "string",
+          "description": "An NSID, or `nsid#def`."
+        },
         "access": {
           "type": "string",
           "description": "Open vocabulary: `read` or `write`. Absent on a requirement, required on a collection request."
@@ -83,7 +86,10 @@
       "required": ["tag", "read", "write", "create", "delete"],
       "nullable": ["key_id"],
       "properties": {
-        "tag": { "type": "string", "description": "The NSID of the facet's datum." },
+        "tag": {
+          "type": "string",
+          "description": "The NSID of the facet's datum."
+        },
         "key_id": { "type": "string" },
         "read": { "type": "boolean" },
         "write": { "type": "boolean" },
@@ -105,10 +111,19 @@
     "collectionContract": {
       "type": "object",
       "description": "A collection the package serves. `id` is the `nsid#def` token of the collection in the package's own Lexicon, and the schemas name sibling defs of the same file, or a requested one.",
-      "required": ["id", "selector_schema", "key_schema", "value_schema", "offered"],
+      "required": [
+        "id",
+        "selector_schema",
+        "key_schema",
+        "value_schema",
+        "offered"
+      ],
       "nullable": ["write_context_schema"],
       "properties": {
-        "id": { "type": "string", "description": "`nsid#def` of a `token` def." },
+        "id": {
+          "type": "string",
+          "description": "`nsid#def` of a `token` def."
+        },
         "selector_schema": { "type": "string" },
         "key_schema": { "type": "string" },
         "value_schema": { "type": "string" },
@@ -160,7 +175,10 @@
       "description": "A request/response operation registered under `nsid` and routed by it to its one provider.",
       "required": ["nsid"],
       "properties": {
-        "nsid": { "type": "string", "description": "The NSID of the method's Lexicon." }
+        "nsid": {
+          "type": "string",
+          "description": "The NSID of the method's Lexicon."
+        }
       }
     },
     "callbackEndpoint": {
@@ -168,14 +186,20 @@
       "description": "A request/response operation that is never registered: reachable only through a link or endpoint reference a row carries. Many micros may implement one contract.",
       "required": ["implements"],
       "properties": {
-        "implements": { "type": "string", "description": "The NSID of the contract Lexicon." }
+        "implements": {
+          "type": "string",
+          "description": "The NSID of the contract Lexicon."
+        }
       }
     },
     "viewEndpoint": {
       "type": "object",
       "description": "A mountable presentation. Every view is a presentation component, so `implements` only names the contract another micro requires it by.",
       "properties": {
-        "implements": { "type": "string", "description": "The NSID of the contract Lexicon." }
+        "implements": {
+          "type": "string",
+          "description": "The NSID of the contract Lexicon."
+        }
       }
     }
   }

@@ -59,7 +59,10 @@
   --ct-button-bg: transparent;
   --ct-button-fg: var(--ct-color-text);
   --ct-button-edge: var(--ct-color-border);
-  border: var(--ct-button-border, var(--ct-dimension-border-width-thin) solid var(--ct-button-edge));
+  border: var(
+    --ct-button-border,
+    var(--ct-dimension-border-width-thin) solid var(--ct-button-edge)
+  );
 }
 
 .ct-button[data-variant="ghost"] {
