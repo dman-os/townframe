@@ -39,20 +39,27 @@ function runScenario(api, scenario) {
   const documentRoot = scenario.root === "document";
   function applyWorld(patch) {
     if (patch === undefined) return;
-    for (const key of ["scrollTop", "viewportHeight", "scrollHeight", "rootTop"]) {
+    for (const key of [
+      "scrollTop",
+      "viewportHeight",
+      "scrollHeight",
+      "rootTop",
+    ]) {
       if (patch[key] !== undefined) world[key] = patch[key];
     }
     for (const [name, element] of Object.entries(patch.elements ?? {})) {
-      const slot = (world.elements[name] ??= {
+      world.elements[name] ??= {
         docTop: 0,
         height: 0,
         lines: [],
         firstChild: null,
-      });
+      };
+      const slot = world.elements[name];
       if (element.docTop !== undefined) slot.docTop = element.docTop;
       if (element.height !== undefined) slot.height = element.height;
       if (element.lines !== undefined) slot.lines = element.lines;
-      if (element.firstChild !== undefined) slot.firstChild = element.firstChild;
+      if (element.firstChild !== undefined)
+        slot.firstChild = element.firstChild;
     }
   }
   applyWorld(scenario.world);
@@ -193,7 +200,8 @@ function runScenario(api, scenario) {
       this.callback = callback;
       intersectionObserver = this;
       rec("observers.create", {
-        root: options.root instanceof FakeDocument ? "document" : options.root.name,
+        root:
+          options.root instanceof FakeDocument ? "document" : options.root.name,
         threshold: options.threshold,
         rootMargin: options.rootMargin,
       });
@@ -247,7 +255,10 @@ function runScenario(api, scenario) {
       value,
     });
   }
-  saved.set("innerHeight", Object.getOwnPropertyDescriptor(globalThis, "innerHeight"));
+  saved.set(
+    "innerHeight",
+    Object.getOwnPropertyDescriptor(globalThis, "innerHeight"),
+  );
   Object.defineProperty(globalThis, "innerHeight", {
     configurable: true,
     get: () => world.viewportHeight,
@@ -372,7 +383,11 @@ function runScenario(api, scenario) {
           rec("result", op.op, virtualizer.getScrollTop());
           break;
         case "isInstanceVisible":
-          rec("result", op.op, virtualizer.isInstanceVisible(op.top, op.height));
+          rec(
+            "result",
+            op.op,
+            virtualizer.isInstanceVisible(op.top, op.height),
+          );
           break;
         case "getOffsetInScrollContainer":
           rec(
@@ -523,49 +538,57 @@ export function handwrittenScenarios() {
   );
 
   scenarios.push(
-    threeFileScenario("connect before setup is queued; disconnect drops it", "element", {
-      steps: [
-        { op: "connect", instance: "a" },
-        { op: "connect", instance: "b" },
-        { op: "dispose", instance: "b" },
-        setupElement,
-        { op: "frames", limit: 10, time: 0 },
-        { op: "dispose", instance: "a" },
-        { op: "dispose", instance: "a" },
-        { op: "frames", limit: 10, time: 100 },
-        { op: "cleanUp" },
-        { op: "connect", instance: "c" },
-        setupElement,
-        { op: "frames", limit: 10, time: 200 },
-        { op: "cleanUp" },
-        { op: "cleanUp" },
-      ],
-    }),
+    threeFileScenario(
+      "connect before setup is queued; disconnect drops it",
+      "element",
+      {
+        steps: [
+          { op: "connect", instance: "a" },
+          { op: "connect", instance: "b" },
+          { op: "dispose", instance: "b" },
+          setupElement,
+          { op: "frames", limit: 10, time: 0 },
+          { op: "dispose", instance: "a" },
+          { op: "dispose", instance: "a" },
+          { op: "frames", limit: 10, time: 100 },
+          { op: "cleanUp" },
+          { op: "connect", instance: "c" },
+          setupElement,
+          { op: "frames", limit: 10, time: 200 },
+          { op: "cleanUp" },
+          { op: "cleanUp" },
+        ],
+      },
+    ),
   );
 
   scenarios.push(
-    threeFileScenario("content container defaults to the first element child", "element", {
-      world: {
-        scrollTop: 0,
-        viewportHeight: 800,
-        scrollHeight: 5050,
-        elements: { root: { firstChild: "content" }, content: {} },
-      },
-      steps: [
-        { op: "setup" },
-        { op: "setup" },
-        {
-          op: "resize",
-          entries: [
-            { target: "root", blockSize: 800 },
-            { target: "content", blockSize: 5050 },
-            { target: "root", blockSize: 640 },
-          ],
+    threeFileScenario(
+      "content container defaults to the first element child",
+      "element",
+      {
+        world: {
+          scrollTop: 0,
+          viewportHeight: 800,
+          scrollHeight: 5050,
+          elements: { root: { firstChild: "content" }, content: {} },
         },
-        { op: "frames", limit: 10, time: 0 },
-        { op: "cleanUp" },
-      ],
-    }),
+        steps: [
+          { op: "setup" },
+          { op: "setup" },
+          {
+            op: "resize",
+            entries: [
+              { target: "root", blockSize: 800 },
+              { target: "content", blockSize: 5050 },
+              { target: "root", blockSize: 640 },
+            ],
+          },
+          { op: "frames", limit: 10, time: 0 },
+          { op: "cleanUp" },
+        ],
+      },
+    ),
   );
 
   // requestHeightReconcile: the upstream reconcileQueue test, plus a second
@@ -647,8 +670,16 @@ export function handwrittenScenarios() {
   // Files only (no lines): top anchor with the file in view, bottom anchor
   // when the whole file is above the viewport.
   for (const [label, scrollTop, shifts] of [
-    ["top anchor", 100, { f0: { height: 1000 }, f1: { docTop: 1000 }, f2: { docTop: 2200 } }],
-    ["bottom anchor", 1200, { f0: { height: 1000 }, f1: { docTop: 1000 }, f2: { docTop: 2200 } }],
+    [
+      "top anchor",
+      100,
+      { f0: { height: 1000 }, f1: { docTop: 1000 }, f2: { docTop: 2200 } },
+    ],
+    [
+      "bottom anchor",
+      1200,
+      { f0: { height: 1000 }, f1: { docTop: 1000 }, f2: { docTop: 2200 } },
+    ],
   ]) {
     const { elements } = stackedFiles([850, 1200, 3000], 0);
     scenarios.push({
@@ -778,8 +809,22 @@ export function handwrittenScenarios() {
     );
     // Lines at offsets -0.5, 0, 0.5 and a line just below 1.
     for (const [label, lines] of [
-      ["line exactly at the top", [["0", 889.5], ["1", 890], ["2", 890.5]]],
-      ["line just below the top", [["0", 889.75], ["1", 890.5], ["2", 891.5]]],
+      [
+        "line exactly at the top",
+        [
+          ["0", 889.5],
+          ["1", 890],
+          ["2", 890.5],
+        ],
+      ],
+      [
+        "line just below the top",
+        [
+          ["0", 889.75],
+          ["1", 890.5],
+          ["2", 891.5],
+        ],
+      ],
     ]) {
       scenarios.push(
         boundaryScenario(
@@ -928,7 +973,12 @@ export function fuzzScenarios(random, count) {
     const lineCount = random.int(7);
     const { elements, total } = stackedFiles(sizes, lineCount);
     const viewportHeight = random.pick([300, 600, 800, 900]);
-    const scrollHeight = random.pick([total, total + 40, Math.floor(total / 2), 500]);
+    const scrollHeight = random.pick([
+      total,
+      total + 40,
+      Math.floor(total / 2),
+      500,
+    ]);
     const names = Object.keys(elements);
     const instances = {};
     for (const name of names) {
@@ -998,9 +1048,7 @@ export function fuzzScenarios(random, count) {
     for (let step = 0; step < stepCount; step++) {
       const roll = random.next();
       if (roll < 0.12) {
-        const free = names.filter(
-          (name) => !model.observers.has(name),
-        );
+        const free = names.filter((name) => !model.observers.has(name));
         if (free.length > 0) {
           const name = random.pick(free);
           push({ op: "connect", instance: name });
@@ -1035,13 +1083,13 @@ export function fuzzScenarios(random, count) {
             ? { op: "windowResizeEvent" }
             : {
                 op: "resize",
-                entries: [{ target: ROOT, blockSize: random.pick([300, 600, 800]) }],
+                entries: [
+                  { target: ROOT, blockSize: random.pick([300, 600, 800]) },
+                ],
               },
         );
       } else if (roll < 0.4) {
-        const targets = documentRoot
-          ? ["documentElement"]
-          : ["content", ROOT];
+        const targets = documentRoot ? ["documentElement"] : ["content", ROOT];
         push({
           op: "resize",
           entries: [
@@ -1052,7 +1100,10 @@ export function fuzzScenarios(random, count) {
           ],
         });
         if (random.next() < 0.5) {
-          push({ op: "world", set: { scrollHeight: random.pick([total, total + 100]) } });
+          push({
+            op: "world",
+            set: { scrollHeight: random.pick([total, total + 100]) },
+          });
         }
       } else if (roll < 0.55) {
         const entries = [];
@@ -1132,7 +1183,9 @@ export function fuzzScenarios(random, count) {
         rootTop: random.pick([0, 0, 10, 37.5]),
         elements: {
           content: {},
-          ...(documentRoot ? {} : { root: { firstChild: random.next() < 0.5 ? "content" : null } }),
+          ...(documentRoot
+            ? {}
+            : { root: { firstChild: random.next() < 0.5 ? "content" : null } }),
           ...elements,
         },
       },
@@ -1145,7 +1198,9 @@ export function fuzzScenarios(random, count) {
 
 /** The golden: every scenario with the trace the published class produces. */
 export async function buildVirtualizer(oracle, random) {
-  const { Virtualizer } = await import(oracle.pierre("components/Virtualizer.js"));
+  const { Virtualizer } = await import(
+    oracle.pierre("components/Virtualizer.js")
+  );
   const { clearRenderQueue } = await import(
     oracle.pierre("managers/UniversalRenderingManager.js")
   );
