@@ -482,3 +482,102 @@ async fn a_same_power_re_add_cites_the_removal_and_readmits_what_was_written_bef
         "the editor's write before the removal survives a hydration after the heal"
     );
 }
+
+/// Reading a peer's edit makes it seen by the revoker even if this replica does not
+/// publish frontiers. No local edit, restart or crash intervenes between read and revoke.
+#[tokio::test]
+async fn a_revocation_retains_a_remote_edit_its_signer_read_outside_the_heads_scope() {
+    let owner = Node::open_with(
+        1,
+        crate::Config {
+            automerge_heads_scope: crate::GroupScope::nothing(),
+            ..Node::config()
+        },
+    )
+    .await;
+    let editor = Node::open(2).await;
+    let doc = shared(&owner, &editor, Power::Edit).await;
+    let before = super::heads(&owner, doc).await;
+    write(&editor, doc, "incoming", "seen before revoke").await;
+    assert_eq!(
+        read(&owner, &doc, "incoming").await.as_deref(),
+        Some("seen before revoke")
+    );
+    let seen = super::heads(&owner, doc).await;
+    assert_ne!(seen, before);
+    owner
+        .revoke_doc_access(doc, editor.local_peer_id())
+        .await
+        .unwrap();
+    let signed = retained_heads(&owner, doc).await;
+    owner.shutdown().await;
+    editor.shutdown().await;
+    assert_eq!(
+        signed,
+        [Some(seen.iter().map(|head| head.0).collect())],
+        "the signed revocation must cover the remote edit the owner read, not just its own last write ({before:?})"
+    );
+}
+
+/// Diagnostic pair for the heavy run's earlier d15 history. The group governs a document
+/// created *after* one member left it. That member gets Edit directly on the new document.
+/// Does the older removal change materialization even if the document revocation retains all
+/// three writes? This probes the open silent-watermark case; it is not a new admission rule.
+#[tokio::test]
+async fn compare_an_older_group_removal_with_the_same_document_history_without_it() {
+    let mut views = Vec::new();
+    for old_removal in [false, true] {
+        let (mut owner, editor) = (Node::open(1).await, Node::open(2).await);
+        link(&owner, &editor).await;
+        let who = editor.local_peer_id();
+        let group = owner.create_group_with_parents(vec![]).await.unwrap();
+        if old_removal {
+            owner
+                .add_member_to_group(who, group, Power::Edit)
+                .await
+                .unwrap();
+            owner.remove_member_from_group(who, group).await.unwrap();
+        }
+        let doc = owner
+            .create_doc_with_parents(vec![group.into()])
+            .await
+            .unwrap();
+        write(&owner, doc, "title", "base").await;
+        owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
+        assert_eq!(read(&editor, &doc, "title").await.as_deref(), Some("base"));
+        super::until_power(&editor, who, doc, Some(Power::Edit)).await;
+        write(&editor, doc, "edit", "seen").await;
+        assert_eq!(read(&owner, &doc, "edit").await.as_deref(), Some("seen"));
+        write(&owner, doc, "reply", "acknowledged").await;
+        let last = super::heads(&owner, doc)
+            .await
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        owner.revoke_doc_access(doc, who).await.unwrap();
+        let cuts = retained_heads(&owner, doc).await;
+        assert!(
+            cuts.contains(&Some(last)),
+            "the new revocation retains the reply"
+        );
+        assert_eq!(
+            cuts.contains(&None),
+            old_removal,
+            "only the older removal is silent"
+        );
+        // A fresh local hydration sees the signed certificate set; no peer or sleep is needed.
+        owner.restart().await;
+        assert_eq!(peek(&owner, doc, "title").await.as_deref(), Some("base"));
+        views.push((
+            peek(&owner, doc, "edit").await,
+            peek(&owner, doc, "reply").await,
+        ));
+        owner.shutdown().await;
+        editor.shutdown().await;
+    }
+    assert_eq!(views[0], (Some("seen".into()), Some("acknowledged".into())));
+    assert_eq!(
+        views[1], views[0],
+        "only the group removal predating the document differed"
+    );
+}
