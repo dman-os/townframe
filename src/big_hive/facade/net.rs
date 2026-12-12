@@ -1351,13 +1351,17 @@ impl<D: SqliteDb> Peers<D> {
     /// asked here and not recorded per individual; another's are its own node's to tell): those
     /// peers whose current standing in our Keyline is of the same level, the floor the serving
     /// policy uses. It is the full replacement the Hub asks for, so a peer that lost its standing
-    /// is absent.
+    /// is absent, and a document this individual no longer stands over receives an empty replacement.
     pub(super) async fn standing(
         &self,
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         docs: &[DocId],
     ) {
+        if docs.is_empty() {
+            return;
+        }
         let me = Identifier::from(self.me);
+        let by = me.to_bytes();
         let asks: Vec<(Identifier, Identifier)> = docs
             .iter()
             .map(|doc| (me, self.directory.names(*doc).keyhive.into()))
@@ -1367,63 +1371,59 @@ impl<D: SqliteDb> Peers<D> {
             .effective_powers(&asks)
             .await
             .expect("Keyline answers an effective power");
-        let docs: Vec<DocId> = docs
-            .iter()
-            .copied()
-            .zip(ours)
-            .filter(|(_, power)| crate::sync::serves(*power))
-            .map(|(doc, _)| doc)
-            .collect();
-        if docs.is_empty() {
-            return;
+        let mut asked = Vec::new();
+        for (doc, power) in docs.iter().copied().zip(ours) {
+            let subject = Subject::Doc { by, doc };
+            if crate::sync::serves(power) {
+                asked.push((subject, self.directory.names(doc).keyhive.into()));
+            } else {
+                hub.peering(Peering::Standing {
+                    subject,
+                    eligible: BTreeMap::new(),
+                });
+            }
         }
-        let asked = docs
-            .iter()
-            .map(|doc| {
-                (
-                    Subject::Doc {
-                        by: Identifier::from(self.me).to_bytes(),
-                        doc: *doc,
-                    },
-                    self.directory.names(*doc).keyhive.into(),
-                )
-            })
-            .collect();
-        self.eligible(hub, asked).await;
+        if !asked.is_empty() {
+            self.eligible(hub, asked).await;
+        }
     }
 
     /// Tell the Hub which connected peers may serve each subject the node's individual holds
-    /// interest in that is not a view of a document (those are [`standing`](Self::standing)'s):
-    /// a document the hive does not hold yet, a group, a part. The same floor, the peer's
-    /// standing over the principal the subject names.
+    /// interest in: documents the hive already holds go through [`standing`](Self::standing)
+    /// (because the Hub ignores earlier `Peering::Standing` sent before a lease existed), and
+    /// absent documents, groups and parts use the peer's standing over the principal the subject
+    /// names.
     pub(super) async fn standing_subjects(&self, hub: &HubHandle<super::Output, PeerId, PeerId>) {
         let me = Identifier::from(self.me).to_bytes();
-        let asked: Vec<(Subject, Identifier)> = self
-            .interests
-            .of(self.me)
-            .into_iter()
-            .filter_map(|subject| {
-                let named = match subject {
-                    Subject::Doc { .. } => return None,
-                    Subject::Absent { doc, .. } => doc,
-                    Subject::Group { group, .. } => group,
-                    Subject::Part { part, .. } => part,
-                };
-                debug_assert!(matches!(
-                    subject,
-                    Subject::Absent { by, .. } | Subject::Group { by, .. } | Subject::Part { by, .. }
-                        if by == me
-                ));
-                Some((
-                    subject,
-                    Identifier::from_bytes(named).expect("a subject names a valid key"),
-                ))
-            })
-            .collect();
-        if asked.is_empty() {
-            return;
+        let mut docs = Vec::new();
+        let mut asked = Vec::new();
+        for subject in self.interests.of(self.me) {
+            let named = match subject {
+                Subject::Doc { by, doc } => {
+                    debug_assert_eq!(by, me);
+                    docs.push(doc);
+                    continue;
+                }
+                Subject::Absent { doc, .. } => doc,
+                Subject::Group { group, .. } => group,
+                Subject::Part { part, .. } => part,
+            };
+            debug_assert!(matches!(
+                subject,
+                Subject::Absent { by, .. } | Subject::Group { by, .. } | Subject::Part { by, .. }
+                    if by == me
+            ));
+            asked.push((
+                subject,
+                Identifier::from_bytes(named).expect("a subject names a valid key"),
+            ));
         }
-        self.eligible(hub, asked).await;
+        if !docs.is_empty() {
+            self.standing(hub, &docs).await;
+        }
+        if !asked.is_empty() {
+            self.eligible(hub, asked).await;
+        }
     }
 
     /// The Hub's full replacement of the eligible sessions of each subject asked, one grid of

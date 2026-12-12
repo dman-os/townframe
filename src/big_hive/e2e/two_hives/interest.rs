@@ -470,3 +470,78 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// Taking interest in a document the hive already holds in its directory (after the grant and
+/// peer connection were already settled, so no new epoch move or connection setup fires) installs
+/// its object route at once, pulls subsequent remote edits with no declared part, and drops the
+/// route if our own standing on the document is later revoked.
+///
+/// Why missed: `BigHive::interest` leases `hub::Subject::Doc` once the directory knows the
+/// document and sends `net::Event::Subjects`, whose `Peers::standing_subjects` skipped
+/// `Subject::Doc` on the assumption `Peers::standing` had already told the Hub — but the Hub
+/// ignores `Peering::Standing` before a lease exists, and `Peers::standing` also filtered out
+/// documents we no longer stand over instead of clearing their eligible set.
+#[tokio::test]
+async fn interest_taken_after_a_document_is_already_held_installs_and_revokes_its_object_route() {
+    let mut config = crate::e2e::nodes::Node::config();
+    config.hub.hub.interest_grace = Duration::from_millis(5);
+    let a = Site::open(&[1]).await;
+    let b = Site::open_with(&[2], config).await;
+    super::link_undeclared(&a, 0, &b, 0).await;
+
+    let doc = a.create(0).await;
+    a.write(0, doc, "k").await;
+    a.grant(0, doc, b.id(0), Power::Read).await;
+    until("B learns its grant on the document", async || {
+        b.hive.agent_access_on(b.id(0), doc.into()).await == Some(Power::Read)
+    })
+    .await;
+    b.nodes[0]
+        .sync_doc_with_peer(doc, a.id(0))
+        .await
+        .expect("one-off pull registers and stores the document without an interest lease");
+    until("B reads the initial write", async || {
+        b.reads(doc, "k").await
+    })
+    .await;
+    b.settled().await;
+    assert!(
+        b.hive.doc_ids().contains(&doc),
+        "the document is already registered in B's directory before interest is taken"
+    );
+    assert!(
+        b.hive.object_routes(b.who[0], a.id(0)).is_empty(),
+        "no object route exists before interest is taken"
+    );
+
+    let interest = b
+        .hive
+        .interest(b.who[0], Subject::Document(doc))
+        .await
+        .expect("not draining");
+    until(
+        "B asks A for the already-held document's object",
+        async || b.hive.object_routes(b.who[0], a.id(0)) == [object_of(doc)],
+    )
+    .await;
+
+    a.write(0, doc, "k2").await;
+    until("B reads what A wrote after late interest", async || {
+        b.reads(doc, "k2").await
+    })
+    .await;
+
+    a.hive
+        .revoke_doc_access(a.who[0], doc, b.id(0))
+        .await
+        .expect("A revokes B");
+    until(
+        "losing our own standing clears the object route even while A still stands over the doc",
+        async || b.hive.object_routes(b.who[0], a.id(0)).is_empty(),
+    )
+    .await;
+
+    drop(interest);
+    a.shutdown().await;
+    b.shutdown().await;
+}
