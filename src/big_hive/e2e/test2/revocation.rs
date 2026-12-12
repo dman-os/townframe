@@ -394,3 +394,91 @@ async fn a_group_removed_from_a_group_loses_the_membership_and_what_it_governs()
         .expect("removing a non-member is an empty update");
     owner.shutdown().await;
 }
+
+/// Every delegation about the document that the node's Keyline holds, as (subject, audience,
+/// cited?), with the identifiers shortened for a log line. A re-grant that repeats a revoked
+/// delegation cites the revocation it is issued past; one that cites nothing is a fresh edge the
+/// old revocation still reaches (Keyline `add_member` cites the revocation of the delegation it
+/// re-issues, `implementation.md`:580).
+async fn delegations(node: &Node, doc: DocumentId) -> Vec<(String, String, bool)> {
+    use future_form::Sendable;
+    use keyhive_core::content::heads::ContentHeads;
+    use keyline::certificate::Certificate;
+    use keyline::contract::Keyline;
+    use keyline::delegation::Delegation;
+
+    fn short(id: Identifier) -> String {
+        id.to_bytes()[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    let keyline =
+        keyline_sqlite::SqliteKeyline::<ContentHeads<crate::cipher::Ref>, _>::new(node.db());
+    Keyline::<Sendable>::closure(&keyline, Identifier::from(doc))
+        .await
+        .expect("the keyline reads")
+        .value
+        .into_iter()
+        .filter_map(|certificate| match certificate {
+            Certificate::Delegation(signed) => {
+                let delegation: Delegation = signed
+                    .encoded()
+                    .decode()
+                    .expect("a stored delegation decodes");
+                Some((
+                    short(delegation.subject),
+                    short(delegation.audience),
+                    delegation.citation.is_some(),
+                ))
+            }
+            Certificate::Revocation(_) => None,
+        })
+        .collect()
+}
+
+/// A member removed from a group is re-added at the same power. The re-add cites the removal, and
+/// what the member wrote before the removal survives a restart: Keyline's `add_member` re-issues
+/// the identical delegation past the revocation, and the admission exempts every revocation a
+/// delegation to the same audience cites. The heavy canary stalls on writers whose content is
+/// withheld after a re-grant; this pins the case where it must not be.
+#[tokio::test]
+async fn a_same_power_re_add_cites_the_removal_and_readmits_what_was_written_before() {
+    let (mut owner, editor) = (Node::open(1).await, Node::open(2).await);
+    link(&owner, &editor).await;
+    let who = editor.local_peer_id();
+    let group = owner.create_group_with_parents(vec![]).await.unwrap();
+    owner
+        .add_member_to_group(who, group, Power::Edit)
+        .await
+        .unwrap();
+    let doc = owner
+        .create_doc_with_parents(vec![group.into()])
+        .await
+        .unwrap();
+    write(&owner, doc, "title", "base").await;
+    assert_eq!(read(&editor, &doc, "title").await.as_deref(), Some("base"));
+    super::until_power(&editor, who, doc, Some(Power::Edit)).await;
+    write(&editor, doc, "edit", "seen").await;
+    assert_eq!(read(&owner, &doc, "edit").await.as_deref(), Some("seen"));
+
+    owner.remove_member_from_group(who, group).await.unwrap();
+    owner
+        .add_member_to_group(who, group, Power::Edit)
+        .await
+        .unwrap();
+    let grants = delegations(&owner, doc).await;
+    assert!(
+        grants.iter().any(|(_, _, cited)| *cited),
+        "the re-add cites the revocation it is issued past: {grants:?}"
+    );
+
+    owner.restart().await;
+    assert_eq!(peek(&owner, doc, "title").await.as_deref(), Some("base"));
+    assert_eq!(
+        peek(&owner, doc, "edit").await.as_deref(),
+        Some("seen"),
+        "the editor's write before the removal survives a hydration after the heal"
+    );
+}
