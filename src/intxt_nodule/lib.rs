@@ -60,10 +60,24 @@ pub fn cartridge() -> FixtureCartridge {
 enum CreateError {
     #[error("drawer request: {0}")]
     Drawer(#[from] ClientError<DrawersError>),
+    #[error("allocation outcome unknown; do not retry: {0}")]
+    AllocationUnknown(#[source] ClientError<DrawersError>),
     #[error("index request: {0}")]
     Index(#[from] ClientError<DocsError>),
     #[error("new document is not owned and listed")]
     NotListed,
+}
+
+impl CreateError {
+    fn allocation(error: ClientError<DrawersError>) -> Self {
+        match error {
+            ClientError::Transport {
+                outcome_unknown: true,
+                ..
+            } => Self::AllocationUnknown(error),
+            _ => Self::Drawer(error),
+        }
+    }
 }
 
 /// A single attempt as the native operator. Only the final write is command-keyed.
@@ -89,7 +103,8 @@ async fn create_once<H: HttpTransport>(
                 accepts: None,
             },
         )
-        .await?;
+        .await
+        .map_err(CreateError::allocation)?;
     let added = put(&client, &drawer, None).await?;
     if !added.listed || added.kind != EntryKind::Owned {
         return Err(CreateError::NotListed);
@@ -136,7 +151,7 @@ async fn put<H: HttpTransport>(
     client: &Client<Xrpc<H>>,
     drawer: &DrawerRef,
     doc: Option<DocId>,
-) -> Result<AddedDoc, ClientError<DrawersError>> {
+) -> Result<AddedDoc, CreateError> {
     let handle = client
         .call(
             RequestContext::root(),
@@ -163,6 +178,7 @@ async fn put<H: HttpTransport>(
             },
         )
         .await
+        .map_err(CreateError::allocation)
 }
 
 #[cfg(test)]
