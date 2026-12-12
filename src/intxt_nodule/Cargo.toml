@@ -13,7 +13,7 @@ path = "lib.rs"
 #
 # internal
 big_cabinet_core = { workspace = true, features = ["schemars"] }
-big_cartridges_core = { workspace = true, features = ["test-support"] }
+big_cartridges_core.workspace = true
 intxt_core.workspace = true
 service_client_core_rs.workspace = true
 service_core_rs.workspace = true

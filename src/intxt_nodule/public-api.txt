@@ -3,4 +3,9 @@
 # configuration: {"target":"x86_64-unknown-linux-gnu","default_features":true,"features":[]}
 # exposed_external_crates: []
 
-pub intxt_nodule::fn cartridge () -> FixtureCartridge
+pub enum intxt_nodule::Error { # [error ("cartridge registry: {0}")] Registry (# [from] ClientError < CartridgesError >), # [error ("drawers: {0}")] Drawers (# [from] ClientError < DrawersError >), # [doc = " The node may have made the drawer or the index document: the reply was lost. Repeating the"] # [doc = " request would make another one, because Cabinet does not replay allocations yet."] # [error ("allocation outcome unknown; do not retry: {0}")] AllocationUnknown (# [source] ClientError < DrawersError >), # [error ("documents: {0}")] Docs (# [from] ClientError < DocsError >), # [error ("new document is not owned and listed")] NotListed, # [doc = " Cabinet would refuse the index's records, after the drawer and document were made."] # [error ("intxt's records are not installed and enabled on this node")] NotInstalled }
+pub impl intxt_nodule::Native < H >::async fn create (& self , title : Title , command : CommandId ,) -> Result < (DrawerRef , DocId) , Error >
+pub impl intxt_nodule::Native < H >::async fn install (& self) -> Result < CartridgeId , Error >
+pub impl intxt_nodule::Native < H >::async fn list (& self ,) -> Result < Vec < (DrawerView , Result < (DocId , Index) , IntxtError >) > , Error >
+pub impl intxt_nodule::Native < H >::fn new (transport : H) -> Self
+pub struct intxt_nodule::Native< H >  {  }

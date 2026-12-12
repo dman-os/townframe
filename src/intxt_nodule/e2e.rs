@@ -1,23 +1,7 @@
 use super::*;
-use big_cabinet_core::authority::Rights;
-use big_cabinet_core::doc::At;
-use big_cabinet_core::doc::DatumKinds;
-use big_cabinet_core::doc::DocScope;
-use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::doc::ListDatums;
-use big_cabinet_core::doc::MintDocCapability;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::drawer::service::ListDrawers;
-use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::EntryState;
-use big_cartridges_core::protocol::InstallCartridge;
 use big_ndk_testing::NodeCaller;
 use big_ndk_testing::TestNode;
-use intxt_core::client::Caller;
-use intxt_core::client::Index;
-use intxt_core::client::IntxtError;
-use intxt_core::generic::Body;
 
 mod retries;
 
@@ -29,24 +13,32 @@ fn title() -> Title {
     }
 }
 
+/// What a new intxt titled [`title`] reads as.
+fn empty_index() -> Index {
+    Index {
+        title: title(),
+        body: Body::default(),
+    }
+}
+
+fn command(name: &str) -> CommandId {
+    CommandId::try_from(name.to_owned()).unwrap()
+}
+
+/// A node with intxt's records installed the way the operator installs them.
 async fn installed() -> TestNode {
     let node = big_ndk_testing::node().boot().await;
-    let manifest = cartridge();
-    let pin = node.big_node().core.publish_fixture(&manifest).await;
-    node.caller()
-        .call(InstallCartridge { cartridge: pin })
-        .await
-        .unwrap();
-    node.enable(&manifest.id).await;
+    Native::new(node.caller()).install().await.unwrap();
     node
 }
 
+/// A reader holding a handle on intxt's records in `drawer` alone.
 async fn reader(caller: NodeCaller, drawer: &DrawerRef) -> Caller<NodeCaller> {
     let read = DrawerReach {
         access: DrawerAccess::Read,
         read: DatumKinds::Only(
             [Intxt::ID, Title::ID, Body::ID]
-                .map(|id| big_cabinet_core::DatumTag::new(id).unwrap())
+                .map(|id| DatumTag::new(id).unwrap())
                 .into(),
         ),
         write: DatumKinds::Only(Default::default()),
@@ -69,13 +61,8 @@ async fn reader(caller: NodeCaller, drawer: &DrawerRef) -> Caller<NodeCaller> {
 #[tokio::test]
 async fn native_index_roundtrip() {
     let node = installed().await;
-    let (root, index) = create_once(
-        node.caller(),
-        title(),
-        CommandId::try_from("first".to_owned()).unwrap(),
-    )
-    .await
-    .unwrap();
+    let native = Native::new(node.caller());
+    let (root, index) = native.create(title(), command("first")).await.unwrap();
     let other = node
         .caller()
         .call(CreateDrawer {
@@ -102,13 +89,7 @@ async fn native_index_roundtrip() {
             .unwrap(),
         None
     );
-    let shared = put(
-        &Client::new(Xrpc(node.caller())),
-        &other,
-        Some(index.clone()),
-    )
-    .await
-    .unwrap();
+    let shared = native.put(&other, Some(index.clone())).await.unwrap();
     assert!(shared.listed);
     assert_eq!(shared.kind, EntryKind::Shared);
 
@@ -119,17 +100,14 @@ async fn native_index_roundtrip() {
     assert_eq!(owned.len(), 1);
     assert_eq!(owned[0].doc, index);
     assert_eq!(owned[0].kind, EntryKind::Owned);
-    assert_eq!(owned[0].state, EntryState::Listed);
+    assert_eq!(
+        owned[0].state,
+        big_cabinet_core::drawer::views::EntryState::Listed
+    );
     let client = reader(fresh.clone(), &root).await;
     assert_eq!(
         client.open(view(&root)).await.unwrap(),
-        Some((
-            index,
-            Index {
-                title: title(),
-                body: Body::default()
-            }
-        ))
+        Some((index.clone(), empty_index()))
     );
     assert!(matches!(
         client.open(view(&other)).await,
@@ -143,6 +121,13 @@ async fn native_index_roundtrip() {
             .unwrap(),
         None
     );
+
+    // A fresh operator finds the one intxt among the node's default drawer, the plain drawer and
+    // the drawer the index was shared into, without being told an id.
+    let found = Native::new(fresh.clone()).list().await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.drawer, root);
+    assert_eq!(found[0].1.as_ref().unwrap(), &(index, empty_index()));
 
     // Inspect every key, not a projection restricted to the three expected records.
     let handle = fresh
@@ -173,5 +158,49 @@ async fn native_index_roundtrip() {
             .keys()
             .all(|key| !key.tag().as_str().starts_with("org.example.intxt"))
     );
+    node.stop().await;
+}
+
+/// The records reach Cabinet through the registry: without the install a create is refused before it
+/// allocates, and installing twice changes nothing.
+#[tokio::test]
+async fn install_is_required_and_repeatable() {
+    let node = big_ndk_testing::node().boot().await;
+    let native = Native::new(node.caller());
+    let drawers = async || {
+        node.caller()
+            .call(ListDrawers { capability: None })
+            .await
+            .unwrap()
+            .drawers
+            .len()
+    };
+    let before = drawers().await;
+    let refused = native.create(title(), command("before")).await;
+    assert!(matches!(refused, Err(Error::NotInstalled)), "{refused:?}");
+    assert_eq!(
+        drawers().await,
+        before,
+        "a refused create allocates nothing"
+    );
+    assert!(native.list().await.unwrap().is_empty());
+
+    let id = native.install().await.unwrap();
+    assert_eq!(native.install().await.unwrap(), id);
+    let installs = node
+        .caller()
+        .call(ListCartridgeInstalls {})
+        .await
+        .unwrap()
+        .installs;
+    assert_eq!(
+        installs
+            .iter()
+            .filter(|record| record.cartridge_id == id)
+            .count(),
+        1
+    );
+    native.create(title(), command("after")).await.unwrap();
+    assert_eq!(native.list().await.unwrap().len(), 1);
     node.stop().await;
 }
