@@ -34,11 +34,13 @@
 
 import { clone } from "./s11a_cases.mjs";
 import { buildOptions } from "./s12a_file_diff.mjs";
-import { METRICS, QUERY_DIFFS_SMALL, buildDiffPool } from "./s12b_layout.mjs";
+import { buildDiffPool, METRICS, QUERY_DIFFS_SMALL } from "./s12b_layout.mjs";
 import { LAYOUTS, LISTS } from "./s12c_code_view.mjs";
 
-const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+const CHROME =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const FIREFOX =
+  "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 // The layouts of `s12c_code_view.mjs` and the two tall ones: the gap of the upstream rebase test
 // (`CodeView.scrollAnchoring.test.ts`) and a taller one.
 const D_LAYOUTS = {
@@ -53,7 +55,12 @@ const SMOOTH = {
 };
 
 // Calls that change what the model caches or holds, so the state is recorded after them.
-const MUTATING = new Set(["getScrollTop", "getHeight", "advanceScrollAnimation", "capturePendingLayoutAnchor"]);
+const MUTATING = new Set([
+  "getScrollTop",
+  "getHeight",
+  "advanceScrollAnimation",
+  "capturePendingLayoutAnchor",
+]);
 
 function encode(value) {
   return value === undefined ? null : JSON.parse(JSON.stringify(value));
@@ -71,20 +78,37 @@ function encodeState(cv) {
     scrollAnimation: encode(cv.scrollAnimation),
     pendingLayoutAnchor: encode(cv.pendingLayoutAnchor),
     renderState: clone(cv.renderState),
-    items: cv.items.map((record) => [record.item.id, record.top, record.height]),
+    items: cv.items.map((record) => [
+      record.item.id,
+      record.top,
+      record.height,
+    ]),
   };
 }
 
-async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario) {
+async function runScenario(
+  { CodeView, resetPlatformDetection },
+  diffs,
+  scenario,
+) {
   const saved = {
     document: Object.getOwnPropertyDescriptor(globalThis, "document"),
     window: Object.getOwnPropertyDescriptor(globalThis, "window"),
     navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
   };
   const noop = () => {};
-  const makeElement = () => ({ style: { setProperty: noop, removeProperty: noop }, appendChild: noop, remove: noop });
+  const makeElement = () => ({
+    style: { setProperty: noop, removeProperty: noop },
+    appendChild: noop,
+    remove: noop,
+  });
   const env = scenario.env ?? {};
-  const define = (name, value) => Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  const define = (name, value) =>
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value,
+    });
   define("document", { createElement: makeElement });
   define("window", {
     devicePixelRatio: env.dpr ?? 1,
@@ -99,10 +123,16 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
   try {
     const buildCodeViewOptions = (spec) => {
       const options = buildOptions(spec.diff ?? {}, new Map());
-      if (spec.stickyHeaders !== undefined) options.stickyHeaders = spec.stickyHeaders;
-      if (spec.itemMetrics !== undefined) options.itemMetrics = clone(METRICS[spec.itemMetrics]);
-      if (spec.layout !== undefined) options.layout = clone(D_LAYOUTS[spec.layout]);
-      if (spec.smoothScrollSettings !== undefined && SMOOTH[spec.smoothScrollSettings] !== undefined) {
+      if (spec.stickyHeaders !== undefined)
+        options.stickyHeaders = spec.stickyHeaders;
+      if (spec.itemMetrics !== undefined)
+        options.itemMetrics = clone(METRICS[spec.itemMetrics]);
+      if (spec.layout !== undefined)
+        options.layout = clone(D_LAYOUTS[spec.layout]);
+      if (
+        spec.smoothScrollSettings !== undefined &&
+        SMOOTH[spec.smoothScrollSettings] !== undefined
+      ) {
         options.smoothScrollSettings = clone(SMOOTH[spec.smoothScrollSettings]);
       }
       return options;
@@ -113,7 +143,9 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
       id: entry.id,
       type: "diff",
       fileDiff: diffs[entry.diff],
-      ...(entry.annotations != null ? { annotations: LISTS[entry.annotations] } : {}),
+      ...(entry.annotations != null
+        ? { annotations: LISTS[entry.annotations] }
+        : {}),
     });
     // `available` names, per id, what the `availableItems` map holds for it:
     // the record itself, another record (a replaced one), or nothing.
@@ -123,7 +155,11 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
       for (const [id, how] of Object.entries(available)) {
         const record = cv.idToItem.get(id);
         if (how === "keep") map.set(id, record);
-        else if (how === "stale") map.set(id, cv.items.find((other) => other !== record));
+        else if (how === "stale")
+          map.set(
+            id,
+            cv.items.find((other) => other !== record),
+          );
       }
       return map;
     };
@@ -143,7 +179,10 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
           cv.setOptions(buildCodeViewOptions(step.options));
           return null;
         case "setRoot": {
-          const root = { scrollTop: step.scrollTop, getBoundingClientRect: () => ({ height: root.height }) };
+          const root = {
+            scrollTop: step.scrollTop,
+            getBoundingClientRect: () => ({ height: root.height }),
+          };
           root.height = step.height;
           cv.root = root;
           cv.scrollDirty = true;
@@ -156,20 +195,37 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
           return null;
         case "setState": {
           const { state } = step;
-          for (const key of ["scrollTop", "scrollPageOffset", "scrollDirty", "height", "heightDirty", "scrollHeight"]) {
+          for (const key of [
+            "scrollTop",
+            "scrollPageOffset",
+            "scrollDirty",
+            "height",
+            "heightDirty",
+            "scrollHeight",
+          ]) {
             if (state[key] !== undefined) cv[key] = state[key];
           }
           if (state.header !== undefined) cv.header.height = state.header;
           if (state.footer !== undefined) cv.footer.height = state.footer;
-          if (state.renderState !== undefined) Object.assign(cv.renderState, state.renderState);
-          for (const key of ["pendingScrollTarget", "scrollAnimation", "pendingLayoutAnchor"]) {
-            if (key in state) cv[key] = state[key] === null ? undefined : clone(state[key]);
+          if (state.renderState !== undefined)
+            Object.assign(cv.renderState, state.renderState);
+          for (const key of [
+            "pendingScrollTarget",
+            "scrollAnimation",
+            "pendingLayoutAnchor",
+          ]) {
+            if (key in state)
+              cv[key] = state[key] === null ? undefined : clone(state[key]);
           }
           return null;
         }
         case "call": {
           const args = clone(step.args ?? []);
-          if (step.fn === "getScrollAnchor" || step.fn === "capturePendingLayoutAnchor") args.push(availableMap(step.available));
+          if (
+            step.fn === "getScrollAnchor" ||
+            step.fn === "capturePendingLayoutAnchor"
+          )
+            args.push(availableMap(step.available));
           return encode(cv[step.fn](...args));
         }
         default:
@@ -187,7 +243,9 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
         result = { throws: error.message };
       }
       results.push(result);
-      trace.push(step.op === "call" && !MUTATING.has(step.fn) ? null : encodeState(cv));
+      trace.push(
+        step.op === "call" && !MUTATING.has(step.fn) ? null : encodeState(cv),
+      );
     }
     return {
       config: encode(cv.scrollRebaseConfig),
@@ -210,26 +268,39 @@ async function runScenario({ CodeView, resetPlatformDetection }, diffs, scenario
 const spec = (id, diff, extra = {}) => ({ id, diff, ...extra });
 const call = (fn, ...args) => ({ op: "call", fn, args });
 const recompute = { op: "recompute" };
-const ABC = [spec("a", "twoHunks"), spec("b", "multi3"), spec("c", "gaps1", { annotations: "A" })];
+const ABC = [
+  spec("a", "twoHunks"),
+  spec("b", "multi3"),
+  spec("c", "gaps1", { annotations: "A" }),
+];
 const ENVS = [
   { userAgent: CHROME, dpr: 1 },
   { userAgent: CHROME, dpr: 1.25 },
   { userAgent: FIREFOX, dpr: 2 },
   { userAgent: FIREFOX, dpr: 1.5 },
 ];
-const envName = (env) => `${env.userAgent === FIREFOX ? "firefox" : "chrome"} dpr ${env.dpr}${env.reducedMotion ? " reduced" : ""}`;
+const envName = (env) =>
+  `${env.userAgent === FIREFOX ? "firefox" : "chrome"} dpr ${env.dpr}${env.reducedMotion ? " reduced" : ""}`;
 
 function pagedMath() {
   const scenarios = [];
-  const heights = [0, 700, 5_000, 11_000_000, 11_999_000, 12_000_000, 30_000_000];
+  const heights = [
+    0, 700, 5_000, 11_000_000, 11_999_000, 12_000_000, 30_000_000,
+  ];
   const offsets = [0, 1_000_000, 9_000_000, 25_000_000];
-  const values = [-5, 0, 0.4, 1234.5, 499_999, 1_000_000, 2_500_000.3, 4_194_000, 11_000_001, 11_500_000, 29_999_999];
+  const values = [
+    -5, 0, 0.4, 1234.5, 499_999, 1_000_000, 2_500_000.3, 4_194_000, 11_000_001,
+    11_500_000, 29_999_999,
+  ];
   for (const env of ENVS) {
     for (const scrollHeight of heights) {
       for (const scrollPageOffset of offsets) {
         const steps = [
           { op: "setRoot", scrollTop: 0, height: 800 },
-          { op: "setState", state: { scrollHeight, scrollPageOffset, header: 37.5, footer: 12 } },
+          {
+            op: "setState",
+            state: { scrollHeight, scrollPageOffset, header: 37.5, footer: 12 },
+          },
           call("getMaxScrollTop"),
           call("shouldRebaseScroll"),
           call("getPagedScrollHeight"),
@@ -249,7 +320,12 @@ function pagedMath() {
             call("resolveScrollPageWindow", value, 9_999_999.7),
           );
         }
-        scenarios.push({ name: `paged ${envName(env)} height ${scrollHeight} offset ${scrollPageOffset}`, env, options: {}, steps });
+        scenarios.push({
+          name: `paged ${envName(env)} height ${scrollHeight} offset ${scrollPageOffset}`,
+          env,
+          options: {},
+          steps,
+        });
       }
     }
   }
@@ -258,9 +334,14 @@ function pagedMath() {
 
 function rebaseThroughItems() {
   const scenarios = [];
-  const files = Array.from({ length: 12 }, (_, index) => spec(`f${index}`, QUERY_DIFFS_SMALL[index % QUERY_DIFFS_SMALL.length]));
-    for (const env of [ENVS[0], ENVS[2]]) {
-    for (const [name, layout] of [["gap 1M", "gapMillion"], ["gap 4M", "gapFourMillion"]]) {
+  const files = Array.from({ length: 12 }, (_, index) =>
+    spec(`f${index}`, QUERY_DIFFS_SMALL[index % QUERY_DIFFS_SMALL.length]),
+  );
+  for (const env of [ENVS[0], ENVS[2]]) {
+    for (const [name, layout] of [
+      ["gap 1M", "gapMillion"],
+      ["gap 4M", "gapFourMillion"],
+    ]) {
       scenarios.push({
         name: `rebase through items ${envName(env)} ${name}`,
         env,
@@ -271,7 +352,10 @@ function rebaseThroughItems() {
           { op: "setRoot", scrollTop: 0, height: 800 },
           call("getMaxScrollTop"),
           call("shouldRebaseScroll"),
-          ...[0, 1_000_000, 6_000_000, 10_999_999, 11_000_001, 11_500_000, 12_000_000, 30_000_000, 40_000_000].flatMap((scrollTop) => [
+          ...[
+            0, 1_000_000, 6_000_000, 10_999_999, 11_000_001, 11_500_000,
+            12_000_000, 30_000_000, 40_000_000,
+          ].flatMap((scrollTop) => [
             { op: "writeRoot", scrollTop },
             { op: "setState", state: { scrollDirty: true } },
             call("getScrollTop"),
@@ -336,26 +420,51 @@ function targetList() {
   const targets = [];
   for (const id of ["a", "b", "c"]) {
     for (const align of aligns) {
-      for (const offset of [undefined, 25]) targets.push({ type: "item", id, ...(align ? { align } : {}), ...(offset !== undefined ? { offset } : {}) });
+      for (const offset of [undefined, 25])
+        targets.push({
+          type: "item",
+          id,
+          ...(align ? { align } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+        });
     }
   }
   for (const id of ["a", "c"]) {
     for (const lineNumber of [1, 12, 9999]) {
       for (const side of [undefined, "deletions"]) {
         for (const align of aligns) {
-          targets.push({ type: "line", id, lineNumber, ...(side ? { side } : {}), ...(align ? { align } : {}), ...(lineNumber === 12 ? { offset: 7 } : {}) });
+          targets.push({
+            type: "line",
+            id,
+            lineNumber,
+            ...(side ? { side } : {}),
+            ...(align ? { align } : {}),
+            ...(lineNumber === 12 ? { offset: 7 } : {}),
+          });
         }
       }
     }
   }
-  const ranges = [{ start: 1, end: 1 }, { start: 3, end: 20 }, { start: 20, end: 3 }, { start: 5, end: 8, side: "deletions", endSide: "additions" }, { start: 2, end: 9999 }];
+  const ranges = [
+    { start: 1, end: 1 },
+    { start: 3, end: 20 },
+    { start: 20, end: 3 },
+    { start: 5, end: 8, side: "deletions", endSide: "additions" },
+    { start: 2, end: 9999 },
+  ];
   for (const id of ["a", "b"]) {
     for (const range of ranges) {
-      for (const align of aligns) targets.push({ type: "range", id, range, ...(align ? { align } : {}) });
+      for (const align of aligns)
+        targets.push({ type: "range", id, range, ...(align ? { align } : {}) });
     }
   }
-  for (const position of [-50, 0, 120.4, 700, 1e7]) targets.push({ type: "position", position });
-  targets.push({ type: "item", id: "zzz", align: "start" }, { type: "line", id: "zzz", lineNumber: 1 }, { type: "range", id: "zzz", range: { start: 1, end: 2 } });
+  for (const position of [-50, 0, 120.4, 700, 1e7])
+    targets.push({ type: "position", position });
+  targets.push(
+    { type: "item", id: "zzz", align: "start" },
+    { type: "line", id: "zzz", lineNumber: 1 },
+    { type: "range", id: "zzz", range: { start: 1, end: 2 } },
+  );
   return targets;
 }
 
@@ -365,8 +474,18 @@ function scrollTargets() {
   const setups = [
     { name: "plain", options: {} },
     { name: "sticky", options: { stickyHeaders: true } },
-    { name: "sticky no file header", options: { stickyHeaders: true, diff: { disableFileHeader: true } } },
-    { name: "roomy layout fractional metrics", options: { layout: "roomy", itemMetrics: "fractional", stickyHeaders: true } },
+    {
+      name: "sticky no file header",
+      options: { stickyHeaders: true, diff: { disableFileHeader: true } },
+    },
+    {
+      name: "roomy layout fractional metrics",
+      options: {
+        layout: "roomy",
+        itemMetrics: "fractional",
+        stickyHeaders: true,
+      },
+    },
   ];
   for (const setup of setups) {
     for (const { scrollTop, height, header } of [
@@ -381,11 +500,17 @@ function scrollTargets() {
         { op: "setState", state: { header } },
       ];
       for (const target of targets) {
-        if (target.type !== "position") steps.push(call("getScrollTargetRect", target));
+        if (target.type !== "position")
+          steps.push(call("getScrollTargetRect", target));
         steps.push(call("normalizeScrollTarget", target));
-        if (target.align !== "nearest") steps.push(call("resolveScrollTargetTop", target));
+        if (target.align !== "nearest")
+          steps.push(call("resolveScrollTargetTop", target));
       }
-      scenarios.push({ name: `targets ${setup.name} scrollTop ${scrollTop} height ${height}`, options: setup.options, steps });
+      scenarios.push({
+        name: `targets ${setup.name} scrollTop ${scrollTop} height ${height}`,
+        options: setup.options,
+        steps,
+      });
     }
   }
   // Behavior resolution: instant by default, smooth-auto by distance, reduced motion forces instant.
@@ -393,10 +518,25 @@ function scrollTargets() {
     const steps = [{ op: "setRoot", scrollTop: 100, height: 800 }];
     for (const behavior of [undefined, "instant", "smooth", "smooth-auto"]) {
       for (const destination of [100, 5000, 8099, 8100, 8101, 1e6]) {
-        steps.push(call("resolveEffectiveScrollBehavior", { type: "position", position: 0, ...(behavior ? { behavior } : {}) }, destination));
+        steps.push(
+          call(
+            "resolveEffectiveScrollBehavior",
+            {
+              type: "position",
+              position: 0,
+              ...(behavior ? { behavior } : {}),
+            },
+            destination,
+          ),
+        );
       }
     }
-    scenarios.push({ name: `behavior ${envName({ userAgent: CHROME, ...env })}`, env, options: {}, steps });
+    scenarios.push({
+      name: `behavior ${envName({ userAgent: CHROME, ...env })}`,
+      env,
+      options: {},
+      steps,
+    });
   }
   // The sticky offset and the aligned position directly.
   scenarios.push({
@@ -407,14 +547,31 @@ function scrollTargets() {
       recompute,
       { op: "setRoot", scrollTop: 0, height: 500 },
       call("getStickyHeaderOffset"),
-      { op: "setOptions", options: { stickyHeaders: true, diff: { disableFileHeader: true } } },
+      {
+        op: "setOptions",
+        options: { stickyHeaders: true, diff: { disableFileHeader: true } },
+      },
       call("getStickyHeaderOffset"),
       { op: "setOptions", options: { stickyHeaders: false } },
       call("getStickyHeaderOffset"),
-      { op: "setOptions", options: { stickyHeaders: true, itemMetrics: "upstreamTest" } },
+      {
+        op: "setOptions",
+        options: { stickyHeaders: true, itemMetrics: "upstreamTest" },
+      },
       call("getStickyHeaderOffset"),
       ...["start", "center", "end", undefined].flatMap((align) =>
-        [0, 30, -20].flatMap((offset) => [0, 24].map((stickyOffset) => call("resolveAlignedScrollPosition", 300, 40, align ?? null, offset, stickyOffset))),
+        [0, 30, -20].flatMap((offset) =>
+          [0, 24].map((stickyOffset) =>
+            call(
+              "resolveAlignedScrollPosition",
+              300,
+              40,
+              align ?? null,
+              offset,
+              stickyOffset,
+            ),
+          ),
+        ),
       ),
       call("resolveAlignedScrollPosition", 300, 600, "center", 0, 0),
       call("resolveAlignedScrollPosition", 300, 499, "center", 1, 0),
@@ -433,29 +590,69 @@ function spring() {
       { position: 100, velocity: -2, lastTimestamp: 50 },
     ]) {
       for (const destination of [0, 250.5, 1e4]) {
-        for (const dt of [-30, 0, 1, 16, 1000, 100000]) steps.push(call("computeSpringStep", animation, destination, animation.lastTimestamp + dt));
+        for (const dt of [-30, 0, 1, 16, 1000, 100000])
+          steps.push(
+            call(
+              "computeSpringStep",
+              animation,
+              destination,
+              animation.lastTimestamp + dt,
+            ),
+          );
       }
     }
-    scenarios.push({ name: `spring step ${settings}`, approx: true, options: { smoothScrollSettings: settings }, steps });
+    scenarios.push({
+      name: `spring step ${settings}`,
+      approx: true,
+      options: { smoothScrollSettings: settings },
+      steps,
+    });
   }
   // A smooth scroll to a position, frame by frame, until it settles; and the anchor correction.
   for (const settings of Object.keys(SMOOTH)) {
     for (const [name, frames, anchorDelta] of [
-      ["60fps", Array.from({ length: 80 }, (_, index) => 1000 + (index + 1) * 16.67), 0],
+      [
+        "60fps",
+        Array.from({ length: 80 }, (_, index) => 1000 + (index + 1) * 16.67),
+        0,
+      ],
       ["gappy", [1050, 1060, 2500, 2501, 9000, 90000], 0],
-      ["anchored", Array.from({ length: 60 }, (_, index) => 1000 + (index + 1) * 16), 12.5],
+      [
+        "anchored",
+        Array.from({ length: 60 }, (_, index) => 1000 + (index + 1) * 16),
+        12.5,
+      ],
     ]) {
       const steps = [
         { op: "setItems", items: ABC },
         recompute,
         { op: "setRoot", scrollTop: 0, height: 600 },
-        { op: "setState", state: { pendingScrollTarget: { type: "position", position: 900 }, scrollAnimation: { position: 0, velocity: 0, lastTimestamp: 1000 } } },
+        {
+          op: "setState",
+          state: {
+            pendingScrollTarget: { type: "position", position: 900 },
+            scrollAnimation: { position: 0, velocity: 0, lastTimestamp: 1000 },
+          },
+        },
       ];
       for (const [index, timestamp] of frames.entries()) {
-        steps.push(call("computeTargetScrollTopForFrame", index * 7, timestamp));
-        steps.push(call("advanceScrollAnimation", timestamp, index % 3 === 0 ? anchorDelta : 0));
+        steps.push(
+          call("computeTargetScrollTopForFrame", index * 7, timestamp),
+        );
+        steps.push(
+          call(
+            "advanceScrollAnimation",
+            timestamp,
+            index % 3 === 0 ? anchorDelta : 0,
+          ),
+        );
       }
-      scenarios.push({ name: `spring frames ${name} ${settings}`, approx: true, options: { smoothScrollSettings: settings }, steps });
+      scenarios.push({
+        name: `spring frames ${name} ${settings}`,
+        approx: true,
+        options: { smoothScrollSettings: settings },
+        steps,
+      });
     }
   }
   // No animation, no target, an unresolvable target.
@@ -469,17 +666,38 @@ function spring() {
       { op: "setRoot", scrollTop: 40, height: 600 },
       call("advanceScrollAnimation", 100, 0),
       call("computeTargetScrollTopForFrame", 40, 100),
-      { op: "setState", state: { pendingScrollTarget: { type: "item", id: "b", align: "center" } } },
+      {
+        op: "setState",
+        state: {
+          pendingScrollTarget: { type: "item", id: "b", align: "center" },
+        },
+      },
       call("advanceScrollAnimation", 100, 0),
       call("computeTargetScrollTopForFrame", 40, 100),
-      { op: "setState", state: { scrollAnimation: { position: 40, velocity: 0, lastTimestamp: 100 } } },
+      {
+        op: "setState",
+        state: {
+          scrollAnimation: { position: 40, velocity: 0, lastTimestamp: 100 },
+        },
+      },
       call("computeTargetScrollTopForFrame", 40, 116),
       call("advanceScrollAnimation", 116, 0),
       call("advanceScrollAnimation", 100000, 0),
-      { op: "setState", state: { pendingScrollTarget: { type: "item", id: "zzz" }, scrollAnimation: { position: 40, velocity: 0, lastTimestamp: 100 } } },
+      {
+        op: "setState",
+        state: {
+          pendingScrollTarget: { type: "item", id: "zzz" },
+          scrollAnimation: { position: 40, velocity: 0, lastTimestamp: 100 },
+        },
+      },
       call("computeTargetScrollTopForFrame", 40, 116),
       call("advanceScrollAnimation", 116, 0),
-      { op: "setState", state: { pendingScrollTarget: { type: "line", id: "a", lineNumber: 30 } } },
+      {
+        op: "setState",
+        state: {
+          pendingScrollTarget: { type: "line", id: "a", lineNumber: 30 },
+        },
+      },
       call("isPendingTargetSettled", { type: "line", id: "a", lineNumber: 30 }),
       call("isPendingTargetSettled", { type: "item", id: "zzz" }),
     ],
@@ -489,8 +707,19 @@ function spring() {
 
 function anchors() {
   const scenarios = [];
-  const scrollTops = [-1, 0, 1, 15, 33, 60, 100, 137, 200, 333, 500, 777, 1000, 1500, 2500, 4000, 9000];
-  const stateFor = (extra = {}) => ({ firstIndex: 0, lastIndex: 2, stickyTop: 0, stickyBottom: 900, stickyHeight: 900, scrollTop: 0, ...extra });
+  const scrollTops = [
+    -1, 0, 1, 15, 33, 60, 100, 137, 200, 333, 500, 777, 1000, 1500, 2500, 4000,
+    9000,
+  ];
+  const stateFor = (extra = {}) => ({
+    firstIndex: 0,
+    lastIndex: 2,
+    stickyTop: 0,
+    stickyBottom: 900,
+    stickyHeight: 900,
+    scrollTop: 0,
+    ...extra,
+  });
   for (const setup of [
     { name: "plain", options: {} },
     { name: "sticky", options: { stickyHeaders: true } },
@@ -505,7 +734,9 @@ function anchors() {
       ];
       for (const scrollTop of scrollTops) {
         steps.push(call("getScrollAnchor", scrollTop));
-        steps.push(call("getScrollAnchorViewportTop", scrollTop + 20, scrollTop));
+        steps.push(
+          call("getScrollAnchorViewportTop", scrollTop + 20, scrollTop),
+        );
       }
       // The same positions with the first item replaced, removed, or all but the last gone.
       for (const available of [
@@ -515,7 +746,10 @@ function anchors() {
         { a: "missing", b: "missing", c: "missing" },
         { a: "keep", b: "stale", c: "keep" },
       ]) {
-        for (const scrollTop of scrollTops.filter((_, index) => index % 2 === 0)) steps.push({ ...call("getScrollAnchor", scrollTop), available });
+        for (const scrollTop of scrollTops.filter(
+          (_, index) => index % 2 === 0,
+        ))
+          steps.push({ ...call("getScrollAnchor", scrollTop), available });
       }
       // The render state gates the search.
       for (const renderState of [
@@ -526,7 +760,10 @@ function anchors() {
         { firstIndex: 1, lastIndex: 1 },
         { firstIndex: 0, lastIndex: 7 },
       ]) {
-        steps.push({ op: "setState", state: { renderState: stateFor(renderState) } });
+        steps.push({
+          op: "setState",
+          state: { renderState: stateFor(renderState) },
+        });
         steps.push(call("getScrollAnchor", 400), call("getScrollAnchor", 1000));
       }
       steps.push({ op: "setState", state: { renderState: stateFor() } });
@@ -536,35 +773,84 @@ function anchors() {
         { type: "item", id: "b", viewportOffset: 33.5 },
         { type: "item", id: "c", viewportOffset: -12 },
         { type: "item", id: "zzz", viewportOffset: 0 },
-        { type: "line", id: "a", lineNumber: 30, side: "additions", viewportOffset: 5 },
+        {
+          type: "line",
+          id: "a",
+          lineNumber: 30,
+          side: "additions",
+          viewportOffset: 5,
+        },
         { type: "line", id: "b", lineNumber: 2, viewportOffset: 0 },
-        { type: "line", id: "c", lineNumber: 4, side: "deletions", viewportOffset: 90 },
+        {
+          type: "line",
+          id: "c",
+          lineNumber: 4,
+          side: "deletions",
+          viewportOffset: 90,
+        },
         { type: "line", id: "a", lineNumber: 99999, viewportOffset: 0 },
         { type: "line", id: "zzz", lineNumber: 1, viewportOffset: 0 },
       ]) {
         steps.push(call("resolveAnchoredScrollTop", anchor));
       }
       // A pending layout anchor that is still available wins; a replaced one falls through to the walk.
-      steps.push({ op: "setState", state: { pendingLayoutAnchor: { type: "item", id: "b", viewportOffset: 7 } } });
-      steps.push(call("getScrollAnchor", 400), { ...call("getScrollAnchor", 400), available: { a: "keep", b: "stale", c: "keep" } });
-      steps.push({ ...call("getScrollAnchor", 400), available: { a: "keep", b: "missing", c: "keep" } });
-      steps.push({ ...call("getScrollAnchor", 0), available: { a: "keep", b: "stale", c: "keep" } });
+      steps.push({
+        op: "setState",
+        state: {
+          pendingLayoutAnchor: { type: "item", id: "b", viewportOffset: 7 },
+        },
+      });
+      steps.push(call("getScrollAnchor", 400), {
+        ...call("getScrollAnchor", 400),
+        available: { a: "keep", b: "stale", c: "keep" },
+      });
+      steps.push({
+        ...call("getScrollAnchor", 400),
+        available: { a: "keep", b: "missing", c: "keep" },
+      });
+      steps.push({
+        ...call("getScrollAnchor", 0),
+        available: { a: "keep", b: "stale", c: "keep" },
+      });
       steps.push({ op: "setState", state: { pendingLayoutAnchor: null } });
       // Capturing: needs a root, items and no pending target.
       steps.push(call("capturePendingLayoutAnchor"));
-      steps.push({ op: "writeRoot", scrollTop: 520 }, { op: "setState", state: { scrollDirty: true } });
+      steps.push(
+        { op: "writeRoot", scrollTop: 520 },
+        { op: "setState", state: { scrollDirty: true } },
+      );
       steps.push(call("capturePendingLayoutAnchor"));
       steps.push({ op: "setState", state: { pendingLayoutAnchor: null } });
-      steps.push({ ...call("capturePendingLayoutAnchor"), available: { a: "stale", b: "keep", c: "keep" } });
-      steps.push({ op: "setState", state: { pendingLayoutAnchor: null, pendingScrollTarget: { type: "item", id: "c", align: "start" } } });
+      steps.push({
+        ...call("capturePendingLayoutAnchor"),
+        available: { a: "stale", b: "keep", c: "keep" },
+      });
+      steps.push({
+        op: "setState",
+        state: {
+          pendingLayoutAnchor: null,
+          pendingScrollTarget: { type: "item", id: "c", align: "start" },
+        },
+      });
       steps.push(call("capturePendingLayoutAnchor"));
-      steps.push({ op: "setState", state: { pendingScrollTarget: null, pendingLayoutAnchor: null } });
-      scenarios.push({ name: `anchors ${setup.name} header ${header}`, options: setup.options, steps });
+      steps.push({
+        op: "setState",
+        state: { pendingScrollTarget: null, pendingLayoutAnchor: null },
+      });
+      scenarios.push({
+        name: `anchors ${setup.name} header ${header}`,
+        options: setup.options,
+        steps,
+      });
     }
   }
   // Settled detection against the scroll position.
   for (const env of [ENVS[0], ENVS[1]]) {
-    const steps = [{ op: "setItems", items: ABC }, recompute, { op: "setRoot", scrollTop: 0, height: 700 }];
+    const steps = [
+      { op: "setItems", items: ABC },
+      recompute,
+      { op: "setRoot", scrollTop: 0, height: 700 },
+    ];
     for (const target of [
       { type: "item", id: "b", align: "start" },
       { type: "item", id: "c", align: "end", offset: 3 },
@@ -572,11 +858,23 @@ function anchors() {
       { type: "position", position: 321.37 },
     ]) {
       for (const scrollTop of [0, 100, 321.37, 321, 321.4, 600]) {
-        steps.push({ op: "writeRoot", scrollTop }, { op: "setState", state: { scrollDirty: true } }, call("isPendingTargetSettled", target));
+        steps.push(
+          { op: "writeRoot", scrollTop },
+          { op: "setState", state: { scrollDirty: true } },
+          call("isPendingTargetSettled", target),
+        );
       }
-      steps.push({ op: "setState", state: { scrollDirty: true } }, call("resolveScrollTargetTop", target));
+      steps.push(
+        { op: "setState", state: { scrollDirty: true } },
+        call("resolveScrollTargetTop", target),
+      );
     }
-    scenarios.push({ name: `settled ${envName(env)}`, env, options: {}, steps });
+    scenarios.push({
+      name: `settled ${envName(env)}`,
+      env,
+      options: {},
+      steps,
+    });
   }
   return scenarios;
 }
@@ -584,20 +882,52 @@ function anchors() {
 function randomScenario(random, index) {
   const pool = QUERY_DIFFS_SMALL;
   const ids = ["a", "b", "c", "d"];
-  const items = () => ids.filter(() => random.next() < 0.75).map((id) => spec(id, random.pick(pool), random.next() < 0.3 ? { annotations: random.pick(["A", "B"]) } : {}));
+  const items = () =>
+    ids
+      .filter(() => random.next() < 0.75)
+      .map((id) =>
+        spec(
+          id,
+          random.pick(pool),
+          random.next() < 0.3 ? { annotations: random.pick(["A", "B"]) } : {},
+        ),
+      );
   const env = random.pick(ENVS);
-  const steps = [{ op: "setItems", items: items() }, recompute, { op: "setRoot", scrollTop: random.int(2000), height: 300 + random.int(700) }];
+  const steps = [
+    { op: "setItems", items: items() },
+    recompute,
+    {
+      op: "setRoot",
+      scrollTop: random.int(2000),
+      height: 300 + random.int(700),
+    },
+  ];
   const target = () => {
     const id = random.pick([...ids, "zzz"]);
     const align = random.pick([undefined, "start", "center", "end", "nearest"]);
-    const base = { id, ...(align ? { align } : {}), ...(random.next() < 0.3 ? { offset: random.int(60) - 20 } : {}) };
+    const base = {
+      id,
+      ...(align ? { align } : {}),
+      ...(random.next() < 0.3 ? { offset: random.int(60) - 20 } : {}),
+    };
     switch (random.int(4)) {
       case 0:
         return { type: "item", ...base };
       case 1:
-        return { type: "line", ...base, lineNumber: random.int(80), ...(random.next() < 0.3 ? { side: random.pick(["additions", "deletions"]) } : {}) };
+        return {
+          type: "line",
+          ...base,
+          lineNumber: random.int(80),
+          ...(random.next() < 0.3
+            ? { side: random.pick(["additions", "deletions"]) }
+            : {}),
+        };
       case 2:
-        return { type: "range", ...base, range: { start: random.int(40), end: random.int(60) } };
+        return {
+          type: "range",
+          ...base,
+          range: { start: random.int(40), end: random.int(60) },
+        };
       default:
         return { type: "position", position: random.int(5000) - 100 };
     }
@@ -606,19 +936,57 @@ function randomScenario(random, index) {
   for (let step = 0; step < count; step++) {
     const roll = random.int(10);
     if (roll < 2) steps.push({ op: "setItems", items: items() }, recompute);
-    else if (roll < 3) steps.push({ op: "setOptions", options: { stickyHeaders: random.pick([undefined, true, false]), layout: random.pick([undefined, "tight", "roomy"]) } }, recompute);
-    else if (roll < 4) steps.push({ op: "writeRoot", scrollTop: random.int(4000), height: 300 + random.int(700) }, { op: "setState", state: { scrollDirty: true, heightDirty: true } });
+    else if (roll < 3)
+      steps.push(
+        {
+          op: "setOptions",
+          options: {
+            stickyHeaders: random.pick([undefined, true, false]),
+            layout: random.pick([undefined, "tight", "roomy"]),
+          },
+        },
+        recompute,
+      );
+    else if (roll < 4)
+      steps.push(
+        {
+          op: "writeRoot",
+          scrollTop: random.int(4000),
+          height: 300 + random.int(700),
+        },
+        { op: "setState", state: { scrollDirty: true, heightDirty: true } },
+      );
     else if (roll < 5) {
-      steps.push({ op: "setState", state: { renderState: { firstIndex: 0, lastIndex: random.int(4), stickyTop: random.pick([-1, 0, 100]), stickyBottom: random.pick([-1, 500]) } } });
+      steps.push({
+        op: "setState",
+        state: {
+          renderState: {
+            firstIndex: 0,
+            lastIndex: random.int(4),
+            stickyTop: random.pick([-1, 0, 100]),
+            stickyBottom: random.pick([-1, 500]),
+          },
+        },
+      });
     } else if (roll < 7) {
-      const available = Object.fromEntries(ids.map((id) => [id, random.pick(["keep", "keep", "stale", "missing"])]));
-      steps.push({ ...call("getScrollAnchor", random.int(3000) - 50), available });
+      const available = Object.fromEntries(
+        ids.map((id) => [
+          id,
+          random.pick(["keep", "keep", "stale", "missing"]),
+        ]),
+      );
+      steps.push({
+        ...call("getScrollAnchor", random.int(3000) - 50),
+        available,
+      });
       steps.push({ ...call("capturePendingLayoutAnchor"), available });
     } else {
       const picked = target();
       steps.push(call("normalizeScrollTarget", picked));
-      if (picked.type !== "position") steps.push(call("getScrollTargetRect", picked));
-      if (picked.align !== "nearest") steps.push(call("resolveScrollTargetTop", picked));
+      if (picked.type !== "position")
+        steps.push(call("getScrollTargetRect", picked));
+      if (picked.align !== "nearest")
+        steps.push(call("resolveScrollTargetTop", picked));
     }
   }
   return { name: `random${index}`, env, options: {}, steps };
@@ -626,7 +994,9 @@ function randomScenario(random, index) {
 
 export async function buildS12dCodeViewScroll(oracle, random, corpusMocks) {
   const { CodeView } = await import(oracle.pierre("components/CodeView.js"));
-  const { resetPlatformDetection } = await import(oracle.pierre("utils/platform.js"));
+  const { resetPlatformDetection } = await import(
+    oracle.pierre("utils/platform.js")
+  );
   const diffs = await buildDiffPool(oracle, random, corpusMocks);
   const scenarios = [
     ...pagedMath(),
@@ -636,13 +1006,34 @@ export async function buildS12dCodeViewScroll(oracle, random, corpusMocks) {
     ...spring(),
     ...anchors(),
   ];
-  for (let index = 0; index < 60; index++) scenarios.push(randomScenario(random, index));
+  for (let index = 0; index < 60; index++)
+    scenarios.push(randomScenario(random, index));
   const cases = [];
   for (const scenario of scenarios) {
     const own = {};
-    for (const step of scenario.steps) for (const entry of step.items ?? []) own[entry.diff] ??= clone(diffs[entry.diff]);
-    cases.push({ scenario: clone(scenario), ...(await runScenario({ CodeView, resetPlatformDetection }, own, scenario)) });
+    for (const step of scenario.steps)
+      for (const entry of step.items ?? [])
+        own[entry.diff] ??= clone(diffs[entry.diff]);
+    cases.push({
+      scenario: clone(scenario),
+      ...(await runScenario(
+        { CodeView, resetPlatformDetection },
+        own,
+        scenario,
+      )),
+    });
   }
-  const metrics = Object.fromEntries(Object.entries(METRICS).filter(([, value]) => value !== undefined));
-  return { diffs, metrics, layouts: D_LAYOUTS, lists: LISTS, smooth: Object.fromEntries(Object.entries(SMOOTH).filter(([, value]) => value !== undefined)), cases };
+  const metrics = Object.fromEntries(
+    Object.entries(METRICS).filter(([, value]) => value !== undefined),
+  );
+  return {
+    diffs,
+    metrics,
+    layouts: D_LAYOUTS,
+    lists: LISTS,
+    smooth: Object.fromEntries(
+      Object.entries(SMOOTH).filter(([, value]) => value !== undefined),
+    ),
+    cases,
+  };
 }
