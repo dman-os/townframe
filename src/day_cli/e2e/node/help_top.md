@@ -12,6 +12,7 @@ Commands:
   peers        Manage the peers the node's server dials at start [alias: peer]
   drawers      The drawers this node holds a realm in [alias: drawer]
   grants       What cartridges may reach, and the requests they make for more [alias: grant]
+  intxt        Make intxts on this node and find them again
   dump         Raw debug view of what the node holds, as JSON
   exec         Execute an operation through the node's dispatch router and print the JSON answer [alias: x]
   completions  Generate shell completions

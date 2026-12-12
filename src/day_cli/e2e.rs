@@ -392,6 +392,64 @@ mod library {
         assert_eq!(local, remote);
     }
 
+    /// `day intxt` drives a library written against the typed service client, so [`NodeXrpc`]
+    /// carries its requests either way the node is reached. An intxt made by a command that held
+    /// the node is found, without its id, over the socket of a server that booted the node again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_intxt_made_in_process_is_found_over_the_socket() {
+        use crate::client::NodeXrpc;
+        use big_cabinet_core::doc::CommandId;
+        use intxt_core::generic::Title;
+        use intxt_nodule::Native;
+
+        let title = |title: &str| Title {
+            title: title.to_owned(),
+            description: None,
+            extra: default(),
+        };
+        let command = |name: &str| CommandId::try_from(name.to_owned()).unwrap();
+        let (_tmp, dir) = new_node().await;
+
+        let client = Arc::new(connect(&dir).await.unwrap());
+        assert_eq!(client.mode(), Mode::InProcess);
+        let native = Native::new(NodeXrpc(Arc::clone(&client)));
+        native.install().await.unwrap();
+        let (first, index) = native
+            .create(title("first"), command("first"))
+            .await
+            .unwrap();
+        drop(native);
+        Arc::into_inner(client).unwrap().stop().await.unwrap();
+
+        let server = TestServer::start(&dir).await;
+        let client = Arc::new(connect(&dir).await.unwrap());
+        assert_eq!(client.mode(), Mode::Serving);
+        let native = Native::new(NodeXrpc(Arc::clone(&client)));
+        let found = native.list().await.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0.drawer, first);
+        let (found_index, read) = found[0].1.as_ref().unwrap();
+        assert_eq!((found_index, read.title.title.as_str()), (&index, "first"));
+        // The records stayed installed across the boots, so a create over the socket goes through.
+        let (second, _) = native
+            .create(title("second"), command("second"))
+            .await
+            .unwrap();
+        let titles: Vec<_> = native
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(root, index)| (root.drawer, index.unwrap().1.title.title))
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&(first, "first".to_owned())));
+        assert!(titles.contains(&(second, "second".to_owned())));
+        drop(native);
+        Arc::into_inner(client).unwrap().stop().await.unwrap();
+        server.stop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stale_socket_is_detected_then_replaced_by_the_next_server() {
         let (_tmp, dir) = new_node().await;
@@ -1012,6 +1070,14 @@ mod blackbox {
     #[test]
     fn serve_cases() {
         run_cases("serve");
+    }
+
+    /// `intxt install | new | ls | show` over a server's socket. A directory and a test of their own,
+    /// so that the cases in a directory, which run one after another, stay inside one test's time
+    /// budget when the whole suite runs beside them.
+    #[test]
+    fn intxt_cases() {
+        run_cases("intxt");
     }
 
     /// Parallel commands against one node (as a capture hook firing several times at once does)

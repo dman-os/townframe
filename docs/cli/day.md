@@ -24,6 +24,11 @@ This document contains the help content for the `day` command-line program.
 * [`day grants decline`↴](#day-grants-decline)
 * [`day grants list`↴](#day-grants-list)
 * [`day grants revoke`↴](#day-grants-revoke)
+* [`day intxt`↴](#day-intxt)
+* [`day intxt install`↴](#day-intxt-install)
+* [`day intxt new`↴](#day-intxt-new)
+* [`day intxt ls`↴](#day-intxt-ls)
+* [`day intxt show`↴](#day-intxt-show)
 * [`day dump`↴](#day-dump)
 * [`day dump node`↴](#day-dump-node)
 * [`day dump drawer`↴](#day-dump-drawer)
@@ -54,6 +59,7 @@ terminal unless NO_COLOR is set.
 * `peers` — Manage the peers the node's server dials at start
 * `drawers` — The drawers this node holds a realm in
 * `grants` — What cartridges may reach, and the requests they make for more
+* `intxt` — Make intxts on this node and find them again
 * `dump` — Raw debug view of what the node holds, as JSON
 * `exec` — Execute an operation through the node's dispatch router and print the JSON answer
 * `completions` — Generate shell completions
@@ -338,6 +344,80 @@ Takes effect on the cartridge's next action.
 
 * `<CARTRIDGE>` — The cartridge, as `<did>/<name>`
 * `<GRANT>` — The answer to take back, as `day grants list` prints it: `drawer:<id>`, `cartridge:<id>`, `net:<host[:port]>`, `method:<nsid>` or `authority:<prefix>`
+
+
+
+## `day intxt`
+
+Make intxts on this node and find them again
+
+**Usage:** `day intxt <COMMAND>`
+
+###### **Subcommands:**
+
+* `install` — Install intxt's records on this node and enable them
+* `new` — Create an intxt
+* `ls` — List the intxts this node holds
+* `show` — Show an intxt's title, description and entries
+
+
+
+## `day intxt install`
+
+Install intxt's records on this node and enable them
+
+The node refuses to store a record whose schema no enabled cartridge brings. This publishes intxt's records as a cartridge under the node's own publisher, installs it and enables it. Running it again changes nothing.
+
+**Usage:** `day intxt install`
+
+
+
+## `day intxt new`
+
+Create an intxt
+
+Makes a drawer for the intxt and, in it, the index that holds its title, description and the order of its entries. Prints the new intxt's id.
+
+The command makes one attempt. If the node's answer is lost on the way, it says so and stops: running it again would make a second drawer, because the node cannot yet tell a repeat from a new request. `day intxt ls` shows whether the intxt was made.
+
+**Usage:** `day intxt new [OPTIONS] <TITLE>`
+
+Example:
+  day intxt new "Datum refs move to dtxt"
+
+###### **Arguments:**
+
+* `<TITLE>` — The intxt's title
+
+###### **Options:**
+
+* `--description <DESCRIPTION>` — The intxt's description, in Markdown
+
+
+
+## `day intxt ls`
+
+List the intxts this node holds
+
+One intxt per line: its id and its title. A drawer whose index is marked as an intxt's but cannot be read (a record is missing, or two documents claim to be the index) is listed with the reason in place of the title. Drawers that are not intxts are not listed.
+
+**Usage:** `day intxt ls [OPTIONS]`
+
+###### **Options:**
+
+* `--json` — Print JSON instead of text
+
+
+
+## `day intxt show`
+
+Show an intxt's title, description and entries
+
+**Usage:** `day intxt show <INTXT>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix of it that names one intxt
 
 
 
