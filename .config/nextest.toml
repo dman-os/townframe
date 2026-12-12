@@ -31,6 +31,16 @@ max-threads = 1
 filter = 'package(big_hive) and test(/e2e::test2::stress::/) and not test(/::stress::sim::/)'
 test-group = 'big-hive-stress'
 
+# The day_cli blackbox directories (`node_cases`, `in_process_cases`, `serve_cases`, `intxt_cases`)
+# each run their cases one after another, and most cases boot a node in a fresh process. Alone
+# `serve_cases` takes about 46 s. Beside the rest of the day_cli suite on a machine other lanes were
+# loading (load average 15-19 on 16 cores) a boot went from 6 s to 26 s: `serve_cases` and
+# `in_process_cases` took 94 s, and with intxt's tests in the same run `serve_cases` hit the 120 s
+# kill after its last case had passed. Give the directories the `long_test` budget.
+[[profile.default.overrides]]
+filter = 'package(day_cli) and test(/blackbox::\w+_cases$/)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 [test-groups.big-hive-sim]
 max-threads = 2
 
