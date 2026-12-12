@@ -229,6 +229,32 @@ async fn an_older_removal_does_not_cut_a_readers_later_upgrade_to_edit() {
     compare_removals(Share::BeforeUpgrade).await;
 }
 
+/// A change in Edit authority is not necessarily visible in encryption history.
+/// Stay disconnected so there are no concurrent operations from the new reader.
+#[tokio::test]
+async fn upgrading_a_reader_to_edit_does_not_require_a_new_key_operation() {
+    let (owner, reader) = (Node::open(1).await, Node::open(2).await);
+    super::super::nodes::introduce(&owner, &reader).await;
+    let doc = owner.create_doc().await.unwrap();
+    let who = reader.local_peer_id();
+    let founding = super::cgka_digests(owner.db(), doc).await;
+    owner.grant_doc_access(doc, who, Power::Read).await.unwrap();
+    let reading = super::cgka_digests(owner.db(), doc).await;
+    assert!(reading.is_superset(&founding) && reading.len() > founding.len());
+    assert_eq!(
+        owner.agent_access_on(who, doc.into()).await,
+        Some(Power::Read)
+    );
+    owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
+    assert_eq!(
+        owner.agent_access_on(who, doc.into()).await,
+        Some(Power::Edit)
+    );
+    assert_eq!(super::cgka_digests(owner.db(), doc).await, reading);
+    owner.shutdown().await;
+    reader.shutdown().await;
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Share {
     AtFounding,

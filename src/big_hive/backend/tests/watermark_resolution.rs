@@ -111,6 +111,64 @@ fn a_checkpoint_watermark_does_not_reach_the_fragment_that_absorbed_it() {
     );
 }
 
+/// The ciphertext index and the bundle answer different questions. Decode the bytes afresh,
+/// without consulting the source document: the member edges survive, not just their hashes.
+#[test]
+fn an_opened_bundle_recovers_the_interior_watermarks_exact_parents() {
+    use automerge::transaction::Transactable;
+
+    let mut doc = automerge::Automerge::new();
+    let [a, b, c] = [1_u8, 2, 1].map(|actor| {
+        doc.set_actor(automerge::ActorId::from(vec![actor]));
+        let mut tx = doc.transaction();
+        tx.put(automerge::ROOT, "value", i64::from(actor)).unwrap();
+        tx.commit().0.unwrap()
+    });
+    let bytes = doc.bundle([a, b, c]).unwrap().bytes().to_vec();
+    drop(doc);
+    let changes = automerge::Bundle::try_from(bytes.as_slice())
+        .unwrap()
+        .to_changes()
+        .unwrap();
+    let by_hash: BTreeMap<_, _> = changes
+        .iter()
+        .map(|change| (change.hash(), change))
+        .collect();
+    assert_eq!(by_hash[&b].deps(), &[a]);
+    // Automerge also records this actor's previous change (a), even though
+    // it is already an ancestor of the current head (b).
+    assert_eq!(
+        by_hash[&c].deps().iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([a, b])
+    );
+    // Even an honest bundler need not be the writer of the retained change. Actor IDs
+    // are claims here, not signatures authenticating those writers.
+    assert_ne!(by_hash[&b].actor_id(), by_hash[&c].actor_id());
+
+    let [a, b, c] = [a, b, c].map(|hash| CommitId::new(hash.0));
+    let mut admission = Admission {
+        standings: BTreeMap::from([(AUTHOR, Standing::Cut(vec![vec![b]]))]),
+        reach: BTreeMap::new(),
+        resolutions: BTreeMap::new(),
+    };
+    admission.resolve(&Skeleton {
+        commits: vec![],
+        fragments: vec![Authored {
+            head: c,
+            parents: BTreeSet::new(),
+            checkpoints: BTreeSet::from([Checkpoint::new(a), Checkpoint::new(b)]),
+            author: AUTHOR,
+            origin: None,
+        }],
+    });
+    assert_eq!(
+        admission.resolutions[&AUTHOR][0],
+        [HeadResolution::Checkpoint]
+    );
+    assert_eq!(admission.reach[&AUTHOR][0], BTreeSet::from([b]));
+    assert!(!admission.admits(&AUTHOR, c, None));
+}
+
 /// A head the tree has never held admits only itself. Every commit before it is withheld even
 /// though the revoker recorded them as ancestors, which is the shape of "acknowledged edits
 /// disappeared from my own view". Recorded here so the canary can tell this apart from a lost
