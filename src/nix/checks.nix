@@ -111,7 +111,7 @@ _: {
           {
             outputHashMode = "recursive";
             outputHashAlgo = "sha256";
-            outputHash = "sha256-G8C0kgL1QI1Gus08POi6La/aTcpnBI6EVFbZ9aEwsw4=";
+            outputHash = "sha256-Flqw8esqOjOGBCxrDT4KOMe2aB3Z4zc5ObUqGQZnqr8=";
             nativeBuildInputs = [ pkgs.deno ];
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           }
