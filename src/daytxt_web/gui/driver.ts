@@ -1,9 +1,16 @@
 // The browser half of `x/daytxt-gui.ts`: runs under Node (which strips the types) from this
 // package, so `@playwright/test` is the pinned runner that matches the flake's browser farm.
 // Everything here is headless; nothing opens a window on a display.
-import { chromium, firefox, webkit, type Browser, type Page } from "@playwright/test";
-import { pathToFileURL } from "node:url";
+
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  type Browser,
+  chromium,
+  firefox,
+  type Page,
+  webkit,
+} from "@playwright/test";
 
 const engines = { webkit, chromium, firefox } as const;
 
@@ -32,9 +39,20 @@ const routes: Record<string, string> = {
 // The properties `inspect` reports besides the contract attributes: what the styling contract's
 // layers (kit, micro, user theme) end up deciding.
 const reportedStyles = [
-  "display", "color", "background-color", "font-family", "font-size", "font-weight",
-  "text-transform", "letter-spacing", "padding", "margin", "border-radius", "border",
-  "opacity", "visibility",
+  "display",
+  "color",
+  "background-color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "text-transform",
+  "letter-spacing",
+  "padding",
+  "margin",
+  "border-radius",
+  "border",
+  "opacity",
+  "visibility",
 ];
 
 function fail(message: string): never {
@@ -53,16 +71,27 @@ function url(options: Options, route: string): string {
 /// shell mounted), then for every "Loading" status to go, and fails with the shell's own message
 /// if it showed an alert instead (a start spec it refused, a runtime that could not start).
 async function settle(page: Page) {
-  await page.locator("html[data-daytxt-ready]").waitFor({ state: "attached", timeout: 120_000 });
-  await page.locator("[role=region]").first().waitFor({ state: "visible", timeout: 60_000 });
+  await page
+    .locator("html[data-daytxt-ready]")
+    .waitFor({ state: "attached", timeout: 120_000 });
+  await page
+    .locator("[role=region]")
+    .first()
+    .waitFor({ state: "visible", timeout: 60_000 });
   await page.waitForFunction(
-    () => ![...document.querySelectorAll("[role=status]")].some((el) => /loading/i.test(el.textContent ?? "")),
+    () =>
+      ![...document.querySelectorAll("[role=status]")].some((el) =>
+        /loading/i.test(el.textContent ?? ""),
+      ),
     undefined,
     { timeout: 60_000 },
   );
   const alerts = await page.locator("[role=alert]").allInnerTexts();
-  const refused = alerts.filter((text) => /DAYTXT_SHELL_OPEN|cannot start/.test(text));
-  if (refused.length) fail(`the shell refused the route: ${refused.join(" | ")}`);
+  const refused = alerts.filter((text) =>
+    /DAYTXT_SHELL_OPEN|cannot start/.test(text),
+  );
+  if (refused.length)
+    fail(`the shell refused the route: ${refused.join(" | ")}`);
 }
 
 /// Applies a user-layer theme through the theme lab itself (the only way a theme is written),
@@ -76,12 +105,15 @@ async function applyTheme(page: Page, options: Options, css: string) {
   const apply = page.getByRole("button", { name: "Apply theme" });
   await apply.click();
   // The lab disables Apply once the draft equals the applied theme.
-  await page.locator("[aria-label='Apply theme'][disabled]").waitFor({ state: "attached", timeout: 30_000 });
+  await page
+    .locator("[aria-label='Apply theme'][disabled]")
+    .waitFor({ state: "attached", timeout: 30_000 });
 }
 
 async function main() {
   const options = JSON.parse(process.argv[2]) as Options;
-  const engine = engines[options.browser] ?? fail(`unknown browser ${options.browser}`);
+  const engine =
+    engines[options.browser] ?? fail(`unknown browser ${options.browser}`);
   const browser: Browser = await engine.launch({ headless: true });
   try {
     const context = await browser.newContext({
@@ -89,9 +121,12 @@ async function main() {
     });
     const page = await context.newPage();
     const problems: string[] = [];
-    page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+    page.on("pageerror", (error) =>
+      problems.push(`pageerror: ${error.message}`),
+    );
     page.on("console", (message) => {
-      if (message.type() === "error") problems.push(`console: ${message.text()}`);
+      if (message.type() === "error")
+        problems.push(`console: ${message.text()}`);
     });
     if (options.theme) {
       const { readFile } = await import("node:fs/promises");
@@ -110,20 +145,42 @@ async function main() {
           elements.slice(0, 20).map((el) => {
             const computed = getComputedStyle(el);
             const implied: Record<string, string> = {
-              button: "button", a: "link", h1: "heading", h2: "heading", h3: "heading",
-              input: "textbox", textarea: "textbox", nav: "navigation", main: "main",
-              section: "region", ul: "list", li: "listitem", dialog: "dialog",
+              button: "button",
+              a: "link",
+              h1: "heading",
+              h2: "heading",
+              h3: "heading",
+              input: "textbox",
+              textarea: "textbox",
+              nav: "navigation",
+              main: "main",
+              section: "region",
+              ul: "list",
+              li: "listitem",
+              dialog: "dialog",
             };
             return {
               tag: el.tagName.toLowerCase(),
-              role: el.getAttribute("role") ?? implied[el.tagName.toLowerCase()] ?? null,
+              role:
+                el.getAttribute("role") ??
+                implied[el.tagName.toLowerCase()] ??
+                null,
               name: el.getAttribute("aria-label"),
               text: (el.textContent ?? "").trim().slice(0, 200),
-              ctClasses: [...el.classList].filter((name) => name.startsWith("ct-")),
-              dataAttributes: Object.fromEntries(
-                [...el.attributes].filter((a) => a.name.startsWith("data-") && a.name !== "data-dioxus-id").map((a) => [a.name, a.value]),
+              ctClasses: [...el.classList].filter((name) =>
+                name.startsWith("ct-"),
               ),
-              styles: Object.fromEntries(styles.map((name) => [name, computed.getPropertyValue(name)])),
+              dataAttributes: Object.fromEntries(
+                [...el.attributes]
+                  .filter(
+                    (a) =>
+                      a.name.startsWith("data-") && a.name !== "data-dioxus-id",
+                  )
+                  .map((a) => [a.name, a.value]),
+              ),
+              styles: Object.fromEntries(
+                styles.map((name) => [name, computed.getPropertyValue(name)]),
+              ),
             };
           }),
         reportedStyles,
@@ -145,7 +202,9 @@ async function main() {
       });
     }
     if (problems.length) {
-      process.stderr.write(`daytxt-gui: ${problems.length} page error(s):\n${problems.join("\n")}\n`);
+      process.stderr.write(
+        `daytxt-gui: ${problems.length} page error(s):\n${problems.join("\n")}\n`,
+      );
       if (process.env.DAYTXT_GUI_STRICT) process.exitCode = 1;
     }
   } finally {
