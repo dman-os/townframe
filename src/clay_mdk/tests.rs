@@ -1902,6 +1902,49 @@ fn sdk_document_style_sets_the_stylesheet_and_stylesheet_links_are_refused() {
     assert!(dom.head.sheet.borrow().is_none());
 }
 
+/// The hook a micro uses for its stylesheet: a changed sheet must replace the head state, which
+/// `GuestDom::render` then sends to each mount. The theme lab's draft preview depends on it.
+#[test]
+fn a_changed_guest_stylesheet_replaces_the_head_sheet() {
+    use dioxus::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn app() -> Element {
+        let css = use_context::<Signal<&'static str>>();
+        rsx! {
+            crate::hooks::Stylesheet { css: css() }
+            p { "content" }
+        }
+    }
+    let sheet = Rc::new(Cell::new(None::<Signal<&'static str>>));
+    let mut dom = crate::GuestDom::with_setup(
+        {
+            let sheet = Rc::clone(&sheet);
+            move || {
+                let signal = Signal::new("a { color: red }");
+                sheet.set(Some(signal));
+                provide_context(signal);
+            }
+        },
+        Rc::new(app),
+    );
+    dom.mount_target(1);
+    dom.render().unwrap();
+    assert_eq!(dom.head.sheet.borrow().as_deref(), Some("a { color: red }"));
+    dom.dom.in_runtime(|| {
+        sheet
+            .get()
+            .expect("the root provided the signal")
+            .set("a { color: blue }")
+    });
+    dom.render().unwrap();
+    assert_eq!(
+        dom.head.sheet.borrow().as_deref(),
+        Some("a { color: blue }")
+    );
+}
+
 /// `document::Style { media }` wraps the sheet in `@media`, a malformed query is refused, `title`
 /// and `nonce` are ignored, and any other attribute refuses the flush.
 #[test]

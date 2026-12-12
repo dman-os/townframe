@@ -95,28 +95,27 @@ pub fn PresentationSlot(props: PresentationSlotProps) -> Element {
 }
 
 /// The calling micro's stylesheet, scoped to its mount (the shadow root every micro renders
-/// into, ahead of the end user's theme and after the kit's sheets). It is the one spelling of
-/// `document::Style` that works in every backend: in-process the text becomes the mount's
-/// adopted sheet (a `<style>` in the host document would be refused by a strict CSP and would
-/// leak into every other micro), and in a guest it is a `document::Style` that the engine
-/// forwards to the host's mount. The latest rendered sheet wins. In a browser the native
-/// node is hidden and publishes the CSS on connection, before the first paint.
+/// into, ahead of the end user's theme and after the kit's sheets). It is the one spelling of a
+/// stylesheet that works in every backend: in-process the text becomes the mount's adopted sheet
+/// (a `<style>` in the host document would be refused by a strict CSP and would leak into every
+/// other micro), and in a guest it is a head element the engine forwards to the host's mount. The
+/// latest rendered sheet wins. In a browser the native node is hidden and publishes the CSS on
+/// connection, before the first paint.
 #[component]
 pub fn Stylesheet(#[props(into)] css: std::borrow::Cow<'static, str>) -> Element {
     #[cfg(feature = "in_process")]
     if let Some(style) = clay_dioxus::mount_stylesheet(&css) {
         return style;
     }
-    // `document::Style` creates its head element once per mount, so a changed sheet remounts it
-    // through its key, which is the sheet's hash.
+    // `document::Style` creates its head element once per component and never updates it, and a
+    // changed `key` does not remount a component that sits in a fixed position (Dioxus diffs such
+    // a component in its slot whatever its key; a key orders the children of a fragment), so the
+    // hook writes the element itself on every render. The guest document keeps the latest text
+    // and `GuestDom::render` forwards it to each mount.
     #[cfg(feature = "guest")]
     return {
-        use std::hash::Hash;
-        use std::hash::Hasher;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        css.hash(&mut hasher);
-        let revision = hasher.finish();
-        rsx! { document::Style { key: "{revision}", "{css}" } }
+        dioxus::document::document().create_head_element("style", &[], Some(css.into_owned()));
+        VNode::empty()
     };
     #[cfg(not(feature = "guest"))]
     unreachable!("without the `guest` feature every micro renders in a native mount")
