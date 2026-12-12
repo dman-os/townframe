@@ -895,8 +895,11 @@ fn apply_found(
     }
     let changes = std::mem::take(&mut stuck.changes);
     for change in &changes {
-        // INSTR
-        tracing::info!(
+        // INSTR: one line per change applied from a read (a burst is many), kept from the hunt
+        // for two changes sharing an (actor, seq). It is `debug` because the e2e default filter
+        // is `info` and a stress run applies thousands of changes, which buries every other
+        // line of the log it was added to explain.
+        tracing::debug!(
             seq = change.seq(),
             message = ?change.message(),
             hash = %change.hash(),
