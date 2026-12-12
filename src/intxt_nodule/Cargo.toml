@@ -1,0 +1,31 @@
+[package]
+name = "intxt_nodule"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_cabinet_core = { workspace = true, features = ["schemars"] }
+big_cartridges_core = { workspace = true, features = ["test-support"] }
+intxt_core.workspace = true
+service_client_core_rs.workspace = true
+service_core_rs.workspace = true
+#
+# external
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+#
+# internal
+big_ndk_testing.workspace = true
+#
+# external
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

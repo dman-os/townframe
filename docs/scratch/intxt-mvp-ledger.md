@@ -66,6 +66,12 @@ Use disposable data and fresh profiles. Never put actual secrets, invite links o
 3. Check A's current view and references, reload an existing peer, then admit a fresh ordinary reader. Measure whether normal replication carries the retired doc or blob after interests settle. Separately test known-ID access, historical pins and other sync routes. Report whether old bytes remain accessible, retained, or reclaimed and by whom. A hidden row is not a storage measurement.
 4. Verify B continues to receive what its independent grant permits. Removing from A must not destroy B's original or the private source. Repeat after releasing the last legitimate reference and measure retention again. A global purge of private originals is a different action from redacting A. Neither can undo a prior plaintext disclosure.
 
+## Native implementation evidence (2026-12-12)
+
+`integration/intxt-mvp` starts at the exact `54436865` release. `cargo nextest run -p intxt_nodule native_index_roundtrip` passed against a real in-memory node. The node publishes, installs **and enables** the record-only nodule before writing (installation alone returned `UnknownSchema`). The native producer uses an owned document and one explicit-drawer write. A fresh caller lists drawers and opens the index with a read-only Docs grant, without an index ID. The test lists all descriptor keys, checks a shared copy does not identify its destination as an intxt and checks access outside the grant is refused. This tests two clients on one node, not peer replication.
+
+`DocScope.drawers` and `Predicate::InDrawer` encode the drawer **key** in a `DocId` slot, as in Lab. Passing the descriptor for this scope yielded `Denied`. Only use that encoding at the Docs boundary; do not use it as a document reference.
+
 ## Coordination before submission
 
 - **Nodules:** clarify collection-level add/remove guarantees, owned-create retry, Relay-only child links, retention and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.

@@ -99,6 +99,7 @@ members = [
   "./src/micro_collection_probe",
   "./src/micro_counter_manifest",
   "./src/intxt_core",
+  "./src/intxt_nodule",
   "./src/micro_lab_manifest",
   "./src/micro_lab",
   "./src/micro_theme_lab_manifest",
@@ -203,6 +204,8 @@ big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
 big_nodule_rt = { path = "./src/big_nodule_rt/" }
 big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
+big_ndk_testing = { path = "./src/big_ndk_testing/" }
+intxt_core = { path = "./src/intxt_core/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
 keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
