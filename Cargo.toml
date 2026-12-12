@@ -206,6 +206,7 @@ big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
 big_ndk_testing = { path = "./src/big_ndk_testing/" }
 intxt_core = { path = "./src/intxt_core/" }
+intxt_nodule = { path = "./src/intxt_nodule/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
 keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }

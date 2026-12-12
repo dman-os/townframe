@@ -38,6 +38,11 @@ use big_dispatch::Edge;
 use method_core::HttpMethod;
 use method_core::Unary;
 use serde_json::Value;
+use service_client_core_rs::xrpc::HttpTransport;
+use service_client_core_rs::xrpc::HttpTransportError;
+use service_client_core_rs::xrpc::XrpcBody;
+use service_client_core_rs::xrpc::XrpcRequest;
+use service_client_core_rs::xrpc::XrpcResponse;
 use tower::ServiceExt;
 
 /// The bound on one request or response body, the same as the listener's.
@@ -499,6 +504,72 @@ impl NodeClient {
                     .drain()
                     .await?;
                 booted.stop().await
+            }
+        }
+    }
+}
+
+/// The node's XRPC surface as a typed service client takes it (`service_client_core_rs::Client`),
+/// for a command that drives a library written against that client rather than calling one method.
+/// It carries the request as encoded, headers included, which [`NodeClient::call`] does not.
+///
+/// A type of its own, which such a library can clone. Implementing the trait on `&NodeClient`
+/// instead makes rustc stop reporting dead code among `NodeClient`'s own methods.
+#[derive(Clone)]
+pub struct NodeXrpc(pub Arc<NodeClient>);
+
+impl HttpTransport for NodeXrpc {
+    async fn send(&self, request: XrpcRequest) -> Result<XrpcResponse, HttpTransportError> {
+        let XrpcBody::Json(body) = request.body else {
+            unimplemented!("a byte body goes through `call_untyped_bytes`");
+        };
+        let failed = |message: String| HttpTransportError { message };
+        match &self.0.transport {
+            Transport::Socket(http) => {
+                let response = http
+                    .request(request.method, format!("http://localhost/{}", request.path))
+                    .headers(request.headers)
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                Ok(XrpcResponse {
+                    status: response.status(),
+                    headers: response.headers().clone(),
+                    body: XrpcBody::json(
+                        response
+                            .bytes()
+                            .await
+                            .map_err(|error| failed(error.to_string()))?,
+                    ),
+                })
+            }
+            Transport::Holder { router, .. } => {
+                let mut outgoing = http::Request::builder()
+                    .method(request.method)
+                    .uri(format!("/{}", request.path));
+                *outgoing
+                    .headers_mut()
+                    .expect("a method and a path make a request") = request.headers;
+                let response = router
+                    .clone()
+                    .oneshot(
+                        outgoing
+                            .body(axum::body::Body::from(body))
+                            .expect("a method and a path make a request"),
+                    )
+                    .await
+                    .unwrap_or_else(|never| match never {});
+                let (parts, body) = response.into_parts();
+                Ok(XrpcResponse {
+                    status: parts.status,
+                    headers: parts.headers,
+                    body: XrpcBody::json(
+                        axum::body::to_bytes(body, MAX_BODY_BYTES)
+                            .await
+                            .map_err(|error| failed(error.to_string()))?,
+                    ),
+                })
             }
         }
     }

@@ -1,0 +1,162 @@
+//! `day intxt`: make intxts on this node and find them again.
+//!
+//! The commands are hard-coded here until commands are generated from installed cartridges. They
+//! drive [`intxt_nodule::Native`] as the node's operator, over whichever way the node is reached.
+//!
+//! An intxt is named by its root drawer's id, the id `day drawers ls` prints for it. Any prefix of
+//! it that names one intxt on this node is accepted.
+
+use crate::client::NodeXrpc;
+use crate::interlude::*;
+use crate::out::out;
+
+use big_cabinet_core::DocId;
+use big_cabinet_core::dmeta::Uuid7;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::node::DrawerId;
+use intxt_core::generic::Title;
+use intxt_nodule::Native;
+
+#[derive(Debug, clap::Subcommand)]
+pub enum IntxtCommands {
+    /// Install intxt's records on this node and enable them
+    ///
+    /// The node refuses to store a record whose schema no enabled cartridge brings. This publishes
+    /// intxt's records as a cartridge under the node's own publisher, installs it and enables it.
+    /// Running it again changes nothing.
+    Install,
+    /// Create an intxt
+    ///
+    /// Makes a drawer for the intxt and, in it, the index that holds its title, description and
+    /// the order of its entries. Prints the new intxt's id.
+    ///
+    /// The command makes one attempt. If the node's answer is lost on the way, it says so and
+    /// stops: running it again would make a second drawer, because the node cannot yet tell a
+    /// repeat from a new request. `day intxt ls` shows whether the intxt was made.
+    #[command(after_long_help = "Example:\n  day intxt new \"Datum refs move to dtxt\"")]
+    New {
+        /// The intxt's title
+        title: String,
+        /// The intxt's description, in Markdown
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// List the intxts this node holds
+    ///
+    /// One intxt per line: its id and its title. A drawer whose index is marked as an intxt's but
+    /// cannot be read (a record is missing, or two documents claim to be the index) is listed with
+    /// the reason in place of the title. Drawers that are not intxts are not listed.
+    Ls {
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show an intxt's title, description and entries
+    Show {
+        /// The intxt's id, or a prefix of it that names one intxt
+        intxt: String,
+    },
+}
+
+pub async fn run(command: IntxtCommands) -> Res<ExitCode> {
+    let mut out = out();
+    let client = lazy::node().await?;
+    let native = Native::new(NodeXrpc(client));
+    match command {
+        IntxtCommands::Install => {
+            let cartridge = native
+                .install()
+                .await
+                .wrap_err("installing intxt's records failed")?;
+            writeln!(
+                out,
+                "intxt's records are installed and enabled ({cartridge})"
+            )?;
+        }
+        IntxtCommands::New { title, description } => {
+            let command = CommandId::try_from(format!("day-intxt-new-{}", Uuid7::new()))
+                .expect("a short ASCII label is a command id");
+            let title = Title {
+                title,
+                description,
+                extra: default(),
+            };
+            let (root, _index) = match native.create(title, command).await {
+                Ok(created) => created,
+                Err(intxt_nodule::Error::NotInstalled) => eyre::bail!(
+                    "intxt's records are not installed on this node; run `day intxt install`"
+                ),
+                Err(error @ intxt_nodule::Error::AllocationUnknown(_)) => eyre::bail!(
+                    "the node's answer was lost, so the intxt may or may not have been made; \
+                     check `day intxt ls` and `day drawers ls` before running this again: {error}"
+                ),
+                Err(error) => return Err(error).wrap_err("creating the intxt failed"),
+            };
+            writeln!(out, "{}", id(root.drawer))?;
+        }
+        IntxtCommands::Ls { json: as_json } => {
+            let intxts = native.list().await.wrap_err("listing the intxts failed")?;
+            if as_json {
+                let listed: Vec<_> = intxts
+                    .iter()
+                    .map(|(root, index)| match index {
+                        Ok((doc, index)) => json!({
+                            "id": id(root.drawer.drawer),
+                            "index": doc,
+                            "title": index.title.title,
+                            "description": index.title.description,
+                            "entries": index.body.order,
+                        }),
+                        Err(error) => json!({
+                            "id": id(root.drawer.drawer),
+                            "error": error.to_string(),
+                        }),
+                    })
+                    .collect();
+                writeln!(out, "{}", serde_json::to_string_pretty(&listed)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for (root, index) in intxts {
+                let id = id(root.drawer.drawer);
+                match index {
+                    Ok((_, index)) => writeln!(out, "{id}  {}", index.title.title)?,
+                    Err(error) => writeln!(out, "{id}  (unreadable: {error})")?,
+                }
+            }
+        }
+        IntxtCommands::Show { intxt } => {
+            let intxts = native.list().await.wrap_err("listing the intxts failed")?;
+            let mut matching = intxts
+                .into_iter()
+                .filter(|(root, _)| id(root.drawer.drawer).starts_with(&intxt));
+            let Some((root, index)) = matching.next() else {
+                eyre::bail!(
+                    "no intxt on this node has an id starting with `{intxt}`; see `day intxt ls`"
+                );
+            };
+            if matching.next().is_some() {
+                eyre::bail!("`{intxt}` names more than one intxt; give more of the id");
+            }
+            let (doc, index) = index.wrap_err("the intxt's index cannot be read")?;
+            writeln!(out, "{}", index.title.title)?;
+            if let Some(description) = &index.title.description {
+                writeln!(out, "\n{description}")?;
+            }
+            writeln!(out, "\nid     {}", id(root.drawer.drawer))?;
+            writeln!(out, "index  {doc}")?;
+            if index.body.order.is_empty() {
+                writeln!(out, "no entries")?;
+            }
+            for entry in &index.body.order {
+                writeln!(out, "entry  {}", serde_json::to_string(entry)?)?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A drawer's id as `day drawers ls` prints it: the drawer node's key in a document id's text
+/// form. It is this command line's name for the drawer, not a reference to a document.
+fn id(drawer: DrawerId) -> String {
+    DocId::new(drawer.node().0).to_string()
+}

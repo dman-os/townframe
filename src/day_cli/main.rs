@@ -216,6 +216,7 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
         StaticCommands::Peers { command } => cmds::peers::run(command).await,
         StaticCommands::Drawers { command } => cmds::drawers::run(command).await,
         StaticCommands::Grants { command } => cmds::grants::run(command).await,
+        StaticCommands::Intxt { command } => cmds::intxt::run(command).await,
         StaticCommands::Dump { command } => cmds::dump::run(command).await,
         StaticCommands::Exec {
             nsid,
@@ -302,6 +303,11 @@ enum StaticCommands {
     Grants {
         #[clap(subcommand)]
         command: cmds::grants::GrantsCommands,
+    },
+    /// Make intxts on this node and find them again
+    Intxt {
+        #[clap(subcommand)]
+        command: cmds::intxt::IntxtCommands,
     },
     /// Raw debug view of what the node holds, as JSON
     Dump {
