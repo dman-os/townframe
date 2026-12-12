@@ -19,7 +19,7 @@ function makeWorld(rec, initial) {
 
   function patch(elements) {
     for (const [name, value] of Object.entries(elements ?? {})) {
-      const slot = (world.elements[name] ??= {
+      world.elements[name] ??= {
         tag: "div",
         children: [],
         attrs: {},
@@ -27,8 +27,15 @@ function makeWorld(rec, initial) {
         connected: true,
         scrollLeft: 0,
         dataset: {},
-      });
-      for (const key of ["tag", "children", "height", "connected", "scrollLeft"])
+      };
+      const slot = world.elements[name];
+      for (const key of [
+        "tag",
+        "children",
+        "height",
+        "connected",
+        "scrollLeft",
+      ])
         if (value[key] !== undefined) slot[key] = clone(value[key]);
       if (value.attrs !== undefined) slot.attrs = clone(value.attrs);
       if (value.dataset !== undefined) slot.dataset = clone(value.dataset);
@@ -47,7 +54,8 @@ function makeWorld(rec, initial) {
       tagName: { get: () => data().tag.toUpperCase() },
       children: { get: () => data().children.map(element) },
       firstElementChild: {
-        get: () => (data().children.length > 0 ? element(data().children[0]) : null),
+        get: () =>
+          data().children.length > 0 ? element(data().children[0]) : null,
       },
       isConnected: { get: () => data().connected },
       dataset: { get: () => data().dataset },
@@ -61,7 +69,11 @@ function makeWorld(rec, initial) {
       const found = [];
       const visit = (current) => {
         for (const child of world.elements[current].children) {
-          if ((world.elements[child].attrs["data-line-annotation"] ?? "").includes(","))
+          if (
+            (
+              world.elements[child].attrs["data-line-annotation"] ?? ""
+            ).includes(",")
+          )
             found.push(element(child));
           visit(child);
         }
@@ -139,9 +151,7 @@ function runScenario(api, scenario) {
   const savedError = console.error;
   console.error = (message, detail) => {
     const extra =
-      typeof detail === "string"
-        ? detail
-        : (detail?.lineAnnotation ?? null);
+      typeof detail === "string" ? detail : (detail?.lineAnnotation ?? null);
     rec("report", message, extra);
   };
 
@@ -241,13 +251,19 @@ function diffPre(prefix, { annotationPairs = 1, extra = {} } = {}) {
       elements[container] = el("div", [child], {
         attrs: { "data-line-annotation": `${pair + 1},${pair + 1}` },
       });
-      elements[child] = el("div", [], { height: 20 + pair * 5 + (column === "b" ? 7 : 0) });
+      elements[child] = el("div", [], {
+        height: 20 + pair * 5 + (column === "b" ? 7 : 0),
+      });
       names.push(container);
     }
     return names;
   };
-  elements[`${prefix}-a`] = el("code", colChildren("a"), { dataset: { deletions: "" } });
-  elements[`${prefix}-b`] = el("code", colChildren("b"), { dataset: { additions: "" } });
+  elements[`${prefix}-a`] = el("code", colChildren("a"), {
+    dataset: { deletions: "" },
+  });
+  elements[`${prefix}-b`] = el("code", colChildren("b"), {
+    dataset: { additions: "" },
+  });
   elements[prefix] = el("pre", [`${prefix}-a`, `${prefix}-b`]);
   return { ...elements, ...extra };
 }
@@ -255,7 +271,13 @@ function diffPre(prefix, { annotationPairs = 1, extra = {} } = {}) {
 function handwritten() {
   const scenarios = [];
   const resize = (name, world, steps, managers = 1) =>
-    scenarios.push({ name, kind: "resize", world: { elements: world }, managers: Array(managers).fill(0), steps });
+    scenarios.push({
+      name,
+      kind: "resize",
+      world: { elements: world },
+      managers: Array(managers).fill(0),
+      steps,
+    });
   const setup = (manager, pre, options = {}) => ({
     op: "setup",
     manager,
@@ -301,25 +323,27 @@ function handwritten() {
   );
   resize("measure mode then apply mode", diffPre("p"), [
     setup(0, "p", { columnVariables: "measure" }),
-    { op: "resize", entries: [{ target: "p-a", blockSize: 0, inlineSize: 300 }] },
+    {
+      op: "resize",
+      entries: [{ target: "p-a", blockSize: 0, inlineSize: 300 }],
+    },
     setup(0, "p", { columnVariables: "apply" }),
     setup(0, "p", { columnVariables: "measure" }),
     { op: "cleanUp", manager: 0 },
   ]);
-  resize(
-    "re-setup after the number gutter changed or vanished",
-    diffPre("p"),
-    [
-      setup(0, "p"),
-      { op: "world", set: { elements: { "p-a": { children: ["p-a-ann0"] } } } },
-      setup(0, "p"),
-      { op: "world", set: { elements: { "p-a": { children: ["p-a-num", "p-a-ann0"] } } } },
-      setup(0, "p"),
-      { op: "world", set: { elements: { "p-b": { children: [] } } } },
-      setup(0, "p"),
-      { op: "cleanUp", manager: 0 },
-    ],
-  );
+  resize("re-setup after the number gutter changed or vanished", diffPre("p"), [
+    setup(0, "p"),
+    { op: "world", set: { elements: { "p-a": { children: ["p-a-ann0"] } } } },
+    setup(0, "p"),
+    {
+      op: "world",
+      set: { elements: { "p-a": { children: ["p-a-num", "p-a-ann0"] } } },
+    },
+    setup(0, "p"),
+    { op: "world", set: { elements: { "p-b": { children: [] } } } },
+    setup(0, "p"),
+    { op: "cleanUp", manager: 0 },
+  ]);
   resize(
     "stale items are cleaned when nodes disappear, connected or not",
     {
@@ -328,7 +352,16 @@ function handwritten() {
     },
     [
       setup(0, "p"),
-      { op: "world", set: { elements: { "p-a-ann1": { connected: false }, "p-a": { children: ["p-a-num", "p-a-ann0"] }, "p-b": { children: ["p-b-num", "p-b-ann0"] } } } },
+      {
+        op: "world",
+        set: {
+          elements: {
+            "p-a-ann1": { connected: false },
+            "p-a": { children: ["p-a-num", "p-a-ann0"] },
+            "p-b": { children: ["p-b-num", "p-b-ann0"] },
+          },
+        },
+      },
       setup(0, "p"),
       { op: "world", set: { elements: { p: { children: ["p-a"] } } } },
       setup(0, "p"),
@@ -340,13 +373,21 @@ function handwritten() {
     diffPre("p", {
       annotationPairs: 1,
       extra: {
-        bad1: el("div", ["bad1c"], { attrs: { "data-line-annotation": "x,y" } }),
+        bad1: el("div", ["bad1c"], {
+          attrs: { "data-line-annotation": "x,y" },
+        }),
         bad1c: el("div"),
-        lone: el("div", ["lonec"], { attrs: { "data-line-annotation": "9,9" } }),
+        lone: el("div", ["lonec"], {
+          attrs: { "data-line-annotation": "9,9" },
+        }),
         lonec: el("div"),
         childless: el("div", [], { attrs: { "data-line-annotation": "7,7" } }),
         childless2: el("div", [], { attrs: { "data-line-annotation": "7,7" } }),
-        "p-a": el("code", ["p-a-num", "p-a-ann0", "bad1", "lone", "childless"], {}),
+        "p-a": el(
+          "code",
+          ["p-a-num", "p-a-ann0", "bad1", "lone", "childless"],
+          {},
+        ),
         "p-b": el("code", ["p-b-num", "p-b-ann0", "childless2"], {}),
         "p-a-num": el("div"),
         "p-b-num": el("div"),
@@ -361,7 +402,14 @@ function handwritten() {
       setup(0, "p"),
       setup(1, "q"),
       setup(1, "p"),
-      { op: "resize", entries: [{ target: "p-a", blockSize: 0, inlineSize: 100 }, { target: "q-a", blockSize: 0, inlineSize: 200 }, { target: "q-a-ann0-child", blockSize: 40, inlineSize: 0 }] },
+      {
+        op: "resize",
+        entries: [
+          { target: "p-a", blockSize: 0, inlineSize: 100 },
+          { target: "q-a", blockSize: 0, inlineSize: 200 },
+          { target: "q-a-ann0-child", blockSize: 40, inlineSize: 0 },
+        ],
+      },
       { op: "cleanUp", manager: 0 },
       { op: "cleanUp", manager: 1 },
     ],
@@ -373,10 +421,27 @@ function handwritten() {
     { op: "cleanUp", manager: 0 },
   ]);
   resize("annotation heights equalise and clamp at zero", diffPre("p"), [
-    { op: "world", set: { elements: { "p-a-ann0-child": { height: 0 }, "p-b-ann0-child": { height: 0 } } } },
+    {
+      op: "world",
+      set: {
+        elements: {
+          "p-a-ann0-child": { height: 0 },
+          "p-b-ann0-child": { height: 0 },
+        },
+      },
+    },
     setup(0, "p"),
-    { op: "resize", entries: [{ target: "p-a-ann0-child", blockSize: -5, inlineSize: 0 }, { target: "p-b-ann0-child", blockSize: -9, inlineSize: 0 }] },
-    { op: "resize", entries: [{ target: "p-a-ann0-child", blockSize: 12, inlineSize: 0 }] },
+    {
+      op: "resize",
+      entries: [
+        { target: "p-a-ann0-child", blockSize: -5, inlineSize: 0 },
+        { target: "p-b-ann0-child", blockSize: -9, inlineSize: 0 },
+      ],
+    },
+    {
+      op: "resize",
+      entries: [{ target: "p-a-ann0-child", blockSize: 12, inlineSize: 0 }],
+    },
     { op: "cleanUp", manager: 0 },
   ]);
 
@@ -387,13 +452,22 @@ function handwritten() {
       "p-c": el("code", [], {}),
       p: el("pre", ["p-a", "p-b", "p-c"]),
     },
-    [setup(0, "p"), { op: "resize", entries: [{ target: "p-c", blockSize: 0, inlineSize: 9 }] }, { op: "cleanUp", manager: 0 }],
+    [
+      setup(0, "p"),
+      {
+        op: "resize",
+        entries: [{ target: "p-c", blockSize: 0, inlineSize: 9 }],
+      },
+      { op: "cleanUp", manager: 0 },
+    ],
   );
   resize(
     "three elements with one annotation key are a bad pair",
     {
       ...diffPre("p"),
-      "p-a-ann0b": el("div", ["p-a-ann0b-c"], { attrs: { "data-line-annotation": "1,1" } }),
+      "p-a-ann0b": el("div", ["p-a-ann0b-c"], {
+        attrs: { "data-line-annotation": "1,1" },
+      }),
       "p-a-ann0b-c": el("div", [], { height: 3 }),
       "p-a": el("code", ["p-a-num", "p-a-ann0", "p-a-ann0b"], {}),
     },
@@ -404,30 +478,60 @@ function handwritten() {
     diffPre("p"),
     [
       setup(0, "p"),
-      { op: "resize", entries: [{ target: "p-a", blockSize: 0, inlineSize: 300 }, { target: "p-b", blockSize: 0, inlineSize: 200 }] },
-      { op: "world", set: { elements: { "p-a": { connected: false }, "p-b": { connected: true }, p: { children: [] } } } },
+      {
+        op: "resize",
+        entries: [
+          { target: "p-a", blockSize: 0, inlineSize: 300 },
+          { target: "p-b", blockSize: 0, inlineSize: 200 },
+        ],
+      },
+      {
+        op: "world",
+        set: {
+          elements: {
+            "p-a": { connected: false },
+            "p-b": { connected: true },
+            p: { children: [] },
+          },
+        },
+      },
       setup(0, "p"),
       { op: "cleanUp", manager: 0 },
     ],
   );
 
   const sync = (name, world, steps) =>
-    scenarios.push({ name, kind: "scrollSync", world: { elements: world }, managers: [0], steps });
-  sync("scroll sync finds columns, mirrors scrolling, times out", diffPre("p"), [
-    { op: "setup", manager: 0, pre: "p" },
-    { op: "world", set: { elements: { "p-a": { scrollLeft: 120 }, "p-b": { scrollLeft: 7 } } } },
-    { op: "scrollEvent", target: "p-a" },
-    { op: "state", manager: 0 },
-    { op: "scrollEvent", target: "p-b" },
-    { op: "fireTimers" },
-    { op: "state", manager: 0 },
-    { op: "scrollEvent", target: "p-b" },
-    { op: "state", manager: 0 },
-    { op: "fireTimers" },
-    { op: "cleanUp", manager: 0 },
-    { op: "scrollEvent", target: "p-a" },
-    { op: "cleanUp", manager: 0 },
-  ]);
+    scenarios.push({
+      name,
+      kind: "scrollSync",
+      world: { elements: world },
+      managers: [0],
+      steps,
+    });
+  sync(
+    "scroll sync finds columns, mirrors scrolling, times out",
+    diffPre("p"),
+    [
+      { op: "setup", manager: 0, pre: "p" },
+      {
+        op: "world",
+        set: {
+          elements: { "p-a": { scrollLeft: 120 }, "p-b": { scrollLeft: 7 } },
+        },
+      },
+      { op: "scrollEvent", target: "p-a" },
+      { op: "state", manager: 0 },
+      { op: "scrollEvent", target: "p-b" },
+      { op: "fireTimers" },
+      { op: "state", manager: 0 },
+      { op: "scrollEvent", target: "p-b" },
+      { op: "state", manager: 0 },
+      { op: "fireTimers" },
+      { op: "cleanUp", manager: 0 },
+      { op: "scrollEvent", target: "p-a" },
+      { op: "cleanUp", manager: 0 },
+    ],
+  );
   sync("scroll sync explicit columns and partial discovery", diffPre("p"), [
     { op: "setup", manager: 0, pre: "p", deletions: "p-b", additions: "p-a" },
     { op: "setup", manager: 0, pre: "p", deletions: "p-b" },
@@ -446,7 +550,8 @@ function fuzz(random, count) {
     const pres = ["p", "q"];
     const pairs = { p: random.int(3), q: random.int(3) };
     let world = {};
-    for (const pre of pres) world = { ...world, ...diffPre(pre, { annotationPairs: pairs[pre] }) };
+    for (const pre of pres)
+      world = { ...world, ...diffPre(pre, { annotationPairs: pairs[pre] }) };
     const names = Object.keys(world);
     const managers = kind === "resize" ? [0, 0] : [0];
     const steps = [];
@@ -455,12 +560,37 @@ function fuzz(random, count) {
       const roll = random.next();
       const manager = random.int(managers.length);
       if (kind === "scrollSync") {
-        if (roll < 0.3) steps.push({ op: "setup", manager: 0, pre: random.pick(pres), ...(random.next() < 0.4 ? { deletions: random.pick(["p-a", "p-b", "q-a", "q-b"]) } : {}), ...(random.next() < 0.4 ? { additions: random.pick(["p-a", "p-b", "q-a", "q-b"]) } : {}) });
-        else if (roll < 0.5) steps.push({ op: "scrollEvent", target: random.pick(["p-a", "p-b", "q-a", "q-b"]) });
+        if (roll < 0.3)
+          steps.push({
+            op: "setup",
+            manager: 0,
+            pre: random.pick(pres),
+            ...(random.next() < 0.4
+              ? { deletions: random.pick(["p-a", "p-b", "q-a", "q-b"]) }
+              : {}),
+            ...(random.next() < 0.4
+              ? { additions: random.pick(["p-a", "p-b", "q-a", "q-b"]) }
+              : {}),
+          });
+        else if (roll < 0.5)
+          steps.push({
+            op: "scrollEvent",
+            target: random.pick(["p-a", "p-b", "q-a", "q-b"]),
+          });
         else if (roll < 0.62) steps.push({ op: "fireTimers" });
         else if (roll < 0.72) steps.push({ op: "state", manager: 0 });
         else if (roll < 0.8) steps.push({ op: "cleanUp", manager: 0 });
-        else steps.push({ op: "world", set: { elements: { [random.pick(["p-a", "p-b", "q-a", "q-b"])]: { scrollLeft: random.int(500) } } } });
+        else
+          steps.push({
+            op: "world",
+            set: {
+              elements: {
+                [random.pick(["p-a", "p-b", "q-a", "q-b"])]: {
+                  scrollLeft: random.int(500),
+                },
+              },
+            },
+          });
         continue;
       }
       if (roll < 0.28) {
@@ -469,7 +599,9 @@ function fuzz(random, count) {
           manager,
           pre: random.pick(pres),
           disableAnnotations: random.next() < 0.25,
-          ...(random.next() < 0.4 ? { columnVariables: random.pick(["apply", "measure"]) } : {}),
+          ...(random.next() < 0.4
+            ? { columnVariables: random.pick(["apply", "measure"]) }
+            : {}),
         });
       } else if (roll < 0.6) {
         const entries = [];
@@ -489,10 +621,23 @@ function fuzz(random, count) {
         if (random.next() < 0.5) patch.height = random.pick([0, 10, 40]);
         if (random.next() < 0.3) patch.connected = random.next() < 0.5;
         if (random.next() < 0.3 && world[name].children.length > 0) {
-          patch.children = world[name].children.filter(() => random.next() < 0.7);
+          patch.children = world[name].children.filter(
+            () => random.next() < 0.7,
+          );
         }
-        if (random.next() < 0.15 && world[name].attrs?.["data-line-annotation"]) {
-          patch.attrs = { "data-line-annotation": random.pick(["1,1", "x", "-2,3", "4,5,6", ""]) };
+        if (
+          random.next() < 0.15 &&
+          world[name].attrs?.["data-line-annotation"]
+        ) {
+          patch.attrs = {
+            "data-line-annotation": random.pick([
+              "1,1",
+              "x",
+              "-2,3",
+              "4,5,6",
+              "",
+            ]),
+          };
         }
         steps.push({ op: "world", set: { elements: { [name]: patch } } });
       } else {
@@ -500,7 +645,8 @@ function fuzz(random, count) {
       }
     }
     // Static observer state is shared across scenarios: leave nothing observed.
-    for (const manager of managers.keys()) steps.push({ op: "cleanUp", manager });
+    for (const manager of managers.keys())
+      steps.push({ op: "cleanUp", manager });
     scenarios.push({
       name: `fuzz ${kind} ${index}`,
       kind,
@@ -513,9 +659,11 @@ function fuzz(random, count) {
 }
 
 export async function buildS11aManagers(oracle, random) {
-  const { ResizeManager } = await import(oracle.pierre("managers/ResizeManager.js"));
+  const { ResizeManager } = await import(
+    oracle.pierre("managers/ResizeManager.js")
+  );
   const { ScrollSyncManager } = await import(
-    oracle.pierre("managers/ScrollSyncManager.js"),
+    oracle.pierre("managers/ScrollSyncManager.js")
   );
   const api = { ResizeManager, ScrollSyncManager };
   const scenarios = [...handwritten(), ...fuzz(random, 150)];
