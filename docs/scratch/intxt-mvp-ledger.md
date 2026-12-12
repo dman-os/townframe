@@ -105,7 +105,11 @@ Nodules implements all of it in `big_cabinet`; intxt changes nothing there.
 - **intxt's create** becomes two calls: `CreateDrawer` under `<key>.createDrawer`, then owned `CreateDoc` with the index datums under `<key>.createDoc`, returning `WriteReceipt`. `PutDoc` is left for sharing existing documents and the separate `WriteDatums` goes away.
 - **Tests.** Nodules covers conflicting inputs, cross-actor reuse, concurrent retries and restart recovery. When the API lands, intxt adapts the lost-`PutDoc` test to owned `CreateDoc`, keeping the fresh-capability retry, the single allocation and the `EntryKind::Owned` assertion, and keeps the whole-intxt replay guarantees.
 
-Until it lands, create stays a single attempt. Two questions are open with nodules: what authority the owned placement needs (today `PutDoc` needs a host capability with `DrawerAccess::Write`), and whether `WriteReceipt` will say the document is owned and listed (if not, intxt confirms through `ListDrawers`).
+**Authority for owned creation.** Use `MintDocCapability`, not a host handle. `scope.create` can name the exact placement `owned <drawer id>`. Alternatively, `scope.drawers` can grant Write on that drawer with a non-empty set of writable datum kinds; only those kinds may be supplied. The node's realm must be a current curator (including a member manager or owner) on every call, including replay. Minting a handle that names the placement checks this too. A plain Write member can still use `drawer <id>` but cannot create owned documents. `BranchDoc` refuses `owned`.
+
+**Receipt versus current state.** A successful original owned create roots the document in the drawer, obtains the local curator's attestation and lists it as owned before returning. No extra listing read is needed to establish that outcome. `WriteReceipt` stays `{ docId, heads }`: replay returns the original receipt unchanged for seven days, not evidence of current listing. Use `ListDrawers` for current state, including the ownership and listing assertions in the replay tests. The new contract also removes `AddedDoc.listed` for `PutDoc`.
+
+Until the new Cabinet API is integrated, intxt's create stays a single attempt.
 
 ### Produce cut — install, create, list from the CLI (2026-12-12)
 
@@ -134,5 +138,5 @@ A third failure stayed after those: `parallel_commands_all_succeed` hit the 60 s
 
 ## Coordination before submission
 
-- **Nodules:** clarify collection-level add/remove guarantees, owned-create retry, Relay-only child links, retention and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.
+- **Nodules:** integrate the agreed owned-create and replay API when available. Track withdrawal of supply, attestation narrowing, Relay-only child links and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.
 - **Claytxt / MVP marshal:** confirm integration and submission bases; the per-process secret store above and the 60 s connect deadline need an owner; settle how a bundled review micro gets schema availability, per-drawer consent and scoped byte reads. Keep the three-node canary. Identify who owns the native-to-web invite and attachment path. Do not treat note sync as attachment proof.
