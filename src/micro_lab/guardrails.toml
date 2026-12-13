@@ -5,6 +5,7 @@ allowed_dependencies = [
     "big_cabinet_core", # The drawers, invites and docs wire types the guest sends as itself, not a node client.
     "clay_dioxus_kit",
     "clay_mdk",
+    "clay_surface", # Only linked presentations install the direct diff binding.
     "dioxus_storm", # Tests only.
     "micro_lab_manifest",
     "pierre_diffs_dioxus",

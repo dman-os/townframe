@@ -8,6 +8,7 @@ edition = "2021"
 # internal
 clay_dioxus_kit = { workspace = true, features = ["host"] }
 clay_dioxus_specimens = { workspace = true }
+clay_surface.workspace = true
 pierre_diffs_dioxus = { workspace = true }
 review_mock = { workspace = true }
 

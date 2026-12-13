@@ -1586,7 +1586,7 @@ fn every_admitted_tag_survives_ingress_and_projects_into_the_host_vdom() {
         "pre",
         "a",
         "button",
-        "diffs-container",
+        "example-container",
     ];
     let svg = ["svg", "path", "symbol", "use"];
     let mut batch = Vec::new();
@@ -1616,7 +1616,7 @@ fn every_admitted_tag_survives_ingress_and_projects_into_the_host_vdom() {
         SurfaceNodeKind::Element { tag, namespace, .. } => (tag.clone(), namespace.clone()),
         other => panic!("expected an element, got {other:?}"),
     };
-    assert_eq!(rendered(10), ("diffs-container".to_owned(), None));
+    assert_eq!(rendered(10), ("example-container".to_owned(), None));
     assert_eq!(rendered(14), ("use".to_owned(), Some(SVG_NS.to_owned())));
 }
 
@@ -1660,11 +1660,85 @@ fn custom_elements_carry_attributes_listeners_and_children_through_the_host_vdom
     assert!(host_tree.listener_id("x-card", "click").is_some());
 }
 
-/// The interpreter and the host own some names. A guest that could write them would steer the
-/// host's own machinery: `data-dioxus-shadow-sheet` is adopted as a constructable sheet without
-/// passing the stylesheet sanitizer, so a `url()` in it would fetch on the guest's behalf, and
-/// `data-dioxus-id` is the interpreter's node id. The `ct-` tags are the host-generated element
-/// names (ADR 059), and `exportparts` is the host's to write.
+#[test]
+fn diff_binding_checks_its_sheet_and_projects_only_the_host_name() {
+    let diff = |tag: &str, css: &str| {
+        let mut tree = SurfaceTree::new();
+        tree.apply(&[
+            element(tag, None),
+            Mutation::SetId(1),
+            text_attr("stylesheet", None, css),
+            Mutation::AddEventListener("click".into()),
+            Mutation::CreateText("row".into()),
+            Mutation::AppendChildren(1),
+            Mutation::AppendChildren(1),
+        ])?;
+        Ok::<_, PresentationError>(tree)
+    };
+    const CSS: &str = ":host { display: block }";
+    let tree = diff("diffs-container", CSS).unwrap();
+    for (tag, css) in [
+        ("x-card", CSS),
+        ("div", CSS),
+        ("diffs-container", "a { background: url(//evil/x) }"),
+        ("diffs-container", "@import 'x.css';"),
+    ] {
+        assert!(matches!(
+            diff(tag, css),
+            Err(PresentationError::Unsupported(_))
+        ));
+    }
+    let mut dom = dioxus_core::VirtualDom::new_with_props(
+        move |()| {
+            let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
+            tree.render(
+                &dispatch,
+                &|_| unreachable!(),
+                &crate::ElementHandles::default(),
+                false,
+            )
+        },
+        (),
+    );
+    let mut projected = SurfaceTree::new();
+    dom.rebuild(&mut projected);
+    let container = projected.node(SurfaceNodeId::ROOT).children[0];
+    let SurfaceNodeKind::Element {
+        tag, attributes, ..
+    } = &projected.node(projected.node(container).children[0]).kind
+    else {
+        panic!("missing binding")
+    };
+    assert!(tag.starts_with("ct-diffs-container-"), "{tag}");
+    assert_eq!(
+        attributes.get(&("data-ct-sheet".into(), None)),
+        Some(&AttributeValue::Text(CSS.into()))
+    );
+    assert!(!attributes.contains_key(&("stylesheet".into(), None)));
+    assert_eq!(projected.text_content(), "row");
+    assert!(projected.listener_id(tag, "click").is_some());
+}
+
+#[test]
+fn diff_binding_projects_a_light_dom_sheet_without_browser_machinery() {
+    fn app() -> Element {
+        use_context_provider(|| crate::LightDomStylesheets);
+        crate::render_diff_container(
+            1,
+            vec![],
+            "p { color: red }".into(),
+            vec![rsx! { p { "row" } }],
+        )
+    }
+    let mut dom = VirtualDom::new(app);
+    let mut projected = SurfaceTree::new();
+    dom.rebuild(&mut projected);
+    assert_eq!(projected.outline(), "(diffs-container(style(#),p(#)))");
+    // SurfaceTree canonicalizes text under a style element on insertion.
+    assert_eq!(projected.text_content(), "p {\ncolor: red;\n}row");
+}
+
+/// Even harmless values must not grant access to host state or renderer controls.
 #[test]
 fn host_owned_names_are_refused_from_a_guest() {
     let on_element = |attribute: Mutation| {
@@ -1684,6 +1758,12 @@ fn host_owned_names_are_refused_from_a_guest() {
             "data-dioxus-shadow-sheet",
             "@import \"https://evil.example/x.css\";",
         ),
+        ("data-dioxus-shadow", ""),
+        (
+            "data-dioxus-shadow-sheet",
+            "@layer base { p { color: red } }",
+        ),
+        ("data-dioxus-scroll-proxy", "document"),
         ("data-dioxus-id", "3"),
         ("data-dioxus-anything-else", ""),
         ("data-ct-sheet", "p { color: red }"),
@@ -1707,20 +1787,7 @@ fn host_owned_names_are_refused_from_a_guest() {
             "{tag}"
         );
     }
-    // What a guest legitimately writes stays admitted: Pierre's code view marks its own shadow
-    // host, hands it a sheet that fetches nothing, and stands a scroller in for the document's;
-    // the mdk's slot marker is the guest's own.
-    for (name, value) in [
-        ("data-dioxus-shadow", ""),
-        (
-            "data-dioxus-shadow-sheet",
-            "@layer base { p { color: red } }",
-        ),
-        ("data-dioxus-scroll-proxy", "document"),
-        ("data-clay-slot", "7"),
-    ] {
-        on_element(text_attr(name, None, value)).unwrap_or_else(|error| panic!("{name}: {error}"));
-    }
+    on_element(text_attr("data-clay-slot", None, "7")).unwrap();
     assert!(
         SurfaceTree::new()
             .apply(&[element("x-ct-card", None), Mutation::AppendChildren(1)])

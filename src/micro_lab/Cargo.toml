@@ -34,6 +34,7 @@ clay_mdk = { workspace = true, features = ["guest"] }
 #
 # internal
 clay_mdk = { workspace = true, features = ["in_process", "view"] }
+clay_surface.workspace = true
 
 [dev-dependencies]
 #

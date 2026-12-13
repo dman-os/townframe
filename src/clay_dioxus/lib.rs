@@ -718,8 +718,7 @@ pub fn mount_stylesheet(css: &str) -> Option<Element> {
 /// Provided by a host whose renderer has no shadow roots (Blitz): a mount's stylesheet is then
 /// a light-DOM `<style>` ahead of its content rather than its shadow root's adopted sheet (see
 /// `MountedSurface`). Without it, mounts assume a browser engine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LightDomStylesheets;
+pub use clay_surface::LightDomStylesheets;
 
 pub use clay_surface::refuse_fetching_stylesheet;
 

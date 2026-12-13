@@ -83,6 +83,11 @@ const STYLES: &str = include_str!("styles.css");
 fn view(context: &Context) -> Element {
     // Experiments use this micro's context for the clock and host-bound queries.
     use_context_provider(|| context.clone());
+    // Wasm guests emit the public element; only a linked view resolves it here.
+    #[cfg(not(target_os = "wasi"))]
+    use_context_provider(|| {
+        pierre_diffs_dioxus::DiffContainer(clay_surface::render_diff_container)
+    });
     let mut open = use_signal(|| None::<&'static str>);
     let experiment =
         open().and_then(|id| EXPERIMENTS.iter().find(|experiment| experiment.id == id));
