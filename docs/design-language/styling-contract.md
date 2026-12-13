@@ -8,7 +8,7 @@ The kit's own skin is one such stylesheet. If a visual change needs a Rust edit,
 
 ## The five rules
 
-1. **Rust owns structure and behaviour; CSS owns every visual.** The headless part renders the DOM, ARIA, focus, keyboard handling and events. It names no colour, size, spacing, radius, font, shadow, motion or layout that is not needed to make the behaviour work.
+1. **Component code owns structure and behaviour; CSS owns every visual.** The headless part renders the DOM, ARIA, focus, keyboard handling and events. It names no colour, size, spacing, radius, font, shadow, motion or layout that is not needed to make the behaviour work.
 2. **The public theming surface is three things.** The `--ct-*` tokens, the stable part and state names (below), and CSS layers. Nothing else (a class a Rust file made up, the nesting depth of the DOM, a tag name) is promised to a theme.
 3. **Layers order the cascade: reset, tokens, kit, identity, user.** A micro's own unlayered rules sit above all of them. See [Layers](#layers).
 4. **No inline styles.** Geometry that is computed at run time (a pointer position, a measured extent) reaches CSS as an inline CSS custom property (for example `style="--ct-strip-push: 12px"`) that the stylesheet reads. An inline declaration of any other property is a bug.
@@ -115,11 +115,12 @@ Order, lowest precedence first:
 
 `@layer reset, tokens, kit, identity, user;` is declared once, after Tailwind's import, so Tailwind's layers sit below ours and `user` still outranks a utility (which is what a theme must do to restyle a component still on utilities).
 
-How each reaches a mount, as built today (`docs/scratch/theme-lab-micro.md` has the full account):
+How each reaches a mount ([ADR 059](../adrs/059-web-components.md), layer 3):
 
-- **Host document (the shell and native, light-DOM micros).** The bundle is linked once by `FoundationStyles` (`document::Link`, an `asset!`), so layers 1 to 5 are ordinary document layers. The theme is a `<style>` of `@layer user { ... }` that `use_theme` renders at the top of the frame. Layer order is the one declared in the bundle.
+- **Host document.** `FoundationStyles` links the bundle once. Layers 1 to 5 are ordinary document layers. In a browser the shell itself is mounted in a shadow root; its shared theme is not an inline document style.
 - **A micro mounted in a shadow root.** The Dioxus interpreter flattens the document stylesheets into one shared constructable sheet in `@layer host` (`host.theme ... host.reset`, `host.tokens`, `host.kit`, `host.identity`). Each generated mount adopts that sheet, the shared `@layer user` sheet, and its private unlayered sheet, in order. The frame publishes the checked theme once through `ct-style[data-ct-user-sheet]`; changing it replaces the shared sheet's rules, not the mounts. A guest's sanitized CSS arrives on the host's `data-ct-sheet`; native CSS comes from `ct-style[data-ct-sheet]` inside the mount. The declared order `@layer host, user;` puts the user above the kit and identity, while unlayered rules still win for draft previews.
 - **A renderer without shadow roots (Blitz).** The mount's sheet and the shell's one layered theme are light-DOM `<style>` elements in the same document cascade.
+- **Measured components.** The host collapses a transparent mount with `display: contents`, but a virtualized `diffs-container` needs a layout box. Its checked `stylesheet` input becomes the private sheet. The host sets `data-ct-box` to exempt the generated element from the reset; a guest never writes that marker or any `data-ct-*` or `data-dioxus-*` attribute.
 - **A micro in another framework.** It cannot bring the kit's stylesheet (a guest's stylesheet is its own, sanitized, unlayered sheet) and does not need to: the host document's sheets are adopted into its mount, so emitting the vocabulary is enough.
 
 The two names do not collide: the layer that holds all host sheets in a shadow root is `host`, so the contract's own layer reads `host.kit` there and `kit` in the host document. (It was once also called `kit`, which read `kit.kit`.) The identity sheet is bundle CSS like the kit, so it is `identity` in the document and `host.identity` in a mount, always between `host.kit` and the user's theme. A theme's `@layer user` rule beats a kit or identity rule in both places: in the document `user` is declared after `identity`; in a mount the theme is a top-level `user` layer after `host`.
@@ -174,7 +175,7 @@ Things that stop a theme from restyling the app today, seeded 2026-11-18. Counts
 | Focus pseudo-classes (`:focus-visible`, `:focus-within`) did not show in the headless sway/WebKitGTK check, where the webview never becomes the active page, though the keys reached the focused element. The skins' focus rings and `ScrubStrip`'s keyboard reveal are therefore verified by unit tests only. | n/a | Open, verification gap. |
 | A micro's own unlayered rules outrank `user`, so a micro that hard-codes colours in its own sheet is not themeable. | by design | Decision recorded in `docs/scratch/theme-lab-micro.md`; revisit if micros start styling themselves. |
 | Blitz has no shadow roots, no `prefers-reduced-motion`, and its CSS transitions and `color-mix()` coverage is unverified. A theme's animation may not play there. | n/a | Open, renderer limit (never shapes the contract). |
-| The web shell's CSP (`style-src-elem 'self'`) refuses the host document's inline `<style>`, so the shell's own document is not themed there, only the mounts. | web shell | Open; the web shell is superseded. |
+| The web shell's CSP (`style-src-elem 'self'`) forbids inline document styles. | web shell | The shell and guests adopt the shared theme without relaxing CSP. Document content outside those mounts does not adopt it. |
 | `x/design-tokens.ts` authors tokens only. A component-level token (`--ct-button-radius`) has no authoring path, so the kit's skins read foundation tokens directly. | n/a | Open; add component tokens only when a reusable primitive needs a stable contract (FOUND-011). |
 
 ## What is left
