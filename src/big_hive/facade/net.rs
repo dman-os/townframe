@@ -1714,6 +1714,28 @@ impl<D: SqliteDb> Lifecycle<D> {
 
 #[cfg(test)]
 impl<D: SqliteDb> BigHive<D> {
+    /// Deliver the tree half of a sync without a Keyhive round, as when the
+    /// transport breaks between receiving the ciphertext and its key update.
+    pub(crate) async fn receive_tree_only(&self, from: &Self, doc: DocumentId) {
+        let tree = from.tree_of(doc);
+        assert_eq!(self.tree_of(doc), tree);
+        let items = from
+            .trees
+            .unseen(tree, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        self.trees
+            .apply(
+                tree,
+                crate::sedimentree::Mutation::Save {
+                    commits: items.commits.into_iter().map(Into::into).collect(),
+                    fragments: items.fragments.into_iter().map(Into::into).collect(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     /// The sedimentree the hive keeps `doc` in.
     pub(crate) fn tree_of(
         &self,
