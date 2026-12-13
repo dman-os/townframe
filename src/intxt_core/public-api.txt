@@ -38,6 +38,7 @@ pub use intxt_core::client::recent :: Activity
 pub use intxt_core::client::record :: Recorder
 pub use intxt_core::work::entry :: Commits
 pub use intxt_core::work::entry :: GitCommitEntry
+pub use intxt_core::work::entry :: GitCommitResult
 pub use intxt_core::work::entry :: GitRefEntry
 pub use intxt_core::work::entry :: GithubPullEntry
 pub use intxt_core::work::entry :: JjChangeEntry

@@ -19,6 +19,7 @@ pub impl intxt_capture::acp::Recorder::fn new (sessions_dir : PathBuf) -> Self
 pub impl intxt_capture::acp::Recorder::fn recording_thinking (mut self) -> Self
 pub impl intxt_capture::acp::Recorder::fn set_doc (& mut self , session_id : & str , doc : String)
 pub impl intxt_capture::git::Git::fn new (dir : & Path) -> Self
+pub impl intxt_capture::git::Git::fn range_base (& self , tip : & str , base : Option < & str > , ordinary : bool ,) -> Result < String , Error >
 pub impl intxt_capture::git_hooks::HookState::fn describe (& self , hook : Hook) -> String
 pub impl intxt_capture::git_hooks::Install::fn state (& self) -> HookState
 pub impl intxt_capture::hook::Hook::fn parse (input : & [u8]) -> Result < Self , Error >

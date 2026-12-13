@@ -52,6 +52,88 @@ impl Git {
         command
     }
 
+    /// Verify the named objects in this clone without resolving refs or fetching missing objects.
+    /// Only an ordinary one-parent commit has an implicit base.
+    pub fn range_base(
+        &self,
+        tip: &str,
+        base: Option<&str>,
+        ordinary: bool,
+    ) -> Result<String, Error> {
+        let commit = |oid: &str| {
+            let invalid =
+                || Error::Format(format!("expected a full commit object ID, got {oid:?}"));
+            if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            let resolved = self.text(&[
+                "--no-replace-objects",
+                "--no-lazy-fetch",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{oid}^{{commit}}"),
+            ])?;
+            if !resolved.eq_ignore_ascii_case(oid) {
+                return Err(invalid());
+            }
+            Ok(resolved)
+        };
+        let tip = commit(tip)?;
+        let base = match base {
+            Some(base) => commit(base)?,
+            None if ordinary => {
+                let parents = self.text(&[
+                    "--no-replace-objects",
+                    "--no-lazy-fetch",
+                    "rev-list",
+                    "--parents",
+                    "-n",
+                    "1",
+                    &tip,
+                ])?;
+                let mut fields = parents.split_ascii_whitespace();
+                if let (Some(_), Some(parent), None) = (fields.next(), fields.next(), fields.next())
+                {
+                    parent.to_owned()
+                } else {
+                    return Err(Error::Format(
+                        "not a one-parent commit; supply --base with a full ancestor commit ID"
+                            .into(),
+                    ));
+                }
+            }
+            None => {
+                return Err(Error::Format(
+                    "supply --base with a full ancestor commit ID for this observation".into(),
+                ));
+            }
+        };
+        if base == tip {
+            return Err(Error::Format("the range base and tip must differ".into()));
+        }
+        let ancestry = self
+            .command(&[
+                "--no-replace-objects",
+                "--no-lazy-fetch",
+                "merge-base",
+                "--is-ancestor",
+                &base,
+                &tip,
+            ])
+            .output()?;
+        match ancestry.status.code() {
+            Some(0) => Ok(base),
+            Some(1) => Err(Error::Format(
+                "the selected base is not an ancestor of the recorded tip".into(),
+            )),
+            _ => Err(Error::Git {
+                args: format!("merge-base --is-ancestor {base} {tip}"),
+                stderr: String::from_utf8_lossy(&ancestry.stderr).trim().to_owned(),
+            }),
+        }
+    }
+
     /// The raw output; a non-zero exit is an error.
     pub(crate) fn run(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
         let output = self.command(args).output()?;

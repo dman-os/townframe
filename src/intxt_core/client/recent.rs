@@ -65,61 +65,9 @@ impl<H: HttpTransport> Caller<H> {
         let limit = limit as usize;
         let worktree_key = key::<Worktree>();
         let session_key = key::<AgentSession>();
-        let mut headers: BTreeMap<DocId, BTreeSet<DatumKey>> = BTreeMap::new();
-        let mut after = 0;
-        loop {
-            let page = self
-                .client
-                .call(
-                    RequestContext::root(),
-                    PollDatums {
-                        capability: self.capability,
-                        predicate: Predicate::InDrawer {
-                            drawer_id: DocId::new(capture.node().0),
-                            transitive: false,
-                            at_least: DrawerAccess::Read,
-                        },
-                        datums: DatumSelection::Of {
-                            tags: BTreeSet::new(),
-                            keys: [worktree_key.clone(), session_key.clone()].into(),
-                        },
-                        after,
-                        limit: 0,
-                        hold_ms: 0,
-                    },
-                )
-                .await?;
-            for event in page.events {
-                match event {
-                    DatumEvent::Datum {
-                        doc_id,
-                        datum_key,
-                        datum: ObservedDatum::Present { .. },
-                        ..
-                    } => {
-                        headers.entry(doc_id).or_default().insert(datum_key);
-                    }
-                    DatumEvent::Datum {
-                        doc_id,
-                        datum_key,
-                        datum: ObservedDatum::Removed { .. },
-                        ..
-                    } => {
-                        if let Some(keys) = headers.get_mut(&doc_id) {
-                            keys.remove(&datum_key);
-                        }
-                    }
-                    DatumEvent::Leave { doc_id, .. } => {
-                        headers.remove(&doc_id);
-                    }
-                }
-            }
-            if page.caught_up {
-                break;
-            }
-            assert!(page.through > after, "a nonterminal poll must advance");
-            after = page.through;
-        }
+        let headers = self
+            .capture_headers(capture, [worktree_key.clone(), session_key.clone()])
+            .await?;
 
         let mut operations = BTreeMap::new();
         let mut sessions = Vec::new();
@@ -195,6 +143,140 @@ impl<H: HttpTransport> Caller<H> {
             }
         }
         Ok(operations.into_values().rev().chain(sessions).collect())
+    }
+
+    /// Re-resolve an exact inventory selector from capture. Read only worktree headers and the
+    /// selected operation; never infer a replacement from HEAD or the latest inventory page.
+    pub async fn select_op(
+        &self,
+        capture: DrawerId,
+        selector: &str,
+    ) -> Result<(Worktree, WorktreeOp), IntxtError> {
+        let missing = || IntxtError::Capture(format!("no recorded operation {selector:?}"));
+        let (id, slot) = selector.split_once(':').ok_or_else(&missing)?;
+        let seq = slot.parse::<u64>().map_err(|_| missing())?;
+        if id.is_empty() || slot != seq.to_string() {
+            return Err(missing());
+        }
+        let key = key::<Worktree>();
+        let mut matching = None;
+        for (doc, _) in self.capture_headers(capture, [key.clone()]).await? {
+            let mut read = self.read_capture_key(&doc, &key).await?;
+            let tree: Worktree = accepted(&mut read, &doc, &key)?;
+            if tree.id == id && matching.replace(tree).is_some() {
+                return Err(IntxtError::Capture(format!(
+                    "multiple worktrees recorded as {id:?}"
+                )));
+            }
+        }
+        let tree = matching.ok_or_else(&missing)?;
+        if !tree
+            .op_logs
+            .windows(2)
+            .all(|logs| logs[0].from < logs[1].from)
+        {
+            return Err(IntxtError::Capture(format!(
+                "unordered op-log ranges for {id:?}"
+            )));
+        }
+        let position = tree.op_logs.partition_point(|log| log.from <= seq);
+        let log = position
+            .checked_sub(1)
+            .and_then(|index| tree.op_logs.get(index))
+            .ok_or_else(&missing)?;
+        let doc = log
+            .doc
+            .parse()
+            .map_err(|error| IntxtError::Capture(format!("invalid op-log ID: {error}")))?;
+        let key = DatumKey::from_text(WorktreeOp::ID, slot).expect("a sequence is a datum slot");
+        let mut read = self.read_capture_key(&doc, &key).await?;
+        Ok((tree, accepted(&mut read, &doc, &key)?))
+    }
+
+    async fn read_capture_key(
+        &self,
+        doc: &DocId,
+        key: &DatumKey,
+    ) -> Result<DatumsRead, IntxtError> {
+        Ok(self
+            .client
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability: self.capability,
+                    doc_id: doc.clone(),
+                    at: At::Current,
+                    datums: Some([key.clone()].into()),
+                    optimistic: false,
+                },
+            )
+            .await?)
+    }
+
+    async fn capture_headers<const N: usize>(
+        &self,
+        capture: DrawerId,
+        keys: [DatumKey; N],
+    ) -> Result<BTreeMap<DocId, BTreeSet<DatumKey>>, IntxtError> {
+        let keys = BTreeSet::from(keys);
+        let mut headers: BTreeMap<DocId, BTreeSet<DatumKey>> = BTreeMap::new();
+        let mut after = 0;
+        loop {
+            let page = self
+                .client
+                .call(
+                    RequestContext::root(),
+                    PollDatums {
+                        capability: self.capability,
+                        predicate: Predicate::InDrawer {
+                            drawer_id: DocId::new(capture.node().0),
+                            transitive: false,
+                            at_least: DrawerAccess::Read,
+                        },
+                        datums: DatumSelection::Of {
+                            tags: BTreeSet::new(),
+                            keys: keys.clone(),
+                        },
+                        after,
+                        limit: 0,
+                        hold_ms: 0,
+                    },
+                )
+                .await?;
+            for event in page.events {
+                match event {
+                    DatumEvent::Datum {
+                        doc_id,
+                        datum_key,
+                        datum: ObservedDatum::Present { .. },
+                        ..
+                    } => {
+                        headers.entry(doc_id).or_default().insert(datum_key);
+                    }
+                    DatumEvent::Datum {
+                        doc_id,
+                        datum_key,
+                        datum: ObservedDatum::Removed { .. },
+                        ..
+                    } => {
+                        if let Some(keys) = headers.get_mut(&doc_id) {
+                            keys.remove(&datum_key);
+                            if keys.is_empty() {
+                                headers.remove(&doc_id);
+                            }
+                        }
+                    }
+                    DatumEvent::Leave { doc_id, .. } => {
+                        headers.remove(&doc_id);
+                    }
+                }
+            }
+            if page.caught_up {
+                return Ok(headers);
+            }
+            assert!(page.through > after, "a nonterminal poll must advance");
+            after = page.through;
+        }
     }
 
     async fn log_tail(

@@ -163,6 +163,13 @@ Until the new Cabinet API is integrated, intxt's create stays a single attempt.
 - This does not watch files continuously or interpret work as a task. Do not supply the original log. `clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt` verifies that a new clean doc can remain owned by its source drawer and be listed shared in the intxt. On the same real node, an intxt-only read handle sees the current and earlier projection heads but gets `Denied` for the known worktree, op-log, clone, repo and session IDs. This does not prove peer bootstrap, withdrawal or transport.
 - Verification: 95 targeted tests passed, including real Git blackbox, legacy consent without a cursor and the projection probe. CLI reference and API snapshots checked; guardrails lint and doctor passed; focused clippy reported two existing ACP test warnings.
 
+### Fixed retrospective association (2026-12-14)
+
+- `day intxt associate <intxt> <selector> --repo <label> [--base <full-oid>] [--result <text>]` reads the exact numeric op slot through the private capture handle. It checks the recorded tip and base in the matching enabled clone, not the caller’s checkout or current `HEAD`. A normal one-parent commit defaults to its parent; other eligible Git moves need an explicit ancestor. The label is supplied deliberately; a reader needs independent access to the Git objects.
+- The intxt owns its index. An independently owned clean projection document holds the range and optional result; the intxt lists it as shared. Each selection allocates a fresh source drawer for this local round trip. The Body points to stable, unpinned occurrence addresses, while the authored result pins the prior accepted version of the range. Association does not copy private capture links, local paths, raw refs, transcripts, packs or blobs.
+- The Body append compares the heads it was read at. A successful supply followed by a conflicting append can leave a listed clean projection without a Body entry; it does not overwrite the concurrent author’s order. Allocation is still single-attempt; command-keyed datum writes are retried only with the same payload.
+- Verified on one node: an intxt-only handle reads the clean projection at current and historical heads, but is denied reads of known private worktree, log, clone, repository and session IDs. The CLI blackbox and concurrent Body-edit test passed in the 98-test targeted run. This slice does not add withdrawal, `--follow`, or peer bootstrap.
+
 ### day_node holder under load (2026-12-12)
 
 Running day_cli's suite beside intxt's on a loaded machine surfaced two failures in tests this work did not touch. Both were in `day_node::NodeDir::find_or_hold` and are fixed in `ef5d4f5a3`, each with a test that failed first.

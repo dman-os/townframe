@@ -29,6 +29,7 @@ This document contains the help content for the `day` command-line program.
 * [`day intxt new`↴](#day-intxt-new)
 * [`day intxt ls`↴](#day-intxt-ls)
 * [`day intxt show`↴](#day-intxt-show)
+* [`day intxt associate`↴](#day-intxt-associate)
 * [`day intxt capture`↴](#day-intxt-capture)
 * [`day intxt capture enable`↴](#day-intxt-capture-enable)
 * [`day intxt capture disable`↴](#day-intxt-capture-disable)
@@ -370,6 +371,7 @@ Make intxts on this node and find them again
 * `new` — Create an intxt
 * `ls` — List the intxts this node holds
 * `show` — Show an intxt's title, description and entries
+* `associate` — Associate a recorded Git range with an intxt
 * `capture` — Enable capture, list private activity, or record Git observations
 * `record` — Record an agent session, or pause and resume recording
 
@@ -431,6 +433,27 @@ Show an intxt's title, description and entries
 ###### **Arguments:**
 
 * `<INTXT>` — The intxt's id, or a prefix of it that names one intxt
+
+
+
+## `day intxt associate`
+
+Associate a recorded Git range with an intxt
+
+Shares only the Git object IDs, the repository label and the optional result you give it. The selection is fixed. Readers need independent access to the Git objects.
+
+**Usage:** `day intxt associate [OPTIONS] --repo <REPO> <INTXT> <SELECTOR>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix that names one intxt
+* `<SELECTOR>` — The exact worktree-id:sequence from `day intxt capture recent`
+
+###### **Options:**
+
+* `--repo <REPO>` — A repository label you intend to share; no remote URL is inferred
+* `--base <BASE>` — Full ancestor commit ID; defaults to the parent of a normal one-parent commit
+* `--result <RESULT>` — Your result text about this exact revision, also shared
 
 
 

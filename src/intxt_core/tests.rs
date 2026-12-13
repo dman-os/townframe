@@ -298,6 +298,7 @@ fn every_datum_declares_publishes_and_admits() {
             "org.example.intxt.work.sessionEntry",
             "org.example.intxt.work.githubPullEntry",
             "org.example.intxt.work.gitCommitEntry",
+            "org.example.intxt.work.gitCommitResult",
             "org.example.intxt.work.jjChangeEntry",
             "org.example.intxt.work.gitRefEntry",
         ]
@@ -448,6 +449,18 @@ fn the_work_examples_are_valid_datums() {
     }))
     .unwrap();
     assert_eq!(old.patch, None);
+    assert!(old.pack.is_some());
+    codec_round_trip::<work::GitCommitEntry>(json!({
+        "repository": "example/review", "base": "9a0e11", "tip": "4c1f0a",
+        "futureMetadata": true,
+    }));
+    codec_round_trip::<work::GitCommitResult>(json!({
+        "text": "reviewed", "revision": {
+            "ref": "dtxt:datum:self/org.example.intxt.work.gitCommitEntry/main",
+            "heads": ["z11111111111111111111111111111111"]
+        },
+        "futureMetadata": true,
+    }));
     codec_round_trip::<work::JjChangeEntry>(json!({
         "pack": "dtxt:datum:z11111111111111111111111111111111/org.example.daybook.blob/af1349b9f5f9a1a6a0404dea36dcc949",
         "patch": "dtxt:datum:z11111111111111111111111111111111/org.example.daybook.blob/7b0c22d1e0b94f34a2d6e3a1c9f58e10"

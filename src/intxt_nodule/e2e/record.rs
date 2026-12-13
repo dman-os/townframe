@@ -23,7 +23,9 @@ use intxt_core::work;
 use serde_json::Value;
 use serde_json::json;
 
+mod association;
 mod projection;
+mod selection;
 
 /// The node's capture drawer and the operator's actor URL (`gitClone.machine`), as the CLI finds
 /// them: a drawer the operator's realm owns, and the actor a minted handle is bound to.

@@ -170,7 +170,11 @@ fn foreign_post_commit_survives_enable_and_disable() {
 fn enabling_an_existing_unobserved_worktree_takes_a_baseline() {
     let env = Env::new();
     // The old enable path wrote consent but left the comparison cursor unset until a hook ran.
-    save(&env.repo.root.join(".git/intxt/state.json"), &WorktreeHost::default()).unwrap();
+    save(
+        &env.repo.root.join(".git/intxt/state.json"),
+        &WorktreeHost::default(),
+    )
+    .unwrap();
     let worktree = enable(&env.repo.root).unwrap();
     env.repo.write("a.txt", "two\n");
     env.repo.commit_all("record me after upgrade");

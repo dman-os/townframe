@@ -1,6 +1,11 @@
 //! Native intxt authoring: the node's operator installs intxt's records, creates an intxt and finds
 //! the intxts the node holds, over the node's own XRPC surface.
 
+mod association;
+
+pub use association::Entry;
+pub use association::Selection;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -81,6 +86,10 @@ pub enum Error {
     Intxt(#[from] IntxtError),
     #[error("new document is not owned and listed")]
     NotListed,
+    #[error("projection is not listed as shared in the destination")]
+    NotSupplied,
+    #[error("invalid association: {0}")]
+    Selection(String),
     /// Cabinet would refuse the index's records, after the drawer and document were made.
     #[error("intxt's records are not installed and enabled on this node")]
     NotInstalled,
@@ -113,11 +122,35 @@ impl<H: HttpTransport + Clone> Native<H> {
 
     /// Read private capture summaries without acquiring a write or transcript handle.
     pub async fn recent(&self, capture: DrawerId, limit: u32) -> Result<Vec<Activity>, Error> {
+        Ok(self
+            .capture_reader(capture, [Worktree::ID, WorktreeOp::ID, AgentSession::ID])
+            .await?
+            .recent(capture, limit)
+            .await?)
+    }
+
+    /// Read the one operation an exact private inventory selector names.
+    pub async fn select_op(
+        &self,
+        capture: DrawerId,
+        selector: &str,
+    ) -> Result<(Worktree, WorktreeOp), Error> {
+        Ok(self
+            .capture_reader(capture, [Worktree::ID, WorktreeOp::ID])
+            .await?
+            .select_op(capture, selector)
+            .await?)
+    }
+
+    async fn capture_reader<const N: usize>(
+        &self,
+        capture: DrawerId,
+        tags: [&str; N],
+    ) -> Result<Caller<H>, Error> {
         let reach = DrawerReach {
             access: DrawerAccess::Read,
             read: DatumKinds::Only(
-                [Worktree::ID, WorktreeOp::ID, AgentSession::ID]
-                    .map(|id| DatumTag::new(id).expect("a record id is a datum tag"))
+                tags.map(|id| DatumTag::new(id).expect("a record id is a datum tag"))
                     .into(),
             ),
             write: DatumKinds::Only(Default::default()),
@@ -137,9 +170,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                 },
             )
             .await?;
-        Ok(Caller::new(self.0.clone(), handle.capability_id)
-            .recent(capture, limit)
-            .await?)
+        Ok(Caller::new(self.0.clone(), handle.capability_id))
     }
 
     /// Publishes intxt's records as a record-only cartridge under the node's own publisher, installs

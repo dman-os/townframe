@@ -19,6 +19,7 @@ mod session;
 
 pub use entry::Commits;
 pub use entry::GitCommitEntry;
+pub use entry::GitCommitResult;
 pub use entry::GitRefEntry;
 pub use entry::GithubPullEntry;
 pub use entry::JjChangeEntry;

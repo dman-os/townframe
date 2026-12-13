@@ -6,6 +6,7 @@
 //! An intxt is named by its root drawer's id, the id `day drawers ls` prints for it. Any prefix of
 //! it that names one intxt on this node is accepted.
 
+mod associate;
 mod capture;
 mod record;
 
@@ -17,7 +18,10 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::views::DrawerView;
+use intxt_core::client::Index;
 use intxt_core::generic::Title;
+use intxt_nodule::Entry;
 use intxt_nodule::Native;
 
 #[derive(Debug, clap::Subcommand)]
@@ -59,6 +63,11 @@ pub enum IntxtCommands {
         /// The intxt's id, or a prefix of it that names one intxt
         intxt: String,
     },
+    /// Associate a recorded Git range with an intxt
+    ///
+    /// Shares only the Git object IDs, the repository label and the optional result you give it.
+    /// The selection is fixed. Readers need independent access to the Git objects.
+    Associate(associate::Associate),
     /// Enable capture, list private activity, or record Git observations
     ///
     /// Nothing is written into a clone until `capture enable` is run for one of its worktrees.
@@ -155,19 +164,7 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
             }
         }
         IntxtCommands::Show { intxt } => {
-            let intxts = native.list().await.wrap_err("listing the intxts failed")?;
-            let mut matching = intxts
-                .into_iter()
-                .filter(|(root, _)| id(root.drawer.drawer).starts_with(&intxt));
-            let Some((root, index)) = matching.next() else {
-                eyre::bail!(
-                    "no intxt on this node has an id starting with `{intxt}`; see `day intxt ls`"
-                );
-            };
-            if matching.next().is_some() {
-                eyre::bail!("`{intxt}` names more than one intxt; give more of the id");
-            }
-            let (doc, index) = index.wrap_err("the intxt's index cannot be read")?;
+            let (root, doc, index) = find(&native, &intxt).await?;
             writeln!(out, "{}", index.title.title)?;
             if let Some(description) = &index.title.description {
                 writeln!(out, "\n{description}")?;
@@ -177,15 +174,63 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
             if index.body.order.is_empty() {
                 writeln!(out, "no entries")?;
             }
-            for entry in &index.body.order {
-                writeln!(out, "entry  {}", serde_json::to_string(entry)?)?;
+            let entries = native
+                .read_entries(root.drawer.drawer, &doc, &index.body)
+                .await?;
+            for (reference, entry) in index.body.order.iter().zip(entries) {
+                match entry {
+                    Entry::GitRange(range) => {
+                        let repository = range
+                            .repository
+                            .as_deref()
+                            .unwrap_or("(unnamed repository)");
+                        let base = range.base.as_deref().unwrap_or("(root)");
+                        let bytes = if range.pack.is_none() {
+                            "Git objects external"
+                        } else {
+                            "pack referenced"
+                        };
+                        writeln!(
+                            out,
+                            "git    {}  {}..{}  ({bytes})  {reference}",
+                            repository.escape_debug(),
+                            base.escape_debug(),
+                            range.tip.escape_debug()
+                        )?;
+                    }
+                    Entry::GitResult(result) => writeln!(
+                        out,
+                        "result {}  (at {})  {reference}",
+                        result.text.escape_debug(),
+                        result.revision.location()
+                    )?,
+                    Entry::Unknown => {
+                        writeln!(out, "entry  {}", serde_json::to_string(reference)?)?
+                    }
+                }
             }
         }
+        IntxtCommands::Associate(args) => args.run(&native).await?,
         IntxtCommands::Capture { .. } | IntxtCommands::Record { .. } => {
             unreachable!("capture and record are dispatched before the node is reached")
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn find(native: &Native<NodeXrpc>, intxt: &str) -> Res<(DrawerView, DocId, Index)> {
+    let intxts = native.list().await.wrap_err("listing the intxts failed")?;
+    let mut matching = intxts
+        .into_iter()
+        .filter(|(root, _)| id(root.drawer.drawer).starts_with(intxt));
+    let Some((root, index)) = matching.next() else {
+        eyre::bail!("no intxt on this node has an id starting with `{intxt}`; see `day intxt ls`");
+    };
+    if matching.next().is_some() {
+        eyre::bail!("`{intxt}` names more than one intxt; give more of the id");
+    }
+    let (doc, index) = index.wrap_err("the intxt's index cannot be read")?;
+    Ok((root, doc, index))
 }
 
 /// A drawer's id as `day drawers ls` prints it: the drawer node's key in a document id's text

@@ -309,6 +309,10 @@ pub(crate) fn is_paused(node_dir: &Path) -> Res<bool> {
         .wrap_err_with(|| format!("looking for {}", marker.display()))
 }
 
+pub(super) fn remembered_drawer(node_dir: &Path) -> Res<Option<DrawerId>> {
+    Ok(load_capture_node(node_dir)?.map(|capture| capture.drawer))
+}
+
 fn load_capture_node(node_dir: &Path) -> Res<Option<CaptureNode>> {
     let path = node_dir.join("intxt/capture.json");
     match std::fs::read(&path) {

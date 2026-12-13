@@ -47,6 +47,7 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<work::SessionEntry>().unwrap(),
         Declaration::of::<work::GithubPullEntry>().unwrap(),
         Declaration::of::<work::GitCommitEntry>().unwrap(),
+        Declaration::of::<work::GitCommitResult>().unwrap(),
         Declaration::of::<work::JjChangeEntry>().unwrap(),
         Declaration::of::<work::GitRefEntry>().unwrap(),
     ])
