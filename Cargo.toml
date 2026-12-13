@@ -453,14 +453,14 @@ send_wrapper = "0.6"
 
 #
 # gui
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-core-template = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-ssr = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-desktop = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-core-template = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-ssr = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-desktop = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
 blitz-dom = "=0.3.0-beta.4"
 # xilem = { path = "../xilem/xilem/" }
 #
@@ -484,8 +484,8 @@ hyper = { git = "https://github.com/dman-os/hyper", rev = "388ad2634fe3a61d35069
 wasmtime = { git = "https://github.com/dman-os/wasmtime", rev = "a24366c874177c2beecd96c7dfae6754c847d361" }
 autosurgeon = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
 autosurgeon-derive = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e" }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
 # blitz 0.3.0-beta.4 plus a fix: a form control added and dropped in one mutation batch stayed
 # queued and the mutator's flush indexed its freed node id. Every blitz crate comes from the same
 # rev, since blitz-dom reaches its siblings by path inside that workspace.
