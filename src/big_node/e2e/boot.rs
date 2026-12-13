@@ -205,6 +205,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     use big_cabinet_core::doc::PollDatums;
     use big_cabinet_core::drawer::DrawerAccess;
     use big_cabinet_core::drawer::views::AddDoc;
+    use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::query::DatumSelection;
     use big_cabinet_core::query::Predicate;
     use utils_rs::prelude::*;
@@ -224,6 +225,17 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
         DocId::new(followed.drawer.node().0),
         DocId::new(other.drawer.node().0),
     );
+    // The two realms have distinct devices. Give the followed drawer's device Read in
+    // the source drawer, not a listing in the followed drawer: the poll must stay quiet.
+    let drawers = &node.core.drawers.drawers;
+    let device = drawers.realm(followed.drawer).await.unwrap().device;
+    drawers
+        .get(other)
+        .await
+        .unwrap()
+        .add_member(device.into(), MemberLevel::Read)
+        .await
+        .unwrap();
     let placement = format!("drawer {other_id}");
     let capability = |scope: DocScope| {
         let node = &node;
@@ -335,9 +347,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     through = quiet.through;
     assert!(quiet.events.is_empty(), "{:?}", quiet.events);
 
-    node.core
-        .drawers
-        .drawers
+    drawers
         .add_doc(AddDoc {
             drawer: followed,
             doc: created.doc_id.clone(),
