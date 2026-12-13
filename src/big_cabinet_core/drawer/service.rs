@@ -353,7 +353,7 @@ pub struct ChangeLinks {
     rename_all_fields = "camelCase"
 )]
 pub enum ListingChange {
-    /// Attest a doc the drawer reaches, so it is listed while the signer stands in Curators.
+    /// Attest a drawer-owned root. Shared entries require a curator-signed supply instead.
     Attest { doc: DocId },
     /// Hide a doc from the listing. Members still reach it.
     Delist { doc: DocId },

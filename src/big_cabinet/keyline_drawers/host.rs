@@ -22,6 +22,7 @@ use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
 use big_hive::Principal;
 use big_hive::Subject;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -36,9 +37,9 @@ use super::found::found_drawer;
 use super::found::found_proxy;
 use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
-use super::listing::Entry;
 use super::listing::Listing;
 use super::listing::ListingError;
+use super::listing::Verdict;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::Realm;
@@ -670,41 +671,22 @@ impl KeylineDrawers {
     pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
         let drawer = request.drawer.drawer;
         let open = self.for_add(request.drawer).await?;
-        self.listing.catch_up().await?;
-        let listed = |entry: Entry| {
-            (entry.state == EntryState::Listed).then_some(AddedDoc {
-                doc: request.doc.clone(),
-                kind: entry.kind,
-            })
-        };
-        if let Some(added) = self
-            .listing
-            .entry(drawer, &request.doc)
-            .await?
-            .and_then(listed)
-        {
-            return Ok(added);
-        }
-        let document = crate::hive::document_id(&request.doc)
-            .map_err(|_| HostError::NotADoc(request.doc.clone()))?;
-        let verdict = self
-            .listing
-            .judge(drawer, document)
-            .await?
-            .expect("an opened drawer is followed by the listing");
-        // A supply cannot reverse a moderation decision. Refuse before any grant: once the
-        // route is gone the row reads `lapsed`, so the decision is read from the graph.
-        if verdict.hidden {
+        let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
+        // A supply cannot reverse a moderation decision, and a delisting outlives the route it
+        // hid: the row of a delisted doc whose supply was since withdrawn reads `Lapsed`, so ask
+        // the graph. Do not grant access as a side effect of an Add that is already known to be
+        // unable to list.
+        let Some(verdict) = verdict.filter(|verdict| !verdict.hidden) else {
             return Err(HostError::NotListed(request.doc));
+        };
+        if verdict.listed.is_none() {
+            if verdict.rooted {
+                open.attest(document).await?;
+            } else {
+                open.supply_from_device(document, verdict.shared).await?;
+            }
         }
-        if verdict.accepted {
-            // The drawer already reaches the doc, by its own root or by a live supply. Only
-            // the curator's signature is missing; another supply could widen the access.
-            open.attest(document).await?;
-            self.listing.catch_up().await?;
-        } else {
-            self.supply(&open, &request.doc, true).await?;
-        }
+        self.listing.catch_up().await?;
         let entry = self
             .listing
             .entry(drawer, &request.doc)
@@ -719,23 +701,59 @@ impl KeylineDrawers {
 
     /// Existing Docs shared placements grant access without promising a public listing.
     pub(super) async fn place_shared(&self, request: AddDoc) -> Result<(), HostError> {
+        let drawer = request.drawer.drawer;
         let open = self.for_placement(request.drawer).await?;
-        self.supply(&open, &request.doc, open.is_curator().await?)
-            .await
-    }
-
-    async fn supply(&self, open: &OpenDrawer, doc: &DocId, curator: bool) -> Result<(), HostError> {
-        let document =
-            crate::hive::document_id(doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
-        let device = open.acting().device;
-        let by = crate::hive::senior_reader(&self.hive, doc)
-            .await
-            .unwrap_or(device);
-        open.supply(document, by).await?;
-        if curator && by != device {
-            open.attest(document).await?;
+        let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
+        // Replaying a Docs placement must not create another route. Unlike public
+        // Add, this is only an access grant; an editor can sign it too.
+        if !verdict.is_some_and(|v| v.rooted || v.shared.is_some()) {
+            open.supply_from_device(document, None).await?;
         }
         self.listing.catch_up().await?;
+        Ok(())
+    }
+
+    async fn judge_doc(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<(DocumentId, Option<Verdict>), HostError> {
+        let document =
+            crate::hive::document_id(doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
+        let verdict = self
+            .listing
+            .judge(&drawer.node().0, Identifier::from(document))
+            .await?;
+        Ok((document, verdict))
+    }
+}
+
+impl OpenDrawer {
+    /// Only the target device signs. Another local reader cannot lend it standing:
+    /// a cross-drawer grant must already have reached the device before Add.
+    async fn supply_from_device(
+        &self,
+        document: DocumentId,
+        existing: Option<Power>,
+    ) -> Result<(), HostError> {
+        use big_cabinet_core::drawer::views::MemberLevel;
+
+        let device = self.acting().device;
+        let standing = self
+            .hive()
+            .standing(document.into(), &[device.into()])
+            .await[0];
+        let Some(power) = standing.filter(|power| power.is_reader()) else {
+            return Err(HostError::NotListed(crate::hive::doc_id(document)));
+        };
+        // Cap the certificate itself, not only what it conveys today. A later
+        // promotion of the signer must not turn a Read grant into Edit.
+        let level = if power == Power::Read || existing == Some(Power::Read) {
+            MemberLevel::Read
+        } else {
+            MemberLevel::Edit
+        };
+        self.supply_at(document, device, level).await?;
         Ok(())
     }
 }

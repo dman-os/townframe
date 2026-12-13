@@ -38,10 +38,10 @@ pub enum Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
-    /// Rooted in the drawer's node: created in the drawer.
+    /// Rooted at Edit in the drawer's node and attested by a current curator.
     Owned,
-    /// Supplied into the drawer (into its Shared role, or attested into the Drawer node) from
-    /// elsewhere.
+    /// Supplied into Shared at Read or Edit by a current curator or higher.
+    /// A separate attestation cannot qualify someone else's supply.
     Shared,
 }
 

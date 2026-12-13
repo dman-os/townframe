@@ -496,22 +496,29 @@ impl OpenDrawer {
         Ok(inventory)
     }
 
-    /// A curator attests a doc the Drawer node reaches independently. Relay can convey
-    /// ciphertext, but cannot keep a plaintext route alive after the supply is withdrawn.
+    /// A curator's attestation lists an owned root only, never a shared doc.
+    /// Relay can convey ciphertext but cannot keep a plaintext route alive.
     pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let mut batch = MembershipBatch::new();
         batch.add(identifier(self.reference.drawer.node()), doc, Power::Relay);
         self.commit(self.acting.device, batch).await.map(drop)
     }
 
-    /// Supply `doc` into the Shared role, signed by `by` (an individual of the hive) riding their
-    /// own standing over the doc: the individual that acts on the doc, which is this realm's device
-    /// only for a doc of this drawer's realm. The doc stays rooted where it is and its owner can
-    /// pull the supply. The role must exist (founded with the drawer).
+    /// A native Edit supply rides `by`'s own standing. Even a non-curator can
+    /// grant access this way, but only a current curator's supply can list a doc.
     pub async fn supply(&self, doc: DocumentId, by: IndividualId) -> Result<(), DrawerError> {
+        self.supply_at(doc, by, Level::Edit).await
+    }
+
+    pub(super) async fn supply_at(
+        &self,
+        doc: DocumentId,
+        by: IndividualId,
+        level: Level,
+    ) -> Result<(), DrawerError> {
         let shared = self.role(RoleKind::Shared)?;
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(shared), doc, Power::Edit);
+        batch.add(identifier(shared), doc, power_of(level));
         self.commit(by, batch).await.map(drop)
     }
 

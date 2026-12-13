@@ -13,6 +13,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 6, name: "006_inventories.sql", sql: include_str!("migrations/006_inventories.sql") },
     Migration { version: 7, name: "007_invites.sql", sql: include_str!("migrations/007_invites.sql") },
     Migration { version: 8, name: "008_rejudge_inclusions.sql", sql: include_str!("migrations/008_rejudge_inclusions.sql") },
+    Migration { version: 9, name: "009_curator_supplies.sql", sql: include_str!("migrations/009_curator_supplies.sql") },
 ];
 
 pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");

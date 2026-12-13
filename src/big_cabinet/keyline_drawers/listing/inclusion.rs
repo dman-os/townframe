@@ -140,35 +140,47 @@ async fn neither_a_relay_root_nor_an_old_read_attestation_proves_inclusion() {
     );
     assert!(placement.listed().await.unwrap().is_empty());
 
-    // Simulate a v7 projection that listed this old Read signal, with its cursor
-    // already at the head. Upgrading must rejudge it without a new certificate.
+    assert_upgrade_lapses(&placement, &open, doc, "owned").await;
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+// Simulate a stale positive row with the cursor already at the head. Replay
+// only the migrations newer than the version that could have listed it.
+async fn assert_upgrade_lapses(
+    placement: &Placement,
+    open: &OpenDrawer,
+    doc: DocumentId,
+    kind: &str,
+) {
     let drawer = open.reference().drawer;
     let id = crate::hive::doc_id(doc);
     let listing = placement.drawers().listing();
+    let signer = Identifier::from(open.acting().device);
     sqlite::put_entry(
-        &test.db,
-        bytes(target),
+        &listing.db,
+        bytes(node(drawer.node())),
         bytes(doc.into()),
         id.to_string(),
-        "owned".into(),
+        kind.into(),
         "listed".into(),
-        bytes(device.into()),
+        bytes(signer),
         None,
     )
     .await
     .unwrap();
-    assert!(listing.is_listed(drawer, &id).await.unwrap());
-    test.db
-        .execute_batch(include_str!("sqlite/migrations/008_rejudge_inclusions.sql"))
-        .await
-        .unwrap();
     listing.catch_up().await.unwrap();
-    assert!(matches!(
-        listing.entry(drawer, &id).await.unwrap().unwrap().state,
-        EntryState::Lapsed { .. }
-    ));
-    drop((open, placement));
-    test.hive.shutdown().await;
+    assert!(listing.is_listed(drawer, &id).await.unwrap());
+    let version = if kind == "shared" { 9 } else { 8 };
+    let migration = sqlite::MIGRATIONS
+        .iter()
+        .find(|m| m.version == version)
+        .expect("the listing migration is registered");
+    listing.db.execute_batch(migration.sql).await.unwrap();
+    listing.catch_up().await.unwrap();
+    let entry = listing.entry(drawer, &id).await.unwrap().unwrap();
+    assert!(matches!(entry.state, EntryState::Lapsed { .. }));
+    assert_eq!(entry.signer, signer);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,7 +235,57 @@ async fn refused_add_does_not_restore_a_withdrawn_supply_under_a_delisting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn add_reuses_a_read_supply_without_widening_it_or_creating_another_route() {
+async fn cross_drawer_add_requires_the_target_device_to_read_before_it_signs() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let drawers = placement.drawers();
+    let source = drawers.create(DocKind::everything(), false).await.unwrap();
+    let source_device = drawers.realm(source.drawer).await.unwrap().device;
+    let doc = hive
+        .create_doc(source_device, NewDoc::default())
+        .await
+        .unwrap();
+    let id = crate::hive::doc_id(doc);
+    let subject = Identifier::from(doc);
+    let before = hive.delegations_about(&[subject]).await;
+    let device = Identifier::from(open.acting().device);
+    assert_eq!(hive.standing(subject, &[device]).await, [None]);
+    assert!(matches!(
+        placement.supply(&id).await,
+        Err(crate::keyline_drawers::host::HostError::NotListed(_))
+    ));
+    assert_eq!(hive.delegations_about(&[subject]).await, before);
+    assert!(placement.listed().await.unwrap().is_empty());
+
+    hive.grant_doc_access(source_device, doc, device, Power::Read)
+        .await
+        .unwrap();
+    placement.supply(&id).await.unwrap();
+    let entry = drawers
+        .listing()
+        .entry(open.reference().drawer, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (entry.kind, entry.state, entry.signer),
+        (EntryKind::Shared, EntryState::Listed, device)
+    );
+    let shared = node(open.role_node(RoleKind::Shared).unwrap());
+    let edges = hive.delegations_about(&[subject]).await;
+    let supplies: Vec<_> = edges[&subject]
+        .iter()
+        .filter(|edge| edge.audience == shared)
+        .map(|edge| (edge.issuer, edge.power))
+        .collect();
+    assert_eq!(supplies, [(device, Power::Read)]);
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_signs_a_curator_read_supply_without_widening_the_existing_route() {
     let test = test_hive::node(1).await;
     let (placement, open) = drawer(&test).await;
     let hive = &test.hive;
@@ -241,11 +303,31 @@ async fn add_reuses_a_read_supply_without_widening_it_or_creating_another_route(
     );
 
     placement.supply(&id).await.unwrap();
-    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([id]));
+    assert_eq!(
+        placement.listed().await.unwrap(),
+        BTreeSet::from([id.clone()])
+    );
+    let device = Identifier::from(open.acting().device);
+    let subject = Identifier::from(doc);
+    let edges = hive.delegations_about(&[subject]).await;
+    let signed: Vec<_> = edges[&subject]
+        .iter()
+        .filter(|edge| edge.issuer == device)
+        .collect();
+    assert_eq!(signed.len(), 1);
+    let edge = signed[0];
+    assert_eq!(
+        (edge.audience, edge.power, edge.conveys),
+        (shared, Power::Read, Some(Power::Read))
+    );
     assert_eq!(
         hive.standing(doc.into(), &[shared]).await,
         [Some(Power::Read)]
     );
+    placement.supply(&id).await.unwrap();
+    assert_eq!(hive.delegations_about(&[subject]).await, edges);
+    // The curator read only through Shared. The new signature cannot sustain
+    // that route by itself once the original supplier withdraws.
     let mut batch = MembershipBatch::new();
     batch.revoke(shared, doc, false);
     commit(hive, supplier, batch).await;
@@ -255,7 +337,7 @@ async fn add_reuses_a_read_supply_without_widening_it_or_creating_another_route(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn withdrawing_the_read_supply_lapses_an_independently_attested_entry() {
+async fn only_a_live_curator_supply_lists_even_with_an_independent_attestation() {
     let test = test_hive::node(1).await;
     let (placement, open) = drawer(&test).await;
     let hive = &test.hive;
@@ -276,25 +358,40 @@ async fn withdrawing_the_read_supply_lapses_an_independently_attested_entry() {
         "no curator yet"
     );
     open.attest(doc).await.unwrap();
-    assert_eq!(
-        placement.listed().await.unwrap(),
-        BTreeSet::from([id.clone()])
-    );
+    assert!(placement.listed().await.unwrap().is_empty());
+    let listing = placement.drawers().listing();
+    listing.resync(drawer).await.unwrap();
+    assert!(listing.entry(drawer, &id).await.unwrap().is_none());
     assert_eq!(
         hive.standing(doc.into(), &[target]).await,
         [Some(Power::Read)]
     );
 
-    // Keep the signer's personal Read route, so their attestation stays live.
+    assert_upgrade_lapses(&placement, &open, doc, "shared").await;
+
+    // Even with independent Edit standing, Add must respect the prior Read ceiling.
+    hive.grant_doc_access(supplier, doc, device.into(), Power::Edit)
+        .await
+        .unwrap();
+    placement.supply(&id).await.unwrap();
+    assert_eq!(
+        placement.listed().await.unwrap(),
+        BTreeSet::from([id.clone()])
+    );
+    assert_eq!(
+        hive.standing(doc.into(), &[shared]).await,
+        [Some(Power::Read)]
+    );
+    // Withdraw the curator's supply only. The original grant and the curator's
+    // attestation both survive; neither can keep the entry listed.
     let mut batch = MembershipBatch::new();
     batch.revoke(shared, doc, false);
-    commit(hive, supplier, batch).await;
+    commit(hive, device, batch).await;
     assert_eq!(
         hive.standing(doc.into(), &[target, device.into()]).await,
-        [Some(Power::Relay), Some(Power::Read)]
+        [Some(Power::Read), Some(Power::Edit)]
     );
     assert!(placement.listed().await.unwrap().is_empty());
-    let listing = placement.drawers().listing();
     let entry = listing.entry(drawer, &id).await.unwrap().unwrap();
     assert!(
         matches!(entry.state, EntryState::Lapsed { .. }),
@@ -303,6 +400,16 @@ async fn withdrawing_the_read_supply_lapses_an_independently_attested_entry() {
     assert_eq!(entry.signer, Identifier::from(device));
     listing.resync(drawer).await.unwrap();
     assert_eq!(listing.entry(drawer, &id).await.unwrap(), Some(entry));
+    // Once the original supplier also withdraws, the live attestation alone
+    // leaves only Relay, even though its signer still has personal access.
+    let mut batch = MembershipBatch::new();
+    batch.revoke(shared, doc, false);
+    commit(hive, supplier, batch).await;
+    assert_eq!(
+        hive.standing(doc.into(), &[target, device.into()]).await,
+        [Some(Power::Relay), Some(Power::Edit)]
+    );
+    assert!(placement.listed().await.unwrap().is_empty());
     drop((open, placement));
     test.hive.shutdown().await;
 }

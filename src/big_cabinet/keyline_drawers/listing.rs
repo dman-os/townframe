@@ -6,13 +6,13 @@
 //! Listing requires both an access route and a signature by someone who **currently stands in
 //! Curators** (member managers and owners count through nesting):
 //!
-//! - **Shared**: a live supply into Shared conveying at least Read. A current curator signs either
-//!   that supply or a separate attestation to the Drawer node.
+//! - **Shared**: a current curator signed the live Read or Edit supply into Shared, and it
+//!   conveys at least Read. A separate attestation cannot qualify anyone else's supply.
 //! - **Owned**: a live Edit root in the Drawer node and a curator's attestation to that node.
 //!   Rooting alone never lists.
 //!
 //! A current curator's delegation to Delisted **hides** the doc ([`EntryState::Delisted`]). Neither
-//! attesting nor delisting supplies plaintext: these signals name Relay, not Read (ADR 078).
+//! attesting nor delisting supplies plaintext: these signals name Relay, not Read (ADR 079).
 //!
 //! When the signer stops standing in Curators or the access route lapses, the entry does not
 //! vanish: it becomes **lapsed**, with the last good signer and the certificate position the worker
@@ -128,15 +128,18 @@ pub enum ListingError {
     Index(String),
 }
 
-/// What the graph says of one doc in one drawer right now: whether the drawer reaches the doc
-/// (a root or a live supply), the signer that lists it if a current curator signed one, and
-/// whether a current curator hides it.
+/// What the graph says of one doc in one drawer right now: the access route the drawer has to it,
+/// the signer that lists it, if a current curator signed one over that route, and whether a
+/// current curator hides it. A delisting stands with or without a route, so an Add can refuse
+/// before it signs a supply that could only ever be hidden.
 pub(super) struct Verdict {
     drawer: Vec<u8>,
     doc: Identifier,
-    /// An owned root or a live supply into Shared exists. It grants no listing by itself.
-    pub(super) accepted: bool,
-    listed: Option<(EntryKind, Identifier)>,
+    pub(super) rooted: bool,
+    /// Strongest live supply, even from a non-curator. It limits how much a new
+    /// supply may grant, but is not itself evidence of a listing.
+    pub(super) shared: Option<Power>,
+    pub(super) listed: Option<(EntryKind, Identifier)>,
     pub(super) hidden: bool,
 }
 
@@ -373,7 +376,7 @@ impl Listing {
             verdicts.extend(self.judge_drawer(drawer).await?);
         }
         for (drawer, doc) in single.iter().filter(|(drawer, _)| !whole.contains(drawer)) {
-            verdicts.extend(self.judge_followed(drawer, *doc).await?);
+            verdicts.extend(self.judge(drawer, *doc).await?);
         }
         self.commit(verdicts, through, Some(through)).await?;
         Ok(through < page.head)
@@ -480,24 +483,16 @@ impl Listing {
         }
         let mut verdicts = Vec::new();
         for doc in docs {
-            verdicts.extend(self.judge_followed(drawer, doc).await?);
+            verdicts.extend(self.judge(drawer, doc).await?);
         }
         Ok(verdicts)
     }
 
-    /// The graph's verdict on one doc in one drawer as the certificates stand now, for a caller
-    /// that must know what is missing before it signs anything ([`super::host::KeylineDrawers::add_doc`]).
-    /// `None` if the drawer's nodes are not followed.
+    /// The graph's verdict on one doc in one drawer as it stands now, not as the last written row
+    /// has it: a lapsed row records neither a surviving route nor a delisting that outlived the
+    /// route, and an Add decides what to sign from both. `None` if the drawer's nodes are not
+    /// followed.
     pub(super) async fn judge(
-        &self,
-        drawer: DrawerId,
-        doc: DocumentId,
-    ) -> Result<Option<Verdict>, ListingError> {
-        let node = node(drawer.node()).to_bytes();
-        self.judge_followed(&node, Identifier::from(doc)).await
-    }
-
-    async fn judge_followed(
         &self,
         drawer: &[u8],
         doc: Identifier,
@@ -512,13 +507,6 @@ impl Listing {
             .await
             .remove(&doc)
             .unwrap_or_default();
-        let mut verdict = Verdict {
-            drawer: drawer.to_vec(),
-            doc,
-            accepted: false,
-            listed: None,
-            hidden: false,
-        };
         // Check the actual edge, not the drawer's aggregate standing: a moderation
         // certificate can itself leave a route to the doc after a supply is cut.
         let rooted = about.iter().any(|edge| {
@@ -530,27 +518,29 @@ impl Listing {
                 && matches!(edge.power, Power::Read | Power::Edit)
                 && edge.conveys >= Some(Power::Read)
         };
-        let kind = if rooted {
-            Some(EntryKind::Owned)
-        } else if about.iter().any(supply) {
-            Some(EntryKind::Shared)
-        } else {
-            None
+        let mut verdict = Verdict {
+            drawer: drawer.to_vec(),
+            doc,
+            rooted,
+            shared: about
+                .iter()
+                .filter(|edge| supply(edge))
+                .filter_map(|edge| edge.conveys)
+                .max(),
+            listed: None,
+            hidden: false,
         };
-        verdict.accepted = kind.is_some();
 
-        // A delisting is judged even when no route is left: the row then reads `lapsed`, not
-        // `delisted`, so a later Add must still find the decision here, before it grants.
         let delisted = nodes.get(DELISTED);
         let judgments = about.iter().filter(|edge| {
-            // A curator's own qualifying supply is also their signature on a shared
-            // add. A different supplier needs a separate target-curator attestation.
-            // Existing live Read judgments still need the independent evidence above.
+            // Relay and legacy live Read signals can attest only owned roots.
+            // For shared docs the edge itself must carry both access and the signature.
             let signal =
                 edge.power == Power::Relay || (edge.power == Power::Read && edge.conveys.is_some());
             edge.issuer != doc
-                && ((signal && (edge.audience == *drawer_node || delisted == Some(&edge.audience)))
-                    || (kind == Some(EntryKind::Shared) && supply(edge)))
+                && ((signal && delisted == Some(&edge.audience))
+                    || (rooted && signal && edge.audience == *drawer_node)
+                    || (!rooted && supply(edge)))
         });
         let issuers: Vec<_> = judgments.clone().map(|edge| edge.issuer).collect();
         let standing = self.hive.standing(*curators, &issuers).await;
@@ -560,12 +550,16 @@ impl Listing {
             }
             if delisted == Some(&edge.audience) {
                 verdict.hidden = true;
-            } else if let Some(kind) = kind
-                && verdict
-                    .listed
-                    .is_none_or(|(_, signer)| edge.issuer < signer)
+            } else if verdict
+                .listed
+                .is_none_or(|(_, signer)| edge.issuer < signer)
             {
-                // Every replica chooses the lowest signer, independent of delivery order.
+                // Every replica chooses the lowest qualifying signer, independent of delivery order.
+                let kind = if rooted {
+                    EntryKind::Owned
+                } else {
+                    EntryKind::Shared
+                };
                 verdict.listed = Some((kind, edge.issuer));
             }
         }

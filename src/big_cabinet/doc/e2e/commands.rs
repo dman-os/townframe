@@ -86,15 +86,36 @@ async fn owned_create_requires_a_live_curator_and_replays_the_attested_founding(
     assert_eq!(create(request.clone()).await, Err(DocsError::Denied));
     assert!(ledger.get(&request.command).await.unwrap().is_none());
     assert_eq!(hive.doc_ids().len(), before);
-    // The same non-curator is still allowed to create shared documents.
-    create(CreateDoc {
+    // An editor can grant native access without adding the document to the listing.
+    let shared = create(CreateDoc {
         placement: format!("drawer {id}"),
         command: command("shared"),
         ..request.clone()
     })
     .await
     .unwrap();
+    let document = crate::hive::document_id(&shared.doc_id).unwrap();
+    let target = Identifier::from_bytes(drawer.node().0).unwrap();
+    assert_eq!(
+        hive.standing(document.into(), &[target]).await,
+        [Some(Power::Edit)]
+    );
+    owner.attest(document).await.unwrap();
+    drawers.listing().catch_up().await.unwrap();
+    assert!(drawers.listing().entries(drawer).await.unwrap().is_empty());
+    // The supplier's current standing, not the owner's independent signal, decides.
     owner.add_curator(group).await.unwrap();
+    drawers.listing().catch_up().await.unwrap();
+    let entries = drawers.listing().entries(drawer).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.doc == shared.doc_id)
+        .unwrap();
+    assert_eq!(
+        (entry.kind, entry.state),
+        (EntryKind::Shared, EntryState::Listed)
+    );
+    assert_eq!(entry.signer, Identifier::from(realm.device));
     let only_text = DatumKinds::Only(BTreeSet::from([
         big_cabinet_core::DatumTag::new(TEXT_NOTE).unwrap()
     ]));
@@ -195,6 +216,18 @@ async fn owned_create_requires_a_live_curator_and_replays_the_attested_founding(
     );
     let granted = node.capability(&alice, explicit).await.unwrap();
     owner.remove_curator(group).await.unwrap();
+    drawers.listing().catch_up().await.unwrap();
+    let entries = drawers.listing().entries(drawer).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.doc == shared.doc_id)
+        .unwrap();
+    assert!(matches!(entry.state, EntryState::Lapsed { .. }));
+    assert_eq!(entry.signer, Identifier::from(realm.device));
+    assert_eq!(
+        hive.standing(document.into(), &[target]).await,
+        [Some(Power::Edit)]
+    );
     assert_eq!(
         create(CreateDoc {
             capability: granted,

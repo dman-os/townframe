@@ -48,6 +48,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/006_inventories.sql" = "0dae0d695891179553785831fe6c59d759e54f2c24e7e613a82fe76eda591ea6"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/007_invites.sql" = "9949edcc613c917c3cfaef9ee3720bc4a89ec9ce264ebba6dbbb765ee2a9056b"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/008_rejudge_inclusions.sql" = "2f4b5487308b7962bff42507d5c627a446f06f4ed8c129d4adfaf1f2836a1570"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/009_curator_supplies.sql" = "9321c96248c51c334cec11bafeb33f38e4d9490f97b131820cc822e00b1768db"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
