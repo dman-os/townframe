@@ -5,7 +5,7 @@
 
 impl Default for intxt_core::generic::Intxt
 pub enum intxt_core::capture::ChangeKind { # [serde (rename = "added")] Added, # [serde (rename = "modified")] Modified, # [serde (rename = "deleted")] Deleted, # [datum (other)] Unknown (String) }
-pub enum intxt_core::client::IntxtError { # [error ("drawer membership has ended")] Lapsed, # [error ("the index is missing an accepted record")] Incomplete, # [error ("more than one owned intxt index")] Ambiguous, # [error ("invalid index record: {0}")] Invalid (String), # [error ("Cabinet: {0}")] Cabinet (# [from] ClientError < DocsError >) }
+pub enum intxt_core::client::IntxtError { # [error ("drawer membership has ended")] Lapsed, # [error ("the index is missing an accepted record")] Incomplete, # [error ("more than one owned intxt index")] Ambiguous, # [error ("invalid index record: {0}")] Invalid (String), # [error ("capture inventory: {0}")] Capture (String), # [error ("Cabinet: {0}")] Cabinet (# [from] ClientError < DocsError >) }
 pub impl intxt_core::capture::Batch::fn is_empty (& self) -> bool
 pub impl intxt_core::capture::Imported::fn is_empty (& self) -> bool
 pub impl intxt_core::client::Caller < H >::async fn open (& self , root : & DrawerView) -> Result < Option < (DocId , Index) > , IntxtError >
@@ -34,6 +34,7 @@ pub struct intxt_core::client::Index  { title: Title, body: Body }
 pub struct intxt_core::generic::Body  { order: Vec < DatumReference >, extra: Extra }
 pub struct intxt_core::generic::Intxt  { empty: Option < bool >, extra: Extra }
 pub struct intxt_core::generic::Title  { title: String, description: Option < String >, extra: Extra }
+pub use intxt_core::client::recent :: Activity
 pub use intxt_core::client::record :: Recorder
 pub use intxt_core::work::entry :: Commits
 pub use intxt_core::work::entry :: GitCommitEntry

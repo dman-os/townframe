@@ -10,7 +10,7 @@
 //! old state, by the next invocation.
 //!
 //! Consent. Capture writes into a clone: ids, state, the blobs it hashes, a ref that keeps them,
-//! and a `post-rewrite` hook. It does so only in worktrees the operator enabled with [`enable`],
+//! and Git hooks. It does so only in worktrees the operator enabled with [`enable`],
 //! and an invocation leaves every other worktree exactly as it found it, without even looking at
 //! its files. [`disable`] takes the consent back.
 //!
@@ -102,6 +102,8 @@ struct WorktreeHost {
     /// worktrees, but each worktree's state is its own and installing is idempotent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git_hooks: Option<HookState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_hook: Option<HookState>,
 }
 
 /// A tool call's window: the snapshot taken before it ran, when (`WorktreeHost::clock`) and which
@@ -647,6 +649,8 @@ pub struct RecordedWorktree {
     pub intxt: Option<String>,
     /// What [`enable`] found at this clone's `post-rewrite` hook; none before it ran.
     pub git_hooks: Option<HookState>,
+    /// The independent outcome for `post-commit`.
+    pub commit_hook: Option<HookState>,
 }
 
 /// The file that says capture may write in a worktree: `<git dir>/intxt/enabled`.
@@ -676,12 +680,9 @@ impl Enabled {
 }
 
 /// Enables capture in the worktree `path` belongs to. This is the command that writes into a
-/// clone for the first time: it gives the worktree its ids, creates its state directory and
-/// installs capture's `post-rewrite` hook in its clone. From here on the worktree is observed.
-///
-/// Enabling again changes nothing. A `post-rewrite` hook that is not capture's is left alone and
-/// remembered as such, so rewrites are then seen through patch ids. An install that fails (a
-/// read-only hooks directory, say) is remembered too, and enabling again tries again.
+/// clone for the first time: it gives the worktree its ids, takes a baseline and installs
+/// capture's Git hooks. An already enabled worktree keeps its cursor if it has one. Foreign hooks
+/// are remembered and left alone; a failed installation can be retried with `enable`.
 pub fn enable(path: &Path) -> Result<Enabled, Error> {
     let Some(location) = identity::locate(path)? else {
         return Err(Error::Format(format!(
@@ -693,13 +694,20 @@ pub fn enable(path: &Path) -> Result<Enabled, Error> {
     let _lock = lock(&identity.git_dir.join("intxt/lock"))?;
     let state_path = identity.git_dir.join("intxt/state.json");
     let mut host: WorktreeHost = load(&state_path)?;
-    let installed = git_hooks::install_post_rewrite(&identity.root);
-    host.git_hooks = Some(match &installed {
+    if !enabled_path(&identity.git_dir).try_exists()? || !host.observed.has_baseline() {
+        // Consent begins here, not at the first hook. An older installation may have consent
+        // without a cursor. Preserve recorded ids and sequence numbers, but do not backfill.
+        host.observed = WorktreeState::baseline(&identity)?;
+        host.pre.clear();
+    }
+    let install = |hook| match git_hooks::install(&identity.root, hook) {
         Ok(installed) => installed.state(),
         Err(error) => HookState::Failed {
             reason: error.to_string(),
         },
-    });
+    };
+    host.git_hooks = Some(install(git_hooks::Hook::Rewrite));
+    host.commit_hook = Some(install(git_hooks::Hook::Commit));
     save(&state_path, &host)?;
     std::fs::write(
         enabled_path(&identity.git_dir),
@@ -718,8 +726,8 @@ pub fn enabled(path: &Path) -> Result<Option<Enabled>, Error> {
 }
 
 /// Disables capture in the worktree `path` belongs to, and answers whether it had been enabled.
-/// The worktree's ids and state stay, so enabling again continues the same worktree. Capture's
-/// `post-rewrite` hook is removed from the clone unless another of its worktrees is enabled.
+/// The ids and recorded sequence stay; enabling again takes a fresh baseline. Capture's hooks
+/// are removed from the clone unless another of its worktrees is enabled.
 pub fn disable(path: &Path) -> Result<bool, Error> {
     let Some(location) = identity::locate(path)? else {
         return Ok(false);
@@ -738,7 +746,8 @@ pub fn disable(path: &Path) -> Result<bool, Error> {
         .iter()
         .any(is_enabled);
     if !another_enabled {
-        git_hooks::uninstall_post_rewrite(&location.root)?;
+        git_hooks::uninstall(&location.root, git_hooks::Hook::Rewrite)?;
+        git_hooks::uninstall(&location.root, git_hooks::Hook::Commit)?;
     }
     Ok(true)
 }
@@ -752,6 +761,7 @@ pub fn recorded_worktree(worktree: &Enabled) -> Result<RecordedWorktree, Error> 
         ops: host.next_seq,
         intxt: host.intxt,
         git_hooks: host.git_hooks,
+        commit_hook: host.commit_hook,
     })
 }
 

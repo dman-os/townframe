@@ -33,6 +33,8 @@ This document contains the help content for the `day` command-line program.
 * [`day intxt capture enable`↴](#day-intxt-capture-enable)
 * [`day intxt capture disable`↴](#day-intxt-capture-disable)
 * [`day intxt capture status`↴](#day-intxt-capture-status)
+* [`day intxt capture recent`↴](#day-intxt-capture-recent)
+* [`day intxt capture git-commit`↴](#day-intxt-capture-git-commit)
 * [`day intxt capture git-rewrite`↴](#day-intxt-capture-git-rewrite)
 * [`day intxt record`↴](#day-intxt-record)
 * [`day intxt record acp`↴](#day-intxt-record-acp)
@@ -368,7 +370,7 @@ Make intxts on this node and find them again
 * `new` — Create an intxt
 * `ls` — List the intxts this node holds
 * `show` — Show an intxt's title, description and entries
-* `capture` — Enable capture in a worktree, say what it holds, and record git's rewrites
+* `capture` — Enable capture, list private activity, or record Git observations
 * `record` — Record an agent session, or pause and resume recording
 
 
@@ -434,9 +436,9 @@ Show an intxt's title, description and entries
 
 ## `day intxt capture`
 
-Enable capture in a worktree, say what it holds, and record git's rewrites
+Enable capture, list private activity, or record Git observations
 
-Nothing is written into a clone until `capture enable` is run for one of its worktrees. These commands act on the current directory's worktree.
+Nothing is written into a clone until `capture enable` is run for one of its worktrees. `recent` reads across recorded worktrees; the consent commands act on the current worktree.
 
 **Usage:** `day intxt capture [OPTIONS] <COMMAND>`
 
@@ -445,6 +447,8 @@ Nothing is written into a clone until `capture enable` is run for one of its wor
 * `enable` — Enable capture in this worktree
 * `disable` — Disable capture in this worktree
 * `status` — Say whether capture is enabled here and what it holds
+* `recent` — List recent private capture on this node, without observing the current checkout
+* `git-commit` — Record an observation after a Git commit (called by the managed post-commit hook)
 * `git-rewrite` — Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
 
 ###### **Options:**
@@ -457,7 +461,7 @@ Nothing is written into a clone until `capture enable` is run for one of its wor
 
 Enable capture in this worktree
 
-The command that writes into a clone for the first time: it gives the worktree its ids, creates its state directory and installs capture's `post-rewrite` hook. From here on the worktree is observed. Enabling again changes nothing. A `post-rewrite` hook that is not capture's is left alone.
+The command that writes into a clone for the first time: it gives the worktree its ids, takes a baseline and installs capture's `post-commit` and `post-rewrite` hooks. Enabling again does not move the cursor. A hook that is not capture's is left alone.
 
 **Usage:** `day intxt capture enable`
 
@@ -467,7 +471,7 @@ The command that writes into a clone for the first time: it gives the worktree i
 
 Disable capture in this worktree
 
-Removes the marker and capture's `post-rewrite` hook (unless another worktree of the clone is enabled). The worktree's ids and state stay, so enabling again continues the same worktree.
+Removes the marker and, for the last enabled worktree of a clone, capture's hooks. Recorded work stays. Enabling again starts from a new local baseline.
 
 **Usage:** `day intxt capture disable`
 
@@ -478,6 +482,29 @@ Removes the marker and capture's `post-rewrite` hook (unless another worktree of
 Say whether capture is enabled here and what it holds
 
 **Usage:** `day intxt capture status`
+
+
+
+## `day intxt capture recent`
+
+List recent private capture on this node, without observing the current checkout
+
+**Usage:** `day intxt capture recent [OPTIONS]`
+
+###### **Options:**
+
+* `--limit <LIMIT>` — Maximum operation rows and maximum session headers (sessions are not ordered by time)
+
+  Default value: `20`
+* `--json` — Print an array of typed summaries for scripts and agents
+
+
+
+## `day intxt capture git-commit`
+
+Record an observation after a Git commit (called by the managed post-commit hook)
+
+**Usage:** `day intxt capture git-commit`
 
 
 

@@ -142,6 +142,62 @@ fn recorded_for(prepared: &Prepared, next_seq: u64) -> RecordedIds {
 }
 
 #[test]
+fn foreign_post_commit_survives_enable_and_disable() {
+    let env = Env::unenabled();
+    let hooks = env.repo.root.join(".git/hooks");
+    let hook = hooks.join("post-commit");
+    let foreign = "#!/bin/sh\necho foreign\n";
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(&hook, foreign).unwrap();
+    enable(&env.repo.root).unwrap();
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), foreign);
+    assert!(hooks.join("post-rewrite").is_file());
+    assert!(disable(&env.repo.root).unwrap());
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), foreign);
+    assert!(!hooks.join("post-rewrite").exists());
+
+    std::fs::remove_file(&hook).unwrap();
+    enable(&env.repo.root).unwrap();
+    assert!(
+        hook.is_file(),
+        "capture now owns the vacant post-commit hook"
+    );
+    assert!(disable(&env.repo.root).unwrap());
+    assert!(!hook.exists());
+}
+
+#[test]
+fn enabling_an_existing_unobserved_worktree_takes_a_baseline() {
+    let env = Env::new();
+    // The old enable path wrote consent but left the comparison cursor unset until a hook ran.
+    save(&env.repo.root.join(".git/intxt/state.json"), &WorktreeHost::default()).unwrap();
+    let worktree = enable(&env.repo.root).unwrap();
+    env.repo.write("a.txt", "two\n");
+    env.repo.commit_all("record me after upgrade");
+    let prepared = prepare_import(&worktree, &[]).unwrap();
+    let ops = &prepared.batch.worktrees[0].ops;
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].kind, intxt_core::work::OpKind::Commit);
+}
+
+#[test]
+fn first_commit_after_enable_is_not_the_baseline() {
+    let env = Env::unenabled();
+    let before = env.repo.git(&["rev-parse", "HEAD"]);
+    let worktree = enable(&env.repo.root).unwrap();
+    env.repo.write("a.txt", "two\n");
+    let after = env.repo.commit_all("record me");
+    enable(&env.repo.root).unwrap(); // Repeated consent must not skip pending work.
+    let prepared = prepare_import(&worktree, &[]).unwrap();
+    let ops = &prepared.batch.worktrees[0].ops;
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].kind, intxt_core::work::OpKind::Commit);
+    let observed = ops[0].git.as_ref().unwrap();
+    assert_eq!(observed.from.as_deref(), Some(before.as_str()));
+    assert_eq!(observed.to.as_deref(), Some(after.as_str()));
+}
+
+#[test]
 fn a_bash_call_that_edits_a_file_becomes_a_caused_op_and_nothing_persists_without_commit() {
     let env = Env::new();
     env.append(
@@ -1095,7 +1151,7 @@ fn a_foreign_post_rewrite_hook_is_left_alone_and_remembered() {
     );
     assert_eq!(
         recorded_worktree(&worktree).unwrap().git_hooks,
-        Some(HookState::ForeignPostRewrite)
+        Some(HookState::Foreign)
     );
 }
 
@@ -1108,7 +1164,7 @@ fn enabling_again_replaces_the_remembered_state() {
     let worktree = enable(&env.repo.root).unwrap();
     assert_eq!(
         recorded_worktree(&worktree).unwrap().git_hooks,
-        Some(HookState::ForeignPostRewrite)
+        Some(HookState::Foreign)
     );
     std::fs::remove_file(&hook).unwrap();
     let worktree = enable(&env.repo.root).unwrap();
@@ -1244,17 +1300,25 @@ fn a_failed_install_is_recorded_and_tried_again_when_enabling_again() {
     std::fs::write(&hooks, "not a directory").unwrap();
 
     let worktree = enable(&env.repo.root).unwrap();
-    let state = recorded_worktree(&worktree).unwrap().git_hooks;
-    assert!(
-        matches!(&state, Some(HookState::Failed { reason }) if !reason.is_empty()),
-        "{state:?}"
-    );
-    assert!(
-        state
-            .unwrap()
-            .describe()
-            .starts_with("hook install failed: ")
-    );
+    let state = recorded_worktree(&worktree).unwrap();
+    for (state, hook, prefix) in [
+        (
+            state.git_hooks,
+            git_hooks::Hook::Rewrite,
+            "post-rewrite install failed: ",
+        ),
+        (
+            state.commit_hook,
+            git_hooks::Hook::Commit,
+            "post-commit install failed: ",
+        ),
+    ] {
+        assert!(
+            matches!(&state, Some(HookState::Failed { reason }) if !reason.is_empty()),
+            "{state:?}"
+        );
+        assert!(state.unwrap().describe(hook).starts_with(prefix));
+    }
     // The worktree is enabled all the same: it is observed, and rewrites are seen through patch
     // ids until the hook is in place.
     assert_eq!(enabled(&env.repo.root).unwrap(), Some(worktree));

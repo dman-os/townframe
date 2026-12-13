@@ -156,6 +156,13 @@ Until the new Cabinet API is integrated, intxt's create stays a single attempt.
 - **Blackbox.** `e2e/intxt/capture.md` and `capture-consent.md` run the real binary and real git hooks; the sandbox now puts the `day` bin dir on `PATH` so the hook resolves `day`. `intxt_cases` and the ordering test pass.
 - **Socket path.** A node socket named by a 64-char id needs a short `XDG_RUNTIME_DIR`; `$TMPDIR` here is too long (>100-byte `sun_path`). Live runs used the real `/run/user/1000`; the blackbox sandbox uses a short `/tmp` dir.
 
+### Private inventory and ordinary Git capture (2026-12-14)
+
+- `day intxt capture recent [--limit N] [--json]` uses the remembered local capture drawer. It works outside a checkout, reads no turns or file objects, and creates no capture drawer. Worktree/sequence selectors survive further capture. The two limits are independent: operations are recent by recorded observation; session headers have no timestamp.
+- The first ordinary commit after enable is recorded by `post-commit`. Enable takes a local comparison baseline without booting a node. Repeating enable keeps an existing cursor, or establishes one for legacy consent that has never observed a worktree. Re-enabling after disable keeps prior recorded sequences and skips the disabled interval. Both hooks respect per-worktree consent even though Git shares them across linked worktrees. An amend's `post-commit` provides the move and its later `post-rewrite` supplies the rewrite link.
+- This does not watch files continuously or interpret work as a task. Do not supply the original log. `clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt` verifies that a new clean doc can remain owned by its source drawer and be listed shared in the intxt. On the same real node, an intxt-only read handle sees the current and earlier projection heads but gets `Denied` for the known worktree, op-log, clone, repo and session IDs. This does not prove peer bootstrap, withdrawal or transport.
+- Verification: 95 targeted tests passed, including real Git blackbox, legacy consent without a cursor and the projection probe. CLI reference and API snapshots checked; guardrails lint and doctor passed; focused clippy reported two existing ACP test warnings.
+
 ### day_node holder under load (2026-12-12)
 
 Running day_cli's suite beside intxt's on a loaded machine surfaced two failures in tests this work did not touch. Both were in `day_node::NodeDir::find_or_hold` and are fixed in `ef5d4f5a3`, each with a test that failed first.

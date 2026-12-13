@@ -1,7 +1,9 @@
-//! Discover the index within a fresh Cabinet listing, without following child drawers.
+//! Read intxt content and private capture through narrowly scoped Cabinet handles.
 
+mod recent;
 mod record;
 
+pub use recent::Activity;
 pub use record::Recorder;
 
 use crate::generic::Body;
@@ -51,6 +53,8 @@ pub enum IntxtError {
     Ambiguous,
     #[error("invalid index record: {0}")]
     Invalid(String),
+    #[error("capture inventory: {0}")]
+    Capture(String),
     #[error("Cabinet: {0}")]
     Cabinet(#[from] ClientError<DocsError>),
 }

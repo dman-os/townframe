@@ -190,6 +190,9 @@ pub struct GitState {
     /// rewritten reflog is noticed.
     reflog: Option<(usize, ReflogEntry)>,
     refs: BTreeMap<String, String>,
+    /// A local consent baseline has not yet reported its current refs to the recorder.
+    #[serde(default)]
+    new_baseline: bool,
 }
 
 /// One move of `HEAD` (or of a ref `HEAD` is not on), as an op records it.
@@ -522,6 +525,54 @@ fn checked_out_branches(git: &Git) -> Result<BTreeSet<String>, Error> {
         .collect())
 }
 
+struct GitSnapshot {
+    head: Head,
+    refs: BTreeMap<String, String>,
+    reflog: Vec<ReflogEntry>,
+}
+
+impl GitSnapshot {
+    fn read(git: &Git, git_dir: &Path) -> Result<Self, Error> {
+        Ok(Self {
+            head: Head {
+                target: git.ask(&["rev-parse", "-q", "--verify", "HEAD"])?,
+                reference: git.ask(&["symbolic-ref", "-q", "HEAD"])?,
+            },
+            refs: String::from_utf8_lossy(&git.run(&[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)",
+                "refs/heads",
+            ])?)
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .map(|(name, target)| (name.to_owned(), target.to_owned()))
+            .collect(),
+            reflog: parse_reflog(&git_dir.join("logs/HEAD"))?,
+        })
+    }
+
+    fn state(self, new_baseline: bool) -> GitState {
+        let len = self.reflog.len();
+        GitState {
+            head: Some(self.head),
+            refs: self.refs,
+            reflog: self
+                .reflog
+                .into_iter()
+                .next_back()
+                .map(|last| (len - 1, last)),
+            new_baseline,
+        }
+    }
+}
+
+impl GitState {
+    /// Take a cursor at consent time, without emitting old moves or reading their commits.
+    pub(crate) fn baseline(root: &Path, git_dir: &Path) -> Result<Self, Error> {
+        Ok(GitSnapshot::read(&Git::new(root), git_dir)?.state(true))
+    }
+}
+
 /// Observe `HEAD`, the refs and the reflog of the worktree at `root`, whose git directory is
 /// `git_dir` and clone's `common_dir`.
 ///
@@ -542,27 +593,16 @@ pub fn observe(
     import: &[String],
 ) -> Result<(GitObserved, GitState), Error> {
     let git = Git::new(root);
-    let head = Head {
-        target: git.ask(&["rev-parse", "-q", "--verify", "HEAD"])?,
-        reference: git.ask(&["symbolic-ref", "-q", "HEAD"])?,
-    };
-    let refs: BTreeMap<String, String> = String::from_utf8_lossy(&git.run(&[
-        "for-each-ref",
-        "--format=%(refname)%00%(objectname)",
-        "refs/heads",
-    ])?)
-    .lines()
-    .filter_map(|line| line.split_once('\0'))
-    .map(|(name, target)| (name.to_owned(), target.to_owned()))
-    .collect();
-
-    let entries = parse_reflog(&git_dir.join("logs/HEAD"))?;
+    let snapshot = GitSnapshot::read(&git, git_dir)?;
+    let head = &snapshot.head;
+    let refs = &snapshot.refs;
+    let entries = &snapshot.reflog;
     let mut reflog_gap = false;
     let fresh: &[ReflogEntry] = match &state.reflog {
         // No baseline yet: nothing before now is reported.
         _ if state.head.is_none() => &[],
         // A baseline taken over an empty reflog.
-        None => &entries,
+        None => entries,
         // The stored entry, by identity: still at its index, or moved toward the front by
         // expiry, which only removes older entries. A search that stops at the old index finds
         // the right one among identical lines.
@@ -581,7 +621,7 @@ pub fn observe(
     let moves = head_moves(
         fresh,
         state.head.as_ref().and_then(|head| head.reference.clone()),
-        &refs,
+        refs,
     )?;
     let mut moves = moves;
     if reflog_gap {
@@ -600,16 +640,17 @@ pub fn observe(
             },
         });
     }
-    moves.extend(ref_moves(&git, common_dir, state, &refs, &head, &moves)?);
-    let head_moved = state
-        .head
-        .as_ref()
-        .is_none_or(|seen| seen.target != head.target);
-    let commits = made_commits(&git, &head, head_moved, &moves, import)?;
+    moves.extend(ref_moves(&git, common_dir, state, refs, head, &moves)?);
+    let head_moved = state.new_baseline
+        || state
+            .head
+            .as_ref()
+            .is_none_or(|seen| seen.target != head.target);
+    let commits = made_commits(&git, head, head_moved, &moves, import)?;
 
     let mut ref_datums = BTreeMap::new();
-    for (name, target) in &refs {
-        if state.refs.get(name) != Some(target) {
+    for (name, target) in refs {
+        if state.new_baseline || state.refs.get(name) != Some(target) {
             let upstream = format!("{name}@{{upstream}}");
             ref_datums.insert(
                 name.clone(),
@@ -622,13 +663,8 @@ pub fn observe(
         }
     }
 
-    let next = GitState {
-        head: Some(head.clone()),
-        reflog: entries
-            .last()
-            .map(|entry| (entries.len() - 1, entry.clone())),
-        refs,
-    };
+    let head = head.clone();
+    let next = snapshot.state(false);
     Ok((
         GitObserved {
             head,

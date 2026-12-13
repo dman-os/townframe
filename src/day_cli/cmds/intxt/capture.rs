@@ -7,7 +7,7 @@
 //! and commits the recorder's answer as the host's state. File content is not uploaded: ops name git
 //! blobs the host keeps in the clone.
 //!
-//! Output goes to stderr only, and only under `--verbose` or for a finding the operator should see:
+//! Hook output goes to stderr only, and only under `--verbose` or for a finding the operator should see:
 //! a harness may add a hook's stdout to the model's context, and capture never feeds the agent.
 
 use crate::client::NodeClient;
@@ -27,7 +27,9 @@ use intxt_capture::host;
 use intxt_capture::host::Prepared;
 use intxt_core::capture::Batch;
 use intxt_core::capture::RecordedIds;
+use intxt_core::client::Activity;
 use intxt_core::client::Recorder;
+use intxt_nodule::Native;
 
 /// The id of the node's capture drawer and the machine it records for, in
 /// `<node dir>/intxt/capture.json`. Written once the drawer exists.
@@ -52,17 +54,27 @@ pub(crate) enum CaptureCommands {
     /// Enable capture in this worktree
     ///
     /// The command that writes into a clone for the first time: it gives the worktree its ids,
-    /// creates its state directory and installs capture's `post-rewrite` hook. From here on the
-    /// worktree is observed. Enabling again changes nothing. A `post-rewrite` hook that is not
-    /// capture's is left alone.
+    /// takes a baseline and installs capture's `post-commit` and `post-rewrite` hooks. Enabling
+    /// again does not move the cursor. A hook that is not capture's is left alone.
     Enable,
     /// Disable capture in this worktree
     ///
-    /// Removes the marker and capture's `post-rewrite` hook (unless another worktree of the clone is
-    /// enabled). The worktree's ids and state stay, so enabling again continues the same worktree.
+    /// Removes the marker and, for the last enabled worktree of a clone, capture's hooks.
+    /// Recorded work stays. Enabling again starts from a new local baseline.
     Disable,
     /// Say whether capture is enabled here and what it holds
     Status,
+    /// List recent private capture on this node, without observing the current checkout
+    Recent {
+        /// Maximum operation rows and maximum session headers (sessions are not ordered by time)
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        /// Print an array of typed summaries for scripts and agents
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record an observation after a Git commit (called by the managed post-commit hook)
+    GitCommit,
     /// Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per
     /// line) in this worktree's capture
     ///
@@ -86,7 +98,9 @@ impl CaptureCommands {
             Self::Enable => enable(),
             Self::Disable => disable(),
             Self::Status => status(),
-            Self::GitRewrite { kind } => rewritten(kind, verbose).await,
+            Self::Recent { limit, json } => recent(limit, json).await,
+            Self::GitCommit => observe_git(None, verbose).await,
+            Self::GitRewrite { kind } => observe_git(Some(kind), verbose).await,
         };
         match outcome {
             Ok(()) => Ok(ExitCode::SUCCESS),
@@ -106,7 +120,10 @@ fn enable() -> Res<()> {
     let mut out = out();
     writeln!(out, "capture enabled in {}", worktree.root().display())?;
     if let Some(state) = &recorded.git_hooks {
-        writeln!(out, "{}", state.describe())?;
+        writeln!(out, "{}", state.describe(git_hooks::Hook::Rewrite))?;
+    }
+    if let Some(state) = &recorded.commit_hook {
+        writeln!(out, "{}", state.describe(git_hooks::Hook::Commit))?;
     }
     Ok(())
 }
@@ -146,57 +163,131 @@ fn status() -> Res<()> {
         None => writeln!(out, "intxt     (none)")?,
     }
     if let Some(state) = &recorded.git_hooks {
-        writeln!(out, "hook      {}", state.describe())?;
+        writeln!(
+            out,
+            "hook      {}",
+            state.describe(git_hooks::Hook::Rewrite)
+        )?;
+    }
+    if let Some(state) = &recorded.commit_hook {
+        writeln!(out, "hook      {}", state.describe(git_hooks::Hook::Commit))?;
     }
     Ok(())
 }
 
-/// `capture git-rewrite`: git's `post-rewrite` stdin, recorded for the worktree git ran the hook in
-/// (the current directory).
-async fn rewritten(kind: RewriteKind, verbose: bool) -> Res<()> {
+async fn recent(limit: u32, json: bool) -> Res<()> {
+    let node_dir = lazy::config().await?.node_dir.clone();
+    let activity = match load_capture_node(node_dir.root())? {
+        None => Vec::new(),
+        Some(capture) => {
+            Native::new(NodeXrpc(lazy::node().await?))
+                .recent(capture.drawer, limit)
+                .await?
+        }
+    };
+    let mut out = out();
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&activity)?)?;
+        return Ok(());
+    }
+    if activity.is_empty() {
+        writeln!(out, "No recorded activity.")?;
+    }
+    let mut session_section = false;
+    for row in activity {
+        match row {
+            Activity::Operation {
+                selector,
+                at,
+                checkout,
+                kind,
+                reference,
+                from,
+                to,
+                files,
+                deleted,
+            } => {
+                let kind = serde_json::to_value(kind).expect("an op kind serializes");
+                let kind = kind.as_str().expect("op kinds are strings");
+                write!(
+                    out,
+                    "{at}  {}  {}  {}",
+                    selector.escape_debug(),
+                    kind.escape_debug(),
+                    checkout.escape_debug()
+                )?;
+                if let Some(reference) = reference {
+                    write!(out, "  {}", reference.escape_debug())?;
+                }
+                if from.is_some() || to.is_some() {
+                    write!(
+                        out,
+                        "  {}..{}",
+                        from.as_deref().unwrap_or("-").escape_debug(),
+                        to.as_deref().unwrap_or("-").escape_debug()
+                    )?;
+                }
+                writeln!(out, "  {files} changed, {deleted} deleted")?;
+            }
+            Activity::Session { harness, title } => {
+                if !session_section {
+                    writeln!(out, "Sessions (not ordered by time):")?;
+                    session_section = true;
+                }
+                writeln!(
+                    out,
+                    "  {}  {}",
+                    harness.escape_debug(),
+                    title.as_deref().unwrap_or("(untitled)").escape_debug()
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Observe the checkout Git ran the hook in. On amend, `post-commit` reports the move and the
+/// following `post-rewrite` reports the exact pair; the retained cursor prevents a second move.
+async fn observe_git(rewrite: Option<RewriteKind>, verbose: bool) -> Res<()> {
+    let input = if rewrite.is_some() {
+        // Drain Git's pipe even when this worktree is disabled or recording is paused.
+        let mut input = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
+            .wrap_err("reading post-rewrite's pairs from stdin")?;
+        Some(input)
+    } else {
+        None
+    };
+    let cwd = std::env::current_dir()?;
+    let Some(worktree) = host::enabled(&cwd)? else {
+        return Ok(());
+    };
     let node_dir = lazy::config().await?.node_dir.clone();
     if is_paused(node_dir.root())? {
-        // Drain stdin so the writer (git) does not see EPIPE, then do nothing.
-        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
         if verbose {
             eprintln!("intxt capture: recording is paused (`day intxt record resume`)");
         }
         return Ok(());
     }
-    let mut input = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
-        .wrap_err("reading post-rewrite's pairs from stdin")?;
-    let cwd = std::env::current_dir()?;
     let client = lazy::node().await?;
-    let recorded = git_rewrite(client, node_dir.root(), &cwd, &input).await?;
-    if verbose {
-        eprintln!("intxt capture: recorded {recorded} {kind:?} rewrite(s)");
+    let prepared = tokio::task::spawn_blocking(move || match input {
+        None => host::prepare_import(&worktree, &[]).map(Some),
+        Some(input) => {
+            let rewrites = git_hooks::parse_post_rewrite(&input)?;
+            if rewrites.is_empty() {
+                return Ok(None);
+            }
+            host::prepare_rewrite(&worktree, &rewrites).map(Some)
+        }
+    })
+    .await??;
+    if let Some(prepared) = prepared {
+        record_prepared(client, node_dir.root(), prepared).await?;
+        if verbose {
+            eprintln!("intxt capture: recorded Git observation");
+        }
     }
     Ok(())
-}
-
-/// Records the pairs `input` (git's `post-rewrite` stdin) holds for the worktree `cwd` is in, the
-/// way a session's batch is recorded: observed under the worktree's lock, written into the capture
-/// drawer. Returns how many pairs git reported. A worktree that is not enabled records nothing.
-pub(crate) async fn git_rewrite(
-    client: Arc<NodeClient>,
-    node_dir: &Path,
-    cwd: &Path,
-    input: &str,
-) -> Res<usize> {
-    let rewrites = git_hooks::parse_post_rewrite(input)?;
-    if rewrites.is_empty() {
-        return Ok(0);
-    }
-    let Some(worktree) = host::enabled(cwd)? else {
-        return Ok(0);
-    };
-    let recorded = rewrites.len();
-    // Locks and git: blocking work, off the runtime's threads.
-    let prepared =
-        tokio::task::spawn_blocking(move || host::prepare_rewrite(&worktree, &rewrites)).await??;
-    record_prepared(client, node_dir, prepared).await?;
-    Ok(recorded)
 }
 
 /// The directory of the host's per-session state files: a hook session's, and an ACP session's
@@ -218,6 +309,17 @@ pub(crate) fn is_paused(node_dir: &Path) -> Res<bool> {
         .wrap_err_with(|| format!("looking for {}", marker.display()))
 }
 
+fn load_capture_node(node_dir: &Path) -> Res<Option<CaptureNode>> {
+    let path = node_dir.join("intxt/capture.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .wrap_err_with(|| format!("parsing {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).wrap_err_with(|| format!("reading {}", path.display())),
+    }
+}
+
 /// The node's capture drawer: a drawer the operator's realm owns, synced to no one, holding every
 /// document capture writes. Created on first use and remembered in `<node dir>/intxt/capture.json`.
 ///
@@ -226,15 +328,10 @@ pub(crate) fn is_paused(node_dir: &Path) -> Res<bool> {
 /// a reply is not lost in practice; when nodules lands the command-keyed create this becomes safe
 /// to retry.
 async fn capture_node(client: &NodeClient, node_dir: &Path) -> Res<CaptureNode> {
-    let path = node_dir.join("intxt/capture.json");
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            return serde_json::from_slice(&bytes)
-                .wrap_err_with(|| format!("parsing {}", path.display()));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).wrap_err_with(|| format!("reading {}", path.display())),
+    if let Some(capture) = load_capture_node(node_dir)? {
+        return Ok(capture);
     }
+    let path = node_dir.join("intxt/capture.json");
     let drawer = client
         .call(CreateDrawer {
             capability: None,

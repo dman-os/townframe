@@ -23,6 +23,20 @@ pub struct WorktreeState {
     git: GitState,
 }
 
+impl WorktreeState {
+    /// Both an observation and a consent baseline save a snapshot, even on an unborn branch.
+    pub(crate) fn has_baseline(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
+    pub(crate) fn baseline(identity: &Identity) -> Result<Self, Error> {
+        Ok(Self {
+            snapshot: Some(Snapshot::take(&identity.root)?),
+            git: GitState::baseline(&identity.root, &identity.git_dir)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
     pub identity: Identity,

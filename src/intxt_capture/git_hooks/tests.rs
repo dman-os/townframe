@@ -59,12 +59,15 @@ fn malformed_post_rewrite_input_is_an_error() {
 #[test]
 fn a_fresh_clone_gets_an_executable_hook_carrying_the_marker() {
     let repo = repo();
-    let outcome = install_post_rewrite(&repo.root).unwrap();
+    let outcome = install(&repo.root, Hook::Rewrite).unwrap();
     assert_eq!(outcome, Install::Installed(hook_path(&repo)));
     assert_eq!(outcome.state(), HookState::Installed);
     let text = std::fs::read_to_string(hook_path(&repo)).unwrap();
     assert!(text.starts_with("#!/bin/sh\n"), "{text}");
-    assert!(text.lines().any(|line| line == MARKER), "{text}");
+    assert!(
+        text.lines().any(|line| line == Hook::Rewrite.marker()),
+        "{text}"
+    );
     assert!(
         text.contains("exec day intxt capture git-rewrite \"$1\""),
         "{text}"
@@ -83,13 +86,13 @@ fn a_fresh_clone_gets_an_executable_hook_carrying_the_marker() {
 #[test]
 fn installing_ours_again_changes_nothing() {
     let repo = repo();
-    install_post_rewrite(&repo.root).unwrap();
+    install(&repo.root, Hook::Rewrite).unwrap();
     let before = std::fs::metadata(hook_path(&repo))
         .unwrap()
         .modified()
         .unwrap();
     assert_eq!(
-        install_post_rewrite(&repo.root).unwrap(),
+        install(&repo.root, Hook::Rewrite).unwrap(),
         Install::AlreadyInstalled(hook_path(&repo))
     );
     assert_eq!(
@@ -107,11 +110,11 @@ fn installing_ours_again_changes_nothing() {
 fn ours_that_lost_its_executable_bit_or_its_text_is_repaired() {
     use std::os::unix::fs::PermissionsExt;
     let repo = repo();
-    install_post_rewrite(&repo.root).unwrap();
+    install(&repo.root, Hook::Rewrite).unwrap();
     let path = hook_path(&repo);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
-        install_post_rewrite(&repo.root).unwrap(),
+        install(&repo.root, Hook::Rewrite).unwrap(),
         Install::AlreadyInstalled(path.clone())
     );
     assert_eq!(
@@ -121,14 +124,20 @@ fn ours_that_lost_its_executable_bit_or_its_text_is_repaired() {
 
     std::fs::write(
         &path,
-        format!("#!/bin/sh\n{MARKER}\nexec day old-command\n"),
+        format!(
+            "#!/bin/sh\n{}\nexec day old-command\n",
+            Hook::Rewrite.marker()
+        ),
     )
     .unwrap();
     assert_eq!(
-        install_post_rewrite(&repo.root).unwrap(),
+        install(&repo.root, Hook::Rewrite).unwrap(),
         Install::Installed(path.clone())
     );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), script());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        Hook::Rewrite.script()
+    );
 }
 
 #[test]
@@ -137,11 +146,11 @@ fn a_foreign_post_rewrite_is_left_alone() {
     let path = hook_path(&repo);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "#!/bin/sh\necho mine\n").unwrap();
-    let outcome = install_post_rewrite(&repo.root).unwrap();
+    let outcome = install(&repo.root, Hook::Rewrite).unwrap();
     assert_eq!(outcome, Install::Foreign(path.clone()));
-    assert_eq!(outcome.state(), HookState::ForeignPostRewrite);
+    assert_eq!(outcome.state(), HookState::Foreign);
     assert_eq!(
-        outcome.state().describe(),
+        outcome.state().describe(Hook::Rewrite),
         "hook not installed: foreign post-rewrite"
     );
     assert_eq!(
@@ -154,18 +163,18 @@ fn a_foreign_post_rewrite_is_left_alone() {
 fn uninstalling_removes_ours_and_leaves_anything_else_alone() {
     let repo = repo();
     let path = hook_path(&repo);
-    assert_eq!(uninstall_post_rewrite(&repo.root).unwrap(), None);
-    install_post_rewrite(&repo.root).unwrap();
+    assert_eq!(uninstall(&repo.root, Hook::Rewrite).unwrap(), None);
+    install(&repo.root, Hook::Rewrite).unwrap();
     assert_eq!(
-        uninstall_post_rewrite(&repo.root).unwrap(),
+        uninstall(&repo.root, Hook::Rewrite).unwrap(),
         Some(path.clone())
     );
     assert!(!path.exists());
-    assert_eq!(uninstall_post_rewrite(&repo.root).unwrap(), None);
+    assert_eq!(uninstall(&repo.root, Hook::Rewrite).unwrap(), None);
 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "#!/bin/sh\necho mine\n").unwrap();
-    assert_eq!(uninstall_post_rewrite(&repo.root).unwrap(), None);
+    assert_eq!(uninstall(&repo.root, Hook::Rewrite).unwrap(), None);
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         "#!/bin/sh\necho mine\n"
@@ -176,7 +185,7 @@ fn uninstalling_removes_ours_and_leaves_anything_else_alone() {
 fn core_hooks_path_decides_where_the_hook_goes() {
     let repo = repo();
     repo.git(&["config", "core.hooksPath", "shared-hooks"]);
-    let outcome = install_post_rewrite(&repo.root).unwrap();
+    let outcome = install(&repo.root, Hook::Rewrite).unwrap();
     let wanted = repo.root.join("shared-hooks/post-rewrite");
     assert_eq!(outcome, Install::Installed(wanted.clone()));
     assert!(wanted.exists());
@@ -198,10 +207,10 @@ fn linked_worktrees_share_the_clones_hook() {
         "side",
         linked.to_str().unwrap(),
     ]);
-    let outcome = install_post_rewrite(&linked).unwrap();
+    let outcome = install(&linked, Hook::Rewrite).unwrap();
     assert_eq!(outcome, Install::Installed(hook_path(&repo)));
     assert_eq!(
-        install_post_rewrite(&repo.root).unwrap(),
+        install(&repo.root, Hook::Rewrite).unwrap(),
         Install::AlreadyInstalled(hook_path(&repo))
     );
 }
@@ -211,7 +220,7 @@ fn linked_worktrees_share_the_clones_hook() {
 #[test]
 fn git_runs_the_hook_with_the_kind_and_the_pairs() {
     let repo = repo();
-    install_post_rewrite(&repo.root).unwrap();
+    install(&repo.root, Hook::Rewrite).unwrap();
     let bin = repo.root.with_file_name("bin");
     std::fs::create_dir(&bin).unwrap();
     let seen = repo.root.with_file_name("seen");

@@ -19,6 +19,7 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
@@ -46,12 +47,16 @@ use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_key;
 use big_cartridges_core::registry::version_pin;
 use intxt_core::UNIVERSE;
+use intxt_core::client::Activity;
 use intxt_core::client::Caller;
 use intxt_core::client::Index;
 use intxt_core::client::IntxtError;
 use intxt_core::generic::Body;
 use intxt_core::generic::Intxt;
 use intxt_core::generic::Title;
+use intxt_core::work::AgentSession;
+use intxt_core::work::Worktree;
+use intxt_core::work::WorktreeOp;
 use serde_json::Value;
 use service_client_core_rs::Client;
 use service_client_core_rs::xrpc::HttpTransport;
@@ -72,6 +77,8 @@ pub enum Error {
     AllocationUnknown(#[source] ClientError<DrawersError>),
     #[error("documents: {0}")]
     Docs(#[from] ClientError<DocsError>),
+    #[error(transparent)]
+    Intxt(#[from] IntxtError),
     #[error("new document is not owned and listed")]
     NotListed,
     /// Cabinet would refuse the index's records, after the drawer and document were made.
@@ -102,6 +109,37 @@ impl<H: HttpTransport + Clone> Native<H> {
 
     fn client(&self) -> Client<Xrpc<H>> {
         Client::new(Xrpc(self.0.clone()))
+    }
+
+    /// Read private capture summaries without acquiring a write or transcript handle.
+    pub async fn recent(&self, capture: DrawerId, limit: u32) -> Result<Vec<Activity>, Error> {
+        let reach = DrawerReach {
+            access: DrawerAccess::Read,
+            read: DatumKinds::Only(
+                [Worktree::ID, WorktreeOp::ID, AgentSession::ID]
+                    .map(|id| DatumTag::new(id).expect("a record id is a datum tag"))
+                    .into(),
+            ),
+            write: DatumKinds::Only(Default::default()),
+        };
+        let handle = self
+            .client()
+            .call(
+                RequestContext::root(),
+                MintDocCapability {
+                    capability: None,
+                    rights: Rights::USE,
+                    subject: None,
+                    scope: DocScope {
+                        drawers: [(DocId::new(capture.node().0), reach)].into(),
+                        ..DocScope::default()
+                    },
+                },
+            )
+            .await?;
+        Ok(Caller::new(self.0.clone(), handle.capability_id)
+            .recent(capture, limit)
+            .await?)
     }
 
     /// Publishes intxt's records as a record-only cartridge under the node's own publisher, installs

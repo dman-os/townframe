@@ -18,11 +18,12 @@ use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_ndk_testing::TestNode;
 use intxt_core::capture::Batch;
-use intxt_core::capture::RecordedIds;
 use intxt_core::client::Recorder;
 use intxt_core::work;
 use serde_json::Value;
 use serde_json::json;
+
+mod projection;
 
 /// The node's capture drawer and the operator's actor URL (`gitClone.machine`), as the CLI finds
 /// them: a drawer the operator's realm owns, and the actor a minted handle is bound to.
@@ -233,6 +234,120 @@ async fn a_batch_becomes_the_work_datums_and_a_replay_writes_nothing_new() {
         .unwrap();
     // session, repo, clone, worktree, one op log: five documents, still.
     assert_eq!(view.docs.len(), 5, "{:?}", view.docs);
+}
+
+#[tokio::test]
+async fn recent_crosses_log_boundary() {
+    let node = installed().await;
+    let (drawer, machine) = capture_drawer(&node).await;
+    let mut first = first_batch();
+    first
+        .session
+        .imported
+        .turns
+        .get_mut("turn-1")
+        .unwrap()
+        .tool_calls[0]
+        .output = Some("private output not for inventory".into());
+    let mut other = first.worktrees[0].clone();
+    other.identity.root = "/other".into();
+    other.identity.worktree_id = "worktree-2".into();
+    other.ops[0].at = "2026-12-13T09:00:00Z".parse().unwrap();
+    let op = first.worktrees[0].ops[0].clone();
+    first.worktrees[0].ops.resize(257, op);
+    first.worktrees.push(other);
+    let recorded = Recorder::new(node.caller(), drawer, machine.clone(), "recent-1".into())
+        .record(&first)
+        .await
+        .unwrap();
+    let native = crate::Native::new(node.caller());
+    let recent = |rows| serde_json::to_value(rows).unwrap();
+    let selectors = |rows: &Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["selector"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let rows = recent(native.recent(drawer, 3).await.unwrap());
+    assert_eq!(
+        selectors(&rows),
+        ["worktree-1:256", "worktree-1:255", "worktree-1:254"]
+    );
+    assert_eq!(rows[3]["harness"], "acp");
+    assert!(
+        !rows
+            .to_string()
+            .contains("private output not for inventory")
+    );
+    assert_eq!(
+        selectors(&recent(native.recent(drawer, 100).await.unwrap())).len(),
+        100
+    );
+
+    first.session.imported = Default::default();
+    first.worktrees.truncate(1);
+    let wt = &mut first.worktrees[0];
+    wt.docs = recorded.worktrees["/repo"].docs.clone();
+    wt.next_seq = 257;
+    wt.ops.truncate(1);
+    wt.ops[0].cause = None;
+    let worktree_doc = doc(wt.docs.worktree.as_deref().unwrap()).unwrap();
+    Recorder::new(node.caller(), drawer, machine, "recent-2".into())
+        .record(&first)
+        .await
+        .unwrap();
+    let rows = recent(native.recent(drawer, 3).await.unwrap());
+    assert_eq!(
+        selectors(&rows),
+        ["worktree-1:257", "worktree-1:256", "worktree-1:255"]
+    );
+
+    // A worktree record cannot turn a pointer into authority over another drawer's log.
+    let key = DatumKey::from_text(work::Worktree::ID, "main").unwrap();
+    let mut worktree = read_datum(&node, &worktree_doc, work::Worktree::ID, "main").await;
+    let (elsewhere, machine) = capture_drawer(&node).await;
+    let foreign = Recorder::new(node.caller(), elsewhere, machine, "outside".into())
+        .record(&first_batch())
+        .await
+        .unwrap();
+    let foreign_doc = doc(foreign.worktrees["/repo"].docs.worktree.as_deref().unwrap()).unwrap();
+    let foreign = read_datum(&node, &foreign_doc, work::Worktree::ID, "main").await;
+    worktree["opLogs"][1]["doc"] = foreign["opLogs"][0]["doc"].clone();
+    let capability = node
+        .caller()
+        .call(MintDocCapability {
+            capability: None,
+            scope: DocScope {
+                write: DocScope::read_all([worktree_doc.clone()]),
+                ..DocScope::default()
+            },
+            rights: Rights::USE,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .capability_id;
+    node.caller()
+        .call(big_cabinet_core::doc::WriteDatums {
+            capability,
+            command: None,
+            drawer,
+            doc_id: worktree_doc,
+            mode: big_cabinet_core::doc::WriteMode::AtCurrent,
+            set: [(key, worktree)].into(),
+            remove: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        native.recent(drawer, 3).await,
+        Err(crate::Error::Intxt(
+            intxt_core::client::IntxtError::Cabinet(service_core_rs::ClientError::Method(
+                big_cabinet_core::doc::DocsError::Denied
+            ),)
+        ))
+    ));
 }
 
 #[tokio::test]

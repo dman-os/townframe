@@ -1,15 +1,7 @@
-//! git's `post-rewrite` hook in the clones capture records (the capture-adapter ADR §3): git
-//! reports the exact old → new pairs of an amend or a rebase, which no later look at the reflog
-//! or at patch ids can recover as reliably.
-//!
-//! The hook is installed only when the operator enables a worktree of the clone
-//! ([`crate::host::enable`]), and removed when the last of them is disabled
-//! ([`crate::host::disable`]). It is a small `sh` script that execs
-//! `day intxt capture git-rewrite`, which reads git's stdin ([`parse_post_rewrite`]) and records
-//! the pairs through the host ([`crate::host::prepare_rewrite`]). The script carries [`MARKER`]
-//! so a later install recognises its own hook. A `post-rewrite` that is not ours is never
-//! overwritten, chained or removed: it is the operator's, and capture says so
-//! ([`HookState::ForeignPostRewrite`]) instead.
+//! Install capture's Git hooks only on explicit enablement. The hooks are shared by linked
+//! worktrees, while the command checks consent in the worktree Git actually ran it in.
+//! `post-commit` observes ordinary commits; `post-rewrite` supplies exact amend or rebase pairs
+//! (`parse_post_rewrite`). A foreign hook is never overwritten, chained or removed.
 
 use crate::Error;
 use crate::git::Git;
@@ -19,21 +11,44 @@ use serde::Serialize;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// The line that marks a `post-rewrite` hook as capture's own.
-pub const MARKER: &str = "# intxt-capture: managed post-rewrite hook";
-
-fn script() -> String {
-    format!("#!/bin/sh\n{MARKER}\nexec day intxt capture git-rewrite \"$1\"\n")
+#[derive(Debug, Clone, Copy)]
+pub enum Hook {
+    Commit,
+    Rewrite,
 }
 
-/// What capture knows of the `post-rewrite` hook of a clone, kept in each worktree's local state.
+impl Hook {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Commit => "post-commit",
+            Self::Rewrite => "post-rewrite",
+        }
+    }
+
+    fn marker(self) -> String {
+        format!("# intxt-capture: managed {} hook", self.name())
+    }
+
+    fn script(self) -> String {
+        let command = match self {
+            Self::Commit => "git-commit",
+            Self::Rewrite => "git-rewrite \"$1\"",
+        };
+        format!(
+            "#!/bin/sh\n{}\nexec day intxt capture {command}\n",
+            self.marker()
+        )
+    }
+}
+
+/// What capture knows of one hook in a clone, kept in the worktree's local state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookState {
     /// The hook is capture's and is in place.
     Installed,
-    /// A `post-rewrite` that is not capture's is there, so none was installed and rewrites are
-    /// not seen exactly (an intxt falls back to patch ids).
-    ForeignPostRewrite,
+    /// The operator already has a hook here; capture left it alone.
+    #[serde(alias = "ForeignPostRewrite")]
+    Foreign,
     /// Installing failed (a read-only hooks directory, say). Enabling the worktree again tries
     /// again.
     Failed { reason: String },
@@ -41,11 +56,12 @@ pub enum HookState {
 
 impl HookState {
     /// The sentence for `day intxt capture status`.
-    pub fn describe(&self) -> String {
+    pub fn describe(&self, hook: Hook) -> String {
+        let name = hook.name();
         match self {
-            Self::Installed => "post-rewrite installed".to_owned(),
-            Self::ForeignPostRewrite => "hook not installed: foreign post-rewrite".to_owned(),
-            Self::Failed { reason } => format!("hook install failed: {reason}"),
+            Self::Installed => format!("{name} installed"),
+            Self::Foreign => format!("hook not installed: foreign {name}"),
+            Self::Failed { reason } => format!("{name} install failed: {reason}"),
         }
     }
 }
@@ -65,63 +81,61 @@ impl Install {
     pub fn state(&self) -> HookState {
         match self {
             Self::Installed(_) | Self::AlreadyInstalled(_) => HookState::Installed,
-            Self::Foreign(_) => HookState::ForeignPostRewrite,
+            Self::Foreign(_) => HookState::Foreign,
         }
     }
 }
 
 /// The clone's `post-rewrite` hook path: `git rev-parse --git-path hooks`, which follows
 /// `core.hooksPath` and is the clone's own directory shared by all its linked worktrees.
-fn post_rewrite_path(root: &Path) -> Result<PathBuf, Error> {
+fn hook_path(root: &Path, hook: Hook) -> Result<PathBuf, Error> {
     Ok(PathBuf::from(Git::new(root).text(&[
         "rev-parse",
         "--path-format=absolute",
         "--git-path",
         "hooks",
     ])?)
-    .join("post-rewrite"))
+    .join(hook.name()))
 }
 
-/// What the clone of a worktree has at its `post-rewrite` path, read without changing anything.
+/// What Git finds at the hook path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PostRewrite {
+pub enum HookFile {
     Absent(PathBuf),
-    /// A hook carrying [`MARKER`]: capture's.
+    /// A hook carrying this hook's marker.
     Ours(PathBuf),
     /// A hook that is not capture's, which capture never overwrites.
     Foreign(PathBuf),
 }
 
-/// Looks at the `post-rewrite` hook of the clone of the worktree at `root`, as
-/// [`install_post_rewrite`] would find it.
-pub fn inspect_post_rewrite(root: &Path) -> Result<PostRewrite, Error> {
-    let path = post_rewrite_path(root)?;
+/// Inspect the hook without changing it.
+pub fn inspect(root: &Path, hook: Hook) -> Result<HookFile, Error> {
+    let path = hook_path(root, hook)?;
+    let marker = hook.marker();
     match std::fs::read(&path) {
         Ok(existing)
             if String::from_utf8_lossy(&existing)
                 .lines()
-                .any(|line| line == MARKER) =>
+                .any(|line| line == marker) =>
         {
-            Ok(PostRewrite::Ours(path))
+            Ok(HookFile::Ours(path))
         }
-        Ok(_) => Ok(PostRewrite::Foreign(path)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PostRewrite::Absent(path)),
+        Ok(_) => Ok(HookFile::Foreign(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HookFile::Absent(path)),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Installs capture's `post-rewrite` hook in the clone of the worktree at `root`.
-///
-/// The hook's path is [`post_rewrite_path`]'s. Installing is idempotent: our
-/// hook is rewritten only when its text differs, and made executable if it is not.
-pub fn install_post_rewrite(root: &Path) -> Result<Install, Error> {
-    let path = post_rewrite_path(root)?;
+/// Install a hook in the clone. An up-to-date managed hook only has its executable bit checked.
+pub fn install(root: &Path, hook: Hook) -> Result<Install, Error> {
+    let path = hook_path(root, hook)?;
     let hooks = path.parent().expect("a hook path has a directory");
-    let wanted = script();
+    let wanted = hook.script();
+    let marker = hook.marker();
     match std::fs::read(&path) {
         Ok(existing) => {
             let existing = String::from_utf8_lossy(&existing);
-            if !existing.lines().any(|line| line == MARKER) {
+            if !existing.lines().any(|line| line == marker) {
                 return Ok(Install::Foreign(path));
             }
             if existing == wanted {
@@ -134,23 +148,21 @@ pub fn install_post_rewrite(root: &Path) -> Result<Install, Error> {
     }
     std::fs::create_dir_all(hooks)?;
     // Through a temporary file in the same directory, so git never runs a half-written hook.
-    let temporary = hooks.join("post-rewrite.intxt-tmp");
+    let temporary = hooks.join(format!("{}.intxt-tmp", hook.name()));
     std::fs::write(&temporary, wanted)?;
     make_executable(&temporary)?;
     std::fs::rename(&temporary, &path)?;
     Ok(Install::Installed(path))
 }
 
-/// Removes capture's `post-rewrite` hook from the clone of the worktree at `root`, and answers
-/// the path it removed. A hook that is not ours is left alone, as is a clone with no hook, and
-/// both answer `None`.
-pub fn uninstall_post_rewrite(root: &Path) -> Result<Option<PathBuf>, Error> {
-    match inspect_post_rewrite(root)? {
-        PostRewrite::Ours(path) => {
+/// Remove a managed hook, leaving a missing or foreign one alone.
+pub fn uninstall(root: &Path, hook: Hook) -> Result<Option<PathBuf>, Error> {
+    match inspect(root, hook)? {
+        HookFile::Ours(path) => {
             std::fs::remove_file(&path)?;
             Ok(Some(path))
         }
-        PostRewrite::Absent(_) | PostRewrite::Foreign(_) => Ok(None),
+        HookFile::Absent(_) | HookFile::Foreign(_) => Ok(None),
     }
 }
 

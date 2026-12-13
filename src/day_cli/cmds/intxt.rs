@@ -59,10 +59,10 @@ pub enum IntxtCommands {
         /// The intxt's id, or a prefix of it that names one intxt
         intxt: String,
     },
-    /// Enable capture in a worktree, say what it holds, and record git's rewrites
+    /// Enable capture, list private activity, or record Git observations
     ///
     /// Nothing is written into a clone until `capture enable` is run for one of its worktrees.
-    /// These commands act on the current directory's worktree.
+    /// `recent` reads across recorded worktrees; the consent commands act on the current worktree.
     Capture {
         #[clap(subcommand)]
         command: capture::CaptureCommands,

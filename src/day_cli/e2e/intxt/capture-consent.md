@@ -3,7 +3,7 @@
 An amend before `enable` records nothing: no capture drawer is made and the node holds only its
 default drawer. A `post-rewrite` hook that is not capture's is never touched: enable reports it and
 installs nothing, so rewrites are not seen exactly (a session's observation still records the moves
-it finds).
+it finds). An independent `post-commit` hook is treated the same way.
 
 ```console
 $ day node init
@@ -25,18 +25,20 @@ none
 $ sh -c '"$DAY" drawers ls | grep -c owner'
 1
 
-$ sh -c 'cd repo && printf "#!/bin/sh\necho foreign\n" > .git/hooks/post-rewrite && chmod +x .git/hooks/post-rewrite'
+$ sh -c 'cd repo && printf "#!/bin/sh\necho foreign\n" > .git/hooks/post-rewrite && cp .git/hooks/post-rewrite .git/hooks/post-commit && chmod +x .git/hooks/post-rewrite .git/hooks/post-commit'
 
 $ sh -c 'cd repo && "$DAY" intxt capture enable'
 capture enabled in [..]/repo
 hook not installed: foreign post-rewrite
+hook not installed: foreign post-commit
 
-$ sh -c 'cd repo && cat .git/hooks/post-rewrite'
+$ sh -c 'cd repo && cmp .git/hooks/post-commit .git/hooks/post-rewrite && cat .git/hooks/post-rewrite'
 #!/bin/sh
 echo foreign
 
 $ sh -c 'cd repo && "$DAY" intxt capture status | grep "^hook"'
 hook      hook not installed: foreign post-rewrite
+hook      hook not installed: foreign post-commit
 
 $ day node stop
 server stopped (pid [..])
