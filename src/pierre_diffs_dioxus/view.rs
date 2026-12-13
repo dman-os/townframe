@@ -645,11 +645,12 @@ mod tests {
     }
 
     /// The page with the bulky constants elided: the shadow root's stylesheet (Pierre's 30 KB core
-    /// CSS and the theme CSS, carried by the host's `data-dioxus-shadow-sheet` attribute; their
+    /// CSS and the theme CSS, carried by the component's `stylesheet` input; their
     /// presence and order are what matter) and the icon sprite.
     fn outline(dom: &VirtualDom) -> String {
         let html = dioxus_ssr::render(dom);
-        const SHEET: &str = "data-dioxus-shadow-sheet=\"";
+        assert!(!html.contains("data-dioxus-shadow"));
+        const SHEET: &str = "stylesheet=\"";
         let (sheet_start, rest) = html
             .split_once(SHEET)
             .expect("the shadow host carries its stylesheet");

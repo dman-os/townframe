@@ -4,11 +4,9 @@
 //! its `NodeKey` (Dioxus then diffs children by identity, so a window of rows that shifts moves
 //! nodes instead of rewriting them). Three things in the model are not plain elements:
 //!
-//! * A shadow host renders with `data-dioxus-shadow`. Dioxus's patched interpreter attaches a
-//!   real shadow root to such an element and parents its children there; on an unpatched
-//!   interpreter the attribute is inert and the same children stay in the light DOM. Either way
-//!   the first child is Pierre's stylesheet, because the port leaves the core CSS to the
-//!   embedder (upstream's `diffs-container` adopts it).
+//! * `diffs-container` takes its private core and theme CSS as one `stylesheet` input. A
+//!   guest sends this public element; an in-process embedder can resolve it directly with
+//!   [`DiffContainer`]. Neither the model nor the wire names a renderer-private element.
 //! * The host's light children (annotation wrappers, header slots) are not rendered where the
 //!   model keeps them. A `<slot name="x">` in the shadow tree renders the host's children whose
 //!   `slot` attribute is `x`, as fallback content of the slot element, which shows them whether
@@ -58,6 +56,12 @@ fn attribute_name(name: &str) -> &'static str {
         }
     })
 }
+
+/// In-process binding for `diffs-container`. The embedder provides this in context to
+/// consume a stable key, host attributes/listeners, stylesheet and ordered children.
+/// Without it the renderer emits the public element for a remote host to resolve.
+#[derive(Clone, Copy)]
+pub struct DiffContainer(pub fn(u64, Vec<Attribute>, String, Vec<Element>) -> Element);
 
 pub(crate) struct Renderer<'a> {
     pub(crate) document: &'a Document,
@@ -135,16 +139,12 @@ impl Renderer<'_> {
             attributes.extend(pointers.listeners(key));
         }
         let children: Vec<Element> = if let Some(shadow_root) = document.shadow_root(key) {
-            attributes.push(Attribute::new("data-dioxus-shadow", "", None, false));
-            // The shadow root's stylesheet (Pierre's core CSS, then the text of every `<style>`
-            // Pierre put anywhere in this shadow tree, such as its theme) rides on the host as an
-            // attribute, which the interpreter adopts as a constructable sheet; those `<style>`
-            // elements are not rendered (see `node`). A `<style>` element would be refused by a
-            // CSP without `'unsafe-inline'` in `style-src-elem` (the web shell's), while an
-            // attribute's text is data. A style's position in the tree does not change what it
-            // styles: it applies to the whole shadow tree either way.
+            assert_eq!(tag, "diffs-container");
+            // Keep styles in document order. The host installs the combined rules as a
+            // private sheet without creating an inline style in a CSP-protected browser.
             let mut sheet = CORE_CSS.to_string();
-            let mut pending = document.child_nodes(shadow_root);
+            let content = document.child_nodes(shadow_root);
+            let mut pending: Vec<_> = content.iter().rev().copied().collect();
             while let Some(child) = pending.pop() {
                 // Pierre's document names HTML elements in upper case (`STYLE`).
                 if document.tag_name(child).eq_ignore_ascii_case("style") {
@@ -152,20 +152,18 @@ impl Renderer<'_> {
                     sheet.push_str(&document.text_content(child));
                 } else if document.shadow_root(child).is_none() {
                     // A nested shadow host's tree is its own: its styles go on its own sheet.
-                    pending.extend(document.child_nodes(child));
+                    pending.extend(document.child_nodes(child).into_iter().rev());
                 }
             }
-            attributes.push(Attribute::new(
-                "data-dioxus-shadow-sheet",
-                sheet,
-                None,
-                false,
-            ));
-            let content = document.child_nodes(shadow_root);
-            content
+            let children = content
                 .into_iter()
                 .map(|child| self.node(child, Some(key)))
-                .collect()
+                .collect();
+            if let Some(DiffContainer(render)) = try_consume_context() {
+                return render(key_id, attributes, sheet, children);
+            }
+            attributes.push(Attribute::new("stylesheet", sheet, None, false));
+            children
         } else if tag == "slot" {
             let name = document.get_attribute(key, "name").unwrap_or_default();
             host.into_iter()

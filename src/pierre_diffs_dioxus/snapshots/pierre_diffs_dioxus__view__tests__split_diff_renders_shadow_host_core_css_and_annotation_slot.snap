@@ -2,7 +2,7 @@
 source: src/pierre_diffs_dioxus/view.rs
 expression: outline(&dom)
 ---
-<diffs-container data-dioxus-shadow="" data-dioxus-shadow-sheet="<core css, theme css>">
+<diffs-container stylesheet="<core css, theme css>">
 <div data-change-type="change" data-diffs-header="default">
 <div data-header-content="">
 <slot name="header-prefix">

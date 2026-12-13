@@ -2884,6 +2884,7 @@ version = "0.1.0"
 dependencies = [
  "clay_dioxus_kit",
  "clay_dioxus_specimens",
+ "clay_surface",
  "console_error_panic_hook",
  "dioxus",
  "dioxus-native",
@@ -8610,6 +8611,7 @@ version = "0.1.0"
 dependencies = [
  "clay_dioxus_kit",
  "clay_mdk",
+ "clay_surface",
  "dioxus",
  "dioxus-core",
  "micro_layout_manifest",

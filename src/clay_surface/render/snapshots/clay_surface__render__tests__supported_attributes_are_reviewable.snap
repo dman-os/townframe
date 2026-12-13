@@ -59,6 +59,7 @@ expression: supported
 - high
 - optimum
 - media
+- stylesheet
 - data-testid
 - data-state
 - data-value

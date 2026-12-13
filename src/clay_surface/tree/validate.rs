@@ -530,10 +530,12 @@ fn validate_element_attribute(
     ns: Option<&str>,
 ) -> Result<(), PresentationError> {
     match (tag, element_ns, name, ns) {
-        ("style", None, "media", None) => Ok(()),
-        ("style", None, "title", None) | (_, _, "media", _) => Err(PresentationError::Unsupported(
-            format!("attribute name or namespace: {name} on <{tag}>"),
-        )),
+        ("style", None, "media", None) | ("diffs-container", None, "stylesheet", None) => Ok(()),
+        ("style", None, "title", None) | (_, _, "media" | "stylesheet", _) => {
+            Err(PresentationError::Unsupported(format!(
+                "attribute name or namespace: {name} on <{tag}>"
+            )))
+        }
         _ => Ok(()),
     }
 }

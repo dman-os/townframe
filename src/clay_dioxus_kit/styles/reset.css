@@ -9,8 +9,8 @@
     min-height: 100%;
   }
 
-  /* Presentation hosts do not introduce a layout box, including on light-DOM renderers. */
-  [data-ct-mount] {
+  /* Only transparent presentations collapse. Measured components keep their own host box. */
+  [data-ct-mount]:not([data-ct-box]) {
     display: contents;
   }
 

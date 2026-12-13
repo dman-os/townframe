@@ -236,6 +236,7 @@ fn supported_attributes_are_reviewable() {
         "high",
         "optimum",
         "media",
+        "stylesheet",
         "data-testid",
         "data-state",
         "data-value",
