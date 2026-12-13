@@ -985,6 +985,16 @@ mod blackbox {
             // The binary's absolute path for `sh -c` steps, which cannot resolve it through
             // trycmd.
             suite.env("DAY", day_bin().to_string_lossy().into_owned());
+            // `day` on PATH as the operator has it: capture's `post-rewrite` hook execs `day` by
+            // name, so a real `git commit --amend` in a case records through the hook.
+            let bin_dir = day_bin()
+                .parent()
+                .expect("the day binary is in a directory");
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            suite.env(
+                "PATH",
+                format!("{}:{}", bin_dir.display(), path.to_string_lossy()),
+            );
             // Success is reported on stdout; tracing goes to stderr and is silenced suite-wide so
             // snapshots assert real output, while errors still surface.
             suite.env("RUST_LOG", "error");
