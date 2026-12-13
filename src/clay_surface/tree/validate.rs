@@ -26,7 +26,7 @@ impl<C: Clone> SurfaceTree<C> {
         )
     }
 
-    fn charge_work(work: &mut usize, amount: usize) -> Result<(), PresentationError> {
+    pub(super) fn charge_work(work: &mut usize, amount: usize) -> Result<(), PresentationError> {
         Self::charge(work, amount, Self::MAX_BATCH_WORK, "batch work limit")
     }
 
@@ -195,7 +195,7 @@ impl<C: Clone> SurfaceTree<C> {
         bytes: &mut usize,
         work: &mut usize,
     ) -> Result<(), PresentationError> {
-        Self::charge_work(work, self.stack.len() + 1)?;
+        Self::charge_work(work, 1)?;
         Self::charge(
             bytes,
             std::mem::size_of::<Mutation<C>>(),

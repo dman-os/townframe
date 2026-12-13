@@ -706,6 +706,51 @@ fn subtree_depth_and_clone_expansion_are_bounded_before_recursing_or_allocating(
 }
 
 #[test]
+fn dropping_a_subtree_rejects_a_stale_stack_entry_even_before_pop() {
+    for operation in [
+        Mutation::Remove,
+        Mutation::ReplaceWith(0),
+        Mutation::SetText("new".into()),
+    ] {
+        // The counter's text (2) is still on the stack when its parent (1) drops it.
+        // Balance the stack so a missing liveness check would accept this batch.
+        let mut batch = vec![Mutation::PushId(2), Mutation::PushId(1)];
+        let keeps_parent = matches!(operation, Mutation::SetText(_));
+        batch.push(operation);
+        if keeps_parent {
+            batch.push(Mutation::Pop);
+        }
+        batch.push(Mutation::Pop);
+        assert_eq!(
+            assert_terminal(&batch, false),
+            PresentationError::InvalidBatch("removed node remains on stack".into())
+        );
+    }
+}
+
+#[test]
+fn building_a_wide_window_does_not_rescan_pending_siblings_for_each_edit() {
+    // A virtualized diff creates a window of rows before appending them together.
+    // Attribute and child edits to one row cannot invalidate pending siblings.
+    let mut batch = Vec::new();
+    for _ in 0..180 {
+        batch.push(element("div", None));
+        for _ in 0..8 {
+            batch.push(element("span", None));
+            batch.push(text_attr("class", None, "token"));
+            batch.push(Mutation::CreateText("word".into()));
+            batch.push(Mutation::AppendChildren(1));
+        }
+        batch.push(Mutation::AppendChildren(8));
+    }
+    batch.push(Mutation::AppendChildren(180));
+    let mut tree = SurfaceTree::new();
+    tree.apply(&batch).unwrap();
+    assert_eq!(tree.node(SurfaceNodeId::ROOT).children.len(), 180);
+    assert_eq!(tree.text_content(), "word".repeat(180 * 8));
+}
+
+#[test]
 fn batch_work_limits_cover_cloned_bytes_and_repeated_sibling_scans() {
     let mut tree = SurfaceTree::new();
     tree.apply(&[
