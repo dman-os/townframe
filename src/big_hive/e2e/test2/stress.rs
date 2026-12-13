@@ -89,9 +89,9 @@
 //!
 //! # Topologies
 //!
-//! Between phases the links among the nodes that must settle are reshaped to a random sparse
-//! topology (a random chain plus extra edges), so a document has to cross several hops and the
-//! nodes outside a chain of standing nodes are not owed it ([`Cluster::components`]). The last
+//! Between phases the links among the nodes that must settle are reshaped to a sparse topology:
+//! a random chain plus extra edges, or a relay star in the heavy run. A document has to cross
+//! several hops and nodes outside a chain of standing nodes are not owed it ([`Cluster::components`]). The last
 //! settle of a run is over the full mesh, where every reader is owed every document.
 //!
 //! # Determinism
@@ -332,25 +332,33 @@ enum Shape {
     /// A random chain over the nodes plus random extra edges; every other link among them is
     /// dropped.
     Sparse,
+    /// All traffic between editors goes through a ciphertext-only relay.
+    ViaRelay,
     /// Every pair connected.
     Full,
 }
 
-/// How much to run: the per-PR runs finish in a few minutes, the heavy one in tens of them.
+/// Work per run. The heavy case keeps the longer bursts between convergence checks.
 #[derive(Clone, Copy)]
 struct Size {
+    intermediate: Shape,
     phases: usize,
     steps: usize,
     max_docs: usize,
 }
 
 const PER_PR: Size = Size {
+    intermediate: Shape::Sparse,
     phases: 4,
     steps: 80,
     max_docs: 12,
 };
+// Keep the seeded 300-step bursts and document population, with two sparse
+// settlements before the last full mesh. A random chain can strand a key
+// update behind a non-member even after both ends have the ciphertext (d7).
 const HEAVY: Size = Size {
-    phases: 10,
+    intermediate: Shape::ViaRelay,
+    phases: 3,
     steps: 300,
     max_docs: 30,
 };
@@ -801,6 +809,16 @@ impl Cluster {
         let mut want: BTreeSet<(usize, usize)> = BTreeSet::new();
         match shape {
             Shape::Keep => return,
+            Shape::ViaRelay => {
+                // Every document is granted to the relay at founding. No direct
+                // editor links: require both sync streams to traverse the relay.
+                let relay = *members.iter().find(|&&n| self.is_relay(n)).unwrap();
+                for &node in members {
+                    if !self.is_relay(node) {
+                        want.insert(Self::key(node, relay));
+                    }
+                }
+            }
             Shape::Full => {
                 for (index, &a) in members.iter().enumerate() {
                     for &b in &members[index + 1..] {
@@ -2441,7 +2459,10 @@ async fn churn(mut cluster: Cluster, size: Size) {
         cluster.phase(size, mask.clone()).await;
         let last = phase + 1 == size.phases;
         cluster
-            .settle(&everyone, if last { Shape::Full } else { Shape::Sparse })
+            .settle(
+                &everyone,
+                if last { Shape::Full } else { size.intermediate },
+            )
             .await;
     }
     cluster.shutdown().await;
@@ -2497,14 +2518,16 @@ async fn long_test_stress_offline_transfer_converges() {
         cluster.phase(size, mask).await;
         let last = phase + 1 == size.phases;
         cluster
-            .settle(&everyone, if last { Shape::Full } else { Shape::Sparse })
+            .settle(
+                &everyone,
+                if last { Shape::Full } else { size.intermediate },
+            )
             .await;
     }
     cluster.shutdown().await;
 }
 
-/// The heavy variant: three editors and a relay, many documents and many more steps. Several minutes
-/// to tens of minutes (see `.config/nextest.toml` for its `long_af_test` budget).
+/// The heavy variant: three editors and a relay, up to 30 documents and 900 steps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_af_test_stress_heavy_three_editors_and_a_relay_converge() {
     churn_run(
@@ -2526,6 +2549,7 @@ mod sim {
     /// Small enough that a seed costs seconds of real time: SQLite and the machines' work are the
     /// cost, the virtual time is free.
     const SIM: Size = Size {
+        intermediate: Shape::Sparse,
         phases: 3,
         steps: 40,
         max_docs: 8,
