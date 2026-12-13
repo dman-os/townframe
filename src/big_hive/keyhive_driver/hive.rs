@@ -222,6 +222,8 @@ async fn report_closed<D, S, R>(
         .map(|op| *op.digest().raw.as_bytes())
         .collect();
     tracing::info!(
+        ?doc,
+        origins = ?still.iter().map(|item| hex_prefix(item.group_secret_origin_hash.raw.as_bytes())).collect::<Vec<_>>(),
         items = items.len(),
         closed_after_cgka,
         start,

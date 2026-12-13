@@ -1939,8 +1939,9 @@ impl Cluster {
                 }
             }
             let mut fingerprint = String::new();
+            let report_due = reported.elapsed() >= Duration::from_secs(10);
             for doc in 0..self.ledgers.len() {
-                self.judge_doc(doc, members, &mut pending, &mut fingerprint)
+                self.judge_doc(doc, members, &mut pending, &mut fingerprint, report_due)
                     .await;
             }
             for (node, held) in &self.owed {
@@ -2007,7 +2008,7 @@ impl Cluster {
                 }
             } else {
                 stable = None;
-                if reported.elapsed() >= Duration::from_secs(10) {
+                if report_due {
                     reported = Instant::now();
                     self.note(format!(
                         "not quiet after {:?}, still pending:\n  {}",
@@ -2138,12 +2139,34 @@ impl Cluster {
         groups
     }
 
+    // INSTR: a relay can forward a ciphertext before it learns the CGKA origin.
+    // Correlate with `decrypt left items closed` at the stall report, not on
+    // every convergence probe. Read public operations without driving another sync.
+    async fn encryption_views(&self, doc: usize, members: &[usize]) -> String {
+        let id = self.ledgers[doc].id;
+        let mut views = Vec::new();
+        for &node in members {
+            let db = self.hosts[self.host_of(node)].db();
+            let digests: BTreeSet<_> = super::cgka_digests(db, id)
+                .await
+                .into_iter()
+                .map(|[a, b, c, d, ..]| format!("{a:02x}{b:02x}{c:02x}{d:02x}"))
+                .collect();
+            views.push((node, self.acl.effective(doc, node), digests));
+        }
+        format!(
+            "d{doc} {id:?} CGKA views {views:?}, links {:?}",
+            self.links.keys().collect::<Vec<_>>()
+        )
+    }
+
     async fn judge_doc(
         &self,
         doc: usize,
         members: &[usize],
         pending: &mut Vec<String>,
         fingerprint: &mut String,
+        report_due: bool,
     ) {
         let ledger = &self.ledgers[doc];
         let mark = pending.len();
@@ -2159,6 +2182,7 @@ impl Cluster {
             .collect();
         let owed = |node: usize| groups.iter().any(|group| group.contains(&node));
         let mut seen: Vec<(usize, Obs)> = Vec::new();
+        let mut report_gap = report_due;
         for &node in members {
             if self.is_relay(node) {
                 continue;
@@ -2170,6 +2194,10 @@ impl Cluster {
                         if state.automerge_heads_rev != state.tree_rev {
                             pending
                                 .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
+                            if report_gap {
+                                pending.push(self.encryption_views(doc, members).await);
+                                report_gap = false;
+                            }
                         }
                         let intruded: Vec<_> = obs.tokens.intersection(&self.intrusions).collect();
                         if !intruded.is_empty() {
