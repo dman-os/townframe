@@ -44,6 +44,16 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
                 writer.apply(&[
                     Mutation::MountComponent(reference),
                     Mutation::SetId(1),
+                    Mutation::CreateElement(("button".into(), None)),
+                    Mutation::SetAttribute((
+                        "slot".into(),
+                        None,
+                        AttributeValue::Text("tools".into()),
+                    )),
+                    Mutation::CreateText("Run".into()),
+                    Mutation::SetId(2),
+                    Mutation::AppendChildren(1),
+                    Mutation::AppendChildren(1),
                     Mutation::AppendChildren(1),
                 ])?;
                 *parent_writer.borrow_mut() = Some(writer);
@@ -58,12 +68,19 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
     let mut dom = VirtualDom::new_with_props(app, (components, viewer, parent));
     let mut tree = SurfaceTree::new();
     dom.rebuild(&mut tree);
-    assert_eq!(tree.text_content(), "0");
+    assert_eq!(tree.text_content(), "0Run");
     assert_eq!(mounts.get(), 1);
     let parent_writer = parent_writer.borrow().clone().unwrap();
-    parent_writer.apply(&[]).unwrap();
+    parent_writer
+        .apply(&[
+            Mutation::PushId(2),
+            Mutation::SetText("Running".into()),
+            Mutation::Pop,
+        ])
+        .unwrap();
     dom.wait_for_work().await;
     dom.render_immediate(&mut tree);
+    assert_eq!(tree.text_content(), "0Running");
     assert_eq!((mounts.get(), drops.get()), (1, 0));
     parent_writer
         .apply(&[
