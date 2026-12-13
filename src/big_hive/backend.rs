@@ -28,10 +28,9 @@
 //!   heads atomically; remote application records committed heads before answering reads,
 //!   independently of whether a frontier gets published. A revoked
 //!   author's change applies only if
-//!   it is an ancestor of (or equal to) those heads. A change that is not came after the
-//!   revocation as far as the revoker could see, whether it truly did or was backdated or only
-//!   arrived late: keyhive cannot tell them apart (`threat_model.md`, T5), so **the whiteout is
-//!   Keyline's semantics, not a choice of big_hive's**. A change outside the watermark is
+//!   it is an ancestor of (or equal to) those heads. Keyhive cannot distinguish a delayed
+//!   offline write from a backdated or post-revocation write (`threat_model.md`, T5).
+//!   Keyline leaves visibility to the content layer. Here a change outside the watermark is
 //!   withheld like a never-editor's (stored, relayed, not applied, not marked seen), so a later
 //!   grant or re-issued delegation (the author is an editor again) applies it at the next read.
 //!   The rules, all of them functions of the certificate set and the stored tree, so every

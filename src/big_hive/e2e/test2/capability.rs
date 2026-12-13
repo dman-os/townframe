@@ -640,8 +640,8 @@ async fn an_offline_editors_write_after_its_revocation_is_not_admitted() {
 /// `stale`. The downgrade's revocation retains the heads the owner had applied (`valid`), and a
 /// change by the revoked editor that does not precede them came after the revocation as far as
 /// the revoker can tell: `stale` was written offline and unseen by the owner, which Keyline
-/// cannot tell from a backdated or a post-revocation write (`threat_model.md`, T5). **The
-/// whiteout is Keyline's semantics, not a choice of big_hive's** (ADR 070, decision 4): the
+/// cannot tell from a backdated or a post-revocation write (`threat_model.md`, T5).
+/// **Withholding is our policy, not mandated by Keyline** (ADR 070, decision 4): the
 /// revoker is powerful, and the price of being conservative is that an admin's downgrade also
 /// takes the writes it had not seen. This replaces the earlier pin, which admitted `stale`
 /// because its author had held `Edit` (ADR 070's first rule, before the watermark was
