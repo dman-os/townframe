@@ -903,6 +903,9 @@ fn visible_events_reach_a_guest_onvisible_handler() {
     let visible = seen.borrow_mut().take().expect("onvisible handler ran");
     assert!(visible.is_intersecting().unwrap());
     assert_eq!(visible.get_intersection_ratio().unwrap(), 0.5);
+    // Browser events take the VisibleData serializer, not the already-serialized
+    // fast path above. The observation time must survive without reading a clock.
+    assert_eq!(serde_json::to_value(&*visible).unwrap()["time_ms"], 7);
     let bounding = visible.get_bounding_client_rect().unwrap();
     assert_eq!((bounding.origin.y, bounding.size.height), (10.0, 40.0));
     let root = visible.get_root_bounds().unwrap();
