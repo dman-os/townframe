@@ -16,6 +16,7 @@
 - Preserve both Git histories and the allocation repro. Do not change Cabinet, assume retryable allocation or treat delisting as withdrawal. Do not supply capture documents. No broad source query becomes a follow rule.
 - No shared refs to private docs, identifiers, paths, remote URLs, reflog prose, transcripts or tool output. External Git objects require independent repository access. No packs, application lifecycle, browser or agent protocol in this cut.
 - Work from the preservation merge of `342c6a545` and `a860ece34`. Run Cargo via `env -u CARGO_TARGET_DIR nix develop -c ...`. Commit by task; refresh changed crate API snapshots and `cargo x cli docs --bless` when interfaces change.
+- Before every blackbox run, run `cargo build -p day_cli` in the same dev shell. Nextest builds the test harness but not `target/debug/day`; `src/day_cli/e2e.rs::day_bin` rejects missing or stale binaries before exercising the CLI.
 
 ## Review focus
 
