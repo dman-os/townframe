@@ -7,6 +7,7 @@ This document contains the help content for the `day` command-line program.
 * [`day`↴](#day)
 * [`day node`↴](#day-node)
 * [`day node init`↴](#day-node-init)
+* [`day node pin-credentials`↴](#day-node-pin-credentials)
 * [`day node start`↴](#day-node-start)
 * [`day node stop`↴](#day-node-stop)
 * [`day node status`↴](#day-node-status)
@@ -82,6 +83,7 @@ Set up, run, stop and inspect the node
 ###### **Subcommands:**
 
 * `init` — Set up a new node directory with a fresh identity
+* `pin-credentials` — Verify and pin a legacy node's existing Linux credential backend
 * `start` — Serve the node on its socket in the foreground until SIGTERM or Ctrl-C
 * `stop` — Stop the background server and return once it has exited
 * `status` — Show the node's id, how it was reached, and what it runs (exit status 3 when no server is serving it)
@@ -102,6 +104,18 @@ Set up a new node directory with a fresh identity
 
 * `--relay` — Run the node as a relay: it accepts any peer and mirrors the drawers it is made a member of
 * `--json` — Print JSON instead of text
+
+
+
+## `day node pin-credentials`
+
+Verify and pin a legacy node's existing Linux credential backend
+
+**Usage:** `day node pin-credentials <BACKEND>`
+
+###### **Arguments:**
+
+* `<BACKEND>` — Backend holding this node's identity: secret-service or systemd-creds
 
 
 

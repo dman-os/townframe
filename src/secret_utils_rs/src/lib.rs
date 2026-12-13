@@ -41,6 +41,8 @@ pub use kek::MemoryKek;
 pub use kek::SecretBytes;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use kek::WebCryptoKek;
+#[cfg(target_os = "linux")]
+pub use store::LinuxBackend;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SecretStore;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

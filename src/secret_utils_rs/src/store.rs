@@ -15,6 +15,87 @@ use crate::validate_name;
 #[cfg(target_os = "linux")]
 use crate::systemd_credentials;
 
+/// Durable Linux keyrings only. Neither the session keyring nor the test mock can be pinned.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxBackend {
+    SecretService,
+    SystemdCreds,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for LinuxBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SecretService => "secret-service",
+            Self::SystemdCreds => "systemd-creds",
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::str::FromStr for LinuxBackend {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "secret-service" => Ok(Self::SecretService),
+            "systemd-creds" => Ok(Self::SystemdCreds),
+            _ => Err(
+                "expected a persistent Linux credential backend: secret-service or systemd-creds",
+            ),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxBackend {
+    fn connect(self) -> Res<Arc<keyring_core::CredentialStore>> {
+        match self {
+            Self::SecretService => Ok(zbus_secret_service_keyring_store::Store::new()?),
+            Self::SystemdCreds => Ok(systemd_credentials::Store::new(
+                systemd_credentials::default_root()?,
+            )?),
+        }
+    }
+
+    fn resolve(
+        pinned: Option<Self>,
+        mut open: impl FnMut(Self) -> Res<Arc<keyring_core::CredentialStore>>,
+    ) -> Res<(Self, Arc<keyring_core::CredentialStore>)> {
+        if let Some(backend) = pinned {
+            return open(backend)
+                .map(|store| (backend, store))
+                .map_err(|error| {
+                    error.wrap_err(format!("credential backend {backend} unavailable"))
+                });
+        }
+        match open(Self::SecretService) {
+            Ok(store) => Ok((Self::SecretService, store)),
+            Err(first) => open(Self::SystemdCreds)
+                .map(|store| (Self::SystemdCreds, store))
+                .map_err(|error| error.wrap_err(format!("no persistent credential backend available (secret-service: {first:#}; systemd-creds failed)"))),
+        }
+    }
+
+    /// Choose once for a new identity. Persist the returned backend with its public id.
+    pub async fn select() -> Res<(Self, SecretStore)> {
+        let (backend, store) = tokio::task::spawn_blocking(|| Self::resolve(None, Self::connect))
+            .await
+            .expect(ERROR_TOKIO)?;
+        Ok((backend, SecretStore { store: Some(store) }))
+    }
+
+    /// Open exactly this backend, even if a different backend is now preferred or available.
+    pub async fn open(self) -> Res<SecretStore> {
+        let (_, store) =
+            tokio::task::spawn_blocking(move || Self::resolve(Some(self), Self::connect))
+                .await
+                .expect(ERROR_TOKIO)?;
+        Ok(SecretStore { store: Some(store) })
+    }
+}
+
 /// Standalone storage for opaque byte secrets in an operating-system keyring.
 pub struct SecretStore {
     store: Option<Arc<keyring_core::CredentialStore>>,
@@ -79,34 +160,20 @@ impl SecretStore {
 
     #[cfg(target_os = "linux")]
     fn platform_store() -> Res<Arc<keyring_core::CredentialStore>> {
-        match zbus_secret_service_keyring_store::Store::new() {
-            Ok(store) => {
-                tracing::info!("using freedesktop Secret Service keyring store");
-                Ok(store as Arc<keyring_core::CredentialStore>)
+        // Generic callers only. Persistent nodes use LinuxBackend directly, never this fallback.
+        match LinuxBackend::resolve(None, LinuxBackend::connect) {
+            Ok((backend, store)) => {
+                tracing::info!(%backend, "using Linux keyring store");
+                Ok(store)
             }
-            Err(secret_service_error) => {
-                tracing::debug!(
-                    ?secret_service_error,
-                    "freedesktop Secret Service keyring unavailable"
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "using kernel keyring store; secrets will not survive a reboot"
                 );
-                match systemd_credentials::default_root().and_then(systemd_credentials::Store::new)
-                {
-                    Ok(store) => {
-                        tracing::info!("using systemd credentials keyring store");
-                        Ok(store as Arc<keyring_core::CredentialStore>)
-                    }
-                    Err(systemd_error) => {
-                        tracing::warn!(
-                            ?systemd_error,
-                            "systemd credentials unavailable, using kernel keyring store; secrets will not survive a reboot"
-                        );
-                        linux_keyutils_keyring_store::Store::new()
-                            .map(|store| store as Arc<keyring_core::CredentialStore>)
-                            .map_err(|error| {
-                                eyre::eyre!(error).wrap_err("kernel keyring unavailable")
-                            })
-                    }
-                }
+                linux_keyutils_keyring_store::Store::new()
+                    .map(|store| store as Arc<keyring_core::CredentialStore>)
+                    .map_err(|error| eyre::eyre!(error).wrap_err("kernel keyring unavailable"))
             }
         }
     }
@@ -259,6 +326,43 @@ impl Drop for SecretStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credential_backend_selection_is_only_for_new_nodes() -> Res<()> {
+        use LinuxBackend::*;
+        let mut attempts = Vec::new();
+        let mut open = |backend| {
+            attempts.push(backend);
+            match backend {
+                SecretService => eyre::bail!("no session bus"),
+                SystemdCreds => {
+                    Ok(keyring_core::mock::Store::new()? as Arc<keyring_core::CredentialStore>)
+                }
+            }
+        };
+        let (backend, _) = LinuxBackend::resolve(None, &mut open)?;
+        assert_eq!(backend, SystemdCreds);
+        let (backend, _) = LinuxBackend::resolve(Some(backend), &mut open)?;
+        assert_eq!(backend, SystemdCreds);
+        let error = LinuxBackend::resolve(Some(SecretService), &mut open).unwrap_err();
+        assert!(format!("{error:#}").contains("secret-service"));
+        assert_eq!(
+            attempts,
+            [SecretService, SystemdCreds, SystemdCreds, SecretService]
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credential_backend_never_selects_a_session_store() {
+        let error = LinuxBackend::resolve(None, |_| eyre::bail!("offline")).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("secret-service") && message.contains("systemd-creds"));
+        assert!("kernel".parse::<LinuxBackend>().is_err());
+        assert!("mock".parse::<LinuxBackend>().is_err());
+    }
 
     struct AssertDroppedOffRuntime;
 

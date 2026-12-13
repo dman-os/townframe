@@ -873,10 +873,12 @@ mod blackbox {
                 .build()
                 .unwrap()
                 .block_on(async {
+                    let dir = crate::context::NodeDir::new(self.node());
+                    #[cfg(target_os = "linux")]
+                    let secrets = dir.settings()?.backend()?.open().await?;
+                    #[cfg(not(target_os = "linux"))]
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    crate::context::NodeDir::new(self.node())
-                        .delete_secrets(&secrets)
-                        .await?;
+                    dir.delete_secrets(&secrets).await?;
                     secrets.stop().await
                 });
             match cleaned {
@@ -903,6 +905,13 @@ mod blackbox {
         cases.sort();
         assert!(!cases.is_empty(), "no cases in e2e/{dir}");
         for case in cases {
+            // Only the Linux command tree includes `node pin-credentials`.
+            #[cfg(not(target_os = "linux"))]
+            let case = if case.ends_with("node/help.md") {
+                case.with_file_name("non-linux/help.md")
+            } else {
+                case
+            };
             let sandbox = Sandbox::new();
             sandbox.suite().case(&case).run();
         }

@@ -19,6 +19,8 @@ use crate::interlude::*;
 
 use big_node::BigNode;
 use big_node::Listeners;
+#[cfg(target_os = "linux")]
+use secret_utils_rs::LinuxBackend;
 use secret_utils_rs::SecretStore;
 use sqlite_rs::SqliteRuntime;
 use std::os::unix::fs::OpenOptionsExt;
@@ -85,6 +87,10 @@ pub struct NodeSettings {
     version: u32,
     /// The public half of the identity seed, in lowercase hex.
     node_id: String,
+    /// Missing only for legacy Linux nodes. Never interpret absence as permission to probe.
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_backend: Option<String>,
     /// The node's network attachment. Absent: the server attaches none, so the node neither
     /// dials nor can be dialed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,10 +256,61 @@ impl PeerSettings {
 impl NodeSettings {
     const VERSION: u32 = 2;
 
+    /// Only init and the plaintext v1 upgrade have an identity to deposit.
+    async fn store_identity(&mut self, seed: &[u8; 32]) -> Res<SecretStore> {
+        #[cfg(target_os = "linux")]
+        let secrets = {
+            #[cfg(not(test))]
+            let (backend, secrets) = LinuxBackend::select().await?;
+            #[cfg(test)]
+            let (backend, secrets) = (LinuxBackend::SecretService, SecretStore::boot().await?);
+            self.credential_backend = Some(backend.to_string());
+            secrets
+        };
+        #[cfg(not(target_os = "linux"))]
+        let secrets = SecretStore::boot().await?;
+        big_node_core::IdentityKeyring(&secrets).store(seed).await?;
+        eyre::ensure!(
+            self.seed(&secrets).await? == *seed,
+            "the keyring did not return the identity seed just stored for node {}",
+            self.node_id
+        );
+        Ok(secrets)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backend(&self) -> Res<LinuxBackend> {
+        let name = self.credential_backend.as_deref().ok_or_else(|| {
+            eyre::eyre!(
+                "node {} has no pinned credential backend; run `day node pin-credentials <secret-service|systemd-creds>` with the backend holding its identity",
+                self.node_id
+            )
+        })?;
+        name.parse().map_err(eyre::Report::msg)
+    }
+
+    async fn open_secrets(&self) -> Res<SecretStore> {
+        #[cfg(all(target_os = "linux", not(test)))]
+        return self.backend()?.open().await;
+        #[cfg(all(target_os = "linux", test))]
+        eyre::ensure!(
+            self.backend()? == LinuxBackend::SecretService,
+            "credential backend systemd-creds unavailable in this test"
+        );
+        #[cfg(any(not(target_os = "linux"), test))]
+        SecretStore::boot().await
+    }
+
     pub async fn seed(&self, secrets: &SecretStore) -> Res<[u8; 32]> {
-        big_node_core::IdentityKeyring(secrets)
+        let seed = big_node_core::IdentityKeyring(secrets)
             .load(&self.node_id)
-            .await
+            .await?;
+        eyre::ensure!(
+            big_node_core::node_id(&seed) == self.node_id,
+            "the keyring identity does not match node {}",
+            self.node_id
+        );
+        Ok(seed)
     }
 
     /// The node's id: the public half of the identity seed, as the repo derives its own peer id.
@@ -368,9 +425,11 @@ impl NodeDir {
             .wrap_err_with(|| format!("creating {}", self.root.display()))?;
         let mut seed = [0_u8; 32];
         rand::rng().fill_bytes(&mut seed);
-        let settings = NodeSettings {
+        let mut settings = NodeSettings {
             version: NodeSettings::VERSION,
             node_id: big_node_core::node_id(&seed),
+            #[cfg(target_os = "linux")]
+            credential_backend: None,
             peers: None,
             relay: false,
             dev: DevSettings::default(),
@@ -378,11 +437,8 @@ impl NodeDir {
             blobs: BlobSettings::default(),
             listen: ListenSettings::default(),
         };
+        let secrets = settings.store_identity(&seed).await?;
         let bytes = serde_json::to_vec_pretty(&settings)?;
-        let secrets = SecretStore::boot().await?;
-        big_node_core::IdentityKeyring(&secrets)
-            .store(&seed)
-            .await?;
         let result = (|| -> Res<()> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
@@ -446,8 +502,15 @@ impl NodeDir {
                 .as_slice(),
         )
         .map_err(|_| eyre::eyre!("node.json holds a 32 byte identity seed"))?;
+        let node_id = big_node_core::node_id(&seed);
+        if let Some(stored) = object.get("node_id") {
+            eyre::ensure!(
+                stored.as_str() == Some(&node_id),
+                "the plaintext identity does not match the stored node id"
+            );
+        }
         object.insert("version".into(), NodeSettings::VERSION.into());
-        object.insert("node_id".into(), big_node_core::node_id(&seed).into());
+        object.insert("node_id".into(), node_id.into());
         Ok(Some(seed))
     }
 
@@ -458,37 +521,43 @@ impl NodeDir {
     /// once the rename lands: a crash in between leaves the version 1 file, which migrates again
     /// (storing the equal seed twice changes nothing). Any other node is left alone.
     pub async fn migrate(&self, _lock: &NodeLock) -> Res<()> {
-        let path = self.settings_path();
-        let bytes = std::fs::read(&path).wrap_err_with(|| {
-            format!(
-                "reading {}; is there a node here? (`day node init`)",
-                path.display()
-            )
-        })?;
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes)
-            .wrap_err_with(|| format!("parsing {}", path.display()))?;
-        let Some(seed) = Self::upgrade_v1(&mut value)? else {
+        let (mut settings, Some(seed)) = self.read_settings()? else {
             return Ok(());
         };
-        let settings: NodeSettings = serde_json::from_value(value)
-            .wrap_err_with(|| format!("parsing {} as a version 2 node", path.display()))?;
-        let secrets = SecretStore::boot().await?;
-        let migrated = async {
-            let identity = big_node_core::IdentityKeyring(&secrets);
-            identity.store(&seed).await?;
-            eyre::ensure!(
-                identity.load(&settings.node_id).await? == seed,
-                "the keyring did not return the identity seed just stored for node {}",
-                settings.node_id
-            );
-            self.write_settings(&settings)
-        }
-        .await;
+        let secrets = settings.store_identity(&seed).await?;
         secrets.stop().await?;
-        migrated.wrap_err_with(|| format!("migrating {}", path.display()))
+        self.write_settings(&settings)
+            .wrap_err_with(|| format!("migrating {}", self.settings_path().display()))
+    }
+
+    /// Pin a legacy keyring without copying, creating, replacing or deleting any node secret.
+    #[cfg(target_os = "linux")]
+    pub async fn pin_credentials(&self, backend: LinuxBackend) -> Res<()> {
+        let _lock = self
+            .try_lock(LockRole::Command)?
+            .map_err(|held| eyre::eyre!("{held} has the node open"))?;
+        let (mut settings, plaintext) = self.read_settings()?;
+        eyre::ensure!(
+            plaintext.is_none(),
+            "version 1 nodes migrate their plaintext identity on boot"
+        );
+        eyre::ensure!(
+            settings.credential_backend.is_none(),
+            "the node already has a pinned credential backend"
+        );
+        settings.credential_backend = Some(backend.to_string());
+        let secrets = settings.open_secrets().await?;
+        let verified = settings.seed(&secrets).await;
+        secrets.stop().await?;
+        verified.wrap_err_with(|| format!("cannot verify the node identity in {backend}"))?;
+        self.write_settings(&settings)
     }
 
     pub fn settings(&self) -> Res<NodeSettings> {
+        Ok(self.read_settings()?.0)
+    }
+
+    fn read_settings(&self) -> Res<(NodeSettings, Option<[u8; 32]>)> {
         let path = self.settings_path();
         let bytes = std::fs::read(&path).wrap_err_with(|| {
             format!(
@@ -500,7 +569,7 @@ impl NodeDir {
             .wrap_err_with(|| format!("parsing {}", path.display()))?;
         // A version 1 node reads as the version 2 it becomes: the seed in the file names the node
         // id. Only booting the node moves the seed into the keyring ([`Self::migrate`]).
-        Self::upgrade_v1(&mut value)?;
+        let seed = Self::upgrade_v1(&mut value)?;
         let settings: NodeSettings = serde_json::from_value(value)
             .wrap_err_with(|| format!("parsing {}", path.display()))?;
         eyre::ensure!(
@@ -522,7 +591,15 @@ impl NodeDir {
                 .peers_config()
                 .wrap_err_with(|| format!("{}: bootstrap list", path.display()))?;
         }
-        Ok(settings)
+        #[cfg(target_os = "linux")]
+        if settings.credential_backend.is_some() {
+            eyre::ensure!(
+                seed.is_none(),
+                "a version 1 node cannot have a credential backend pin"
+            );
+            settings.backend()?;
+        }
+        Ok((settings, seed))
     }
 
     /// Rewrites `node.json` with `change` applied. The new file is written beside it and renamed
@@ -548,6 +625,9 @@ impl NodeDir {
             }
         }
         let mut settings = self.settings()?;
+        // An edit based on an unpinned file could overwrite a concurrent migration.
+        #[cfg(target_os = "linux")]
+        settings.backend()?;
         let out = change(&mut settings)?;
         self.write_settings(&settings)?;
         Ok(out)
@@ -808,10 +888,22 @@ impl Booted {
                 .transpose()?,
             LockRole::Command => None,
         };
+        let secrets = Arc::new(settings.open_secrets().await?);
+        let seed = settings.seed(&secrets).await;
+        #[cfg(target_os = "linux")]
+        let seed = seed.wrap_err_with(|| {
+            format!(
+                "cannot read the node identity from pinned credential backend {}",
+                settings
+                    .credential_backend
+                    .as_deref()
+                    .expect("opened pinned backend")
+            )
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let seed = seed?;
         let runtime = Arc::new(SqliteRuntime::new(default()));
         let bindings = big_node::Bindings::in_directory(&runtime, dir.root()).await?;
-        let secrets = Arc::new(SecretStore::boot().await?);
-        let seed = settings.seed(&secrets).await?;
         let config = big_node::Config {
             identity_seed: seed,
             hive: default(),
@@ -856,6 +948,133 @@ impl Booted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn credential_backend_plaintext_upgrade_verifies_and_pins() -> Res<()> {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
+        let seed = [52; 32];
+        write_v1(&dir, &seed);
+        assert!(
+            dir.pin_credentials(LinuxBackend::SecretService)
+                .await
+                .is_err()
+        );
+        let lock = dir.try_lock(LockRole::Command)?.unwrap();
+        dir.migrate(&lock).await?;
+        let settings = dir.settings()?;
+        assert_eq!(settings.backend()?, LinuxBackend::SecretService);
+        let reopened = settings.open_secrets().await?;
+        assert_eq!(settings.seed(&reopened).await?, seed);
+        reopened.stop().await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn credential_backend_survives_settings_updates() -> Res<()> {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
+        dir.init().await?;
+        dir.update_settings(|settings| {
+            settings.peers = Some(default());
+            Ok(())
+        })
+        .await?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.settings_path())?)?;
+        assert_eq!(json["credential_backend"], "secret-service");
+        assert!(json.get("identity_seed").is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn credential_backend_rejects_a_seed_for_a_different_node() -> Res<()> {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().to_owned(), tmp.path().join("run"));
+        let id = big_node_core::node_id(&[46; 32]);
+        let original = format!(r#"{{"version":2,"node_id":"{id}"}}"#);
+        std::fs::write(dir.settings_path(), &original)?;
+        let secrets = SecretStore::boot().await?;
+        secrets
+            .set_secret("big_node.identity", &format!("seed.{id}"), &[47; 32])
+            .await?;
+        let error = dir
+            .pin_credentials(LinuxBackend::SecretService)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("does not match"));
+        assert_eq!(std::fs::read_to_string(dir.settings_path())?, original);
+        secrets.stop().await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn credential_backend_migration_is_explicit_and_never_replaces_a_pin() -> Res<()> {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().to_owned(), tmp.path().join("run"));
+        let seed = [51; 32];
+        let id = big_node_core::node_id(&seed);
+        let original = format!(r#"{{"version":2,"node_id":"{id}","peers":{{}}}}"#);
+        std::fs::write(dir.settings_path(), &original)?;
+        let lock = dir.try_lock(LockRole::Command)?.unwrap();
+        assert!(
+            dir.pin_credentials(LinuxBackend::SecretService)
+                .await
+                .is_err()
+        );
+        let Err(error) = Booted::boot(&dir, lock, LockRole::Command).await else {
+            panic!("opened without a pin");
+        };
+        assert!(format!("{error:#}").contains("pin-credentials"));
+        assert!(
+            dir.pin_credentials(LinuxBackend::SecretService)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(dir.settings_path())?, original);
+        let secrets = SecretStore::boot().await?;
+        big_node_core::IdentityKeyring(&secrets)
+            .store(&seed)
+            .await?;
+        secrets.stop().await?;
+        assert!(
+            dir.pin_credentials(LinuxBackend::SystemdCreds)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(dir.settings_path())?, original);
+        dir.pin_credentials(LinuxBackend::SecretService).await?;
+        assert!(
+            dir.pin_credentials(LinuxBackend::SystemdCreds)
+                .await
+                .is_err()
+        );
+        let settings = dir.settings()?;
+        assert!(settings.peers.is_some());
+        assert_eq!(settings.backend()?, LinuxBackend::SecretService);
+        let reopened = settings.open_secrets().await?;
+        assert_eq!(settings.seed(&reopened).await?, seed);
+        reopened.stop().await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn credential_backend_unavailable_does_not_switch_or_open_storage() -> Res<()> {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
+        let mut settings = dir.init().await?;
+        settings.credential_backend = Some("systemd-creds".into());
+        dir.write_settings(&settings)?;
+        let lock = dir.try_lock(LockRole::Command)?.unwrap();
+        let Err(error) = Booted::boot(&dir, lock, LockRole::Command).await else {
+            panic!("switched to the available backend");
+        };
+        assert!(format!("{error:#}").contains("systemd-creds"));
+        assert!(!dir.root().join("node.sqlite").exists());
+        assert_eq!(dir.settings()?.backend()?, LinuxBackend::SystemdCreds);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn init_round_trips_identity_seed_through_keyring_without_putting_it_in_node_json() {
