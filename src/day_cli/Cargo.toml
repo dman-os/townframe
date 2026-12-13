@@ -33,6 +33,8 @@ big_cabinet_core = { workspace = true, features = ["manifest"] }
 service_client_core_rs.workspace = true
 intxt_core.workspace = true
 intxt_nodule.workspace = true
+intxt_capture.workspace = true
+blake3.workspace = true
 
 #
 # cli

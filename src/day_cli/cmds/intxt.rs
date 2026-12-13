@@ -6,6 +6,9 @@
 //! An intxt is named by its root drawer's id, the id `day drawers ls` prints for it. Any prefix of
 //! it that names one intxt on this node is accepted.
 
+mod capture;
+mod record;
+
 use crate::client::NodeXrpc;
 use crate::interlude::*;
 use crate::out::out;
@@ -56,9 +59,36 @@ pub enum IntxtCommands {
         /// The intxt's id, or a prefix of it that names one intxt
         intxt: String,
     },
+    /// Enable capture in a worktree, say what it holds, and record git's rewrites
+    ///
+    /// Nothing is written into a clone until `capture enable` is run for one of its worktrees.
+    /// These commands act on the current directory's worktree.
+    Capture {
+        #[clap(subcommand)]
+        command: capture::CaptureCommands,
+        /// Say more on stderr
+        #[arg(long, short)]
+        verbose: bool,
+    },
+    /// Record an agent session, or pause and resume recording
+    Record {
+        #[clap(subcommand)]
+        command: record::RecordCommands,
+    },
 }
 
 pub async fn run(command: IntxtCommands) -> Res<ExitCode> {
+    // Capture's consent commands and the ACP proxy reach the node themselves (or not at all):
+    // `capture enable` is local and must not boot a node.
+    match command {
+        IntxtCommands::Capture { command, verbose } => command.run(verbose).await,
+        IntxtCommands::Record { command } => command.run().await,
+        other => produce(other).await,
+    }
+}
+
+/// `day intxt install | new | ls | show`: the node's operator driving [`Native`].
+async fn produce(command: IntxtCommands) -> Res<ExitCode> {
     let mut out = out();
     let client = lazy::node().await?;
     let native = Native::new(NodeXrpc(client));
@@ -150,6 +180,9 @@ pub async fn run(command: IntxtCommands) -> Res<ExitCode> {
             for entry in &index.body.order {
                 writeln!(out, "entry  {}", serde_json::to_string(entry)?)?;
             }
+        }
+        IntxtCommands::Capture { .. } | IntxtCommands::Record { .. } => {
+            unreachable!("capture and record are dispatched before the node is reached")
         }
     }
     Ok(ExitCode::SUCCESS)

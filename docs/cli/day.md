@@ -29,6 +29,15 @@ This document contains the help content for the `day` command-line program.
 * [`day intxt new`↴](#day-intxt-new)
 * [`day intxt ls`↴](#day-intxt-ls)
 * [`day intxt show`↴](#day-intxt-show)
+* [`day intxt capture`↴](#day-intxt-capture)
+* [`day intxt capture enable`↴](#day-intxt-capture-enable)
+* [`day intxt capture disable`↴](#day-intxt-capture-disable)
+* [`day intxt capture status`↴](#day-intxt-capture-status)
+* [`day intxt capture git-rewrite`↴](#day-intxt-capture-git-rewrite)
+* [`day intxt record`↴](#day-intxt-record)
+* [`day intxt record acp`↴](#day-intxt-record-acp)
+* [`day intxt record pause`↴](#day-intxt-record-pause)
+* [`day intxt record resume`↴](#day-intxt-record-resume)
 * [`day dump`↴](#day-dump)
 * [`day dump node`↴](#day-dump-node)
 * [`day dump drawer`↴](#day-dump-drawer)
@@ -359,6 +368,8 @@ Make intxts on this node and find them again
 * `new` — Create an intxt
 * `ls` — List the intxts this node holds
 * `show` — Show an intxt's title, description and entries
+* `capture` — Enable capture in a worktree, say what it holds, and record git's rewrites
+* `record` — Record an agent session, or pause and resume recording
 
 
 
@@ -418,6 +429,126 @@ Show an intxt's title, description and entries
 ###### **Arguments:**
 
 * `<INTXT>` — The intxt's id, or a prefix of it that names one intxt
+
+
+
+## `day intxt capture`
+
+Enable capture in a worktree, say what it holds, and record git's rewrites
+
+Nothing is written into a clone until `capture enable` is run for one of its worktrees. These commands act on the current directory's worktree.
+
+**Usage:** `day intxt capture [OPTIONS] <COMMAND>`
+
+###### **Subcommands:**
+
+* `enable` — Enable capture in this worktree
+* `disable` — Disable capture in this worktree
+* `status` — Say whether capture is enabled here and what it holds
+* `git-rewrite` — Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
+
+###### **Options:**
+
+* `-v`, `--verbose` — Say more on stderr
+
+
+
+## `day intxt capture enable`
+
+Enable capture in this worktree
+
+The command that writes into a clone for the first time: it gives the worktree its ids, creates its state directory and installs capture's `post-rewrite` hook. From here on the worktree is observed. Enabling again changes nothing. A `post-rewrite` hook that is not capture's is left alone.
+
+**Usage:** `day intxt capture enable`
+
+
+
+## `day intxt capture disable`
+
+Disable capture in this worktree
+
+Removes the marker and capture's `post-rewrite` hook (unless another worktree of the clone is enabled). The worktree's ids and state stay, so enabling again continues the same worktree.
+
+**Usage:** `day intxt capture disable`
+
+
+
+## `day intxt capture status`
+
+Say whether capture is enabled here and what it holds
+
+**Usage:** `day intxt capture status`
+
+
+
+## `day intxt capture git-rewrite`
+
+Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
+
+The command of the `post-rewrite` hook capture installs; git runs it with `amend` or `rebase`. A failure is one line on stderr and status 1; git ignores it, since `post-rewrite` cannot block. A worktree that is not enabled records nothing and succeeds.
+
+**Usage:** `day intxt capture git-rewrite <KIND>`
+
+Example (what the hook runs):
+  day intxt capture git-rewrite amend
+
+###### **Arguments:**
+
+* `<KIND>` — What was rewritten, git's argument to the hook
+
+  Possible values: `amend`, `rebase`
+
+
+
+
+## `day intxt record`
+
+Record an agent session, or pause and resume recording
+
+**Usage:** `day intxt record <COMMAND>`
+
+###### **Subcommands:**
+
+* `acp` — Record an ACP agent session through a transparent stdio proxy
+* `pause` — Pause recording: every capture invocation and ACP proxy runs unrecorded
+* `resume` — Resume recording
+
+
+
+## `day intxt record acp`
+
+Record an ACP agent session through a transparent stdio proxy
+
+Launch this in place of the agent: it spawns the agent after `--`, forwards stdin and stdout byte for byte, and records what passes. The session is never affected by recording: a recording failure is one line on stderr and the session goes on unrecorded. Only worktrees enabled with `day intxt capture enable` are observed.
+
+**Usage:** `day intxt record acp [OPTIONS] <AGENT>...`
+
+Example:
+  day intxt record acp -- agy acp
+
+###### **Arguments:**
+
+* `<AGENT>` — The agent command and its arguments
+
+###### **Options:**
+
+* `--thinking` — Record `agent_thought_chunk`s as `agentThought` messages (off by default)
+
+
+
+## `day intxt record pause`
+
+Pause recording: every capture invocation and ACP proxy runs unrecorded
+
+**Usage:** `day intxt record pause`
+
+
+
+## `day intxt record resume`
+
+Resume recording
+
+**Usage:** `day intxt record resume`
 
 
 
