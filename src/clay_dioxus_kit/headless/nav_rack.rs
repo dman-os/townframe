@@ -1,6 +1,8 @@
 //! The navigation rack (`ct-nav-rack`; ADR 058): the group a host places its
 //! [`NavButton`](crate::NavButton)s in, a `role="group"` named "Navigation" that lays them out in
 //! a row. It takes no position of its own: where the rack sits is the caller's business.
+//!
+//! Public parts: nav-rack
 use dioxus::prelude::*;
 
 #[component]

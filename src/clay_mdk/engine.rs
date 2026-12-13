@@ -191,9 +191,14 @@ impl<E: Engine> Factory<CapabilityPublication> for GuestFactory<E> {
                     .expect("a presentation publication has a component");
                 let mounted = runtime.clone();
                 let mounted_name = name.clone();
+                let crate::manifest::Endpoint::View { parts, .. } = &manifest.endpoints[name]
+                else {
+                    unreachable!("a presentation was admitted against a view endpoint")
+                };
                 surfaces.push(resources.components.attach_surface(
                     &instance,
                     name,
+                    parts,
                     component,
                     move |_mount, writer| E::mount(&mounted, &mounted_name, Arc::new(writer)),
                 ));

@@ -14,6 +14,8 @@
 //! The title is an `h2`: a panel is a region of its own, and its app bar names it. A bar nested
 //! in details beside a list therefore reads as a second top-level section, which is what the
 //! arrangement is.
+//!
+//! Public parts: app-bar app-bar-leading app-bar-title app-bar-trailing state-leading state-bare
 use super::part;
 use dioxus::prelude::*;
 

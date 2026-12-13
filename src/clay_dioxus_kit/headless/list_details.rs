@@ -18,6 +18,9 @@
 //! scaffold renders, and forwarded to `on_open` / `on_back`, so the owner of the navigation
 //! stack hears of every push through one path. Which row is open is the owner's too (`current`);
 //! rows read it through the same context to mark themselves (see [`ListRow`](super::list_row)).
+//!
+//! Public parts: list-details list-details-details list-details-list state-split state-stacked state-covered
+//! Public parts: state-idle
 use super::part;
 use super::sections::SectionPane;
 use super::sections::Sections;

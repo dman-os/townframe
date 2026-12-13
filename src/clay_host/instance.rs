@@ -101,17 +101,18 @@ pub trait RendererRegistry: Clone {
 
     fn for_host(host: &Host) -> Self;
 
-    /// Publish `render` under the owner's manifest-local `binding`. The renderer can use
-    /// the stable pair for presentation identity; it must still route the capability
-    /// check through [`Host::publish_component`] so revocation stays authoritative.
     /// Owns the registered render factory: dropping it unregisters the factory and drops what
     /// it captured. The publishing incarnation holds it until its close.
     type Guard: 'static;
 
+    /// Publish `render` under the owner's manifest-local `binding`. The stable pair gives
+    /// presentation identity; `parts` is the view's admitted styling metadata, not part of
+    /// that identity or a grant. Route the capability check through [`Host::publish_component`].
     fn publish<F>(
         &self,
         owner: &Instance,
         binding: &str,
+        parts: &[String],
         render: F,
     ) -> Result<(ComponentRef, Self::Guard), AccessError>
     where

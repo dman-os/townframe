@@ -20,7 +20,7 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
     let drops = Rc::new(Cell::new(0));
     let child_writers = Rc::new(RefCell::new(Vec::new()));
     let (reference, _child_surface) = components
-        .publish_surface(&child, "child", {
+        .publish_surface(&child, "child", &[], {
             let mounts = std::rc::Rc::clone(&mounts);
             let drops = std::rc::Rc::clone(&drops);
             let writers = std::rc::Rc::clone(&child_writers);
@@ -38,7 +38,7 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
         .unwrap();
     let parent_writer = Rc::new(RefCell::new(None));
     let (parent, _layout_surface) = components
-        .publish_surface(&layout, "layout", {
+        .publish_surface(&layout, "layout", &[], {
             let parent_writer = std::rc::Rc::clone(&parent_writer);
             move |_, writer| {
                 writer.apply(&[
@@ -100,7 +100,7 @@ fn recursive_component_slots_are_rejected_without_recursing_into_the_factory() {
     let self_reference = Rc::new(Cell::new(None));
     let mounts = Rc::new(Cell::new(0));
     let (reference, _surface) = components
-        .publish_surface(&owner, "recursive", {
+        .publish_surface(&owner, "recursive", &[], {
             let self_reference = std::rc::Rc::clone(&self_reference);
             let mounts = std::rc::Rc::clone(&mounts);
             move |_, writer| {
@@ -138,7 +138,7 @@ fn a_surface_attached_to_an_issued_reference_mounts_like_a_published_one() {
     let owner = host.start("publisher");
     let reference = host.publish_component(&owner).unwrap();
     let mounts = Rc::new(Cell::new(0));
-    let _surface = components.attach_surface(&owner, "Preview", reference, {
+    let _surface = components.attach_surface(&owner, "Preview", &[], reference, {
         let mounts = std::rc::Rc::clone(&mounts);
         move |_, writer| {
             mounts.set(mounts.get() + 1);
@@ -165,6 +165,10 @@ fn a_surface_attached_to_an_issued_reference_mounts_like_a_published_one() {
         "one host per surface"
     );
     assert!(!outline.contains("data-dioxus-shadow"));
+    assert!(
+        outline.contains("exportparts"),
+        "missing host forwarding: {outline}"
+    );
     host.close();
 }
 
@@ -176,7 +180,7 @@ fn each_native_mount_renders_in_its_own_scope_and_a_sibling_leaving_does_not_rer
     let renders = Rc::new(Cell::new(0));
     let counts = Rc::new(RefCell::new(Vec::<Signal<u64>>::new()));
     let (reference, _guard) = components
-        .publish(&owner, "view", {
+        .publish(&owner, "view", &[], {
             let renders = Rc::clone(&renders);
             let counts = Rc::clone(&counts);
             move || {
@@ -442,7 +446,7 @@ fn failed_factory_reports_the_error_and_revokes_escaped_writers() {
         factory: SurfaceFactory,
     }
     fn app(props: Props) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     let mut dom = VirtualDom::new_with_props(
         app,
@@ -503,7 +507,7 @@ fn one_resize_delivery_survives_a_sibling_commit_but_not_listener_or_id_reuse() 
         }))
     }));
     fn app((mount, owner, factory): (SharedMount, Instance, SurfaceFactory)) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&owner.name, "view"), mount, owner, factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&owner.name, "view", &[]), mount, owner, factory } }
     }
     let mut dom = VirtualDom::new_with_props(app, (SharedMount(mount), owner, factory));
     let mut tree = SurfaceTree::new();
@@ -570,7 +574,7 @@ fn stale_host_listener_is_suppressed_after_external_apply_then_current_listener_
         factory: SurfaceFactory,
     }
     fn app(props: Props) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     fn click(dom: &VirtualDom, id: dioxus_core::ElementId) {
         dom.runtime().handle_event_for_target(
@@ -636,7 +640,7 @@ fn surface_mount_renders_in_host_vdom_dispatches_reentrantly_and_revokes_on_inst
     let writer_slot_capture = std::rc::Rc::clone(&writer_slot);
 
     let (reference, _surface) = components
-        .publish_surface(&micro, "counter", move |_mount, writer| {
+        .publish_surface(&micro, "counter", &[], move |_mount, writer| {
             writer.apply(&counter_initial_batch())?;
             *writer_slot_capture.borrow_mut() = Some(writer.clone());
             let clicks = Cell::new(0_u64);
@@ -862,7 +866,7 @@ async fn element_commands_run_in_issue_order_after_the_dispatch_and_reads_get_re
         factory: SurfaceFactory,
     }
     fn app(props: Props) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     let mut dom = VirtualDom::new_with_props(
         app,
@@ -956,7 +960,7 @@ async fn removed_elements_drop_their_mounted_entry_and_host_handle() {
         factory: SurfaceFactory,
     }
     fn app(props: Props) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     let mut dom = VirtualDom::new_with_props(
         app,
@@ -1072,11 +1076,11 @@ fn a_guest_stylesheet_reaches_the_mount_as_its_shadow_sheet_or_a_light_dom_style
         factory: SurfaceFactory,
     }
     fn app(props: Props) -> Element {
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     fn blitz_app(props: Props) -> Element {
         use_context_provider(|| LightDomStylesheets);
-        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory } }
+        rsx! { MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory } }
     }
     let props = Props {
         mount: SharedMount(mount),
@@ -1087,9 +1091,9 @@ fn a_guest_stylesheet_reaches_the_mount_as_its_shadow_sheet_or_a_light_dom_style
     VirtualDom::new_with_props(app, props.clone()).rebuild(&mut browser);
     let outline = browser.outline();
     assert!(outline.starts_with("(ct-view-"));
-    assert!(
-        outline.ends_with("[data-ct-sheet](div[data-clay-presentation,style](button[class](#))))")
-    );
+    assert!(outline.ends_with(
+        "[data-ct-sheet,exportparts](div[data-clay-presentation,style](button[class](#))))"
+    ));
     assert_eq!(browser.text_content(), "0");
     let mut blitz = SurfaceTree::new();
     VirtualDom::new_with_props(blitz_app, props).rebuild(&mut blitz);
@@ -1108,7 +1112,7 @@ fn native_styles_are_declarative_and_share_one_application_theme() {
     let components = NativeComponents::new(&host);
     let owner = host.start("publisher");
     let (reference, _guard) = components
-        .publish(&owner, "view", || {
+        .publish(&owner, "view", &[], || {
             let style = mount_stylesheet(".a { color: red; }").unwrap();
             rsx! { {style} p { class: "a", "hi" } }
         })
@@ -1206,7 +1210,7 @@ fn the_light_dom_theme_changes_and_clears_independently_of_the_guest_sheet() {
         props.theme.set(Some(theme));
         rsx! {
             UserStylesheet { css: Rc::<str>::from(theme()) }
-            MountedSurface { template: MountTemplate::new(&props.owner.name, "view"), mount: props.mount, owner: props.owner, factory: props.factory }
+            MountedSurface { template: MountTemplate::new(&props.owner.name, "view", &[]), mount: props.mount, owner: props.owner, factory: props.factory }
         }
     }
     let theme = Rc::default();
@@ -1256,7 +1260,7 @@ fn a_parent_presentation_never_receives_events_that_began_in_a_child_presentatio
     let child_events = Rc::new(RefCell::new(Vec::new()));
     let parent_events = Rc::new(RefCell::new(Vec::new()));
     let (reference, _child_surface) = components
-        .publish_surface(&child, "child", {
+        .publish_surface(&child, "child", &[], {
             let child_events = Rc::clone(&child_events);
             move |_, writer| {
                 writer.apply(&[
@@ -1277,7 +1281,7 @@ fn a_parent_presentation_never_receives_events_that_began_in_a_child_presentatio
         })
         .unwrap();
     let (parent, _parent_surface) = components
-        .publish_surface(&layout, "layout", {
+        .publish_surface(&layout, "layout", &[], {
             let parent_events = Rc::clone(&parent_events);
             move |_, writer| {
                 writer.apply(&[

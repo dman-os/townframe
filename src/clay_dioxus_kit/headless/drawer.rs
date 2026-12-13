@@ -31,6 +31,8 @@
 //! (`KIT-052`). A swipe from the screen edge is not handled: Blitz touch drags become scroll pans
 //! and Android reserves the edge for the system back gesture (the Android findings in the shell
 //! ledger).
+//!
+//! Public parts: drawer drawer-panel drawer-scrim state-open placement-leading
 use super::part;
 use crate::WidthClass;
 use dioxus::prelude::*;

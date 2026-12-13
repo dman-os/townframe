@@ -5,6 +5,9 @@
 //! `role="alert"` (announced at once, interrupting), `info` and `success` are `role="status"`
 //! (announced politely). The icon is decorative and drawn by the stylesheet. `dismiss` exists
 //! only when the caller can act on it.
+//!
+//! Public parts: alert alert-body alert-content alert-dismiss alert-icon alert-title status-info status-success
+//! Public parts: status-warning status-danger
 use super::Status;
 use super::part;
 use dioxus::prelude::*;

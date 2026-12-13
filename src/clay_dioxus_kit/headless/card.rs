@@ -4,6 +4,9 @@
 //! (`tonal`, `sunken`, `plain`, `outlined`; `sunken` sits inside a surface, never on the canvas) and `data-status` (`info`, `success`, `warning`, `danger`, the
 //! same axis and colour roles as `Alert`; absent is neutral). A card has no role of its own: it is a visual grouping, and a
 //! caller who wants it announced names it with a heading inside the header.
+//!
+//! Public parts: card card-content card-footer card-header variant-tonal variant-sunken variant-plain
+//! Public parts: variant-outlined status-info status-success status-warning status-danger
 use super::Status;
 use super::part;
 use dioxus::prelude::*;
