@@ -42,6 +42,7 @@ pub struct LabView;
 
 impl ComponentDecl for LabView {
     const NAME: &'static str = VIEW;
+    const PARTS: &'static [&'static str] = &["lab-experiment"];
 }
 
 pub fn manifest() -> MicroManifest {
