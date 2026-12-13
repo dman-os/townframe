@@ -82,7 +82,7 @@ impl<C: Clone> SurfaceTree<C> {
                             Self::attribute_bytes(name, ns.as_deref(), value)
                         })
                         .sum::<usize>()
-                    + listeners.iter().map(String::len).sum::<usize>()
+                    + listeners.keys().map(String::len).sum::<usize>()
             }
         }
     }
@@ -486,7 +486,7 @@ impl<C: Clone> SurfaceTree<C> {
             if self.element_to_node.get(id.raw()).copied().flatten() != Some(top) {
                 return Err(invalid_target());
             }
-            if !listeners.contains(name) {
+            if !listeners.contains_key(name) {
                 if listeners.len() >= Self::MAX_LISTENERS_PER_NODE {
                     return Err(PresentationError::Unsupported(
                         "listener count limit".into(),
