@@ -65,6 +65,8 @@ pub trait ComponentDecl {
     /// of a view resolves to the sole micro whose view implements it, as a method does by its
     /// NSID. A view nobody requires leaves it out.
     const IMPLEMENTS: Option<&'static str> = None;
+    /// Local (non-kit) `part` tokens the host forwards through enclosing mounts.
+    const PARTS: &'static [&'static str] = &[];
 }
 
 /// One [`crate::SHELL_ROOTS`] row, keyed by the registering micro's id: a title and the root

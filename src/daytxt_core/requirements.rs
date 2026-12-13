@@ -104,7 +104,7 @@ fn suppliers<'a>(
                 .iter()
                 .filter(move |(_, endpoint)| match endpoint {
                     Endpoint::Method { nsid } => nsid == contract,
-                    Endpoint::View { implements } => implements.as_ref() == Some(contract),
+                    Endpoint::View { implements, .. } => implements.as_ref() == Some(contract),
                     Endpoint::Callback { .. } | Endpoint::Other(_) => false,
                 })
                 .map(move |(name, _)| (&micro.id, name.as_str()))

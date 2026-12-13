@@ -144,7 +144,13 @@ impl Rig {
 }
 
 fn view(name: &str) -> (String, Endpoint) {
-    (name.into(), Endpoint::View { implements: None })
+    (
+        name.into(),
+        Endpoint::View {
+            implements: None,
+            parts: vec![],
+        },
+    )
 }
 
 fn method(name: &str) -> (String, Endpoint) {

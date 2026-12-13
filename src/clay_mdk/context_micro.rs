@@ -82,7 +82,15 @@ pub fn manifest() -> MicroManifest {
             )
         })
         .into_iter()
-        .chain(["detail", "slot"].map(|name| (name.into(), Endpoint::View { implements: None })))
+        .chain(["detail", "slot"].map(|name| {
+            (
+                name.into(),
+                Endpoint::View {
+                    implements: None,
+                    parts: vec![],
+                },
+            )
+        }))
         .collect(),
         requires: ["presentation", "service", "peer"]
             .map(|binding| Request {

@@ -78,6 +78,7 @@ impl ManifestBuilder {
             P::NAME,
             Endpoint::View {
                 implements: P::IMPLEMENTS.map(Nsid::literal),
+                parts: P::PARTS.iter().map(|part| (*part).to_owned()).collect(),
             },
         )
     }
