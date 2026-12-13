@@ -200,14 +200,22 @@ impl<C: Clone> SurfaceTree<C> {
                 }
                 _ => replay(std::slice::from_ref(mutation), self)?,
             }
-            if self
-                .stack
-                .iter()
-                .any(|entry| self.live_node(entry.node).is_none())
-            {
-                return Err(PresentationError::InvalidBatch(
-                    "removed node remains on stack".into(),
-                ));
+            // Only edits that can drop a subtree can invalidate another stack entry.
+            // Scanning after every edit makes building a wide row window quadratic.
+            if matches!(
+                mutation,
+                Mutation::Remove | Mutation::ReplaceWith(_) | Mutation::SetText(_)
+            ) {
+                Self::charge_work(&mut work, self.stack.len())?;
+                if self
+                    .stack
+                    .iter()
+                    .any(|entry| self.live_node(entry.node).is_none())
+                {
+                    return Err(PresentationError::InvalidBatch(
+                        "removed node remains on stack".into(),
+                    ));
+                }
             }
         }
         if self.stack.len() != 1 || self.top().node != SurfaceNodeId::ROOT {
