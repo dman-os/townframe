@@ -21,6 +21,8 @@
 //! invocation, so they cannot deadlock. The worktree lock is what makes op sequence numbers
 //! single-writer across sessions.
 
+pub mod follow;
+
 use crate::Error;
 use crate::acp::Resume;
 use crate::acp::Window;
@@ -104,6 +106,10 @@ struct WorktreeHost {
     git_hooks: Option<HookState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     commit_hook: Option<HookState>,
+    /// Changes on consent renewal and whenever recorded continuity is lost, even if the tip
+    /// and op cursor otherwise still match a saved follow binding.
+    #[serde(default)]
+    continuity: follow::Continuity,
 }
 
 /// A tool call's window: the snapshot taken before it ran, when (`WorktreeHost::clock`) and which
@@ -522,6 +528,9 @@ fn observe_worktree(
         op.cause = segment_cause(&last_sole, ops.len() + index);
     }
     ops.extend(last_ops);
+    if git.reflog_gap {
+        host.continuity = follow::Continuity::starting_at(host.next_seq + ops.len() as u64);
+    }
     // Every blob an op names stays reachable from the worktree's keep ref before the op is
     // recorded, under the worktree lock the caller holds (`Git::keep`).
     let blobs: BTreeSet<&str> = ops
@@ -600,8 +609,12 @@ fn observe_worktrees(
     let mut withheld_causes = Vec::new();
     for (root, found) in identities {
         // Sorted by root: every window takes worktree locks in the same order.
-        let worktree_lock = lock(&found.git_dir.join("intxt/lock"))?;
-        let state_path = found.git_dir.join("intxt/state.json");
+        let git_dir = &found.git_dir;
+        let worktree_lock = lock(&git_dir.join("intxt/lock"))?;
+        if !Enabled::marker(git_dir).try_exists()? {
+            continue;
+        }
+        let state_path = git_dir.join("intxt/state.json");
         let mut host: WorktreeHost = load(&state_path)?;
         let (batch, withheld) = observe_worktree(
             event,
@@ -653,13 +666,8 @@ pub struct RecordedWorktree {
     pub commit_hook: Option<HookState>,
 }
 
-/// The file that says capture may write in a worktree: `<git dir>/intxt/enabled`.
-fn enabled_path(git_dir: &Path) -> PathBuf {
-    git_dir.join("intxt/enabled")
-}
-
 fn is_enabled(location: &identity::Location) -> bool {
-    enabled_path(&location.git_dir).exists()
+    Enabled::marker(&location.git_dir).exists()
 }
 
 /// A worktree capture may write in, with its identity. Only [`enable`] and [`enabled`] make one,
@@ -669,6 +677,11 @@ fn is_enabled(location: &identity::Location) -> bool {
 pub struct Enabled(Identity);
 
 impl Enabled {
+    /// The file that says capture may write in a worktree.
+    fn marker(git_dir: &Path) -> PathBuf {
+        git_dir.join("intxt/enabled")
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.0
     }
@@ -694,11 +707,15 @@ pub fn enable(path: &Path) -> Result<Enabled, Error> {
     let _lock = lock(&identity.git_dir.join("intxt/lock"))?;
     let state_path = identity.git_dir.join("intxt/state.json");
     let mut host: WorktreeHost = load(&state_path)?;
-    if !enabled_path(&identity.git_dir).try_exists()? || !host.observed.has_baseline() {
+    if !Enabled::marker(&identity.git_dir).try_exists()? || !host.observed.has_baseline() {
         // Consent begins here, not at the first hook. An older installation may have consent
         // without a cursor. Preserve recorded ids and sequence numbers, but do not backfill.
         host.observed = WorktreeState::baseline(&identity)?;
         host.pre.clear();
+        host.continuity = follow::Continuity::starting_at(host.next_seq);
+    } else if host.continuity.generation.is_none() {
+        // A legacy cursor stays put. Begin follow eligibility with the next recorded op.
+        host.continuity = follow::Continuity::starting_at(host.next_seq);
     }
     let install = |hook| match git_hooks::install(&identity.root, hook) {
         Ok(installed) => installed.state(),
@@ -710,7 +727,7 @@ pub fn enable(path: &Path) -> Result<Enabled, Error> {
     host.commit_hook = Some(install(git_hooks::Hook::Commit));
     save(&state_path, &host)?;
     std::fs::write(
-        enabled_path(&identity.git_dir),
+        Enabled::marker(&identity.git_dir),
         "intxt capture is enabled for this worktree.\n",
     )?;
     Ok(Enabled(identity))
@@ -732,8 +749,12 @@ pub fn disable(path: &Path) -> Result<bool, Error> {
     let Some(location) = identity::locate(path)? else {
         return Ok(false);
     };
-    let marker = enabled_path(&location.git_dir);
-    if !marker.exists() {
+    let marker = Enabled::marker(&location.git_dir);
+    if !marker.try_exists()? {
+        return Ok(false);
+    }
+    let _lock = lock(&location.git_dir.join("intxt/lock"))?;
+    if !marker.try_exists()? {
         return Ok(false);
     }
     std::fs::remove_file(&marker)?;

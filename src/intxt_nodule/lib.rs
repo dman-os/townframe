@@ -3,6 +3,7 @@
 
 mod association;
 
+pub use association::Association;
 pub use association::Entry;
 pub use association::Selection;
 
@@ -88,6 +89,8 @@ pub enum Error {
     NotListed,
     #[error("projection is not listed as shared in the destination")]
     NotSupplied,
+    #[error("the association changed or is no longer listed; select again")]
+    AssociationChanged,
     #[error("invalid association: {0}")]
     Selection(String),
     /// Cabinet would refuse the index's records, after the drawer and document were made.
@@ -139,6 +142,21 @@ impl<H: HttpTransport + Clone> Native<H> {
             .capture_reader(capture, [Worktree::ID, WorktreeOp::ID])
             .await?
             .select_op(capture, selector)
+            .await?)
+    }
+
+    /// Replay only the named worktree's committed private operation slots.
+    pub async fn read_ops(
+        &self,
+        capture: DrawerId,
+        doc: &DocId,
+        worktree: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<WorktreeOp>, Error> {
+        Ok(self
+            .capture_reader(capture, [Worktree::ID, WorktreeOp::ID])
+            .await?
+            .read_ops(doc, worktree, range)
             .await?)
     }
 

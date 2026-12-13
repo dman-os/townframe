@@ -27,6 +27,25 @@ mod association;
 mod projection;
 mod selection;
 
+/// Known document IDs for access-denial probes; each contains real admitted private records.
+async fn captured_private_ids(node: &TestNode) -> [DocId; 5] {
+    let (capture, machine) = capture_drawer(node).await;
+    let originals = Recorder::new(node.caller(), capture, machine, "private".into())
+        .record(&first_batch())
+        .await
+        .unwrap();
+    let docs = &originals.worktrees["/repo"].docs;
+    let worktree = doc(docs.worktree.as_deref().unwrap()).unwrap();
+    let header = read_datum(node, &worktree, work::Worktree::ID, "main").await;
+    [
+        worktree,
+        doc(docs.clone.as_deref().unwrap()).unwrap(),
+        doc(docs.repo.as_deref().unwrap()).unwrap(),
+        doc(header["opLogs"][0]["doc"].as_str().unwrap()).unwrap(),
+        doc(originals.session.as_deref().unwrap()).unwrap(),
+    ]
+}
+
 /// The node's capture drawer and the operator's actor URL (`gitClone.machine`), as the CLI finds
 /// them: a drawer the operator's realm owns, and the actor a minted handle is bound to.
 async fn capture_drawer(node: &TestNode) -> (big_cabinet_core::drawer::node::DrawerId, ActorUrl) {
@@ -257,6 +276,8 @@ async fn recent_crosses_log_boundary() {
     other.ops[0].at = "2026-12-13T09:00:00Z".parse().unwrap();
     let op = first.worktrees[0].ops[0].clone();
     first.worktrees[0].ops.resize(257, op);
+    first.worktrees[0].ops[255].at = "2026-12-13T10:00:02Z".parse().unwrap();
+    first.worktrees[0].ops[256].at = "2026-12-13T10:00:03Z".parse().unwrap();
     first.worktrees.push(other);
     let recorded = Recorder::new(node.caller(), drawer, machine.clone(), "recent-1".into())
         .record(&first)
@@ -294,6 +315,7 @@ async fn recent_crosses_log_boundary() {
     wt.next_seq = 257;
     wt.ops.truncate(1);
     wt.ops[0].cause = None;
+    wt.ops[0].at = "2026-12-13T10:00:04Z".parse().unwrap();
     let worktree_doc = doc(wt.docs.worktree.as_deref().unwrap()).unwrap();
     Recorder::new(node.caller(), drawer, machine, "recent-2".into())
         .record(&first)
@@ -303,6 +325,28 @@ async fn recent_crosses_log_boundary() {
     assert_eq!(
         selectors(&rows),
         ["worktree-1:257", "worktree-1:256", "worktree-1:255"]
+    );
+
+    let window = native
+        .read_ops(drawer, &worktree_doc, "worktree-1", 255..258)
+        .await
+        .unwrap();
+    assert_eq!(
+        window
+            .iter()
+            .map(|op| op.at.to_string())
+            .collect::<Vec<_>>(),
+        [
+            "2026-12-13T10:00:02Z",
+            "2026-12-13T10:00:03Z",
+            "2026-12-13T10:00:04Z"
+        ]
+    );
+    assert!(
+        native
+            .read_ops(drawer, &worktree_doc, "worktree-1", 257..259)
+            .await
+            .is_err()
     );
 
     // A worktree record cannot turn a pointer into authority over another drawer's log.
@@ -335,21 +379,32 @@ async fn recent_crosses_log_boundary() {
             capability,
             command: None,
             drawer,
-            doc_id: worktree_doc,
+            doc_id: worktree_doc.clone(),
             mode: big_cabinet_core::doc::WriteMode::AtCurrent,
             set: [(key, worktree)].into(),
             remove: Default::default(),
         })
         .await
         .unwrap();
-    assert!(matches!(
-        native.recent(drawer, 3).await,
-        Err(crate::Error::Intxt(
-            intxt_core::client::IntxtError::Cabinet(service_core_rs::ClientError::Method(
-                big_cabinet_core::doc::DocsError::Denied
-            ),)
-        ))
-    ));
+    for denied in [
+        native.recent(drawer, 3).await.map(|_| ()),
+        native
+            .read_ops(drawer, &worktree_doc, "worktree-1", 255..257)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                denied,
+                Err(crate::Error::Intxt(
+                    intxt_core::client::IntxtError::Cabinet(service_core_rs::ClientError::Method(
+                        big_cabinet_core::doc::DocsError::Denied
+                    ))
+                ))
+            ),
+            "{denied:?}"
+        );
+    }
 }
 
 #[tokio::test]

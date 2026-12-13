@@ -255,11 +255,11 @@ pub struct Head {
 
 /// One line of a reflog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ReflogEntry {
-    old: String,
-    new: String,
-    at: i64,
-    message: String,
+pub(crate) struct ReflogEntry {
+    pub(crate) old: String,
+    pub(crate) new: String,
+    pub(crate) at: i64,
+    pub(crate) message: String,
 }
 
 /// What a worktree's git observation remembers between hooks.
@@ -307,30 +307,37 @@ fn parse_reflog(path: &Path) -> Result<Vec<ReflogEntry>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(|line| {
-            let format = || Error::Format(format!("reflog line {line:?}"));
-            let (meta, message) = line.split_once('\t').unwrap_or((line, ""));
-            let mut words = meta.split(' ');
-            let (old, new) = (
-                words.next().ok_or_else(format)?,
-                words.next().ok_or_else(format)?,
-            );
-            let (_, stamp) = meta.rsplit_once("> ").ok_or_else(format)?;
-            let at = stamp
-                .split_whitespace()
-                .next()
-                .and_then(|seconds| seconds.parse().ok())
-                .ok_or_else(format)?;
-            Ok(ReflogEntry {
-                old: old.to_owned(),
-                new: new.to_owned(),
-                at,
-                message: message.to_owned(),
-            })
-        })
-        .collect()
+    reflog_entries(&bytes).collect()
+}
+
+fn reflog_entries(bytes: &[u8]) -> impl Iterator<Item = Result<ReflogEntry, Error>> + use<'_> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(parse_reflog_entry)
+}
+
+pub(crate) fn parse_reflog_entry(bytes: &[u8]) -> Result<ReflogEntry, Error> {
+    let line = String::from_utf8_lossy(bytes);
+    let line = line.trim_end_matches('\n');
+    let format = || Error::Format(format!("reflog line {line:?}"));
+    let (meta, message) = line.split_once('\t').unwrap_or((line, ""));
+    let mut words = meta.split(' ');
+    let (old, new) = (
+        words.next().ok_or_else(format)?,
+        words.next().ok_or_else(format)?,
+    );
+    let (_, stamp) = meta.rsplit_once("> ").ok_or_else(format)?;
+    let at = stamp
+        .split_whitespace()
+        .next()
+        .and_then(|seconds| seconds.parse().ok())
+        .ok_or_else(format)?;
+    Ok(ReflogEntry {
+        old: old.to_owned(),
+        new: new.to_owned(),
+        at,
+        message: message.to_owned(),
+    })
 }
 
 /// the work-capture ADR's op kind from git's own account of a `HEAD` move.
@@ -649,6 +656,30 @@ impl GitSnapshot {
 }
 
 impl GitState {
+    /// Whether the local HEAD and named ref agree with the last successfully recorded look.
+    pub(crate) fn follow_tip(
+        &self,
+        identity: &crate::identity::Identity,
+        reference: &str,
+    ) -> Result<Option<String>, Error> {
+        let git = Git::new(&identity.root);
+        let snapshot = GitSnapshot::read(&git, &identity.git_dir)?;
+        let Some(tip) = self.refs.get(reference) else {
+            return Err(Error::Format("the named branch was not captured".into()));
+        };
+        if !snapshot.refs.contains_key(reference) {
+            return Err(Error::Format("the named branch is gone".into()));
+        }
+        let head_entry = self.reflog.as_ref().map(|(_, entry)| entry);
+        if self.head.as_ref() != Some(&snapshot.head)
+            || head_entry != snapshot.reflog.last()
+            || snapshot.refs.get(reference) != Some(tip)
+        {
+            return Ok(None);
+        }
+        Ok(Some(tip.clone()))
+    }
+
     /// Take a cursor at consent time, without emitting old moves or reading their commits.
     pub(crate) fn baseline(root: &Path, git_dir: &Path) -> Result<Self, Error> {
         Ok(GitSnapshot::read(&Git::new(root), git_dir)?.state(true))

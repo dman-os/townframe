@@ -8,6 +8,7 @@ use big_cabinet_core::Location;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::WriteReceipt;
+use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::work::GitCommitEntry;
 use intxt_core::work::GitCommitResult;
@@ -50,6 +51,13 @@ impl Selection {
             result,
         })
     }
+}
+
+/// A public occurrence and its private authoring placement. Persist the latter locally only.
+#[derive(Debug, Clone)]
+pub struct Association {
+    pub entry: DatumReference,
+    pub source: DrawerId,
 }
 
 /// Entries this version can interpret. Unknown entries stay in the Body as references.
@@ -121,7 +129,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         root: &DrawerView,
         selection: Selection,
         command: CommandId,
-    ) -> Result<DatumReference, Error> {
+    ) -> Result<Association, Error> {
         if self.records(&UNIVERSE).await?.1 != Some(true) {
             return Err(Error::NotInstalled);
         }
@@ -157,8 +165,8 @@ impl<H: HttpTransport + Clone> Native<H> {
         let mut body: Body = serde_json::from_value(value)
             .map_err(|error| IntxtError::Invalid(error.to_string()))?;
         let writer = self.association_writer(&index_doc, [Body::ID]).await?;
-        let entries = self.project(&root.drawer, selection, &command).await?;
-        let occurrence = entries[0].clone();
+        let (source, entries) = self.project(&root.drawer, selection, &command).await?;
+        let entry = entries[0].clone();
         body.order.extend(entries);
         self.association_write(WriteDatums {
             capability: writer,
@@ -174,7 +182,100 @@ impl<H: HttpTransport + Clone> Native<H> {
             remove: Default::default(),
         })
         .await?;
-        Ok(occurrence)
+        Ok(Association { entry, source })
+    }
+
+    /// Move one clean external range, leaving the Body and result alone. An observed exact
+    /// successor also acknowledges a write whose receipt was lost before the local checkpoint.
+    pub async fn advance_association(
+        &self,
+        destination: DrawerId,
+        association: &Association,
+        expected: &GitCommitEntry,
+        next_tip: &str,
+        command: CommandId,
+    ) -> Result<(), Error> {
+        let entry = &association.entry;
+        let ReferenceDocId::Concrete(doc) = entry.document() else {
+            return Err(Error::AssociationChanged);
+        };
+        if entry.key() != &record_key::<GitCommitEntry>() || !entry.heads().is_empty() {
+            return Err(Error::AssociationChanged);
+        }
+        let client = self.client();
+        // Drawer reach is not the listing: a delisted projection may remain readable but must
+        // not receive another automatic publication. Only ask for this destination's listing.
+        let listing = client
+            .call(
+                RequestContext::root(),
+                MintHostCapability {
+                    capability: None,
+                    scope: HostScope {
+                        drawers: [(destination, DrawerAccess::Read)].into(),
+                        ..HostScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await?
+            .capability_id;
+        let drawers = client
+            .call(
+                RequestContext::root(),
+                ListDrawers {
+                    capability: Some(listing),
+                },
+            )
+            .await?;
+        if !drawers.drawers.iter().any(|view| {
+            view.drawer.drawer == destination
+                && view.docs.iter().any(|row| {
+                    &row.doc == doc
+                        && row.kind == EntryKind::Shared
+                        && row.state == EntryState::Listed
+                })
+        }) {
+            return Err(Error::AssociationChanged);
+        }
+        let mut read = client
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability: self
+                        .association_reader(destination, [GitCommitEntry::ID])
+                        .await?,
+                    doc_id: doc.clone(),
+                    at: At::Current,
+                    datums: Some([entry.key().clone()].into()),
+                    optimistic: false,
+                },
+            )
+            .await?;
+        let Some(DatumRead::Accepted { value, .. }) = read.datums.remove(entry.key()) else {
+            return Err(Error::AssociationChanged);
+        };
+        let before = serde_json::to_value(expected).expect("range serializes");
+        let mut next = expected.clone();
+        next.tip = next_tip.to_owned();
+        let after = serde_json::to_value(next).expect("range serializes");
+        if value == after {
+            return Ok(());
+        }
+        if value != before {
+            return Err(Error::AssociationChanged);
+        }
+        self.association_write(WriteDatums {
+            capability: self.association_writer(doc, [GitCommitEntry::ID]).await?,
+            command: Some(command),
+            drawer: association.source,
+            doc_id: doc.clone(),
+            mode: WriteMode::IfDocUnchanged { heads: read.heads },
+            set: [(entry.key().clone(), after)].into(),
+            remove: Default::default(),
+        })
+        .await?;
+        Ok(())
     }
 
     async fn project(
@@ -182,7 +283,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         root: &DrawerRef,
         selection: Selection,
         command: &CommandId,
-    ) -> Result<Vec<DatumReference>, Error> {
+    ) -> Result<(DrawerId, Vec<DatumReference>), Error> {
         // A separate owner prevents the intxt from owning the selected content. Start fresh for
         // each occurrence: even the projection's older heads never contain private source data.
         let source = self
@@ -282,7 +383,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         if !supplied.listed || supplied.kind != EntryKind::Shared {
             return Err(Error::NotSupplied);
         }
-        Ok(entries)
+        Ok((source.drawer, entries))
     }
 
     async fn association_write(&self, request: WriteDatums) -> Result<WriteReceipt, Error> {

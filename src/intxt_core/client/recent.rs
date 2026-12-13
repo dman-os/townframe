@@ -193,6 +193,79 @@ impl<H: HttpTransport> Caller<H> {
         Ok((tree, accepted(&mut read, &doc, &key)?))
     }
 
+    /// Read at most 256 exact contiguous operation slots for one worktree.
+    /// Caller supplies the private worktree document and an upper bound from the host checkpoint.
+    pub async fn read_ops(
+        &self,
+        doc: &DocId,
+        worktree: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<WorktreeOp>, IntxtError> {
+        if range
+            .end
+            .checked_sub(range.start)
+            .is_none_or(|length| length > 256)
+        {
+            return Err(IntxtError::Capture(
+                "expected at most 256 consecutive op slots".into(),
+            ));
+        }
+        let key = key::<Worktree>();
+        let mut header = self.read_capture_key(doc, &key).await?;
+        let tree: Worktree = accepted(&mut header, doc, &key)?;
+        if tree.id != worktree
+            || !tree
+                .op_logs
+                .windows(2)
+                .all(|logs| logs[0].from < logs[1].from)
+        {
+            return Err(IntxtError::Capture("invalid worktree op-log header".into()));
+        }
+        let mut ops = Vec::new();
+        let mut next = range.start;
+        while next < range.end {
+            let position = tree.op_logs.partition_point(|log| log.from <= next);
+            let log = position
+                .checked_sub(1)
+                .and_then(|i| tree.op_logs.get(i))
+                .ok_or_else(|| {
+                    IntxtError::Capture(format!("no recorded operation {worktree}:{next}"))
+                })?;
+            let log_doc: DocId = log
+                .doc
+                .parse()
+                .map_err(|error| IntxtError::Capture(format!("invalid op-log ID: {error}")))?;
+            let end = tree
+                .op_logs
+                .get(position)
+                .map_or(range.end, |log| log.from.min(range.end));
+            let keys: Vec<_> = (next..end)
+                .map(|seq| {
+                    DatumKey::from_text(WorktreeOp::ID, seq.to_string())
+                        .expect("a sequence is a datum slot")
+                })
+                .collect();
+            let mut read = self
+                .client
+                .call(
+                    RequestContext::root(),
+                    ReadDatums {
+                        capability: self.capability,
+                        doc_id: log_doc.clone(),
+                        at: At::Current,
+                        datums: Some(keys.iter().cloned().collect()),
+                        optimistic: false,
+                    },
+                )
+                .await?;
+            for key in keys {
+                ops.push(accepted(&mut read, &log_doc, &key)?);
+            }
+            next = end;
+        }
+        Ok(ops)
+    }
+
     async fn read_capture_key(
         &self,
         doc: &DocId,

@@ -29,6 +29,10 @@ impl WorktreeState {
         self.snapshot.is_some()
     }
 
+    pub(crate) fn git(&self) -> &GitState {
+        &self.git
+    }
+
     pub(crate) fn baseline(identity: &Identity) -> Result<Self, Error> {
         Ok(Self {
             snapshot: Some(Snapshot::take(&identity.root)?),

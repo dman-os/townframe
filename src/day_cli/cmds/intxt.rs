@@ -8,6 +8,7 @@
 
 mod associate;
 mod capture;
+mod follow;
 mod record;
 
 use crate::client::NodeXrpc;
@@ -66,8 +67,15 @@ pub enum IntxtCommands {
     /// Associate a recorded Git range with an intxt
     ///
     /// Shares only the Git object IDs, the repository label and the optional result you give it.
-    /// The selection is fixed. Readers need independent access to the Git objects.
+    /// Fixed unless `--follow` is given. Readers need independent access to the Git objects.
     Associate(associate::Associate),
+    /// Stop future updates to one association without withdrawing previously shared revisions
+    Unfollow {
+        /// The intxt's id, or a prefix that names one intxt
+        intxt: String,
+        /// The exact entry reference printed by `associate`
+        entry: String,
+    },
     /// Enable capture, list private activity, or record Git observations
     ///
     /// Nothing is written into a clone until `capture enable` is run for one of its worktrees.
@@ -211,6 +219,9 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
             }
         }
         IntxtCommands::Associate(args) => args.run(&native).await?,
+        IntxtCommands::Unfollow { intxt, entry } => {
+            follow::unfollow(&native, &intxt, &entry).await?
+        }
         IntxtCommands::Capture { .. } | IntxtCommands::Record { .. } => {
             unreachable!("capture and record are dispatched before the node is reached")
         }

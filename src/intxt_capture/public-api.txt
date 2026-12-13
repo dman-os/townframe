@@ -27,6 +27,14 @@ pub impl intxt_capture::host::Enabled::fn identity (& self) -> & Identity
 pub impl intxt_capture::host::Enabled::fn root (& self) -> & Path
 pub impl intxt_capture::host::Prepared::fn commit (mut self , recorded : RecordedIds) -> Result < () , Error >
 pub impl intxt_capture::host::Prepared::fn worktree_roots (& self) -> impl Iterator < Item = & Path >
+pub impl intxt_capture::host::follow::Branch::fn start (& self , selected : & WorktreeOp) -> Result < BranchCursor , Error >
+pub impl intxt_capture::host::follow::Branch::fn updates (& self , cursor : & BranchCursor ,) -> Result < impl Iterator < Item = BranchUpdate > + use < '_ > , Error >
+pub impl intxt_capture::host::follow::BranchUpdate::fn successor (self , lease : & Lease , op : & WorktreeOp , expected : & str ,) -> Result < (String , BranchCursor) , Error >
+pub impl intxt_capture::host::follow::Lease::fn branch (& self , reference : & str) -> Result < Option < Branch > , Error >
+pub impl intxt_capture::host::follow::Lease::fn generation_at (& self , seq : u64) -> Option < Uuid7 >
+pub impl intxt_capture::host::follow::Lease::fn identity (& self) -> & Identity
+pub impl intxt_capture::host::follow::Lease::fn open (root : & Path) -> Result < Option < Self > , Error >
+pub impl intxt_capture::host::follow::Lease::fn recorded (& self) -> Option < (& str , u64) >
 pub impl intxt_capture::snapshot::Snapshot::fn diff (& self , after : & Snapshot) -> Vec < Change >
 pub impl intxt_capture::snapshot::Snapshot::fn take (root : & Path) -> Result < Self , Error >
 pub impl intxt_capture::transcript::Imported::fn into_batch (self) -> intxt_core :: capture :: Imported
@@ -58,6 +66,7 @@ pub mod intxt_capture::git
 pub mod intxt_capture::git_hooks
 pub mod intxt_capture::hook
 pub mod intxt_capture::host
+pub mod intxt_capture::host::follow
 pub mod intxt_capture::identity
 pub mod intxt_capture::observe
 pub mod intxt_capture::snapshot
@@ -75,6 +84,10 @@ pub struct intxt_capture::host::Enabled  {  }
 pub struct intxt_capture::host::Prepared  { batch: Batch }
 pub struct intxt_capture::host::RecordedSession  { session_id: String, doc: Option < String >, modified: std :: time :: SystemTime }
 pub struct intxt_capture::host::RecordedWorktree  { docs: WorktreeDocs, ops: u64, intxt: Option < String >, git_hooks: Option < HookState >, commit_hook: Option < HookState > }
+pub struct intxt_capture::host::follow::Branch  {  }
+pub struct intxt_capture::host::follow::BranchCursor  {  }
+pub struct intxt_capture::host::follow::BranchUpdate  {  }
+pub struct intxt_capture::host::follow::Lease  {  }
 pub struct intxt_capture::identity::Identity  { root: PathBuf, git_dir: PathBuf, common_dir: PathBuf, clone_id: String, worktree_id: String, remotes: Vec < String >, roots: Vec < String > }
 pub struct intxt_capture::observe::Observation  { identity: Identity, earlier: Vec < Vec < Change > >, changes: Vec < Change >, git: GitObserved }
 pub struct intxt_capture::observe::WorktreeState  {  }

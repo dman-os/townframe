@@ -418,17 +418,32 @@ pub(crate) async fn record_prepared(
     node_dir: &Path,
     prepared: Prepared,
 ) -> Res<Option<RecordedIds>> {
-    if prepared.batch.is_empty() {
+    let roots = prepared.worktree_roots().map(Path::to_path_buf).collect();
+    let (recorded, drawer) = if prepared.batch.is_empty() {
         prepared.commit(RecordedIds::default())?;
-        return Ok(None);
+        (None, remembered_drawer(node_dir)?)
+    } else {
+        let capture = capture_node(&client, node_dir).await?;
+        let key = idempotency_key(&prepared.batch);
+        let recorder = Recorder::new(
+            NodeXrpc(Arc::clone(&client)),
+            capture.drawer,
+            capture.machine,
+            key,
+        );
+        let recorded = recorder
+            .record(&prepared.batch)
+            .await
+            .wrap_err("recording the batch into the capture drawer failed")?;
+        prepared.commit(recorded.clone())?;
+        (Some(recorded), Some(capture.drawer))
+    };
+    if let Some(drawer) = drawer
+        && let Err(error) =
+            super::follow::after_record(&Native::new(NodeXrpc(client)), node_dir, drawer, roots)
+                .await
+    {
+        eprintln!("intxt capture succeeded; processing follow bindings failed: {error:#}");
     }
-    let capture = capture_node(&client, node_dir).await?;
-    let key = idempotency_key(&prepared.batch);
-    let recorder = Recorder::new(NodeXrpc(client), capture.drawer, capture.machine, key);
-    let recorded = recorder
-        .record(&prepared.batch)
-        .await
-        .wrap_err("recording the batch into the capture drawer failed")?;
-    prepared.commit(recorded.clone())?;
-    Ok(Some(recorded))
+    Ok(recorded)
 }

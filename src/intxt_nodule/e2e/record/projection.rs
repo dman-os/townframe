@@ -15,21 +15,7 @@ use service_core_rs::ClientError;
 #[tokio::test]
 async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
     let node = installed().await;
-    let (capture, machine) = capture_drawer(&node).await;
-    let originals = Recorder::new(node.caller(), capture, machine, "private".into())
-        .record(&first_batch())
-        .await
-        .unwrap();
-    let docs = &originals.worktrees["/repo"].docs;
-    let worktree = doc(docs.worktree.as_deref().unwrap()).unwrap();
-    let header = read_datum(&node, &worktree, work::Worktree::ID, "main").await;
-    let private = [
-        worktree,
-        doc(docs.clone.as_deref().unwrap()).unwrap(),
-        doc(docs.repo.as_deref().unwrap()).unwrap(),
-        doc(header["opLogs"][0]["doc"].as_str().unwrap()).unwrap(),
-        doc(originals.session.as_deref().unwrap()).unwrap(),
-    ];
+    let private = captured_private_ids(&node).await;
 
     let native = Native::new(node.caller());
     let (root, index) = native
