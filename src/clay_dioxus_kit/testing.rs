@@ -339,6 +339,16 @@ impl WriteMutations for Dom {
             known,
             "attribute {name:?} ({ns:?}) is outside the guest wire vocabulary"
         );
+        if let (None, "part", BorrowedAttributeValue::Text(text)) = (ns, name, &value) {
+            for token in text.split_ascii_whitespace() {
+                assert!(
+                    clay_surface::MountTemplate::KIT_EXPORTPARTS
+                        .split(',')
+                        .any(|p| p == token),
+                    "kit emits undeclared part {token}"
+                );
+            }
+        }
         if let (None, "style", BorrowedAttributeValue::Text(text)) = (ns, name, &value) {
             for declaration in text
                 .split(';')

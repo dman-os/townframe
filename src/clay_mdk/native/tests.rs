@@ -219,7 +219,17 @@ async fn declared_presentations_are_published_by_name_and_leased() {
         let micro = rig.micro(
             "native.shelf",
             Spec {
-                endpoints: [view("view"), view("detail")].into(),
+                endpoints: [
+                    view("view"),
+                    (
+                        "detail".into(),
+                        Endpoint::View {
+                            implements: None,
+                            parts: vec!["title".into()],
+                        },
+                    ),
+                ]
+                .into(),
                 ..Spec::default()
             },
             |context| async move {
@@ -242,6 +252,44 @@ async fn declared_presentations_are_published_by_name_and_leased() {
             supervisor.acquire(&id, "other").await.err(),
             Some(StartError::Unpublished { .. })
         ));
+        // Styling follows the admitted endpoint, not the owner's other publications or
+        // the Rust declaration type. These are the actual mutations a native renderer gets.
+        let viewer = rig.host.start("viewer");
+        for (publication, exposes_title) in [(&view, false), (&detail, true)] {
+            use dioxus_core::ComponentFunctionExt;
+            let reference = publication.component().unwrap();
+            let owner = viewer.clone();
+            let components = rig.resources.components.clone();
+            let mut dom = dioxus_core::VirtualDom::new_with_props(
+                move |()| {
+                    Ok(clay_dioxus::ComponentMount
+                        .builder()
+                        .owner(owner.clone())
+                        .reference(reference)
+                        .components(components.clone())
+                        .build()
+                        .into_vnode())
+                },
+                (),
+            );
+            let mutations = dom.rebuild_to_vec();
+            let exports = mutations
+                .edits
+                .iter()
+                .find_map(|edit| match edit {
+                    dioxus_core::Mutation::SetAttribute {
+                        name,
+                        value: dioxus_core::AttributeValue::Text(text),
+                        ..
+                    } if name == "exportparts" => Some(text),
+                    _ => None,
+                })
+                .expect("native presentation has a forwarding map");
+            assert_eq!(
+                exports.split(',').any(|p| p == "title:detail-title"),
+                exposes_title
+            );
+        }
         drop((view, detail));
         supervisor.shutdown().await.unwrap();
         rig.host.close();

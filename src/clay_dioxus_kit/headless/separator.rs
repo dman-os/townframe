@@ -3,6 +3,8 @@
 //! Parts: the root only. State: `data-orientation`. A separator that only decorates is
 //! `role="none"` (assistive technology skips it); one that divides content a reader should hear
 //! about is `role="separator"` with `aria-orientation`.
+//!
+//! Public parts: separator orientation-horizontal orientation-vertical
 use super::Orientation;
 use super::part;
 use dioxus::prelude::*;

@@ -18,6 +18,9 @@
 //!   whose elements take focus; Blitz panics on `tabindex` (`KIT-052`), so both are gated on
 //!   [`Renderer::takes_focus`]. On Blitz the arrow keys still change the selection, and every tab
 //!   is a tab stop (they are native buttons).
+//!
+//! Public parts: tabs tabs-list tabs-panel tabs-tab state-active state-inactive orientation-horizontal
+//! Public parts: orientation-vertical
 use super::Orientation;
 use super::part;
 use super::sections::Renderer;
