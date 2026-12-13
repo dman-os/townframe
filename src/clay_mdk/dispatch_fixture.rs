@@ -107,7 +107,14 @@ impl ComponentDecl for Report {
 fn manifest() -> MicroManifest {
     MicroManifest {
         entrypoints: Entrypoints::micro_client(),
-        endpoints: [(Report::NAME.into(), Endpoint::View { implements: None })].into(),
+        endpoints: [(
+            Report::NAME.into(),
+            Endpoint::View {
+                implements: None,
+                parts: vec![],
+            },
+        )]
+        .into(),
         requires: vec![],
         configuration_requests: vec![],
         collection_contracts: vec![],

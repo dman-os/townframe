@@ -150,7 +150,10 @@ mod tests {
             endpoints: [
                 (
                     micro_shell_manifest::NAVIGATION_RACK.into(),
-                    Endpoint::View { implements: None },
+                    Endpoint::View {
+                        implements: None,
+                        parts: vec![],
+                    },
                 ),
                 (
                     micro_shell_manifest::OPENED.into(),

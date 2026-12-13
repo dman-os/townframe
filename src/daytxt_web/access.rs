@@ -49,7 +49,14 @@ impl ComponentDecl for AccessView {
 fn manifest() -> MicroManifest {
     MicroManifest {
         entrypoints: Entrypoints::micro_client(),
-        endpoints: [(VIEW.into(), Endpoint::View { implements: None })].into(),
+        endpoints: [(
+            VIEW.into(),
+            Endpoint::View {
+                implements: None,
+                parts: vec![],
+            },
+        )]
+        .into(),
         requires: vec![],
         configuration_requests: vec![],
         collection_contracts: vec![],

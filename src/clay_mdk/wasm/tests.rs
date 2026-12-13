@@ -63,8 +63,20 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
         entrypoints: Entrypoints::micro_client(),
         // The counter also serves a badge view, the `count` method and the `increment` callback.
         endpoints: BTreeMap::from([
-            (view.into(), Endpoint::View { implements: None }),
-            ("badge".into(), Endpoint::View { implements: None }),
+            (
+                view.into(),
+                Endpoint::View {
+                    implements: None,
+                    parts: vec![],
+                },
+            ),
+            (
+                "badge".into(),
+                Endpoint::View {
+                    implements: None,
+                    parts: vec![],
+                },
+            ),
             (
                 "count".into(),
                 Endpoint::Method {
