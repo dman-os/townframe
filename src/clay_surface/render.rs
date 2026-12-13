@@ -35,7 +35,7 @@ impl<C: Clone> SurfaceTree<C> {
     pub fn render(
         &self,
         dispatch: &SurfaceEventHandler,
-        component: &dyn Fn(&C) -> Element,
+        component: &dyn Fn(&C, Option<Element>) -> Element,
         handles: &ElementHandles,
         nested: bool,
     ) -> Element {
@@ -64,7 +64,7 @@ impl<C: Clone> SurfaceTree<C> {
         &self,
         id: SurfaceNodeId,
         dispatch: &SurfaceEventHandler,
-        component: &dyn Fn(&C) -> Element,
+        component: &dyn Fn(&C, Option<Element>) -> Element,
         handles: &ElementHandles,
     ) -> Element {
         let node = self.node(id);
@@ -73,9 +73,18 @@ impl<C: Clone> SurfaceTree<C> {
             SurfaceNodeKind::Text(text) => rsx! {
                 Fragment { key: "{id.1}", "{text}" }
             },
-            SurfaceNodeKind::Component(reference) => rsx! {
-                Fragment { key: "{id.1}", {component(reference)} }
-            },
+            SurfaceNodeKind::Component(reference) => {
+                // Keep the supplier's dispatch/handles. The receiver sees a slot in its own
+                // tree, never these IDs. No placeholder is needed on an ordinary leaf mount.
+                let supplied = (!node.children.is_empty()).then(|| {
+                    rsx! {
+                        for &child in &node.children {
+                            {self.render_node(child, dispatch, component, handles)}
+                        }
+                    }
+                });
+                rsx! { Fragment { key: "{id.1}", {component(reference, supplied)} } }
+            }
             SurfaceNodeKind::Element {
                 tag,
                 namespace,

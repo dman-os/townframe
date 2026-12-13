@@ -36,7 +36,7 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
-type Renderer = Rc<dyn Fn(&Arc<Mount>) -> Element>;
+type Renderer = Rc<dyn Fn(&Arc<Mount>, Option<Element>) -> Element>;
 type CommandReceiver = mpsc::UnboundedReceiver<(NodeId, ElementCommand)>;
 
 /// Handle through which a mounted surface commits wire batches into its retained [`SurfaceTree`].
@@ -324,13 +324,14 @@ impl NativeComponents {
         let owner = owner.clone();
         self.retain(
             reference,
-            Rc::new(move |mount| {
+            Rc::new(move |mount, supplied| {
                 rsx! {
                     MountedSurface {
                         template: template.clone(),
                         mount: SharedMount(Arc::clone(mount)),
                         owner: owner.clone(),
                         factory: factory.clone(),
+                        supplied,
                     }
                 }
             }),
@@ -402,9 +403,9 @@ impl RendererRegistry for NativeComponents {
         let template = MountTemplate::new(&owner.name, binding, parts);
         let guard = self.retain(
             reference,
-            Rc::new(move |_mount| {
+            Rc::new(move |_mount, supplied| {
                 use_context_provider(|| NativeMount);
-                render_mount(template.clone(), None, render())
+                render_mount(template.clone(), None, render(), supplied)
             }),
         );
         Ok((reference, guard))
@@ -435,10 +436,11 @@ pub fn ComponentMount(
     owner: Instance,
     reference: ComponentRef,
     #[props(default)] components: Option<NativeComponents>,
+    #[props(default)] children: Option<Element>,
 ) -> Element {
     let components = components.unwrap_or_else(use_context::<NativeComponents>);
     // A changed reference is a new mount incarnation, even when its collection entry stays put.
-    rsx! { MountedComponent { key: "{reference:?}", components, owner, reference } }
+    rsx! { MountedComponent { key: "{reference:?}", components, owner, reference, supplied: children } }
 }
 
 #[component]
@@ -446,6 +448,7 @@ fn MountedComponent(
     components: NativeComponents,
     owner: Instance,
     reference: ComponentRef,
+    supplied: Option<Element>,
 ) -> Element {
     let path = use_hook(|| try_consume_context::<MountPath>().unwrap_or_default());
     let rejected =
@@ -496,7 +499,7 @@ fn MountedComponent(
     // only after the close returns, so a render in that window finds the mount live and the
     // renderer gone: it shows what a withdrawn component shows.
     match render {
-        Some(render) => rsx! { RenderedMount { render, mount } },
+        Some(render) => rsx! { RenderedMount { render, mount, supplied } },
         None => rsx! { p { "Component withdrawn." } },
     }
 }
@@ -506,13 +509,16 @@ fn MountedComponent(
 /// micro's render.
 #[derive(Props, Clone)]
 struct RenderedMountProps {
+    supplied: Option<Element>,
     render: Renderer,
     mount: Arc<Mount>,
 }
 
 impl PartialEq for RenderedMountProps {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.render, &other.render) && Arc::ptr_eq(&self.mount, &other.mount)
+        Rc::ptr_eq(&self.render, &other.render)
+            && Arc::ptr_eq(&self.mount, &other.mount)
+            && self.supplied == other.supplied
     }
 }
 
@@ -522,7 +528,7 @@ impl PartialEq for RenderedMountProps {
 /// fixed order, unlike in `MountedComponent`, which returns early while the mount is withdrawn.
 #[expect(non_snake_case, reason = "Dioxus component naming")]
 fn RenderedMount(props: RenderedMountProps) -> Element {
-    (props.render)(&props.mount)
+    (props.render)(&props.mount, props.supplied)
 }
 
 /// Runs the element commands a surface's guest sent, one at a time and in the order issued, and
@@ -570,6 +576,7 @@ fn MountedSurface(
     mount: SharedMount,
     owner: Instance,
     factory: SurfaceFactory,
+    supplied: Option<Element>,
 ) -> Element {
     let path = use_hook(|| try_consume_context::<MountPath>().unwrap_or_default());
     let writer = use_hook(|| {
@@ -673,9 +680,9 @@ fn MountedSurface(
     let nested = !path.surfaces.is_empty();
     let content = tree.render(
         &handler,
-        &|reference| {
+        &|reference, supplied| {
             rsx! {
-                ComponentMount { owner: owner.clone(), reference: *reference }
+                ComponentMount { owner: owner.clone(), reference: *reference, children: supplied }
             }
         },
         &handles,
@@ -683,12 +690,20 @@ fn MountedSurface(
     );
     let sheet = tree.stylesheet().to_owned();
     drop(tree);
-    render_mount(template, Some(sheet), content)
+    render_mount(template, Some(sheet), content, supplied)
 }
 
 // A guest's retained tree already owns its sanitized sheet. A native presentation
 // produces its sheet further down the tree, inside the very same mount.
-fn render_mount(template: MountTemplate, sheet: Option<String>, content: Element) -> Element {
+fn render_mount(
+    template: MountTemplate,
+    sheet: Option<String>,
+    content: Element,
+    supplied: Option<Element>,
+) -> Element {
+    // Keep the private presentation in a stable position even when the supplier adds or
+    // removes its last control. A fragment introduces no intervening DOM element.
+    let content = rsx! { {content} {supplied} };
     if try_consume_context::<LightDomStylesheets>().is_none() {
         return template.render(sheet, content);
     }

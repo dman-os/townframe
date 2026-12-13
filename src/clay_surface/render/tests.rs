@@ -791,7 +791,7 @@ fn listener_app(props: ListenerProps) -> Element {
     });
     props.tree.render(
         &dispatch,
-        &|_| unreachable!("test has no component slots"),
+        &|_, _| unreachable!("test has no component slots"),
         &crate::ElementHandles::default(),
         false,
     )
