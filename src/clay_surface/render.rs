@@ -112,7 +112,7 @@ impl<C: Clone> SurfaceTree<C> {
                 if let Some(guest_element) = *element_id {
                     let guest_node_id =
                         NodeId::try_from(guest_element.raw()).expect("element id fits NodeId");
-                    for listener_name in listeners {
+                    for listener_name in listeners.keys() {
                         attrs.push(
                             surface_listener_attribute(
                                 listener_name,

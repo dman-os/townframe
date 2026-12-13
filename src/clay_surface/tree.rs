@@ -42,7 +42,8 @@ pub(crate) enum SurfaceNodeKind<C> {
         tag: String,
         namespace: Option<String>,
         attributes: BTreeMap<(String, Option<String>), AttributeValue>,
-        listeners: BTreeSet<String>,
+        /// First committed revision of each uninterrupted (element id, listener) binding.
+        listeners: BTreeMap<String, u64>,
         element_id: Option<ElementId>,
     },
     Text(String),
@@ -268,13 +269,60 @@ impl<C: Clone> SurfaceTree<C> {
         self.revision
     }
 
+    /// Input must match the projected revision. Resize and intersection observers
+    /// deliver a group of measurements, though: the first can commit edits before
+    /// the rest arrive, and an unchanged size or intersection won't be reported
+    /// again. Keep the original measurement revision, but only for a continuously
+    /// registered listener on the same, still attached element.
+    pub fn accepts_event(&self, event: &crate::Event) -> bool {
+        if event.revision == self.revision {
+            return true;
+        }
+        if event.revision > self.revision || !matches!(event.name.as_str(), "resize" | "visible") {
+            return false;
+        }
+        let index = event.element as usize;
+        let Some(mut id) = self.element_to_node.get(index).copied().flatten() else {
+            return false;
+        };
+        let Some(SurfaceNodeKind::Element {
+            element_id: Some(element),
+            listeners,
+            ..
+        }) = self.live_node(id).map(|node| &node.kind)
+        else {
+            return false;
+        };
+        if element.raw() != index
+            || listeners
+                .get(&event.name)
+                .is_none_or(|since| *since > event.revision)
+        {
+            return false;
+        }
+        while let Some(parent) = self.node(id).parent {
+            id = parent;
+        }
+        id == SurfaceNodeId::ROOT
+    }
+
     pub fn is_empty(&self) -> bool {
         self.node(SurfaceNodeId::ROOT).children.is_empty()
     }
 
     pub fn text_content(&self) -> String {
+        fn collect<C: Clone>(tree: &SurfaceTree<C>, id: SurfaceNodeId, out: &mut String) {
+            let node = tree.node(id);
+            if let SurfaceNodeKind::Text(text) = &node.kind {
+                out.push_str(text);
+            }
+            for &child in &node.children {
+                collect(tree, child, out);
+            }
+        }
+
         let mut out = String::new();
-        self.collect_text(SurfaceNodeId::ROOT, &mut out);
+        collect(self, SurfaceNodeId::ROOT, &mut out);
         out
     }
 
@@ -293,7 +341,7 @@ impl<C: Clone> SurfaceTree<C> {
                 ..
             } = &node.kind
                 && node_tag == tag
-                && listeners.contains(event)
+                && listeners.contains_key(event)
             {
                 return Some(*element_id);
             }
@@ -303,16 +351,6 @@ impl<C: Clone> SurfaceTree<C> {
         }
 
         resolve(self, SurfaceNodeId::ROOT, tag, event)
-    }
-
-    fn collect_text(&self, id: SurfaceNodeId, out: &mut String) {
-        let node = self.node(id);
-        if let SurfaceNodeKind::Text(text) = &node.kind {
-            out.push_str(text);
-        }
-        for &child in &node.children {
-            self.collect_text(child, out);
-        }
     }
 
     /// Replaces the text of each of `children` that is a text node with its sanitized stylesheet,
@@ -418,8 +456,20 @@ impl<C: Clone> SurfaceTree<C> {
                 .insert(NodeId::try_from(id.raw()).expect("element id fits NodeId"));
         }
         self.element_to_node[index] = Some(node);
-        if let SurfaceNodeKind::Element { element_id, .. } = &mut self.node_mut(node).kind {
+        let revision = self.revision + 1;
+        if let SurfaceNodeKind::Element {
+            element_id,
+            listeners,
+            ..
+        } = &mut self.node_mut(node).kind
+            && *element_id != Some(id)
+        {
+            // A node can be remapped without being recreated. No observation from
+            // its previous binding may follow the id, even if it is mapped back.
             *element_id = Some(id);
+            for since in listeners.values_mut() {
+                *since = revision;
+            }
         }
     }
 
@@ -493,7 +543,7 @@ impl<C: Clone> SurfaceTree<C> {
                     tag: tag.clone(),
                     namespace: namespace.clone(),
                     attributes: attributes.clone(),
-                    listeners: BTreeSet::new(),
+                    listeners: BTreeMap::new(),
                     element_id: None,
                 },
                 SurfaceNodeKind::Text(text) => SurfaceNodeKind::Text(text.clone()),

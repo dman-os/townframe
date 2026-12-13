@@ -642,25 +642,24 @@ fn MountedSurface(
         if !writer_for_event.is_live() {
             return EventResponse::default();
         }
-        let current_revision = writer_for_event.revision();
-        if event.revision != current_revision {
+        let tree = writer_for_event.tree.lock().unwrap();
+        if !tree.accepts_event(&event) {
+            let current_revision = tree.revision();
+            drop(tree);
             let mut rev = revision;
             rev.set(current_revision);
             return EventResponse::default();
         }
         if event.name == "mounted" {
-            // Under the tree lock, so a removal applied by another thread between the revision
-            // check above and this insert cannot leave a retired id marked mounted.
-            let tree = writer_for_event.tree.lock().unwrap();
-            if tree.revision() != current_revision {
-                return EventResponse::default();
-            }
+            // Keep the tree locked through insertion so a concurrent removal cannot
+            // leave a retired id marked mounted.
             writer_for_event
                 .mounted
                 .lock()
                 .unwrap()
                 .insert(event.element);
         }
+        drop(tree);
         let response = dispatch(event);
         let mut rev = revision;
         rev.set(writer_for_event.revision());

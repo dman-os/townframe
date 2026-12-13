@@ -128,6 +128,46 @@ fn surface_tree_replays_batches_and_clears_on_withdrawal() {
 }
 
 #[test]
+fn only_observations_can_outlive_a_revision_and_never_an_id_remap() {
+    let mut tree = SurfaceTree::new();
+    let revision = tree
+        .apply(&[
+            element("div", None),
+            Mutation::SetId(1),
+            Mutation::AddEventListener("visible".into()),
+            Mutation::AddEventListener("scroll".into()),
+            Mutation::AddEventListener("click".into()),
+            Mutation::AppendChildren(1),
+        ])
+        .unwrap();
+    let event = |name: &str| crate::Event {
+        revision,
+        element: 1,
+        name: name.into(),
+        bubbles: false,
+        data_json: "null".into(),
+    };
+    tree.apply(&[
+        Mutation::PushId(1),
+        Mutation::SetText("changed".into()),
+        Mutation::Pop,
+    ])
+    .unwrap();
+    assert!(tree.accepts_event(&event("visible")));
+    assert!(!tree.accepts_event(&event("resize")));
+    assert!(!tree.accepts_event(&event("scroll")));
+    assert!(!tree.accepts_event(&event("click")));
+    tree.apply(&[
+        Mutation::PushId(1),
+        Mutation::SetId(2),
+        Mutation::SetId(1),
+        Mutation::Pop,
+    ])
+    .unwrap();
+    assert!(!tree.accepts_event(&event("visible")));
+}
+
+#[test]
 fn listener_resolution_excludes_detached_removed_and_cleared_nodes() {
     let mut tree = SurfaceTree::new();
     tree.apply(&[
