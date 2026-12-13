@@ -12,6 +12,8 @@ entrypoints:
 endpoints:
   view:
     $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+    parts:
+      - lab-experiment
 requires: []
 configuration_requests: []
 collection_contracts: []
