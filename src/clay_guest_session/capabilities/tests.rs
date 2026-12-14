@@ -185,3 +185,40 @@ async fn limits_release_capacity_on_drop() {
     assert_eq!(provider.publication_count(), 0);
     assert!(provider.publish_presentation("view").is_ok());
 }
+#[tokio::test]
+async fn view_props_callback_snapshot_release_is_not_revocation() {
+    let (host, parent, _) = bank(CapabilityLimits::default());
+    let child = CapabilitySession::new(
+        host.clone(),
+        host.start("child"),
+        CapabilityLimits::default(),
+    );
+    let (queue, _calls) = mpsc::unbounded_channel();
+    let target = Arc::new(GuestCallTarget::new("$cb/0".into(), queue));
+    let weak = Arc::downgrade(&target);
+    let guard = parent
+        .publish_call("$cb/0", Nsid::literal("org.example.select"), target)
+        .unwrap();
+    let value = CollectionValue {
+        body: vec![0xd9, 0xa7, 0xf8, 0],
+        attachments: vec![RowAttachment::Bound(guard.publication())],
+    };
+    let snapshot = child.mint_inputs(&value).unwrap();
+    let retained = snapshot[0].retain_call().await.unwrap();
+    drop((snapshot, value));
+    assert_eq!(child.reference_count(), 0);
+    assert!(!retained.is_revoked());
+    drop(guard);
+    assert!(retained.is_revoked());
+    assert_eq!(
+        retained.call(vec![]).await,
+        Err(CallError::Capability(CapabilityFailure::Revoked))
+    );
+    drop(retained);
+    assert_eq!(parent.publication_count(), 0);
+    assert!(
+        weak.upgrade().is_none(),
+        "owner cleanup must not accumulate retired targets"
+    );
+    host.close();
+}

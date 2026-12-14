@@ -556,6 +556,8 @@ pub use service_core_rs::ClientError;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 mod rows;
 #[cfg(any(feature = "in_process", feature = "guest"))]
+pub use context::BoundCallback;
+#[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::CallBinding;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::Capability;

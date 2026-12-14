@@ -54,6 +54,7 @@ mod host_bindings {
             "townframe:dayframe/presentation.mount-point": super::Placement,
             "townframe:dayframe/presentation.component-ref": super::ComponentRef,
             "townframe:dayframe/capability-bank.published-capability": super::TestPublished,
+            "townframe:dayframe/capability-bank.capability-ref": super::TestReference,
         },
     });
 }
@@ -737,7 +738,7 @@ impl capability_bank::HostPublishedCapability for TestHost {
     ) -> wasmtime::Result<
         Result<Resource<capability_bank::CapabilityRef>, capability_bank::CapabilityError>,
     > {
-        Ok(Err(capability_bank::CapabilityError::LimitExceeded))
+        Ok(Ok(self.table.push(TestReference)?))
     }
 
     fn drop(
@@ -753,6 +754,7 @@ pub struct ComponentRef;
 
 /// A stand-in publication lease: the rig's guests publish a presentation and never redeem it.
 pub struct TestPublished;
+pub struct TestReference;
 
 impl presentation::Host for TestHost {}
 

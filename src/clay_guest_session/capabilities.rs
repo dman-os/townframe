@@ -309,7 +309,7 @@ impl PublicationInner {
         self.revoked.store(true, Ordering::Release);
     }
     fn live(&self, recipient: &Instance) -> Result<&Behavior, CapabilityFailure> {
-        if self.revoked.load(Ordering::Acquire) {
+        if self.revoked.load(Ordering::Acquire) || self.host.check(&self.owner).is_err() {
             return Err(CapabilityFailure::Revoked);
         }
         if *recipient != self.owner
@@ -380,6 +380,7 @@ impl CapabilityPublication {
     }
     pub fn is_revoked(&self) -> bool {
         self.inner.revoked.load(Ordering::Acquire)
+            || self.inner.host.check(&self.inner.owner).is_err()
             || matches!(&self.inner.behavior, Behavior::Presentation(component)
                 if self.inner.host.check_component(*component).is_err())
     }
@@ -610,20 +611,8 @@ impl CapabilitySession {
                 revoked: AtomicBool::new(false),
             }),
         };
-        // Provider-incarnation closure revokes exactly this publication.
-        let inner = Arc::clone(&publication.inner);
-        let registered = self
-            .state
-            .host
-            .own(&self.state.instance, Box::new(move || inner.revoke()));
-        if let Err(error) = registered {
-            let mut counts = self.state.counts.lock().unwrap();
-            counts.publications -= 1;
-            return Err(match error {
-                AccessError::Revoked => CapabilityFailure::Revoked,
-                AccessError::Denied => CapabilityFailure::ContractMismatch,
-            });
-        }
+        // The owner identity includes its incarnation. Checking it on access avoids
+        // registering a host cleanup (and retaining a target) per short-lived callback.
         Ok(PublishedCapability {
             publication,
             session: Arc::clone(&self.state),

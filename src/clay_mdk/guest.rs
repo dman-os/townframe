@@ -251,7 +251,7 @@ pub struct Runtime {
     presentations: RefCell<BTreeMap<String, Presentation>>,
     /// The publication each mounted surface belongs to, by surface identity.
     surfaces: RefCell<BTreeMap<u64, String>>,
-    calls: RefCell<BTreeMap<String, RawHandler>>,
+    pub(crate) calls: Rc<crate::context::Handlers>,
     /// The bank's resource of each publication staged, handed to the host when `initialize`
     /// returns.
     staged: RefCell<Vec<(String, capability_bank::PublishedCapability)>>,
@@ -351,7 +351,7 @@ impl Runtime {
             mirror,
             presentations: RefCell::default(),
             surfaces: RefCell::default(),
-            calls: RefCell::default(),
+            calls: Rc::default(),
             staged: RefCell::default(),
             dirty: Cell::new(false),
             tasks: Rc::default(),
@@ -427,7 +427,7 @@ impl Runtime {
         runtime.tasks.close().await;
         runtime.surfaces.take();
         runtime.presentations.take();
-        runtime.calls.take();
+        runtime.calls.clear();
         runtime.readers.take();
         runtime.writers.take();
         RUNTIME.with_borrow_mut(Option::take);
@@ -492,9 +492,7 @@ impl Runtime {
         // Cloned out so no borrow is held while the handler awaits.
         let handler = Self::current()
             .calls
-            .borrow()
             .get(&publication)
-            .cloned()
             .ok_or_else(|| format!("this guest micro serves no call {publication:?}"))?;
         handler(request).await.map_err(|error| error.to_string())
     }
@@ -635,22 +633,21 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn publish_call(&self, name: &str, handler: RawHandler) -> Result<(), Error> {
+    pub(crate) fn publish_call(
+        &self,
+        name: &str,
+        handler: RawHandler,
+    ) -> Result<crate::Capability, Error> {
         let contract = self
             .declared
             .calls
             .get(name)
             .unwrap_or_else(|| panic!("the manifest declares no call publication {name:?}"));
         let published = capability_bank::publish_call(name, contract.as_str())?;
-        assert!(
-            self.calls
-                .borrow_mut()
-                .insert(name.to_owned(), handler)
-                .is_none(),
-            "call {name:?} published twice"
-        );
+        let reference = crate::Capability::guest(Rc::new(published.reference()?));
+        self.calls.insert(name, handler);
         self.staged.borrow_mut().push((name.to_owned(), published));
-        Ok(())
+        Ok(reference)
     }
 
     pub(crate) fn spawn(&self, future: Pin<Box<dyn Future<Output = ()>>>) {

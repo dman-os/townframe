@@ -981,3 +981,66 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
             .contains("index 3")
     );
 }
+#[tokio::test(flavor = "current_thread")]
+async fn view_props_callback_can_retire_without_retargeting_pending_calls() {
+    in_local_set(async {
+        let rig = Rig::new();
+        let active = Rc::new(RefCell::new(None));
+        let parent = rig.micro(
+            "native.parent",
+            Spec {
+                eager: true,
+                endpoints: [method("increment")].into(),
+                ..Default::default()
+            },
+            {
+                let active = Rc::clone(&active);
+                move |context| {
+                    let active = Rc::clone(&active);
+                    async move {
+                        let declared =
+                            context.publish_call("increment", |n: u32| async move { Ok(n + 1) })?;
+                        active.replace(Some((context, declared)));
+                        Ok(())
+                    }
+                }
+            },
+        );
+        let supervisor = Supervisor::new(rig.host.clone(), [parent]);
+        assert!(supervisor.reconcile().await.is_empty());
+        let (context, declared) = active.take().unwrap();
+        assert_eq!(declared.call::<_, u32>(&8u32).await, Ok(9));
+        let count = Rc::new(Cell::new(0u32));
+        let bind = || {
+            let count = Rc::clone(&count);
+            context
+                .bind_callback(Nsid::literal(INCREMENT), move |by: u32| {
+                    count.set(count.get() + by);
+                    let now = count.get();
+                    async move { Ok(now) }
+                })
+                .unwrap()
+        };
+        let guard = bind();
+        let handle = guard.capability().unwrap();
+        drop(handle.call::<_, u32>(&99u32));
+        assert_eq!(handle.call::<_, u32>(&2u32).await, Ok(2));
+        let mut queued = std::pin::pin!(handle.call::<_, u32>(&3u32));
+        assert!(futures::poll!(&mut queued).is_pending());
+        drop(guard);
+        let replacement = bind();
+        assert_eq!(queued.await, Err(Error::Revoked));
+        assert_eq!(handle.call::<_, u32>(&1u32).await, Err(Error::Revoked));
+        assert_eq!(count.get(), 2);
+        for _ in 0..=CapabilityLimits::default().publications {
+            drop(bind());
+        }
+        let current = replacement.capability().unwrap();
+        assert_eq!(current.call::<_, u32>(&4u32).await, Ok(6));
+        supervisor.disable(&host_id("native.parent")).await.unwrap();
+        assert_eq!(current.call::<_, u32>(&5u32).await, Err(Error::Revoked));
+        supervisor.shutdown().await.unwrap();
+        rig.host.close();
+    })
+    .await;
+}
