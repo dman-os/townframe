@@ -389,6 +389,9 @@ struct Node {
     nodules: Nodules,
     executor: Option<Arc<dyn NoduleExecutor>>,
     allow_slot_takeover: bool,
+    /// The client this node performs a routine's `#net` requests with: a webnode has only the
+    /// page's `fetch`, which is what a test of the browser profile boots the node with.
+    net_platform: big_nodule_exec::egress::NetPlatform,
     /// The grants the node makes its core cartridge at each boot (see
     /// [`crate::CoreCartridge::grants`]): [`installs::core_grants`] unless a test sets others
     /// before it restarts the service.
@@ -408,6 +411,20 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
 async fn node_with_takeover(
     executor: Option<Arc<dyn NoduleExecutor>>,
     allow_slot_takeover: bool,
+) -> Node {
+    node_on(
+        executor,
+        allow_slot_takeover,
+        big_nodule_exec::egress::NetPlatform::Native,
+    )
+    .await
+}
+
+/// [`node_with_takeover`] on a node whose `#net` client is `net_platform`.
+async fn node_on(
+    executor: Option<Arc<dyn NoduleExecutor>>,
+    allow_slot_takeover: bool,
+    net_platform: big_nodule_exec::egress::NetPlatform,
 ) -> Node {
     if std::env::var_os("RUST_LOG_TEST").is_some() {
         utils_rs::testing::setup_tracing_once();
@@ -530,6 +547,7 @@ async fn node_with_takeover(
         &schemas,
         executor.clone(),
         allow_slot_takeover,
+        net_platform,
         installs::core_grants(),
     )
     .await
@@ -559,6 +577,7 @@ async fn node_with_takeover(
         nodules,
         executor,
         allow_slot_takeover,
+        net_platform,
         core_grants: installs::core_grants(),
         stop: Some(stop),
     }
@@ -583,6 +602,7 @@ async fn boot_nodules(
     schemas: &Arc<SchemaRepo>,
     executor: Option<Arc<dyn NoduleExecutor>>,
     allow_slot_takeover: bool,
+    net_platform: big_nodule_exec::egress::NetPlatform,
     core_grants: BTreeMap<GrantKey, GrantBody>,
 ) -> Result<(Nodules, StopToken), NodulesError> {
     // As `big_node` does: the operator introduces the service's delegator blobs handle.
@@ -683,6 +703,7 @@ async fn boot_nodules(
         blobs: blobs.client.clone(),
         blobs_capability,
         executor,
+        net_platform,
         schemas: Arc::clone(schemas),
         allow_slot_takeover,
         core_cartridge: crate::CoreCartridge {
@@ -1041,6 +1062,7 @@ impl Node {
             &self.schemas,
             self.executor.clone(),
             self.allow_slot_takeover,
+            self.net_platform,
             self.core_grants.clone(),
         )
         .await?;
@@ -1075,6 +1097,7 @@ impl Node {
             nodules,
             executor,
             allow_slot_takeover: _,
+            net_platform: _,
             core_grants: _,
             stop,
         } = self;

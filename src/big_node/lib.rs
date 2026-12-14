@@ -179,6 +179,10 @@ struct NativeComposition {
 
 #[async_trait]
 impl NodeComposition for NativeComposition {
+    fn net_platform(&self) -> big_nodule_exec::egress::NetPlatform {
+        big_nodule_exec::egress::NetPlatform::Native
+    }
+
     async fn boot_blobs(&mut self) -> Res<BlobsBackend> {
         Ok(BlobsBackend {
             storage: self.storage.take().expect("blobs boot once"),
@@ -197,9 +201,14 @@ impl BigNode {
     pub async fn boot(config: Config) -> Res<(Self, StopToken)> {
         let allow_host_loopback = config.allow_host_loopback;
         Self::boot_with(config, move |deps, mounts| async move {
-            let (wasm, stop) =
-                big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
-                    .await?;
+            let (wasm, stop) = big_nodule_wasm::boot(
+                deps.blobs,
+                mounts,
+                deps.dispatch,
+                deps.net_platform,
+                allow_host_loopback,
+            )
+            .await?;
             Ok((
                 wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>,
                 stop,
