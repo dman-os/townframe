@@ -3,13 +3,20 @@
 # configuration: {"target":"x86_64-unknown-linux-gnu","default_features":true,"features":[]}
 # exposed_external_crates: [wash_runtime]
 
+impl BackendProvider < KvId > for wasm_rt_wasmtime::kv::Registry
 impl Drop for wasm_rt_wasmtime::WasmtimeWorkload
+impl Drop for wasm_rt_wasmtime::kv::Pending < '_ >
 impl HttpWorkload for wasm_rt_wasmtime::WasmtimeWorkload
+impl KvBackend for wasm_rt_wasmtime::kv::Backend
 impl OutgoingHandler for wasm_rt_wasmtime::EgressAdapter
 impl Router for wasm_rt_wasmtime::Sealed
 impl Runtime for wasm_rt_wasmtime::WasmtimeRuntime
 pub impl wasm_rt_wasmtime::WasmtimeRuntime::fn wasmtime_engine (& self) -> & wash_runtime :: wasmtime :: Engine
+pub impl wasm_rt_wasmtime::kv::Registry::async fn start (& self , host : & Host , scope : Option < Scope > , mut request : WorkloadStartRequest ,) -> anyhow :: Result < () >
+pub impl wasm_rt_wasmtime::kv::Registry::fn plugin (self : & Arc < Self >) -> Arc < MultiplexedAsyncKeyValue >
+pub mod wasm_rt_wasmtime::kv
 pub struct wasm_rt_wasmtime::WasmtimeRuntime  {  }
+pub struct wasm_rt_wasmtime::kv::Registry  {  }
 pub use wasm_rt_wasmtime::wash_runtime :: wasmtime
 pub wasm_rt_wasmtime::async fn boot (mount_root : Option < PathBuf >) -> Result < Arc < WasmtimeRuntime > , String >
 pub wasm_rt_wasmtime::fn engine_config () -> wash_runtime :: wasmtime :: Config

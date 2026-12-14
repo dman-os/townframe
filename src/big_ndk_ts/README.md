@@ -97,7 +97,47 @@ TypeScript typecheck, then a [Rolldown](https://rolldown.rs) bundle, then compon
 - `BIG_NDK_TS_RUNTIME=<runtime.wasm> node componentize.mjs <bundle.js> <out.wasm>` checks the
   runtime against its pinned SHA-256 and runs componentize-qjs 0.6.2 against `wit/`.
 
+## Local keyvalue (opt in)
+
+Declare `nodule.localState.preferences = { kind: "keyvalue" }` and, on **every** routine
+sharing that component, `uses.preferences = { read: true, write: true }`. Request only the
+rights needed: `read` covers get, exists and list, `write` covers set and delete. Split
+components if the rights differ. Declarations alone grant nothing. The bucket is private to
+the cartridge ID on this node, across component instances and revisions; it is not replicated
+and **not for credentials**.
+
+Pass `--kv` after `<out.wasm>` and mark `wasmcloud:keyvalue/store@0.2.0` external as well
+as `wasi:*`. In the build tool call `checkComponent("handler", wasmPath, recipe.nodule)`
+from `@townframe/big_ndk_ts/authoring` for each built component before publishing. It checks
+root imports with `wasm-tools`; it cannot infer the names passed to `open` at runtime.
+
+```ts
+import store from "wasmcloud:keyvalue/store@0.2.0";
+
+const prefs = await store.open("preferences");
+try {
+  await prefs.set("flag", new Uint8Array([1]), undefined);
+  const bytes = await prefs.get("flag"); // undefined if absent
+} finally {
+  prefs[Symbol.dispose]();
+}
+```
+
+Keys are at most 1 KiB UTF-8 and values 1 MiB. Follow the opaque `listKeys` cursor until
+it is absent, even on an empty filtered page (128 keys before filtering). Use
+`{ ifNotExists: true, ttlMs: undefined }` for atomic insertion. The WIT error variant is
+on the rejected error's `payload`; an existing key yields `precondition-failed`. No TTL,
+atomics or batch interface. See [the cross-engine guest](fixtures/kv.js).
+
 ## Tests
+
+With WIT fetched and `BIG_NDK_TS_RUNTIME` set, from the repository root:
+
+```sh
+export TEST_KV_GUEST_WASM="$TMPDIR/kv.wasm"
+node src/big_ndk_ts/componentize.mjs src/big_ndk_ts/fixtures/kv.js "$TEST_KV_GUEST_WASM" --kv
+cargo nextest run -p big_nodule_rt --features quickjs-kv-test local_kv
+```
 
 `pnpm test` (`node --test`, Node 24 strips the types): routing, envelopes, deadline, refusals and
 `fetch`'s rules in `nodule.test.ts`; the UTF-8 codec differentially against Node's WHATWG codec in

@@ -102,6 +102,7 @@ impl Runtime for WcmpRuntime {
                 id,
                 label: spec.label,
                 bytes: spec.bytes,
+                kv: spec.kv,
                 egress: spec.egress,
                 max_body_octets: spec.max_body_octets,
                 reply,

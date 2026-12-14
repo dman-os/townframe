@@ -234,6 +234,7 @@ pub struct FaultFrame {
 
 /// Hosts nodule handlers as wash workloads. Built by [`boot`].
 pub struct WasmExecutor {
+    kv: Arc<wasm_rt_wasmtime::kv::Registry>,
     host: Arc<Host>,
     ingress: Arc<Ingress<Sealed, Egress>>,
     blobs: Arc<BlobService>,
@@ -295,7 +296,10 @@ pub async fn boot(
             .await
             .to_eyre()?,
     );
+    let kv = Arc::new(wasm_rt_wasmtime::kv::Registry::default());
     let host = HostBuilder::new()
+        .with_plugin(kv.plugin())
+        .to_eyre()?
         .with_engine(
             Engine::builder()
                 .with_guest_stdio(Arc::new(stdio::Stdio(Arc::clone(&pipes))))
@@ -373,6 +377,7 @@ pub async fn boot(
 
     Ok((
         Arc::new(WasmExecutor {
+            kv,
             host,
             ingress,
             blobs,
@@ -475,37 +480,41 @@ impl WasmExecutor {
             .expect("mounts lock")
             .insert(workload_id.clone(), mount);
         let started = self
-            .host
-            .workload_start(WorkloadStartRequest {
-                workload_id: workload_id.clone(),
-                workload: Workload {
-                    namespace: spec.cartridge_id.to_string(),
-                    name: format!("{}-{key}", spec.revision),
-                    annotations: Default::default(),
-                    service: None,
-                    components: vec![Component {
-                        name: key.to_owned(),
-                        bytes: component_bytes.into(),
-                        pool_size: 0,
-                        local_resources: LocalResources {
-                            volume_mounts: vec![VolumeMount {
-                                name: "work".to_owned(),
-                                mount_path: WORKING_MOUNT.to_owned(),
-                                read_only: false,
-                            }],
+            .kv
+            .start(
+                &self.host,
+                spec.kv.get(key).cloned(),
+                WorkloadStartRequest {
+                    workload_id: workload_id.clone(),
+                    workload: Workload {
+                        namespace: spec.cartridge_id.to_string(),
+                        name: format!("{}-{key}", spec.revision),
+                        annotations: Default::default(),
+                        service: None,
+                        components: vec![Component {
+                            name: key.to_owned(),
+                            bytes: component_bytes.into(),
+                            pool_size: 0,
+                            local_resources: LocalResources {
+                                volume_mounts: vec![VolumeMount {
+                                    name: "work".to_owned(),
+                                    mount_path: WORKING_MOUNT.to_owned(),
+                                    read_only: false,
+                                }],
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    }],
-                    host_interfaces: vec![WitInterface::from("wasi:http/handler@0.3.0")],
-                    volumes: vec![Volume {
-                        name: "work".to_owned(),
-                        volume_type: VolumeType::HostPath(HostPathVolume {
-                            local_path: mount_dir,
-                        }),
-                    }],
+                        }],
+                        host_interfaces: vec![WitInterface::from("wasi:http/handler@0.3.0")],
+                        volumes: vec![Volume {
+                            name: "work".to_owned(),
+                            volume_type: VolumeType::HostPath(HostPathVolume {
+                                local_path: mount_dir,
+                            }),
+                        }],
+                    },
                 },
-            })
+            )
             .await;
         if let Err(error) = started {
             self.signers

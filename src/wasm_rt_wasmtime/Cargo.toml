@@ -17,7 +17,7 @@ utils_rs.workspace = true
 
 #
 # wasm host
-wash-runtime.workspace = true
+wash-runtime = { workspace = true, features = ["wasi-keyvalue", "wasm_component_model_implements"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 hyper.workspace = true

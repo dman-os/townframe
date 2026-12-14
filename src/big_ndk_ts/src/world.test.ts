@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { checkWorld } from "./world.ts";
+import { checkComponent, checkWorld } from "./world.ts";
 
 const kv = ["wasmcloud:keyvalue/store@0.2.0", "wasmcloud:keyvalue/types@0.2.0"];
 const localState = {
@@ -30,6 +33,22 @@ test("KV imports match the rights of every routine sharing this component", () =
   assert.throws(() => check(kv, plain, plain), /handler.*a/);
   assert.throws(() => check([], reader), /handler.*a/);
   assert.throws(() => check(kv, routine({ prefs: {} })), /prefs/);
+  for (const invalid of [
+    { read: "false" },
+    { read: true, create: true },
+    { write: true, delete: true },
+  ]) {
+    assert.throws(
+      () =>
+        checkWorld("handler", kv, {
+          localState,
+          routines: {
+            a: { impl: { component: "handler" }, uses: { prefs: invalid } },
+          },
+        }),
+      /prefs/,
+    );
+  }
   assert.throws(
     () => check(kv, routine({ credentials: { read: true } })),
     /KV/,
@@ -41,4 +60,23 @@ test("KV imports match the rights of every routine sharing this component", () =
   ])
     assert.throws(() => check([...kv, extra]), /handler/);
   assert.throws(() => check(kv.slice(0, 1)), /handler/);
+});
+
+test("wasm-tools world decoding checks only root imports and rejects named KV", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "world-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "guest.wat");
+  const reader = routine({ prefs: { read: true } });
+  const check = (imports: string, read = reader) => {
+    writeFileSync(path, `(component ${imports})`);
+    checkComponent("handler", path, { localState, routines: { read } });
+  };
+  const pair = kv.map((name) => `(import "${name}" (instance))`).join(" ");
+  check(pair);
+  check(`(component ${pair})`, routine({}));
+  assert.throws(() => check(`(component ${pair})`), /handler.*read/);
+  assert.throws(
+    () => check(`(import "label" (implements "${kv[0]}") (instance))`),
+    /labeled KV import/,
+  );
 });

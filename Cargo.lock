@@ -2236,6 +2236,7 @@ dependencies = [
  "big_cartridges_core",
  "big_dispatch_core",
  "big_dispatch_router",
+ "big_nodule",
  "big_nodule_exec",
  "blake3",
  "bytes",
@@ -2300,6 +2301,7 @@ dependencies = [
  "utils_rs",
  "wash-runtime",
  "wasm_rt",
+ "wasm_rt_wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
 ]
@@ -17409,6 +17411,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_rt",
  "wcmp",
  "web-sys",
 ]

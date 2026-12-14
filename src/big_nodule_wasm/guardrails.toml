@@ -18,6 +18,7 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
     "wasm_rt",
+    "wasm_rt_wasmtime",
 ]
 allow_external_api_types = false
 

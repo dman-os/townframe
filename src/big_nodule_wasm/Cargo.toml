@@ -32,6 +32,7 @@ utils_rs.workspace = true
 #
 # wasm host
 wasm_rt.workspace = true
+wasm_rt_wasmtime.workspace = true
 wash-runtime.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true

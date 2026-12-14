@@ -482,7 +482,7 @@ fn new_fields<T: HasHttp>(call: &mut HostCall<'_, T>, mut fields: Fields) -> Res
     new_handle(call.store(), rep, "fields")
 }
 
-fn bytes_of(val: &Val) -> Option<Vec<u8>> {
+pub(super) fn bytes_of(val: &Val) -> Option<Vec<u8>> {
     let Val::List(items) = val else {
         return None;
     };
@@ -495,15 +495,15 @@ fn bytes_of(val: &Val) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn bytes_val(bytes: &[u8]) -> Val {
+pub(super) fn bytes_val(bytes: &[u8]) -> Val {
     Val::List(bytes.iter().map(|byte| Val::U8(*byte)).collect())
 }
 
-fn option_string(value: Option<String>) -> Val {
+pub(super) fn option_string(value: Option<String>) -> Val {
     Val::Option(value.map(|value| Box::new(Val::String(value))))
 }
 
-fn string_option(val: &Val) -> Option<Option<String>> {
+pub(super) fn string_option(val: &Val) -> Option<Option<String>> {
     match val {
         Val::Option(None) => Some(None),
         Val::Option(Some(text)) => match text.as_ref() {

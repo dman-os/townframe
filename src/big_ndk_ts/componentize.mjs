@@ -8,15 +8,22 @@
 // its SHA-256 is pinned in runtime/componentize-qjs-runtime.sha256.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const kit = dirname(fileURLToPath(import.meta.url));
-const [bundle, output] = process.argv.slice(2);
-if (!bundle || !output) {
-  console.error("usage: componentize.mjs <bundle.js> <out.wasm>");
+const [bundle, output, option] = process.argv.slice(2);
+if (!bundle || !output || (option && option !== "--kv")) {
+  console.error("usage: componentize.mjs <bundle.js> <out.wasm> [--kv]");
   process.exit(2);
 }
 const runtime = process.env.BIG_NDK_TS_RUNTIME;
@@ -43,14 +50,35 @@ const cli = join(
   ),
   "cli.mjs",
 );
+// Keep the default world and fetched WIT tree untouched. The optional world adds only
+// store (and its types), not atomics, CAS or batch.
+const wit = join(kit, "wit");
+const extra = option ? mkdtempSync(join(tmpdir(), "ndk-kv-")) : undefined;
+if (extra) {
+  process.on("exit", () => rmSync(extra, { recursive: true }));
+  cpSync(wit, extra, { recursive: true });
+  cpSync(
+    join(kit, "wasmcloud-keyvalue.wit"),
+    join(extra, "deps/wasmcloud-keyvalue.wit"),
+  );
+  writeFileSync(
+    join(extra, "kv.wit"),
+    `package townframe:big-ndk-ts@0.1.0;
+world nodule-kv {
+  include nodule;
+  import wasmcloud:keyvalue/store@0.2.0;
+}
+`,
+  );
+}
 const run = spawnSync(
   process.execPath,
   [
     cli,
     "--wit",
-    join(kit, "wit"),
+    extra ?? wit,
     "--world",
-    "nodule",
+    extra ? "nodule-kv" : "nodule",
     "--js",
     bundle,
     "--runtime",

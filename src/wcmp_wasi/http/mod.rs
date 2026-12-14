@@ -24,6 +24,7 @@
 mod body;
 mod client;
 mod error_code;
+mod kv;
 mod types;
 
 use core::future::Future;
@@ -266,6 +267,7 @@ fn destructor<T: HasHttp>(
 /// The store data of an [`HttpComponent`].
 pub struct HttpStore {
     http: HttpState,
+    buckets: HashMap<u32, std::sync::Arc<dyn wasm_rt::kv::Bucket>>,
 }
 
 impl HasHttp for HttpStore {
@@ -291,12 +293,20 @@ impl HttpComponent {
     ///
     /// The polyfill's error when the bytes are not a component, or it imports something the
     /// host does not define.
-    pub async fn load(engine: Engine, bytes: &[u8], label: &str) -> Result<Self, Error> {
+    pub async fn load(
+        engine: Engine,
+        bytes: &[u8],
+        label: &str,
+        kv: Option<wasm_rt::kv::Scope>,
+    ) -> Result<Self, Error> {
         let component = Component::new(&engine, bytes).await?;
         let mut linker = Linker::new(&engine);
         crate::define(&mut linker, label)?;
         crate::filesystem::define(&mut linker, &component)?;
         define(&mut linker, &component)?;
+        if let Some(scope) = kv {
+            kv::define(&mut linker, &component, scope)?;
+        }
         Ok(Self {
             engine,
             component,
@@ -322,6 +332,7 @@ impl HttpComponent {
             &self.engine,
             HttpStore {
                 http: HttpState::new(egress, max_body_octets),
+                buckets: HashMap::new(),
             },
         )
         .map_err(trap)?;

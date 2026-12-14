@@ -36,7 +36,18 @@ export function checkWorld(
           create?: boolean;
           delete?: boolean;
         };
-        if ((!rights.read && !rights.write) || rights.create || rights.delete)
+        const invalid = [
+          rights.read,
+          rights.write,
+          rights.create,
+          rights.delete,
+        ].some((value) => value !== undefined && typeof value !== "boolean");
+        if (
+          invalid ||
+          (!rights.read && !rights.write) ||
+          rights.create ||
+          rights.delete
+        )
           throw new Error(
             `${where}: KV ${key} requires read or write (not create/delete)`,
           );
