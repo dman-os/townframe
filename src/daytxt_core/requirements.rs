@@ -163,6 +163,28 @@ mod tests {
     }
 
     #[test]
+    fn view_props_declaration_is_not_a_supplier_or_a_requirement() {
+        struct Card;
+        impl clay_mdk::ComponentDecl for Card {
+            const NAME: &'static str = "card";
+            const PROPS_SCHEMA: Option<&'static str> = Some(CONTRACT);
+        }
+        let installed = [
+            consumer(Declared::Required),
+            micro("first", ManifestBuilder::new().view::<Card>()),
+            micro("second", ManifestBuilder::new().view::<Card>()),
+        ];
+        let (resolved, errors) = resolve(&installed);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(supplied(&resolved, 0).provider.is_none());
+        assert!(resolved[1..].iter().all(BTreeMap::is_empty));
+        for provider in &installed[1..] {
+            let wire = serde_json::to_value(&provider.sidecar.manifest).unwrap();
+            assert_eq!(wire["endpoints"]["card"]["props"], CONTRACT);
+        }
+    }
+
+    #[test]
     fn a_view_resolves_by_the_contract_it_implements() {
         struct Button;
         impl clay_mdk::ComponentDecl for Button {

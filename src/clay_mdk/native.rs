@@ -242,6 +242,7 @@ impl Activation {
         match self.declared.get(name) {
             Some(DeclaredPublication {
                 contract: Contract::Call(nsid),
+                ..
             }) => nsid.clone(),
             _ => panic!("the manifest declares no call publication {name:?}"),
         }
@@ -717,7 +718,17 @@ pub(crate) fn declared_endpoints(
         .iter()
         .filter_map(|(name, endpoint)| {
             let contract = admitted_endpoint(endpoint)?;
-            Some((name.clone(), DeclaredPublication { contract }))
+            let props_schema = match endpoint {
+                Endpoint::View { props, .. } => props.clone(),
+                _ => None,
+            };
+            Some((
+                name.clone(),
+                DeclaredPublication {
+                    contract,
+                    props_schema,
+                },
+            ))
         })
         .collect()
 }

@@ -52,6 +52,7 @@ fn manifest() -> MicroManifest {
         endpoints: [(
             VIEW.into(),
             Endpoint::View {
+                props: None,
                 implements: None,
                 parts: vec![],
             },
@@ -59,6 +60,7 @@ fn manifest() -> MicroManifest {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![Request {
             binding: SECTIONS_BINDING.into(),

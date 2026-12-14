@@ -103,6 +103,7 @@ fn counter_context() -> InitialContext {
     use clay_guest_session::capabilities::Contract;
     use clay_guest_session::capabilities::DeclaredPublication;
     let presentation = || DeclaredPublication {
+        props_schema: None,
         contract: Contract::Presentation,
     };
     InitialContext {
@@ -112,12 +113,14 @@ fn counter_context() -> InitialContext {
             (
                 "count".to_owned(),
                 DeclaredPublication {
+                    props_schema: None,
                     contract: Contract::Call(Nsid::literal("org.example.dayframe.counter.count")),
                 },
             ),
             (
                 "increment".to_owned(),
                 DeclaredPublication {
+                    props_schema: None,
                     contract: Contract::Call(Nsid::literal("org.example.dayframe.toolbar.action")),
                 },
             ),

@@ -30,7 +30,7 @@
 
 Paths below are relative to `src/` except `x/` and `docs/`. Each task starts with a negative control and ends with a tested commit. Record failing and passing commands and counts in the ledger, not just checkmarks here. If a test filter runs zero cases it has not passed.
 
-### 1. Describe a parameterized view without activating it
+### Task 1: Describe a parameterized view without activating it
 
 **Files:** `clay_mdk/{decl.rs,manifest.rs,manifest/builder.rs,manifest/tests.rs,lexicons/org.example.clay.micro.manifestV2.json,native.rs}`, `clay_guest_session/capabilities.rs`, `daytxt_core/{requirements.rs,tests.rs}` and all view/declaration constructors (`git grep -nE 'Endpoint::View|DeclaredPublication \{' -- src/clay* src/daytxt* src/micro_*`).
 
@@ -41,7 +41,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Update both serialization and `KnownEndpoint` decoding, builder, schema, sidecar authority check, declaration lowering and construction sites. Keep `Contract::Presentation` and persisted endpoint identities unchanged. Reserve `$cb/` for runtime handlers; reject static names in that prefix. Do not turn a schema reference into a runtime `requires` dependency on a provider.
 - [ ] Run the same test and the manifest tests including `the_manifest_lexicon_admits_and_states_the_wire`; expect passing round trips and unchanged no-props wire. Commit `feat(clay_mdk): declare typed view inputs independently of routing`.
 
-### 2. Validate declared values on the actual ingress paths
+### Task 2: Validate declared values on the actual ingress paths
 
 **Files:** `clay_guest_session/{lib.rs,collections.rs,values.rs,tests.rs}`, `clay_host/collections.rs`, `clay_mdk/{Cargo.toml,host.rs,native.rs,native/declared.rs,native/values.rs,engine.rs,manifest.rs,manifest/builder.rs,lexicons/org.example.clay.micro.manifestV2.json}`, `daytxt_core/{lib.rs,tests.rs}`, `micro_{layout,settings,shell,toolbar}_manifest/lib.rs`, `micro_shell_manifest/declarations.rs`, `clay_rt_{wasmtime,wcmp}/collections.rs`.
 
@@ -55,7 +55,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Validate resolved static rows before any `install` for that supplier; dynamic writes before `admit_claim` in `RegistrationWriter`, including delete keys. Carry a structured invalid-value refusal to both guest adapters in the lockstep ABI change (task 5). Exercise invalid static and dynamic values without bypassing validation in production. Bare low-level byte transport tests keep their explicit transport-only setup.
 - [ ] Repeat the focused command plus `cargo nextest run -p daytxt_core -p clay_guest_session`; expect no change to prior accepted state or valid boot. Commit `feat(clay): check contribution schemas before admission and writes`.
 
-### 3. Bind validated snapshots to the redemption, not the publisher
+### Task 3: Bind validated snapshots to the redemption, not the publisher
 
 **Files:** `clay_guest_session/{capabilities.rs,values.rs,tests.rs,lib.rs}`, `clay_mdk/{native.rs,engine.rs}`, `daytxt_core/lib.rs`, `clay_surface/{wire.rs,lib.rs,Cargo.toml}`.
 
@@ -67,7 +67,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Store the checked feed only on a parameterized proxy. Use `send_if_modified` with body bytes and attachment identity, checked revision increment, and no child calls. Keep comparison and watch mutation bounded; do not hold a watch borrow through a guest call. Surface invalid inputs through a bounded diagnostic. Migrate Rust callers to explicit `None` for unparameterized views; don't add an old overload. Keep the resource-counting drop paths intact.
 - [ ] Repeat the focused tests and run `cargo nextest run -p clay_guest_session --all-features`; expect the same liveness/lease behavior with no props. Commit `feat(clay_guest_session): validate before activation and isolate input feeds`.
 
-### 4. Carry the target through the renderer without new DOM operations
+### Task 4: Carry the target through the renderer without new DOM operations
 
 **Files:** `clay_surface/{wire.rs,lib.rs}`, `clay_guest_session/{presentation.rs,capabilities.rs}`, `clay_dioxus/{lib.rs,tests.rs}`, `clay_mdk/{context.rs,engine.rs,native.rs,wasm.rs,wcmp.rs,hooks.rs}`, both `clay_rt_{wasmtime,wcmp}/{lib.rs,collections.rs}` and their surface sinks/tests.
 
@@ -79,7 +79,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Give linked native mounts the same mount-local subscription. Keep parameterless paths free of watchers. No edits to `Mutation` variants, tag admission, supplier-child validation or interpreter JS. Do not expose a parameterized engine mount until task 5 wires its handlers.
 - [ ] Repeat the focused command and run `cargo nextest run -p clay_dioxus -p clay_surface`; verify existing cycle, withdrawal, slot and styling tests. Commit `feat(clay_dioxus): retain the input feed with each mounted target`.
 
-### 5. Change the WIT and both guest engines together
+### Task 5: Change the WIT and both guest engines together
 
 **Files:** `clay_guest_session/wit/{capabilities,collections,presentation,documents}.wit`, `clay_rt_{wasmtime,wcmp}/{collections.rs,lib.rs}`, `clay_mdk/{lib.rs,guest.rs,guest/dom.rs,context.rs,engine.rs,wasm.rs,wcmp.rs,tests.rs}`, `clay_mdk/*_fixture.rs`, `clay_rt_wasmtime/{tests,lifecycle_tests}.rs`, `clay_rt_wcmp_wasmi/{tests,lifecycle_tests}.rs`, `clay_guest_session/lifecycle_conformance.rs`.
 
@@ -92,7 +92,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Seed each `MountEntry` before its first render, install a reactive cell in `MountRoot` and update it inside the guest runtime. Flush that guest's mutations synchronously. Do not use `notify_views()` to broadcast props. Bind only a mount's own signal, not `GuestDom::new_with_props`'s publication-wide capture.
 - [ ] Rebuild guests and repeat the focused tests on both engines, `cargo nextest run -p clay_mdk --all-features -E 'test(a_guest_slot_mounts)'`, and `cargo clippy --all-targets --all-features -p clay_rt_wcmp -p clay_rt_wasmtime -p clay_mdk`. Commit `feat(clay): deliver validated initial and live props over the micro ABI`.
 
-### 6. Bound callbacks the parent can retire
+### Task 6: Bound callbacks the parent can retire
 
 **Files:** `clay_mdk/{context.rs,native.rs,guest.rs,lib.rs,native/tests.rs}`, `clay_guest_session/{capabilities.rs,tests.rs}`, `clay_rt_{wasmtime,wcmp}/collections.rs`.
 
@@ -103,7 +103,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Allocate monotone `$cb/<seq>` keys scoped to the incarnation, using `publish-call` and existing owner driver dispatch. Do not use the SDK's manifest-only `publish_call` staging path for runtime closures. Keep the lease and handler registration together, with weak backreferences; remove the handler and revoke when the guard drops. Refuse a queued call whose key has retired before execution. Drop handler-map borrows before awaiting. Never expose a runtime handler through durable registration or NSID lookup.
 - [ ] Repeat callback tests, including native and guest call paths. Check that dropping a snapshot alone releases its references but does not revoke a still-owned shared action. Commit `feat(clay_mdk): scope callback publications to their owner guards`.
 
-### 7. Give authors a reactive slot and a typed local read
+### Task 7: Give authors a reactive slot and a typed local read
 
 **Files:** `clay_mdk/{hooks.rs,context.rs,lib.rs,guest/dom.rs,native/tests.rs,wasm/tests.rs,README.md}`.
 
@@ -115,7 +115,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 - [ ] Read the current snapshot locally from the provider's mount scope and cache its decode per revision. No shared heap assumptions, async fetch on render or stale signal borrow. Document one parent/child API example, guard lifetime and the difference between an ID and a grant.
 - [ ] Rebuild the fixture and repeat tests on native and Wasmtime. Commit `feat(clay_mdk): update typed view inputs without remounting`.
 
-### 8. Prove independent composition in the release browser
+### Task 8: Prove independent composition in the release browser
 
 **Files:** `clay_mdk/{Cargo.toml,context_micro.rs,context_fixture.rs,props_fixture.rs,props_manifest.rs,emit_props_manifest.rs,wasm/tests.rs}`, `clay_rt_wcmp_wasmi/lifecycle_tests.rs`, `x/daytxt-packages.ts`, `daytxt_web/e2e/props.spec.ts`, `docs/scratch/clay-pr-ledger.md`, `docs/adrs/059-web-components.md`.
 

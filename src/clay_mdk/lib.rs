@@ -535,6 +535,8 @@ pub use decl::DeclaredCollection;
 #[cfg(feature = "contract")]
 pub use decl::PackageDecl;
 #[cfg(feature = "contract")]
+pub use decl::ParameterizedView;
+#[cfg(feature = "contract")]
 pub use decl::RootRow;
 #[cfg(feature = "contract")]
 pub use decl::ShellRoots;

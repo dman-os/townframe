@@ -197,6 +197,7 @@ impl Drop for InFlightCall {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeclaredPublication {
     pub contract: Contract,
+    pub props_schema: Option<clay_collection::LexRef>,
 }
 
 /// Check what an incarnation's `initialize` returned against what its manifest declares, and

@@ -63,6 +63,7 @@ impl ManifestBuilder {
                 endpoints: BTreeMap::new(),
                 requires: vec![],
                 configuration_requests: vec![],
+                schema_requests: vec![],
                 collection_contracts: vec![],
                 collection_requests: vec![],
                 contributions: vec![],
@@ -78,6 +79,7 @@ impl ManifestBuilder {
             P::NAME,
             Endpoint::View {
                 implements: P::IMPLEMENTS.map(Nsid::literal),
+                props: P::PROPS_SCHEMA.map(LexRef::literal),
                 parts: P::PARTS.iter().map(|part| (*part).to_owned()).collect(),
             },
         )
@@ -108,6 +110,12 @@ impl ManifestBuilder {
     fn endpoint(mut self, name: &str, endpoint: Endpoint) -> Self {
         let previous = self.manifest.endpoints.insert(name.into(), endpoint);
         assert!(previous.is_none(), "the manifest serves {name:?} twice");
+        self
+    }
+
+    /// Request a foreign definition without requiring its owner to run.
+    pub fn requests_schema(mut self, schema: &str) -> Self {
+        self.manifest.schema_requests.push(LexRef::literal(schema));
         self
     }
 
