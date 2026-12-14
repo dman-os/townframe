@@ -2243,6 +2243,7 @@ dependencies = [
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
+ "js-sys",
  "method_core",
  "rustls",
  "send_wrapper",
@@ -2255,11 +2256,14 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm_rt",
  "wasm_rt_wasmtime",
  "wasm_rt_wcmp",
  "wcmp",
  "wcmp-wasm-core-wasmi",
+ "web-sys",
  "webpki-roots 1.0.11",
 ]
 
