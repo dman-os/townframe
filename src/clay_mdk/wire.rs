@@ -52,12 +52,11 @@ impl<'a> WireMutations<'a> {
             .collect()
     }
 
-    /// The edits written since the last `take`, in order, each slot expanded to a mounted
-    /// component appended to the slot element: the element is on top of the stack when its
-    /// attribute is written, so `mount-component` pushes the component above it and
-    /// `append-children` leaves the element on top again, which is the stack the surrounding
-    /// edits expect. `component` names the held reference of each slot id; an unknown id is a
-    /// bug in the adapter that registered it.
+    /// Resolve the adapter's marker in place. Dioxus pushes the marker id to write its
+    /// dynamic attribute. Keep that id on the component: subsequent appends, keyed moves,
+    /// and removes target the mount itself. The enclosing static parent guarantees the
+    /// marker has a replacement site even in a not-yet-attached template clone.
+    /// `component` looks up the resource held until the end of this flush.
     pub fn take_resolving<'b>(
         &mut self,
         component: impl Fn(u64) -> &'b crate::presentation::ComponentRef,
@@ -70,8 +69,17 @@ impl<'a> WireMutations<'a> {
             match edit {
                 Edit::Wire(mutation) => batch.push(mutation),
                 Edit::Slot(id) => {
-                    batch.push(Mutation::MountComponent(component(id)));
-                    batch.push(Mutation::AppendChildren(1));
+                    let Some(Mutation::PushId(marker)) = batch.last() else {
+                        panic!("slot attribute must be the marker's only dynamic attribute");
+                    };
+                    let marker = *marker;
+                    batch.extend([
+                        Mutation::MountComponent(component(id)),
+                        Mutation::SetId(marker),
+                        Mutation::ReplaceWith(1),
+                        // ReplaceWith consumed both nodes. Balance the following Pop.
+                        Mutation::PushId(marker),
+                    ]);
                 }
             }
         }

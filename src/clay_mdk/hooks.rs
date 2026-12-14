@@ -22,6 +22,10 @@ use clay_dioxus::ComponentMount;
 #[derive(Props, Clone, PartialEq)]
 pub struct PresentationSlotProps {
     pub reference: Capability,
+    /// Optional supplier-owned light children of the live mount. Each root element names its
+    /// HTML slot explicitly (`slot=""` for the default). Not shown while unavailable.
+    #[props(default)]
+    pub children: Option<Element>,
     /// Chrome the slot's owner wants whenever there is no presentation to show (still loading, or
     /// unavailable): it is rendered above the placeholder. A mounted presentation brings its own
     /// chrome, so a position that must always offer a way out (the shell's navigation rack)
@@ -86,10 +90,10 @@ pub fn PresentationSlot(props: PresentationSlotProps) -> Element {
         // Keyed by the reference: a row that keeps its key but attaches another target gets a
         // fresh task, and dropping the old one releases the previous provider.
         let key = reference.identity();
-        return rsx! { GuestSlot { key: "{key}", reference, chrome } };
+        return rsx! { GuestSlot { key: "{key}", reference, chrome, supplied: props.children } };
     }
     #[cfg(feature = "view")]
-    return rsx! { InProcessSlot { reference, chrome } };
+    return rsx! { InProcessSlot { reference, chrome, supplied: props.children } };
     #[cfg(not(feature = "view"))]
     unreachable!("without the `view` feature every reference belongs to a guest")
 }
@@ -121,7 +125,7 @@ pub fn Stylesheet(#[props(into)] css: std::borrow::Cow<'static, str>) -> Element
     unreachable!("without the `guest` feature every micro renders in a native mount")
 }
 
-fn render_state(state: &SlotState, chrome: &Option<Element>) -> Element {
+fn render_state(state: &SlotState, chrome: &Option<Element>, supplied: Option<Element>) -> Element {
     match state {
         SlotState::Loading => {
             rsx! { {chrome.clone()} p { role: "status", "Loading section…" } }
@@ -133,20 +137,24 @@ fn render_state(state: &SlotState, chrome: &Option<Element>) -> Element {
             };
             rsx! { {chrome.clone()} p { role: "alert", "Section unavailable: {reason}." } }
         }
-        SlotState::Mounted(mount) => rsx! { MountedSlot { mount: mount.clone() } },
+        SlotState::Mounted(mount) => rsx! { MountedSlot { mount: mount.clone(), supplied } },
     }
 }
 
 #[cfg(feature = "view")]
 #[component]
-fn InProcessSlot(reference: Capability, chrome: Option<Element>) -> Element {
+fn InProcessSlot(
+    reference: Capability,
+    chrome: Option<Element>,
+    supplied: Option<Element>,
+) -> Element {
     let mut state = use_signal(|| SlotState::Loading);
     // Reactive over the prop: dropping the old future drops its redemption.
     use_future(use_reactive!(|(reference,)| async move {
         state.set(SlotState::Loading);
         follow_provider(reference, |next| state.set(next)).await;
     }));
-    render_state(&state.read(), &chrome)
+    render_state(&state.read(), &chrome, supplied)
 }
 
 /// A guest slot's state, shared between its component and the runtime task that follows the
@@ -155,7 +163,7 @@ fn InProcessSlot(reference: Capability, chrome: Option<Element>) -> Element {
 /// component that subscribed to the tick.
 #[cfg(feature = "guest")]
 #[component]
-fn GuestSlot(reference: Capability, chrome: Option<Element>) -> Element {
+fn GuestSlot(reference: Capability, chrome: Option<Element>, supplied: Option<Element>) -> Element {
     let tick = use_context::<crate::guest::ChangeTick>().0;
     let _: u64 = tick();
     let (state, cancel) = use_hook(|| {
@@ -172,32 +180,32 @@ fn GuestSlot(reference: Capability, chrome: Option<Element>) -> Element {
         (state, cancel)
     });
     use_drop(move || cancel.cancel());
-    render_state(&state.borrow(), &chrome)
+    render_state(&state.borrow(), &chrome, supplied)
 }
 
 #[component]
-fn MountedSlot(mount: Mount) -> Element {
+fn MountedSlot(mount: Mount, supplied: Option<Element>) -> Element {
     match mount.0 {
         #[cfg(feature = "in_process")]
         MountInner::InProcess(owner, reference) => {
-            rsx! { ComponentMount { owner, reference } }
+            rsx! { ComponentMount { owner, reference, children: supplied } }
         }
         #[cfg(feature = "guest")]
         MountInner::Guest(ref component) => {
             // A changed component is another element, so the one that is written is never
             // rewritten (see `wire::SLOT_ATTRIBUTE`).
             let key = Rc::as_ptr(component) as usize;
-            rsx! { GuestMount { key: "{key}", mount } }
+            rsx! { GuestMount { key: "{key}", mount, supplied } }
         }
     }
 }
 
-/// The element a guest emits for a mounted component: it carries the slot id and nothing else,
-/// and the wire writer turns the attribute into `mount-component`. `display: contents` keeps the
-/// element itself out of the layout, so the component lays out as if mounted in its place.
+/// A static parent gives the adapter a replacement site even before the VDOM attaches the
+/// template root. The inner marker becomes the component itself; its Dioxus id remains the
+/// target for ordinary child edits. The outer element has no layout box.
 #[cfg(feature = "guest")]
 #[component]
-fn GuestMount(mount: Mount) -> Element {
+fn GuestMount(mount: Mount, supplied: Option<Element>) -> Element {
     // With only the guest backend compiled, `MountInner` has one variant and the pattern cannot
     // fail; with both backends it can, if an in-process mount reached a guest slot.
     #[cfg_attr(
@@ -211,7 +219,7 @@ fn GuestMount(mount: Mount) -> Element {
     let id = use_hook(|| slots.hold(component));
     use_drop(move || slots.retire(id));
     let id = i64::try_from(id).expect("slot ids stay within i64");
-    rsx! { div { display: "contents", "data-clay-slot": id } }
+    rsx! { div { display: "contents", span { "data-clay-slot": id, {supplied} } } }
 }
 
 /// What tells a hook its source changed. In-process, the source's own stream is awaited by a
