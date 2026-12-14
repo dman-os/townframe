@@ -824,6 +824,7 @@ impl From<documents::DocumentError> for Error {
 impl From<capability_bank::CapabilityError> for Error {
     fn from(error: capability_bank::CapabilityError) -> Self {
         match error {
+            capability_bank::CapabilityError::InvalidProps(reason) => Self::Rejected(reason),
             capability_bank::CapabilityError::ContractMismatch => Self::Denied,
             capability_bank::CapabilityError::Revoked => Self::Revoked,
             capability_bank::CapabilityError::LimitExceeded => Self::Limit,

@@ -155,6 +155,7 @@ impl Rig {
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
             super::ValueSchemas::test_rows(false),
+            [],
         );
         resources
             .collections
@@ -715,7 +716,12 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
             type Value = crate::host::RootRow;
         }
         let mut rig = Rig::new();
-        rig.resources.validator = super::ValueSchemas::test_rows(true);
+        let inputs = std::sync::Arc::get_mut(&mut rig.resources.inputs).unwrap();
+        inputs.validator = super::ValueSchemas::test_rows(true);
+        inputs.endpoints.insert(
+            clay_host::MicroId::from(&crate::MicroId::local("native.late")),
+            declared_endpoints(&crate::ManifestBuilder::new().view::<DetailPub>().build()),
+        );
         let writer = rig.micro(
             "native.late",
             Spec {

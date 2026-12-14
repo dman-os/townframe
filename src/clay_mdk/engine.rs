@@ -168,7 +168,7 @@ impl<E: Engine> Factory<CapabilityPublication> for GuestFactory<E> {
                 })
                 .collect::<Result<_, _>>()?;
             let context = InitialContext {
-                validator: Some(resources.validator.clone()),
+                inputs: Some(resources.inputs.clone()),
                 configs: grant_configs(&resources.documents, &host, &instance, &manifest)?,
                 collections,
                 registrations,

@@ -94,21 +94,28 @@ use tokio::task::JoinSet;
 /// renderer there is, and a guest's surface can only attach to a registry that owns surfaces.
 #[derive(Clone)]
 pub struct Resources {
-    pub validator: Arc<dyn ValueValidator>,
+    pub inputs: Arc<clay_guest_session::capabilities::InputContracts>,
     pub components: NativeComponents,
     pub documents: DocumentService,
     pub collections: CollectionRegistry<BytesRegistrations>,
 }
 
 impl Resources {
-    pub fn new(
+    pub fn new<'a>(
         components: NativeComponents,
         documents: DocumentService,
         collections: CollectionRegistry<BytesRegistrations>,
         validator: Arc<dyn ValueValidator>,
+        catalog: impl IntoIterator<Item = (clay_host::MicroId, &'a MicroManifest)>,
     ) -> Self {
         Self {
-            validator,
+            inputs: Arc::new(clay_guest_session::capabilities::InputContracts {
+                validator,
+                endpoints: catalog
+                    .into_iter()
+                    .map(|(micro, manifest)| (micro, declared_endpoints(manifest)))
+                    .collect(),
+            }),
             components,
             documents,
             collections,
@@ -601,9 +608,10 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             capabilities.attach_activator(activator);
             capabilities.attach_own(&micro, &declared);
+            capabilities.attach_inputs(resources.inputs.clone());
             let sessions =
                 CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default())
-                    .with_validator(resources.validator.clone());
+                    .with_validator(resources.inputs.validator.clone());
             let configs = grant_configs(&resources.documents, &host, &instance, &manifest)?
                 .into_iter()
                 .map(|(binding, document)| (binding, Config::in_process(document)))
@@ -798,6 +806,7 @@ impl From<CapabilityFailure> for Error {
         match failure {
             CapabilityFailure::Revoked => Self::Revoked,
             CapabilityFailure::Unavailable => Self::Unavailable,
+            CapabilityFailure::InvalidProps(reason) => Self::Rejected(reason.into()),
             CapabilityFailure::ContractMismatch => Self::Denied,
             CapabilityFailure::LimitExceeded => Self::Limit,
         }

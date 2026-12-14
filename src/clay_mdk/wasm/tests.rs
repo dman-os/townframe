@@ -133,6 +133,7 @@ impl Rig {
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
             crate::native::ValueSchemas::test_rows(false),
+            [],
         );
         let package = counter_package().await;
         let id = clay_host::MicroId::new(MicroId::local("test.wasm").as_str());
@@ -373,6 +374,10 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
             crate::native::ValueSchemas::test_rows(false),
+            [(
+                clay_host::MicroId::from(&MicroId::local("slot.counter")),
+                &manifest("view", None),
+            )],
         );
         let feed = LexRef::literal("org.example.clay.test.context#feed");
         let feed_id = clay_collection::CollectionId::minted_for(&feed);

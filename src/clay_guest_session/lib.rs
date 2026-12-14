@@ -47,7 +47,7 @@ pub struct Limits {
 #[derive(Default)]
 pub struct InitialContext {
     /// Mandatory for any declared writer; empty contexts have no such grants.
-    pub validator: Option<Arc<dyn values::ValueValidator>>,
+    pub inputs: Option<Arc<capabilities::InputContracts>>,
     /// Opaque, configuration-supplied CBOR.
     pub arguments: Vec<u8>,
     pub configs: BTreeMap<String, DocumentRef>,
