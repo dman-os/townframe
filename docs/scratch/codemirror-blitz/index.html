@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>CodeMirror on Blitz</title>
+    <link rel="icon" href="data:,">
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #e8efed;
+      color: #123941;
+      font: 16px/1.5 system-ui,sans-serif;
+      margin: 0 auto;
+      padding: clamp(20px,6vh,66px) 16px;
+      max-width: 954px;
+    }
+    h1 {
+      font-size: clamp(30px,5vw,42px);
+      line-height: 1.14;
+      letter-spacing: -.045em;
+      margin: 0 0 10px;
+    }
+    p {
+      margin: 0 0 22px;
+      color: #38585c;
+    }
+    section {
+      border: 1px solid #9ebbb7;
+      overflow: hidden;
+      background: #fbfaf7;
+      border-radius: 9px;
+      box-shadow: 0 9px 22px #21443e0b;
+    }
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      background: #183f46;
+      color: white;
+    }
+    header strong {
+      font: 15px monospace;
+    }
+    button {
+      color: inherit;
+      cursor: pointer;
+      background: transparent;
+      border: 1px solid #6d9293;
+      border-radius: 5px;
+      padding: 6px 10px;
+      font: 14px system-ui,sans-serif;
+    }
+    button:hover,
+    button:focus-visible {
+      color: #183f46;
+      background: white;
+    }
+    #screen {
+      overflow: auto;
+      max-height: 62vh;
+      min-height: 180px;
+      outline: none;
+    }
+    #screen:focus-visible {
+      outline: 2px solid #178579;
+      outline-offset: -2px;
+    }
+    img {
+      display: block;
+      cursor: text;
+      user-select: none;
+    }
+    footer {
+      font-size: 13px;
+      background: #d6e6e2;
+      color: #244c50;
+      border-top: 1px solid #bcd1cd;
+      font-variant-numeric: tabular-nums;
+    }
+    aside {
+      font-size: 14px;
+      color: #395c60;
+      margin-top: 18px;
+      max-width: 82ch;
+    }
+    #error {
+      color: #95301d;
+    }
+    @media (max-width:570px) {
+      header,
+      footer {
+        padding: 9px;
+      }
+      header strong {
+        font-size: 13px;
+      }
+      button {
+        padding: 6px;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <h1>CodeMirror on Blitz</h1>
+    <p>Click a line and type. Try changing the page limit, then undo the edit.</p>
+    <section>
+      <header><strong>reading-list.js</strong><div>
+      <button data-key="undo">Undo</button>
+      <button data-key="redo">Redo</button>
+      <button data-key="reset">Reset</button>
+    </div></header>
+      <div id="screen" tabindex="0"
+        aria-label="Blitz editor preview. Use arrow keys to move and type to edit."><img alt="Native Blitz frame" draggable="false"></div>
+      <footer><span id="position">Starting QuickJS…</span><span id="status" role="status"></span></footer>
+    </section>
+    <aside>The browser sends keystrokes and displays pixels. CodeMirror runs in QuickJS inside Wasm, and native Blitz lays out and paints each frame. This short-file demo doesn’t run or save your code.</aside>
+    <p id="error" role="alert"></p>
+    <script type="module">
+    const screen = document.querySelector("#screen"),
+      image = screen.querySelector("img");
+    let pending = Promise.resolve(), geometry = [], frames = 0;
+    function send(action) {
+      pending = pending.then(async () => {
+        const reply = await fetch("/frame", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(action),
+        });
+        if (!reply.ok) throw Error(await reply.text());
+        const frame = await reply.json();
+        image.src = "data:image/png;base64," + frame.image;
+        await image.decode();
+        geometry = frame.geometry;
+        document.querySelector("#position").textContent = `Ln ${frame.row}, Col ${
+          frame.col + 1
+        } · ${frame.lines} lines`;
+        document.querySelector("#status").textContent = `Blitz frame ${++frames}`;
+        document.querySelector("#error").textContent = "";
+        const { y, h, stops } = geometry[frame.row - 1];
+        const x = (stops.find(([, offset]) =>
+          offset >= frame.col
+        ) ?? stops.at(-1))[0];
+        if (y < screen.scrollTop) screen.scrollTop = y;
+        if (y + h > screen.scrollTop + screen.clientHeight) {
+          screen.scrollTop = y +
+            h - screen.clientHeight;
+        }
+        if (
+          x < screen.scrollLeft || x + 8 > screen.scrollLeft + screen.clientWidth
+        ) screen.scrollLeft = x - screen.clientWidth / 2;
+      }).catch((e) => {
+        document.querySelector("#error").textContent = e.message;
+      });
+    }
+    for (const button of document.querySelectorAll("button")) {
+      button.onclick = () => {
+        send({ key: button.dataset.key });
+        screen.focus({ preventScroll: true });
+      };
+    }
+    image.addEventListener("click", (event) => {
+      screen.focus({ preventScroll: true });
+      const row = geometry.findIndex(({ y, h }) =>
+        event.offsetY >= y && event.offsetY < y + h
+      );
+      if (row < 0) return;
+      const [, column] = geometry[row].stops.reduce((a, b) =>
+        Math.abs(event.offsetX - b[0]) < Math.abs(event.offsetX - a[0]) ? b : a
+      );
+      send({ key: "place", line: row + 1, column });
+    });
+    screen.onkeydown = (event) => {
+      if (event.isComposing || event.altKey) return;
+      const { key } = event;
+      if (event.metaKey || event.ctrlKey) {
+        const command = {
+          z: event.shiftKey ? "redo" : "undo",
+          y: "redo",
+          a: "select",
+        }[key.toLowerCase()];
+        if (!command) return;
+        send({ key: command });
+      } else if (
+        [
+          "ArrowLeft",
+          "ArrowRight",
+          "ArrowDown",
+          "ArrowUp",
+          "Home",
+          "End",
+          "Delete",
+          "Backspace",
+          "Enter",
+        ].includes(key)
+      ) send({ key });
+      else if ([...key].length === 1) send({ key: "insert", text: key });
+      else return;
+      event.preventDefault();
+    };
+    send({ key: "reset" });
+    screen.focus({ preventScroll: true });
+    </script>
+  </body>
+</html>

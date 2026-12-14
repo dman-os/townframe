@@ -1,0 +1,21 @@
+{
+  "name": "codemirror-blitz-spike",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test.mjs",
+    "serve": "node serve.mjs"
+  },
+  "dependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@codemirror/lang-javascript": "6.2.4",
+    "@codemirror/commands": "6.10.1",
+    "@codemirror/language": "6.12.3",
+    "@lezer/highlight": "1.2.3",
+    "esbuild": "0.28.2",
+    "linkedom": "0.18.12",
+    "quickjs-emscripten": "0.31.0"
+  }
+}

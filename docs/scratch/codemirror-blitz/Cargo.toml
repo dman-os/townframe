@@ -1,0 +1,24 @@
+[package]
+name = "cm-blitz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "cm-blitz"
+path = "paint.rs"
+
+[dependencies]
+anyrender = "0.14.0"
+anyrender_vello_cpu = "0.18.0"
+blitz-dom = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
+blitz-html = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
+blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
+blitz-paint = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
+serde_json = "1"
+png = "0.18"
+
+[profile.dev]
+debug = 0
