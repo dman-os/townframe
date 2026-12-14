@@ -111,6 +111,7 @@ interface presentation {
 }
 
 interface presentation-events {
+    use capability-bank.{encoded-value};
     use presentation.{surface, mount-point, component-ref, presentation-error, node-id};
 
     record event {
@@ -127,7 +128,8 @@ interface presentation-events {
     }
 
     /// Mount the presentation the incarnation published as `publication` (ADR 031 §5).
-    mount: func(publication: string, placement: borrow<mount-point>) -> result<surface, presentation-error>;
+    mount: func(publication: string, placement: borrow<mount-point>, props: option<encoded-value>) -> result<surface, presentation-error>;
+    update-props: func(surface: borrow<surface>, props: encoded-value) -> result<_, presentation-error>;
 
     unmount: func(surface: borrow<surface>);
     dispatch: func(surface: borrow<surface>, event: event) -> event-response;
@@ -135,5 +137,6 @@ interface presentation-events {
 
 world presentation-client {
     import presentation;
+    import capability-bank;
     export presentation-events;
 }

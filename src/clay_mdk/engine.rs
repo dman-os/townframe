@@ -58,6 +58,7 @@ pub(crate) trait Engine: 'static {
         runtime: &Self::Runtime,
         publication: &str,
         writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<SurfaceSession, PresentationError>;
 
     /// Run the guest's `instance-root.close` and release its store.
@@ -202,12 +203,7 @@ impl<E: Engine> Factory<CapabilityPublication> for GuestFactory<E> {
                     parts,
                     component,
                     move |_mount, writer, initial| {
-                        if initial.is_some() {
-                            return Err(PresentationError::Unsupported(
-                                "engine view inputs".into(),
-                            ));
-                        }
-                        E::mount(&mounted, &mounted_name, Arc::new(writer))
+                        E::mount(&mounted, &mounted_name, Arc::new(writer), initial)
                     },
                 ));
             }

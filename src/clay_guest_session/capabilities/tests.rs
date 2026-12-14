@@ -10,6 +10,35 @@ fn bank(limits: CapabilityLimits) -> (Host, CapabilitySession, Instance) {
     )
 }
 
+#[test]
+fn view_props_engine_releases_partially_minted_inputs_and_rejects_revoked_links() {
+    let (host, provider, _) = bank(CapabilityLimits::default());
+    let child = CapabilitySession::new(
+        host.clone(),
+        host.start("child"),
+        CapabilityLimits {
+            references: 1,
+            ..CapabilityLimits::default()
+        },
+    );
+    let action = provider.publish_presentation("view").unwrap();
+    let value = CollectionValue {
+        body: vec![0x82, 0xd9, 0xa7, 0xf8, 0, 0xd9, 0xa7, 0xf8, 1],
+        attachments: vec![RowAttachment::Bound(action.publication()); 2],
+    };
+    assert!(matches!(
+        child.mint_inputs(&value),
+        Err(clay_surface::PresentationError::Unsupported(_))
+    ));
+    assert_eq!(child.reference_count(), 0);
+    drop(action);
+    assert!(matches!(
+        child.mint_inputs(&value),
+        Err(clay_surface::PresentationError::Revoked)
+    ));
+    assert_eq!(child.reference_count(), 0);
+}
+
 #[tokio::test]
 async fn two_recipients_get_distinct_refs_and_redeem_independently() {
     let (host, provider, _instance) = bank(CapabilityLimits::default());

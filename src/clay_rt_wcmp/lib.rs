@@ -285,15 +285,23 @@ impl WcmpStoreState {
 /// would sit unpolled until an unrelated wake: a collection feed's long poll expiring (30 s) is
 /// the only one a layout has.
 pub fn first_poll<F: Future>(call: F, waker: &Waker, export: impl std::fmt::Display) -> F::Output {
-    let entered = match std::pin::pin!(call).poll(&mut Context::from_waker(waker)) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!(
-            "guest export {export} suspended on its first poll; a synchronous export must \
-             decide before it returns"
-        ),
+    try_first_poll(call, waker).unwrap_or_else(|()| panic!("guest export {export} suspended on its first poll; a synchronous export must decide before it returns"))
+}
+
+fn try_first_poll<F: Future>(call: F, waker: &Waker) -> Result<F::Output, ()> {
+    let Poll::Ready(entered) = std::pin::pin!(call).poll(&mut Context::from_waker(waker)) else {
+        return Err(());
     };
     waker.wake_by_ref();
-    entered
+    Ok(entered)
+}
+
+#[test]
+fn view_props_engine_suspension_is_fallible() {
+    assert_eq!(
+        try_first_poll(std::future::pending::<()>(), Waker::noop()),
+        Err(())
+    );
 }
 
 struct IncarnationWake {
@@ -848,21 +856,60 @@ impl WcmpRuntime {
         &self,
         publication: &str,
         writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<SurfaceSession, PresentationError> {
-        let surface = self.mount_guest_surface(publication, &writer)?;
+        let surface = self.mount_guest_surface(publication, &writer, initial)?;
         let dispatch = self.clone();
         let dispatch_writer = Arc::clone(&writer);
         let unmount = self.clone();
+        let drop_writer = Arc::clone(&writer);
+        let updates = self.clone();
         Ok(SurfaceSession::with_drop(
             move |event: Event| dispatch.dispatch(surface, &dispatch_writer, event),
-            move || unmount.unmount(surface, &writer),
-        ))
+            move || unmount.unmount(surface, &drop_writer),
+        )
+        .with_props(move |snapshot| updates.update_props(surface, &writer, snapshot)))
+    }
+
+    fn update_props(
+        &self,
+        surface: u32,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        snapshot: clay_surface::PropsSnapshot,
+    ) -> Result<(), PresentationError> {
+        let mut guard = self.incarnation.borrow_mut();
+        if !writer.is_live() || self.host.check(&self.instance).is_err() {
+            return Err(PresentationError::Revoked);
+        }
+        let active = guard.as_mut().ok_or(PresentationError::Revoked)?;
+        let props = active.store.data_mut().deliver_props(snapshot)?;
+
+        let outcome = try_first_poll(
+            active
+                .client
+                .townframe_dayframe_presentation_events()
+                .call_update_props(&mut active.store, Resource::new_borrow(surface), props),
+            &active.waker,
+        );
+        let reason = match outcome {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(_))) => "guest refused validated inputs".to_owned(),
+            Ok(Err(trap)) => format!("guest trapped during update-props: {trap}"),
+            Err(_) => "guest suspended during update-props".to_owned(),
+        };
+        guard.take();
+        drop(guard);
+        writer.withdraw();
+        self.host.record_fault(&self.instance, reason);
+        self.host.close_instance(&self.instance).unwrap();
+        Err(PresentationError::Revoked)
     }
 
     fn mount_guest_surface(
         &self,
         publication: &str,
         writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<u32, PresentationError> {
         let mut guard = self.incarnation.borrow_mut();
         if self.host.check(&self.instance).is_err() {
@@ -880,8 +927,23 @@ impl WcmpRuntime {
                 Arc::clone(&self.revoked),
             ))
             .map_err(|_| PresentationError::Revoked)?;
+        let props = match initial
+            .map(|value| active.store.data_mut().deliver_props(value))
+            .transpose()
+        {
+            Ok(props) => props,
+            Err(error) => {
+                active
+                    .store
+                    .data_mut()
+                    .table
+                    .delete(placement)
+                    .expect("untransferred placement");
+                return Err(error);
+            }
+        };
         let placement_rep = placement.rep();
-        let mounted = first_poll(
+        let mounted = try_first_poll(
             active
                 .client
                 .townframe_dayframe_presentation_events()
@@ -889,10 +951,15 @@ impl WcmpRuntime {
                     &mut active.store,
                     publication,
                     Resource::new_borrow(placement_rep),
+                    props,
                 ),
             &active.waker,
-            format_args!("presentation.mount of {:?}", self.instance),
-        );
+        )
+        .unwrap_or_else(|()| {
+            Err(wcmp::Error::Internal {
+                message: "guest suspended during mount".into(),
+            })
+        });
         let placement = active
             .store
             .data_mut()
