@@ -16,6 +16,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 9, name: "009_applied_settings.sql", sql: include_str!("migrations/009_applied_settings.sql") },
     Migration { version: 10, name: "010_service_drawers.sql", sql: include_str!("migrations/010_service_drawers.sql") },
     Migration { version: 11, name: "011_drop_drawer_holds.sql", sql: include_str!("migrations/011_drop_drawer_holds.sql") },
+    Migration { version: 12, name: "012_local_kv.sql", sql: include_str!("migrations/012_local_kv.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +161,46 @@ pub const INIT_DONE_SQL: &str = include_str!("queries/init_done.sql");
 pub async fn init_done(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<InitDoneRow>> {
     let set = db.query(INIT_DONE_SQL, &[]).await?;
     set.all()
+}
+
+pub const KV_DELETE_SQL: &str = include_str!("queries/kv_delete.sql");
+pub async fn kv_delete(db: &impl crate::sqlite_rs_alias::Executor, cartridge_id: String, bucket: String, key: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(KV_DELETE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(bucket), crate::sqlite_rs_alias::IntoValue::into_value(key)]).await
+}
+
+pub const KV_EXISTS_SQL: &str = include_str!("queries/kv_exists.sql");
+pub async fn kv_exists(db: &impl crate::sqlite_rs_alias::QueryExecutor, cartridge_id: String, bucket: String, key: String) -> SqlResult<Option<i64>> {
+    let set = db.query(KV_EXISTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(bucket), crate::sqlite_rs_alias::IntoValue::into_value(key)]).await?;
+    set.optional()
+}
+
+pub const KV_GET_SQL: &str = include_str!("queries/kv_get.sql");
+pub async fn kv_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, cartridge_id: String, bucket: String, key: String) -> SqlResult<Option<Vec<u8>>> {
+    let set = db.query(KV_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(bucket), crate::sqlite_rs_alias::IntoValue::into_value(key)]).await?;
+    set.optional()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KvListRow {
+    pub key: String,
+    pub sequence: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for KvListRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(KvListRow { key: row.get::<String>("key")?, sequence: row.get::<i64>("sequence")? })
+    }
+}
+
+pub const KV_LIST_SQL: &str = include_str!("queries/kv_list.sql");
+pub async fn kv_list(db: &impl crate::sqlite_rs_alias::QueryExecutor, cartridge_id: String, bucket: String, after: i64, page: i64) -> SqlResult<Vec<KvListRow>> {
+    let set = db.query(KV_LIST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(bucket), crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(page)]).await?;
+    set.all()
+}
+
+pub const KV_SET_SQL: &str = include_str!("queries/kv_set.sql");
+pub async fn kv_set(db: &impl crate::sqlite_rs_alias::Executor, cartridge_id: String, bucket: String, key: String, value: Vec<u8>, overwrite: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(KV_SET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(bucket), crate::sqlite_rs_alias::IntoValue::into_value(key), crate::sqlite_rs_alias::IntoValue::into_value(value), crate::sqlite_rs_alias::IntoValue::into_value(overwrite)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]

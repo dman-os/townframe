@@ -25,6 +25,7 @@ big_nodule_core.workspace = true
 method_core.workspace = true
 service_client_core_rs.workspace = true
 service_core_rs.workspace = true
+wasm_rt.workspace = true
 
 #
 # misc

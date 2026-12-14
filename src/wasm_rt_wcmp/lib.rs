@@ -91,6 +91,7 @@ impl Runtime for WcmpRuntime {
     }
 
     async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, wasm_rt::LoadError> {
+        wasm_rt::kv::validate_world(&spec.bytes, spec.kv.is_some())?;
         if spec.working_mount.is_some() {
             return Err(LoadError::Unsupported("a working directory"));
         }

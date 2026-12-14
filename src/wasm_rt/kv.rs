@@ -1,6 +1,37 @@
 //! Private keyvalue bindings for the nodule HTTP world.
 
 use crate::LoadError;
+use async_trait::async_trait;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The only names a component can open. Each handle already incorporates the cartridge
+/// identity and its access mode; neither is an argument to a guest operation.
+#[derive(Clone)]
+pub struct Scope(pub Arc<BTreeMap<String, Arc<dyn Bucket>>>);
+
+impl Scope {
+    pub fn open(&self, name: &str) -> Result<Arc<dyn Bucket>, Error> {
+        self.0.get(name).cloned().ok_or(Error::Denied)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Denied,
+    Invalid,
+    Unavailable,
+}
+
+#[async_trait]
+pub trait Bucket: Send + Sync {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
+    /// Returns false only when the atomic if-absent condition failed.
+    async fn set(&self, key: &str, value: Vec<u8>, if_absent: bool) -> Result<bool, Error>;
+    async fn exists(&self, key: &str) -> Result<bool, Error>;
+    async fn delete(&self, key: &str) -> Result<(), Error>;
+    async fn list(&self, cursor: Option<u64>) -> Result<(Vec<String>, Option<u64>), Error>;
+}
 use wasmparser::ComponentTypeRef;
 use wasmparser::Parser;
 use wasmparser::Payload;

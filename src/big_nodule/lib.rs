@@ -20,6 +20,7 @@ mod sqlite {
     include!("sqlite/gen.rs");
 }
 mod cartridge_docs;
+mod kv;
 mod requests;
 mod state;
 mod store;

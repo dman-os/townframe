@@ -445,6 +445,7 @@ impl WasmExecutor {
         key: &str,
         component_bytes: Vec<u8>,
     ) -> wash_runtime::wasmtime::anyhow::Result<String> {
+        wasm_rt::kv::validate_world(&component_bytes, spec.kv.contains_key(key))?;
         let workload_id = format!("nodule/{}/{}/{}", spec.cartridge_id, spec.revision, key);
         self.signers.lock().expect("signers lock").insert(
             workload_id.clone(),

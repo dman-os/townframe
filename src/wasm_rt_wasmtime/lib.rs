@@ -192,6 +192,7 @@ impl Runtime for WasmtimeRuntime {
     }
 
     async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, LoadError> {
+        wasm_rt::kv::validate_world(&spec.bytes, spec.kv.is_some())?;
         let id = format!(
             "{}#{}",
             spec.label,

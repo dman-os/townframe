@@ -2268,7 +2268,20 @@ impl State {
                 "each operation must have exactly one implementing routine"
             );
         }
+        let kv = installed
+            .nodule
+            .kv_bindings()
+            .expect("admission checked component KV rights")
+            .into_iter()
+            .map(|(key, rights)| {
+                (
+                    key.to_owned(),
+                    crate::kv::bind(&self.stores.sql, &cartridge_id, rights),
+                )
+            })
+            .collect();
         let spec = HandlerSpec {
+            kv,
             cartridge_id: cartridge_id.clone(),
             revision: installed.revision,
             components,

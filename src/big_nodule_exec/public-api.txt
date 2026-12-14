@@ -31,7 +31,7 @@ pub struct big_nodule_exec::authority::MissingAuthorityLookup  {  }
 pub struct big_nodule_exec::authority::NetUse  { binding: String, permbind: PermbindNet, target: NetTarget, granted: bool }
 pub struct big_nodule_exec::authority::RoutineUses  { ungranted: BTreeMap < String , String >, nets: Vec < NetUse > }
 pub struct big_nodule_exec::egress::WorkloadCaller  { signer: CapId, missing_authority: MissingAuthorityLookup }
-pub struct big_nodule_exec::executor::HandlerSpec  { cartridge_id: CartridgeId, revision: Revision, components: BTreeMap < String , ManifestComponent >, routines: BTreeMap < String , RoutineSpec >, config_doc: big_cabinet_core :: dmeta :: DocId, config_drawer: big_cabinet_core :: drawer :: node :: DrawerId, actor: OpenedActor, routine_capabilities: BTreeMap < String , RoutineCapabilities >, reensure: Reensure, missing_authority: MissingAuthorityLookup }
+pub struct big_nodule_exec::executor::HandlerSpec  { cartridge_id: CartridgeId, revision: Revision, components: BTreeMap < String , ManifestComponent >, kv: BTreeMap < String , wasm_rt :: kv :: Scope >, routines: BTreeMap < String , RoutineSpec >, config_doc: big_cabinet_core :: dmeta :: DocId, config_drawer: big_cabinet_core :: drawer :: node :: DrawerId, actor: OpenedActor, routine_capabilities: BTreeMap < String , RoutineCapabilities >, reensure: Reensure, missing_authority: MissingAuthorityLookup }
 pub struct big_nodule_exec::executor::Reensure  {  }
 pub struct big_nodule_exec::executor::ReensureQueue  {  }
 pub struct big_nodule_exec::executor::RoutineCapabilities  { dispatch: Option < CapId >, docs: Option < CapId >, drawers: Option < CapId >, blobs: Option < CapId >, actor: Option < CapId > }

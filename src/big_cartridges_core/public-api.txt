@@ -59,6 +59,7 @@ pub impl big_cartridges_core::Cartridge::fn nodule (& self) -> Option < & Nodule
 pub impl big_cartridges_core::Cartridge::fn revision (& self) -> Revision
 pub impl big_cartridges_core::Cartridge::fn validate (& self) -> Result < () , CartridgeError >
 pub impl big_cartridges_core::CartridgeId::fn new (namespace : & str , name : & str) -> Result < Self , InvalidCartridgeId >
+pub impl big_cartridges_core::Nodule::fn kv_bindings (& self ,) -> Result < BTreeMap < & str , BTreeMap < & str , & RoutineUse > > , CartridgeError >
 pub impl big_cartridges_core::ResolvedCartridge::fn new (cartridge : Cartridge , lexicons : BTreeMap < Nsid , IndexMap < String , serde_json :: Value > > , sidecars : BTreeMap < Nsid , IndexMap < String , serde_json :: Value > > , components : BTreeMap < String , Component > ,) -> Self
 pub impl big_cartridges_core::catalog::Catalog::fn cartridge (& self , revision : & Revision) -> Option < & Cartridge >
 pub impl big_cartridges_core::catalog::Catalog::fn import (& mut self , cartridge : Cartridge) -> Result < Revision , CartridgeError >

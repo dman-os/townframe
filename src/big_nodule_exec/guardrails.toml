@@ -10,6 +10,7 @@ allowed_dependencies = [
     "method_core",
     "service_client_core_rs",
     "service_core_rs",
+    "wasm_rt",
 ]
 allow_external_api_types = false
 

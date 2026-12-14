@@ -147,6 +147,7 @@ impl Fixture {
     fn spec(&self) -> HandlerSpec {
         let digest = Digest::of(&self.bytes);
         HandlerSpec {
+            kv: BTreeMap::new(),
             cartridge_id: self.cartridge.clone(),
             revision: Revision([0; 32]),
             components: BTreeMap::from([(
