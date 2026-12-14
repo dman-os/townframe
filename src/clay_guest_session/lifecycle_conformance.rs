@@ -870,3 +870,23 @@ impl<E: Incarnations> Root for FixtureRoot<E> {
         })
     }
 }
+/// A request to the shared authoring fixture that binds a handler after activation,
+/// calls it through the owner driver, retires it and reports the retained handle's status.
+pub async fn view_props_callback_dispatch<E: Incarnations>(engine: E) {
+    let harness = Harness::new(engine);
+    let supervisor = harness.supervisor(false);
+    let echo = harness.lazy_ref(
+        &supervisor,
+        "provider",
+        ECHO,
+        Contract::Call(echo_contract()),
+    );
+    tokio::select! {
+        never = supervisor.drive() => never,
+        () = async {
+            assert_eq!(echo.call(cbor_text("bind-callback")).await, Ok(cbor_text("42:revoked")));
+        } => {}
+    }
+    drop(echo);
+    harness.finish(supervisor).await;
+}

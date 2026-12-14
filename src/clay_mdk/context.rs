@@ -37,6 +37,9 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod callbacks;
+pub use callbacks::BoundCallback;
+pub(crate) use callbacks::Handlers;
 pub use clay_collection::Stamp;
 #[cfg(feature = "in_process")]
 pub use clay_host::Instance;
@@ -724,7 +727,7 @@ impl Backend {
         }
     }
 
-    fn publish_call(&self, name: &str, handler: RawHandler) -> Result<(), Error> {
+    fn publish_call(&self, name: &str, handler: RawHandler) -> Result<Capability, Error> {
         match self {
             #[cfg(feature = "in_process")]
             Self::InProcess(activation) => {
@@ -1029,27 +1032,14 @@ impl Context {
         &self,
         name: &str,
         handler: Handler,
-    ) -> Result<(), Error>
+    ) -> Result<Capability, Error>
     where
         Req: DeserializeOwned + 'static,
         Resp: Serialize + 'static,
         Handler: Fn(Req) -> Fut + 'static,
         Fut: Future<Output = Result<Resp, Error>> + 'static,
     {
-        let handler = Rc::new(handler);
-        self.0.backend.publish_call(
-            name,
-            Rc::new(move |request: Vec<u8>| {
-                let handler = Rc::clone(&handler);
-                Box::pin(async move {
-                    let request =
-                        ciborium::from_reader::<Req, _>(request.as_slice()).map_err(|error| {
-                            Error::InvalidValue(format!("request does not decode: {error}"))
-                        })?;
-                    Ok(encode(&handler(request).await?))
-                })
-            }),
-        )
+        self.0.backend.publish_call(name, callbacks::typed(handler))
     }
 
     /// Calls node method `M` and awaits its answer: the call API nodules have (`big_ndk::Cx::call`),
