@@ -972,10 +972,8 @@ impl Handle {
                 by,
                 found_op(doc, reserved, founding),
                 Attached {
-                    unsealed: Vec::new(),
                     genesis: vec![genesis],
-                    writes: Vec::new(),
-                    rows: None,
+                    ..Attached::default()
                 },
             )
             .await
@@ -1032,8 +1030,8 @@ impl Handle {
                         // cloned: a plan that is stale is run again with the same founding
                         genesis: vec![genesis.clone()],
                         writes,
-                        unsealed: Vec::new(),
                         rows,
+                        ..Attached::default()
                     },
                 )
             }
@@ -1074,6 +1072,7 @@ impl Handle {
                             .iter()
                             .map(|foundation| foundation.genesis.clone())
                             .collect(),
+                        annotations: batched.annotations.clone(),
                         writes: Vec::new(),
                         unsealed,
                         rows,
@@ -1201,6 +1200,7 @@ impl Handle {
         let attached = (attached.genesis.iter().any(Option::is_some)
             || !attached.writes.is_empty()
             || !attached.unsealed.is_empty()
+            || attached.annotations.is_some()
             || attached.rows.is_some())
         .then(|| Box::new(attached));
         if !self.request(Input::Locked {

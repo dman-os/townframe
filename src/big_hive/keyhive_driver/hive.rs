@@ -116,6 +116,7 @@ use crate::translate::Genesis;
 use crate::translate::Unsealed;
 use crate::translate::Write;
 
+mod annotations;
 pub(crate) mod author;
 pub(super) mod closure;
 pub(super) mod ops;
@@ -385,6 +386,8 @@ pub struct Attached {
     /// The changes of a plan whose run encrypts them (a membership batch's plan), which the run
     /// encrypts after the batch and then writes as it writes `writes` ([`Attached::seal`]).
     pub unsealed: Vec<Unsealed>,
+    /// The optional decision that follows the batch's ordinary membership changes.
+    pub(crate) annotations: Option<crate::certificates::Annotations>,
     /// The caller's own rows, written in the same transaction after the plan's ([`Rows`]).
     pub rows: Option<Rows>,
 }
@@ -600,6 +603,18 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    async fn begin_run(&self) {
+        // Keyhive generates prekeys only inside a locked run, and a run takes what it
+        // announced before it ends. A secret found here was announced outside one, or by a
+        // run that was cut off on an instance that was kept: its prekey is not in the store,
+        // and starting over from it would publish a key whose secret is lost.
+        assert!(
+            self.take_secrets().is_empty(),
+            "a prekey secret was announced outside a locked run and never persisted"
+        );
+        self.clear().await;
+    }
+
     async fn pop_earliest(&self) -> Option<Event<Ref>> {
         self.events.pop_earliest().await
     }
@@ -813,6 +828,8 @@ struct Locked<D: SqliteDb> {
 /// the stores its secrets are in.
 pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     pub(crate) keyhive: Kh<D, S, R>,
+    /// The same signer as the instance's, for plan annotations Keyhive does not mint itself.
+    signer: S,
     capture: Capture,
     /// The individual's own handle on the stores, which the driver reads committed state through
     /// (epochs, cached keys) and writes through a transaction it owns.
@@ -1073,6 +1090,7 @@ where
             .values()
             .next()
             .map(|open| open.keyhive.clone());
+        let annotation_signer = signer.clone();
         let keyhive = match sibling {
             Some(sibling) => {
                 sibling
@@ -1102,6 +1120,7 @@ where
             keyhive.pending_event_hashes().await.into_iter().collect();
         let inst = Arc::new(Inst {
             keyhive,
+            signer: annotation_signer,
             capture,
             store,
             persisted_pending: Mutex::new(persisted_pending),
@@ -1962,21 +1981,13 @@ where
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
-        // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
-        // what it announced before it ends, so there is nothing left from before. A secret found
-        // here was announced outside one, or by a run that was cut off (the loop ending drops
-        // the call) on an instance that was kept: its prekey is not in the store, and starting
-        // over from it would publish a key whose secret is lost. That is a bug, not a state.
-        assert!(
-            capture.take_secrets().is_empty(),
-            "a prekey secret was announced outside a locked run and never persisted"
-        );
-        capture.clear().await;
+        capture.begin_run().await;
 
         let version_before = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
         let op = Operation::decode(op);
+        let annotations = annotations::guard(attached.annotations.take(), &op, version_before)?;
         let op = closure::apply(self, who, &inst, op).await?;
         let found_docs = op.found_docs();
         // The documents whose readers this operation can change, decided before it runs: the
@@ -1987,7 +1998,7 @@ where
         // the operation brings, and of the events waiting that it may release, are enough.
         let subjects = self.operation_subjects(keyhive, &op).await?;
         let mut affected = self.affected(subjects).await?;
-        let standing_before = self.standing(affected.iter().copied()).await?;
+        let mut standing_before = self.standing(affected.iter().copied()).await?;
 
         // A revocation records, for every document the revoked member may stand over, the content
         // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
@@ -2012,6 +2023,11 @@ where
                 .values()
                 .map(|group| DocumentId::from(Identifier::from(*group))),
         );
+        if let Some(annotations) = annotations {
+            annotations
+                .apply(self, &inst, who.into(), &mut affected, &mut standing_before)
+                .await?;
+        }
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
