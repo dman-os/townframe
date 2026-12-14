@@ -34,13 +34,24 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
     .getByRole("button", { name: "Open Settings", exact: true })
     .click();
   await expect(home).toBeHidden();
+  const originalRow = await sample.evaluateHandle((row) => row);
   await sample.click();
   await expect(flag).toBeVisible();
-  // The list is covered while the details show.
+  // Cover the projected list without unmounting it or leaving an invisible keyboard target.
   await expect(sample).toBeHidden();
+  expect(
+    await originalRow.evaluate((row) => {
+      row.focus();
+      return row.isConnected && !row.matches(":focus");
+    }),
+  ).toBe(true);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
+  expect(
+    await sample.evaluate((row, before) => row === before, originalRow),
+  ).toBe(true);
+  await originalRow.dispose();
   // The row that was open is the list's current one only while its details are.
   await expect(sample).not.toHaveAttribute("aria-current", "true");
 

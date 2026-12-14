@@ -47,7 +47,9 @@ export function readFrame(document: Document, window: Window): Frame {
   const parentOf = (element: Element): Element | null => {
     const root = element.getRootNode();
     return (
-      element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+      element.assignedSlot ??
+      element.parentElement ??
+      (root instanceof ShadowRoot ? root.host : null)
     );
   };
   // `element.closest`, across shadow roots.

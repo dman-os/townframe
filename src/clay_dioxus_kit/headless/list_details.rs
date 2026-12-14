@@ -4,8 +4,7 @@
 //! sit in the panes of a `ct-sections`) or `stacked` (compact); a stacked list is `data-state`
 //! `covered` while details lie over it, and `idle` otherwise. The skin layers a stacked pair:
 //! the list is one stacking context on the content layer, below the details on the raised one,
-//! and a covered list is out of hit-testing, which `inert` would do but the guest wire has no
-//! such attribute.
+//! and the skin hides the covered receiving pane so projected rows cannot retain focus.
 //!
 //! Compact hosts show one pane at a time: the details come on top of the list, which stays
 //! mounted underneath (its scroll position and state survive) but is hidden from assistive
@@ -37,6 +36,26 @@ pub struct ListDetailsActions {
 }
 
 impl ListDetailsActions {
+    /// Bind the navigation owner's actions above both panes. Projected list rows live in
+    /// that owner's tree, not underneath the slot in the scaffold's private tree.
+    pub fn provide(
+        current: Option<String>,
+        on_open: impl FnMut(String) + 'static,
+        on_back: impl FnMut(()) + 'static,
+    ) {
+        let open = use_callback(on_open);
+        let back = use_callback(on_back);
+        let mut open_row = use_signal(|| current.clone());
+        if *open_row.peek() != current {
+            open_row.set(current);
+        }
+        use_context_provider(|| Self {
+            open,
+            back,
+            current: open_row,
+        });
+    }
+
     /// Ask for the row named `key` to be opened as the details.
     pub fn open(&self, key: impl Into<String>) {
         self.open.call(key.into());
@@ -75,22 +94,26 @@ pub fn ListDetails(
     on_open: EventHandler<String>,
     on_back: EventHandler<()>,
 ) -> Element {
-    // Callbacks made with `use_callback` track the latest props, so the context value, which is
-    // created once, never calls a stale `on_open`.
-    let open = use_callback(move |key: String| on_open.call(key));
-    let back = use_callback(move |()| on_back.call(()));
-    // The context value is created once, so what changes lives behind a signal that is written
-    // when the prop differs (a plain write in render: this component never reads it).
-    let mut open_row = use_signal(|| current.clone());
-    if *open_row.peek() != current {
-        open_row.set(current);
-    }
-    use_context_provider(|| ListDetailsActions {
-        open,
-        back,
-        current: open_row,
-    });
+    ListDetailsActions::provide(
+        current,
+        move |key| on_open.call(key),
+        move |()| on_back.call(()),
+    );
+    rsx! { ListDetailsPanes { width, list_name, list, details_name, details, split, on_resize } }
+}
 
+/// The arrangement, without a navigation owner. A frame can place slot outlets here
+/// while the supplier provides the row actions around its light children.
+#[component]
+pub fn ListDetailsPanes(
+    width: WidthClass,
+    list_name: String,
+    list: Element,
+    details_name: String,
+    details: Option<Element>,
+    split: Split,
+    on_resize: EventHandler<Vec<f64>>,
+) -> Element {
     // The list is the same element in every arrangement (the first pane of a `Sections` on a
     // wide host, the first child of one container on a compact host), keyed so opening and
     // closing the details never remounts it: a list that owns state or a mounted presentation

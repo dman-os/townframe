@@ -15,7 +15,7 @@ use clay_surface::ElementCommand;
 use clay_surface::ElementHandles;
 use clay_surface::ElementRead;
 use clay_surface::EventResponse;
-use clay_surface::MountTemplate;
+pub use clay_surface::MountTemplate;
 use clay_surface::Mutation;
 use clay_surface::NodeId;
 use clay_surface::PresentationError;
