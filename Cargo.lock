@@ -2158,10 +2158,12 @@ dependencies = [
  "service_core_rs",
  "service_utils_rs",
  "sqlite_rs",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "utils_rs",
+ "wasm_rt",
  "web-time",
 ]
 
@@ -2221,6 +2223,7 @@ dependencies = [
  "service_client_core_rs",
  "service_core_rs",
  "tokio",
+ "wasm_rt",
 ]
 
 [[package]]
@@ -2233,6 +2236,7 @@ dependencies = [
  "big_cartridges_core",
  "big_dispatch_core",
  "big_dispatch_router",
+ "big_nodule",
  "big_nodule_exec",
  "blake3",
  "bytes",
@@ -2296,6 +2300,8 @@ dependencies = [
  "tracing",
  "utils_rs",
  "wash-runtime",
+ "wasm_rt",
+ "wasm_rt_wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
 ]
@@ -16664,6 +16670,8 @@ dependencies = [
  "http",
  "serde",
  "thiserror 2.0.21",
+ "wasmparser 0.261.0",
+ "wat",
 ]
 
 [[package]]
@@ -17403,6 +17411,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_rt",
  "wcmp",
  "web-sys",
 ]

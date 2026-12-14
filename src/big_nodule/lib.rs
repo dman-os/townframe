@@ -20,6 +20,23 @@ mod sqlite {
     include!("sqlite/gen.rs");
 }
 mod cartridge_docs;
+mod kv;
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_kv_scope(id: &big_cartridges_core::CartridgeId) -> wasm_rt::kv::Scope {
+    let db = sqlite_rs::test_support::db(sqlite::MIGRATIONS).unwrap();
+    kv::bind(
+        &db,
+        id,
+        std::collections::BTreeMap::from([(
+            "preferences",
+            &big_cartridges_core::RoutineUse {
+                read: true,
+                write: true,
+                ..Default::default()
+            },
+        )]),
+    )
+}
 mod requests;
 mod state;
 mod store;

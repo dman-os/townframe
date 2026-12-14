@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { blake3 } from "@noble/hashes/blake3.js";
+import { checkComponent } from "@townframe/big_ndk_ts/authoring";
 import { base58btc } from "multiformats/bases/base58";
 import { cartridge } from "../src/cartridge.ts";
 
@@ -44,6 +45,7 @@ export function build(port?: number) {
       ? undefined
       : `http://${recipe.permbinds.github.host}:${port}`,
   );
+  checkComponent("handler", wasm, recipe.nodule);
   const manifest = join(cwd, "dist", `${recipe.name}.json`);
   writeFileSync(
     manifest,

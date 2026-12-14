@@ -18,6 +18,7 @@
 //! lands): `materialize` working mounts of blob content; a plain `working_mount` directory is
 //! supported.
 
+pub mod kv;
 mod stdio;
 
 pub use wash_runtime::wasmtime;
@@ -81,6 +82,7 @@ const WORKING_MOUNT: &str = "/work";
 type Egresses = Arc<Mutex<HashMap<String, (Arc<dyn RtEgress>, usize)>>>;
 
 pub struct WasmtimeRuntime {
+    kv: Arc<kv::Registry>,
     host: Arc<Host>,
     engine: Engine,
     pipes: stdio::Pipes,
@@ -148,7 +150,10 @@ pub async fn boot(mount_root: Option<PathBuf>) -> Result<Arc<WasmtimeRuntime>, S
         .with_allowed_host_paths(mount_root)
         .build()
         .map_err(|error| error.to_string())?;
+    let kv = Arc::new(kv::Registry::default());
     let host = HostBuilder::new()
+        .with_plugin(kv.plugin())
+        .map_err(|e| e.to_string())?
         .with_engine(engine.clone())
         .with_friendly_name("wasm-rt")
         .with_http_handler(Arc::clone(&ingress) as Arc<dyn HostHandler>)
@@ -158,6 +163,7 @@ pub async fn boot(mount_root: Option<PathBuf>) -> Result<Arc<WasmtimeRuntime>, S
         .await
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(WasmtimeRuntime {
+        kv,
         host,
         engine,
         pipes,
@@ -192,6 +198,7 @@ impl Runtime for WasmtimeRuntime {
     }
 
     async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, LoadError> {
+        wasm_rt::kv::validate_world(&spec.bytes, spec.kv.is_some())?;
         let id = format!(
             "{}#{}",
             spec.label,
@@ -229,28 +236,32 @@ impl Runtime for WasmtimeRuntime {
             ),
         };
         let started = self
-            .host
-            .workload_start(WorkloadStartRequest {
-                workload_id: id.clone(),
-                workload: Workload {
-                    namespace: "nodules".to_owned(),
-                    name: spec.label.clone(),
-                    annotations: Default::default(),
-                    service: None,
-                    components: vec![Component {
-                        name: "handler".to_owned(),
-                        bytes: spec.bytes.into(),
-                        pool_size: 0,
-                        local_resources: LocalResources {
-                            volume_mounts,
+            .kv
+            .start(
+                &self.host,
+                spec.kv,
+                WorkloadStartRequest {
+                    workload_id: id.clone(),
+                    workload: Workload {
+                        namespace: "nodules".to_owned(),
+                        name: spec.label.clone(),
+                        annotations: Default::default(),
+                        service: None,
+                        components: vec![Component {
+                            name: "handler".to_owned(),
+                            bytes: spec.bytes.into(),
+                            pool_size: 0,
+                            local_resources: LocalResources {
+                                volume_mounts,
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    }],
-                    host_interfaces: vec![WitInterface::from("wasi:http/handler@0.3.0")],
-                    volumes,
+                        }],
+                        host_interfaces: vec![WitInterface::from("wasi:http/handler@0.3.0")],
+                        volumes,
+                    },
                 },
-            })
+            )
             .await;
         if let Err(error) = started {
             self.pipes.lock().expect("pipes lock").remove(&id);

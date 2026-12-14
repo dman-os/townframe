@@ -39,6 +39,8 @@
 //! memory limits are wasmtime-only; [`Runtime::limits`] says what a backend enforces so an
 //! operator can tell.
 
+pub mod kv;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::Deserialize;
@@ -82,6 +84,7 @@ pub struct HttpSpec {
     pub label: String,
     pub bytes: Vec<u8>,
     pub egress: Arc<dyn Egress>,
+    pub kv: Option<kv::Scope>,
     /// No request or response body, in either direction, may exceed this.
     pub max_body_octets: usize,
     /// A host directory the guest sees preopened read-write at `/work`. A backend without a

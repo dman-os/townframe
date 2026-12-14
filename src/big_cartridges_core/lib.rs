@@ -114,6 +114,51 @@ pub struct Cartridge {
     pub extra: Extra,
 }
 
+impl Nodule {
+    /// A bucket can be opened before the guest has routed the HTTP request. The authority
+    /// is therefore the component's, not a union of its routines' uses. Even a routine
+    /// with no KV uses must agree with every other routine on the component.
+    pub fn kv_bindings(
+        &self,
+    ) -> Result<BTreeMap<&str, BTreeMap<&str, &RoutineUse>>, CartridgeError> {
+        let mut bindings = BTreeMap::new();
+        for (name, routine) in &self.routines {
+            let RoutineImpl::ComponentExport(export) = &routine.r#impl else {
+                continue;
+            };
+            let mut buckets = BTreeMap::new();
+            for (key, rights) in &routine.uses {
+                if !matches!(
+                    self.local_state.get(key).map(|s| &s.kind),
+                    Some(StateKind::Keyvalue)
+                ) {
+                    continue;
+                }
+                if !(rights.read || rights.write) || rights.create || rights.delete {
+                    return Err(CartridgeError::invalid(
+                        format!("nodule.routines.{name}.uses.{key}"),
+                        "KV requires read and/or write, not create or delete",
+                    ));
+                }
+                buckets.insert(key.as_str(), rights);
+            }
+            let component = export.component.as_str();
+            if bindings
+                .get(component)
+                .is_some_and(|previous| previous != &buckets)
+            {
+                return Err(CartridgeError::invalid(
+                    format!("nodule.routines.{name}.uses"),
+                    format!("KV access must be identical for every routine on `{component}`"),
+                ));
+            }
+            bindings.insert(component, buckets);
+        }
+        bindings.retain(|_, buckets| !buckets.is_empty());
+        Ok(bindings)
+    }
+}
+
 impl Cartridge {
     pub fn new(id: CartridgeId, version: Version) -> Self {
         Self {
@@ -235,6 +280,7 @@ impl Cartridge {
         let Some(nodule) = &self.nodule else {
             return Ok(());
         };
+        nodule.kv_bindings()?;
         let mut names = BTreeSet::new();
         for name in self.permbinds.keys() {
             names.insert(name.as_str());

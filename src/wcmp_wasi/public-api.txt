@@ -6,7 +6,7 @@
 impl HasHttp for wcmp_wasi::http::HttpStore
 pub enum wcmp_wasi::http::CallError { # [doc = " The guest trapped, or the polyfill failed running it: the text of the cause."] # [error ("the guest failed: {0}")] Trap (String), # [doc = " The guest's `handle` answered `err(error-code)`: the code, debug-formatted."] # [error ("the guest refused the request: {0}")] Refused (String), # [doc = " A body, request or response, was larger than the call's cap."] # [error ("a body exceeded the call's cap")] TooLarge }
 pub impl wcmp_wasi::http::HttpComponent::async fn call (& self , request : http :: Request < Bytes > , egress : Box < dyn Egress > , max_body_octets : usize ,) -> Result < http :: Response < Bytes > , CallError >
-pub impl wcmp_wasi::http::HttpComponent::async fn load (engine : Engine , bytes : & [u8] , label : & str) -> Result < Self , Error >
+pub impl wcmp_wasi::http::HttpComponent::async fn load (engine : Engine , bytes : & [u8] , label : & str , kv : Option < wasm_rt :: kv :: Scope > ,) -> Result < Self , Error >
 pub impl wcmp_wasi::http::HttpState::fn new (egress : Box < dyn Egress > , max_body_octets : usize) -> Self
 pub mod wcmp_wasi::http
 pub struct wcmp_wasi::http::HttpComponent  {  }

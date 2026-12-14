@@ -20,6 +20,7 @@ pub(crate) enum Command {
         id: u64,
         label: String,
         bytes: Vec<u8>,
+        kv: Option<wasm_rt::kv::Scope>,
         egress: Arc<dyn Egress>,
         max_body_octets: usize,
         reply: oneshot::Sender<Result<(), String>>,
@@ -87,11 +88,11 @@ impl Driver {
                         open = false;
                         workloads.clear();
                     }
-                    Some(Command::Load { id, label, bytes, egress, max_body_octets, reply }) => {
+                    Some(Command::Load { id, label, bytes, kv, egress, max_body_octets, reply }) => {
                         let engine = self.engine.clone();
                         running.push(
                             async move {
-                                let loaded = HttpComponent::load(engine, &bytes, &label)
+                                let loaded = HttpComponent::load(engine, &bytes, &label,kv)
                                     .await
                                     .map(|component| Loaded {
                                         component: Rc::new(component),

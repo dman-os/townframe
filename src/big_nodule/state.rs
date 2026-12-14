@@ -605,13 +605,12 @@ fn routine_uses(
         .map(|(routine_key, routine)| {
             let mut uses = RoutineUses::default();
             for binding in routine.uses.keys() {
-                match installed
-                    .resolved
-                    .cartridge
-                    .permbinds
-                    .get(binding)
-                    .expect("admission refuses a routine use without its permbind")
-                {
+                // Local state and revisioned stores share `uses`, but do not
+                // participate in external method or network grant attribution.
+                let Some(permbind) = installed.resolved.cartridge.permbinds.get(binding) else {
+                    continue;
+                };
+                match permbind {
                     Permbind::Method(method)
                         if !effective_operations
                             .operations
@@ -2268,7 +2267,20 @@ impl State {
                 "each operation must have exactly one implementing routine"
             );
         }
+        let kv = installed
+            .nodule
+            .kv_bindings()
+            .expect("admission checked component KV rights")
+            .into_iter()
+            .map(|(key, rights)| {
+                (
+                    key.to_owned(),
+                    crate::kv::bind(&self.stores.sql, &cartridge_id, rights),
+                )
+            })
+            .collect();
         let spec = HandlerSpec {
+            kv,
             cartridge_id: cartridge_id.clone(),
             revision: installed.revision,
             components,

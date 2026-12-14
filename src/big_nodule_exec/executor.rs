@@ -58,6 +58,8 @@ pub struct HandlerSpec {
     /// The wasm components declared by the envelope, keyed by component key. Each component is
     /// loaded once per cartridge revision; routines below select which one serves an operation.
     pub components: BTreeMap<String, ManifestComponent>,
+    /// Private local buckets by component key. An absent key means no KV imports.
+    pub kv: BTreeMap<String, wasm_rt::kv::Scope>,
     /// The operation-to-export routing established by the admitted nodule routines.
     pub routines: BTreeMap<String, RoutineSpec>,
     /// The cartridge config document; each routine capability carries its own config handle.

@@ -4684,6 +4684,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm_rt"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "serde",
+ "thiserror 2.0.21",
+ "wasmparser 0.261.0",
+]
+
+[[package]]
 name = "wasm_utils_rs"
 version = "0.1.0"
 dependencies = [
@@ -4889,6 +4901,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_rt",
  "wcmp",
  "web-sys",
 ]

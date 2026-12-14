@@ -15,6 +15,7 @@ getrandom.workspace = true
 http.workspace = true
 thiserror.workspace = true
 wcmp.workspace = true
+wasm_rt.workspace = true
 
 # Native hosts sleep on tokio's timer; a browser has none (and tokio's mio does not build there).
 [target.'cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))'.dependencies]

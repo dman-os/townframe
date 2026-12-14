@@ -110,7 +110,7 @@ struct Fixture {
 
 impl Fixture {
     /// An executor over `runtime`, hosting nothing.
-    fn new(runtime: Arc<dyn Runtime>) -> Self {
+    fn new(runtime: Arc<dyn Runtime>, bytes: Vec<u8>) -> Self {
         let store = Arc::new(MemoryStore::default());
         let egress = Arc::new(RecordingEgress::default());
         let executor = boot(
@@ -140,13 +140,14 @@ impl Fixture {
             store,
             egress,
             executor,
-            bytes: guest_bytes(),
+            bytes,
         }
     }
 
     fn spec(&self) -> HandlerSpec {
         let digest = Digest::of(&self.bytes);
         HandlerSpec {
+            kv: BTreeMap::new(),
             cartridge_id: self.cartridge.clone(),
             revision: Revision([0; 32]),
             components: BTreeMap::from([(
@@ -220,11 +221,91 @@ impl Fixture {
     }
 }
 
+#[cfg(feature = "quickjs-kv-test")]
+mod local_kv {
+    use super::*;
+
+    async fn exercise(runtime: Arc<dyn Runtime>) {
+        let bytes = std::fs::read(
+            std::env::var_os("TEST_KV_GUEST_WASM")
+                .expect("build the QuickJS guest per big_ndk_ts/README.md"),
+        )
+        .unwrap();
+        let fixture = Fixture::new(runtime, bytes);
+        let mut spec = fixture.spec();
+        fixture.store.blobs.lock().unwrap().insert(
+            BlobId::new(Digest::of(&fixture.bytes).0),
+            fixture.bytes.clone(),
+        );
+        assert!(matches!(
+            fixture.executor.ensure(&spec).await,
+            Hosted::NotReady(Readiness::ExecutorUnavailable)
+        ));
+        let scope = big_nodule::test_kv_scope(&fixture.cartridge);
+        spec.kv.insert("handler".into(), scope.clone());
+        for revision in 0..2 {
+            spec.revision = Revision([revision; 32]);
+            let Hosted::Ready(provider) = fixture.executor.ensure(&spec).await else {
+                panic!("KV component did not load")
+            };
+            if revision == 0 {
+                let Body::Json(missing) =
+                    fixture.call(&provider, OPERATION, json!({})).await.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(missing, json!({"value":null}));
+                let Body::Json(ok) = fixture.call(&provider, RELAY, json!({})).await.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(ok, json!({"value":true}));
+                assert_eq!(
+                    scope
+                        .open("preferences")
+                        .unwrap()
+                        .get("flag")
+                        .await
+                        .unwrap(),
+                    Some(vec![0, 255])
+                );
+            }
+            let Body::Json(value) = fixture.call(&provider, OPERATION, json!({})).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(value, json!({"value":[0,255]}));
+            drop(provider);
+            fixture.executor.retire(&fixture.cartridge).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wash() {
+        exercise(wasm_rt_wasmtime::boot(None).await.unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn wasmi() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let engine =
+                    wcmp::Engine::with_backend(wcmp_wasm_core_wasmi::Wasmi::new()).unwrap();
+                let (runtime, driver) = wasm_rt_wcmp::runtime(engine);
+                let task = tokio::task::spawn_local(driver.run());
+                exercise(Arc::<wasm_rt_wcmp::WcmpRuntime>::clone(&runtime)).await;
+                runtime.shutdown();
+                task.await.unwrap();
+            })
+            .await;
+    }
+}
+
 /// The same scenario on every backend: the executor never looks at which engine it has.
 async fn scenario(runtime: Arc<dyn Runtime>) {
     {
         {
-            let fixture = Fixture::new(runtime);
+            let fixture = Fixture::new(runtime, guest_bytes());
             let spec = fixture.spec();
 
             // Without the component bytes the executor is not ready, and waits to be woken for

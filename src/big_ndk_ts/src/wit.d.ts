@@ -47,6 +47,27 @@ declare const wit: {
   };
 };
 
+// Optional nodule-kv world. Pass undefined for absent WIT options. The only
+// supported set option is if-not-exists; the host rejects a non-empty TTL.
+declare module "wasmcloud:keyvalue/store@0.2.0" {
+  interface Bucket extends Disposable {
+    get(key: string): WitPending<Uint8Array | undefined>;
+    set(
+      key: string,
+      value: Uint8Array,
+      options: { ttlMs: undefined; ifNotExists: boolean } | undefined,
+    ): WitPending<void>;
+    exists(key: string): WitPending<boolean>;
+    delete(key: string): WitPending<void>;
+    listKeys(
+      prefix: string | undefined,
+      cursor: string | undefined,
+    ): WitPending<{ keys: string[]; cursor: string | undefined }>;
+  }
+  const store: { open(identifier: string): WitPending<Bucket> };
+  export default store;
+}
+
 declare module "wasi:clocks/monotonic-clock@0.3.0" {
   const monotonicClock: {
     /** Nanoseconds since an arbitrary point. */

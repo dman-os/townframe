@@ -257,6 +257,7 @@ impl RuntimeExecutor {
     async fn load(
         &self,
         label: String,
+        key: &str,
         spec: &HandlerSpec,
         bytes: Vec<u8>,
     ) -> Result<(WorkloadHandle, Option<Arc<dyn Mount>>), wasm_rt::LoadError> {
@@ -267,6 +268,7 @@ impl RuntimeExecutor {
         let loaded = self
             .runtime
             .load_http(HttpSpec {
+                kv: spec.kv.get(key).cloned(),
                 label,
                 bytes,
                 egress: Arc::new(egress::WorkloadEgress::new(
@@ -388,7 +390,7 @@ impl NoduleExecutor for RuntimeExecutor {
         let mut components = BTreeMap::new();
         for (key, (artifact, component_bytes)) in bytes {
             let label = format!("nodule/{}/{}/{}", spec.cartridge_id, spec.revision, key);
-            let (workload, mount) = match self.load(label, spec, component_bytes).await {
+            let (workload, mount) = match self.load(label, &key, spec, component_bytes).await {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     stop_components(components).await;

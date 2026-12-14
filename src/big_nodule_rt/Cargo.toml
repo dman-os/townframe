@@ -36,6 +36,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[features]
+# Requires the pinned QuickJS component (see big_ndk_ts/README.md).
+quickjs-kv-test = []
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 #
 # misc
@@ -56,6 +60,7 @@ send_wrapper = { workspace = true, features = ["futures"] }
 #
 # internal
 big_nodule_exec = { workspace = true, features = ["test-support"] }
+big_nodule = { workspace = true, features = ["test-support"] }
 wasm_rt_wasmtime.workspace = true
 wasm_rt_wcmp.workspace = true
 

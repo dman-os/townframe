@@ -24,6 +24,7 @@ allowed_dependencies = [
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",
+    "wasm_rt",
 ]
 allow_external_api_types = false
 
@@ -52,3 +53,4 @@ default_features = true
 "src/big_nodule/sqlite/migrations/009_applied_settings.sql" = "e50671918abcb1eed09a299173da1f83c44adcc18bff24f7095f230b17863bb2"
 "src/big_nodule/sqlite/migrations/010_service_drawers.sql" = "fae375fca7f3f527ca6469372b2ba29f70c388efdb71502b4838173520881cd9"
 "src/big_nodule/sqlite/migrations/011_drop_drawer_holds.sql" = "7ebdb3a6c2daae6d5e17301e86f02153ae3d7a49170089f67a30bd540ed6b4e1"
+"src/big_nodule/sqlite/migrations/012_local_kv.sql" = "0d21609610dfeff30066de12b04c488e79985f36d9145f6cc2be4b73cebb91e9"

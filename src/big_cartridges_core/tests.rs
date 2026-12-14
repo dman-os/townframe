@@ -162,6 +162,69 @@ fn malformed_nsids_are_refused_at_deserialization() {
 }
 
 #[test]
+fn local_kv_is_scoped_to_one_component_not_a_union_of_routines() {
+    let mut cart = cartridge();
+    let state = serde_json::from_value(json!({"kind":"keyvalue"})).unwrap();
+    let uses = |read, write| {
+        BTreeMap::from([(
+            "prefs".to_owned(),
+            RoutineUse {
+                read,
+                write,
+                ..Default::default()
+            },
+        )])
+    };
+    let mut second = routine(uses(true, true));
+    second.implements = Nsid::literal("org.example.photos.updateAlbum");
+    cart.nodule = Some(Nodule {
+        local_state: BTreeMap::from([("prefs".into(), state)]),
+        routines: BTreeMap::from([
+            ("a".into(), routine(uses(true, false))),
+            ("b".into(), second),
+        ]),
+        ..Default::default()
+    });
+    assert!(cart.validate().unwrap_err().to_string().contains("KV"));
+    for invalid in [
+        BTreeMap::new(),
+        uses(false, false),
+        BTreeMap::from([(
+            "prefs".to_string(),
+            RoutineUse {
+                read: true,
+                delete: true,
+                ..Default::default()
+            },
+        )]),
+    ] {
+        cart.nodule
+            .as_mut()
+            .unwrap()
+            .routines
+            .get_mut("b")
+            .unwrap()
+            .uses = invalid;
+        assert!(cart.validate().unwrap_err().to_string().contains("KV"));
+    }
+    cart.nodule
+        .as_mut()
+        .unwrap()
+        .routines
+        .get_mut("b")
+        .unwrap()
+        .uses = uses(true, false);
+    cart.validate().unwrap();
+    let b = cart.nodule.as_mut().unwrap().routines.get_mut("b").unwrap();
+    let RoutineImpl::ComponentExport(export) = &mut b.r#impl else {
+        unreachable!()
+    };
+    export.component = "writer".into();
+    b.uses = uses(true, true);
+    cart.validate().unwrap();
+}
+
+#[test]
 fn routine_uses_must_resolve_and_cannot_widen_a_permbind() {
     let mut cartridge = cartridge();
     cartridge

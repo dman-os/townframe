@@ -7,6 +7,7 @@ impl Handler < ObserveCartridgeInstalls > for big_nodule::NoduleService
 impl PrivilegedGrants for big_nodule::NoduleService
 pub big_nodule::async fn boot (config : NodulesConfig) -> Result < (Nodules , StopToken) , NodulesError >
 pub big_nodule::fn schema_group () -> SchemaRegistrationGroup < 'static >
+pub big_nodule::fn test_kv_scope (id : & big_cartridges_core :: CartridgeId) -> wasm_rt :: kv :: Scope
 pub struct big_nodule::CoreCartridge  { id: CartridgeId, version: big_cartridges_core :: Version, actor: OpenedActor, delegators: CoreDelegators, grants: std :: collections :: BTreeMap < big_cartridges_core :: config :: GrantKey , big_cartridges_core :: config :: GrantBody , > }
 pub struct big_nodule::CoreDelegators  { dispatch: CapId, docs: CapId, blobs: CapId }
 pub struct big_nodule::NoduleService  {  }

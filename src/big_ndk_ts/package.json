@@ -10,6 +10,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./authoring": "./src/world.ts",
     "./wasi": "./src/wasi.ts"
   },
   "private": true,
