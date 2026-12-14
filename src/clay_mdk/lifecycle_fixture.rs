@@ -135,6 +135,7 @@ impl presentation_events::Guest for Lifecycle {
     fn mount(
         _publication: String,
         placement: &presentation::MountPoint,
+        props: Option<clay_mdk::capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let role = ROLE.with_borrow(|role| {
             role.clone()
@@ -144,12 +145,30 @@ impl presentation_events::Guest for Lifecycle {
         let mut edits = WireMutations::default();
         edits.push_id(ElementId::ROOT);
         edits.create_element("section", None);
-        edits.create_text(&format!("lifecycle {role}"));
+        let initial = props
+            .map(|value| text(&value.body).unwrap())
+            .unwrap_or_else(|| format!("lifecycle {role}"));
+        edits.create_text(&initial);
+        edits.set_id(ElementId::from_raw(1));
         edits.append_children(1);
         edits.append_children(1);
         edits.pop();
         surface.apply(&edits.take())?;
         Ok(surface)
+    }
+
+    fn update_props(
+        surface: &presentation::Surface,
+        props: capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        let next = text(&props.body).unwrap();
+        assert_ne!(next, "trap", "fixture failed while updating inputs");
+        let mut edits = WireMutations::default();
+        edits.push_id(ElementId::from_raw(1));
+        edits.set_text(&next);
+        edits.pop();
+        surface.apply(&edits.take())?;
+        Ok(())
     }
 
     fn unmount(_surface: &presentation::Surface) {}

@@ -205,6 +205,50 @@ pub trait GuestIncarnations: Incarnations {
     /// Mount the presentation the runtime published as `publication` into an engine-owned
     /// sink and check that the guest rendered into it. Dropping the result unmounts.
     fn mount(runtime: &Self::Runtime, publication: &str) -> Result<Box<dyn Any>, String>;
+    fn mount_inputs(
+        runtime: &Self::Runtime,
+        input: clay_surface::PropsSnapshot,
+    ) -> (clay_surface::SurfaceSession, Box<dyn Fn() -> String>);
+}
+
+pub async fn view_props_engine<E: GuestIncarnations>(engine: E) {
+    let host = Host::new();
+    let engine = Rc::new(engine);
+    let start = |name: &str| {
+        Rc::clone(&engine).initialize(
+            host.clone(),
+            host.start(name),
+            InitialContext {
+                publications: ContextWorld::declared(),
+                ..InitialContext::default()
+            },
+        )
+    };
+    let (runtime, _driver) = start("props").await.unwrap();
+    let (other, _other_driver) = start("other").await.unwrap();
+    let before = E::inspect(&runtime).references;
+    let snapshot = |text: &str| {
+        clay_surface::PropsSnapshot::new(crate::collections::CollectionValue::plain(cbor_text(
+            text,
+        )))
+    };
+    let (session, rendered) = E::mount_inputs(&runtime, snapshot("first"));
+    assert_eq!(rendered(), "first");
+    session.update_props(snapshot("next")).unwrap();
+    assert_eq!(rendered(), "next");
+    drop(session);
+    assert_eq!(E::inspect(&runtime).references, before);
+    let (failed, _) = E::mount_inputs(&runtime, snapshot("ok"));
+    assert!(failed.update_props(snapshot("trap")).is_err());
+    assert!(failed.update_props(snapshot("after")).is_err());
+    drop(failed);
+    let (surviving, rendered) = E::mount_inputs(&other, snapshot("still here"));
+    assert_eq!(rendered(), "still here");
+    drop(surviving);
+    let (closed, residue) = E::close(other).await;
+    closed.unwrap();
+    assert_eq!(residue, GuestResidue::NONE);
+    host.close();
 }
 
 /// The consumer requires `provider`'s presentation and redeems it while initializing, and keeps

@@ -259,7 +259,7 @@ impl Capability {
             }
             #[cfg(feature = "guest")]
             CapabilityInner::Guest(reference) => {
-                PresentationInner::Guest(Rc::new(reference.redeem_presentation().await?))
+                PresentationInner::Guest(Rc::new(reference.redeem_presentation(None).await?))
             }
         }))
     }

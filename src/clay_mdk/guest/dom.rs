@@ -389,9 +389,18 @@ pub struct GuestDom {
 
 /// One live mount as the root renders it: where it renders and the slots its scope owns.
 struct MountEntry {
+    inputs: std::rc::Rc<MountInputs>,
     identity: u64,
     target: dioxus_core::RenderTargetId,
     slots: std::rc::Rc<Slots>,
+}
+
+#[derive(Default)]
+pub(crate) struct MountInputs {
+    initial: std::cell::RefCell<Option<crate::capability_bank::EncodedValue>>,
+    pub(crate) current: std::cell::OnceCell<
+        dioxus::prelude::Signal<std::rc::Rc<crate::capability_bank::EncodedValue>>,
+    >,
 }
 
 type RenderFn = std::rc::Rc<dyn Fn() -> dioxus_core::Element>;
@@ -401,6 +410,7 @@ type RenderFn = std::rc::Rc<dyn Fn() -> dioxus_core::Element>;
 /// unmounting) skips this mount's scope instead of re-running its render.
 #[derive(dioxus::prelude::Props, Clone)]
 struct MountProps {
+    inputs: std::rc::Rc<MountInputs>,
     render: RenderFn,
     slots: std::rc::Rc<Slots>,
 }
@@ -417,6 +427,18 @@ impl PartialEq for MountProps {
 /// over (the micro's collections, its store) is shared by all of them.
 #[expect(non_snake_case, reason = "Dioxus component naming")]
 fn MountRoot(props: MountProps) -> dioxus_core::Element {
+    dioxus::prelude::use_context_provider(|| {
+        if let Some(initial) = props.inputs.initial.take() {
+            assert!(
+                props
+                    .inputs
+                    .current
+                    .set(dioxus::prelude::Signal::new(std::rc::Rc::new(initial)))
+                    .is_ok()
+            );
+        }
+        std::rc::Rc::clone(&props.inputs)
+    });
     dioxus::prelude::use_context_provider(|| std::rc::Rc::clone(&props.slots));
     (props.render)()
 }
@@ -460,7 +482,7 @@ impl GuestDom {
                         Portal {
                             key: "{mount.identity}",
                             target: mount.target,
-                            MountRoot { render: std::rc::Rc::clone(&render), slots: std::rc::Rc::clone(&mount.slots) }
+                            MountRoot { inputs: std::rc::Rc::clone(&mount.inputs), render: std::rc::Rc::clone(&render), slots: std::rc::Rc::clone(&mount.slots) }
                         }
                     }
                 }
@@ -480,7 +502,11 @@ impl GuestDom {
         }
     }
 
-    pub(crate) fn mount_target(&mut self, identity: u64) -> dioxus_core::RenderTargetId {
+    pub(crate) fn mount_target(
+        &mut self,
+        identity: u64,
+        initial: Option<crate::capability_bank::EncodedValue>,
+    ) -> dioxus_core::RenderTargetId {
         let target = self.dom.runtime().create_render_target();
         assert!(
             self.edits
@@ -490,6 +516,10 @@ impl GuestDom {
         let mut mounts = self.mounts.borrow_mut();
         assert!(mounts.iter().all(|mounted| mounted.identity != identity));
         mounts.push(MountEntry {
+            inputs: std::rc::Rc::new(MountInputs {
+                initial: std::cell::RefCell::new(initial),
+                ..Default::default()
+            }),
             identity,
             target,
             slots: std::rc::Rc::default(),
@@ -522,11 +552,12 @@ impl GuestDom {
     pub fn mount(
         &mut self,
         placement: &presentation::MountPoint,
+        props: Option<crate::capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let surface = placement.open()?;
         let retained = surface.retain()?;
         let identity = surface.identity();
-        let target = self.mount_target(identity);
+        let target = self.mount_target(identity, props);
         assert!(
             self.surfaces
                 .insert(identity, (target, std::rc::Rc::new(retained)))
@@ -540,6 +571,22 @@ impl GuestDom {
             return Err(presentation::PresentationError::Revoked);
         }
         Ok(surface)
+    }
+
+    pub(crate) fn update_props(
+        &mut self,
+        identity: u64,
+        props: crate::capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        use dioxus::prelude::WritableExt;
+        let mut signal = self
+            .mounts
+            .borrow()
+            .iter()
+            .find(|mount| mount.identity == identity)
+            .and_then(|mount| mount.inputs.current.get().copied())
+            .ok_or(presentation::PresentationError::Revoked)?;
+        self.update(move || signal.set(std::rc::Rc::new(props)))
     }
 
     pub fn unmount(&mut self, surface: &presentation::Surface) {

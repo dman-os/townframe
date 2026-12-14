@@ -1,12 +1,7 @@
 package townframe:dayframe@0.4.0;
 
 interface collections {
-    use capability-bank.{capability-ref};
-
-    record encoded-value {
-        body: list<u8>,
-        capabilities: list<capability-ref>,
-    }
+    use capability-bank.{encoded-value};
 
     record version {
         incarnation: u64,

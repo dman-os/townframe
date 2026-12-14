@@ -176,6 +176,7 @@ impl presentation_events::Guest for CollectionProbe {
     fn mount(
         _publication: String,
         placement: &presentation::MountPoint,
+        _props: Option<clay_mdk::capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let surface = placement.open()?;
         let retained = surface.retain()?;
@@ -235,6 +236,15 @@ impl presentation_events::Guest for CollectionProbe {
             );
         });
         Ok(surface)
+    }
+
+    fn update_props(
+        _surface: &presentation::Surface,
+        _props: clay_mdk::capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        Err(presentation::PresentationError::Unsupported(
+            "parameterless fixture".into(),
+        ))
     }
 
     fn unmount(surface: &presentation::Surface) {
@@ -397,6 +407,7 @@ fn cap_tagged_body() -> Vec<u8> {
 
 fn cap_failure(error: capability_bank::CapabilityError) -> &'static str {
     match error {
+        capability_bank::CapabilityError::InvalidProps(_) => "invalid-props",
         capability_bank::CapabilityError::ContractMismatch => "contract-mismatch",
         capability_bank::CapabilityError::Revoked => "revoked",
         capability_bank::CapabilityError::LimitExceeded => "limit-exceeded",
@@ -436,6 +447,7 @@ fn failure(error: collection_registration::MutationError) -> String {
         collection_registration::MutationError::KeyTooLarge => "key-too-large".into(),
         collection_registration::MutationError::ValueTooLarge => "value-too-large".into(),
         collection_registration::MutationError::RowLimit => "row-limit".into(),
+        collection_registration::MutationError::InvalidValue => "invalid-value".into(),
         collection_registration::MutationError::InvalidAttachment => "invalid-attachment".into(),
         collection_registration::MutationError::CapabilityLimit => "capability-limit".into(),
     }
@@ -625,7 +637,7 @@ async fn cap_redeem(state: Rc<RefCell<State>>, identity: u64) {
         log("cap-redeem=absent".into());
         return;
     };
-    let proxy = match value.capabilities[0].redeem_presentation().await {
+    let proxy = match value.capabilities[0].redeem_presentation(None).await {
         Ok(proxy) => proxy,
         Err(error) => {
             log(format!("cap-redeem={}", cap_failure(error)));

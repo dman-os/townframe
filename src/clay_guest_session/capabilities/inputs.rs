@@ -30,6 +30,34 @@ const MAX_BYTES: usize = 65536;
 const MAX_LINKS: usize = 16;
 
 impl CapabilitySession {
+    /// Mint all the child's references before inserting any into an engine table. An error
+    /// drops the temporary vector and releases every permit acquired so far.
+    pub fn mint_inputs(
+        &self,
+        value: &CollectionValue,
+    ) -> Result<Vec<CapabilityRef>, clay_surface::PresentationError> {
+        use clay_surface::PresentationError;
+        if value.attachments.len() > MAX_LINKS || value.body.len() > MAX_BYTES {
+            return Err(PresentationError::Unsupported("input quota".into()));
+        }
+        self.state
+            .check_links(value)
+            .map_err(|_| PresentationError::Revoked)?;
+        value
+            .attachments
+            .iter()
+            .map(|attachment| {
+                self.mint_attachment(attachment)
+                    .map_err(|error| match error {
+                        CapabilityFailure::LimitExceeded => {
+                            PresentationError::Unsupported("input handle quota".into())
+                        }
+                        _ => PresentationError::Revoked,
+                    })
+            })
+            .collect()
+    }
+
     pub fn attach_inputs(&self, inputs: Arc<InputContracts>) {
         assert!(
             self.state.inputs.set(inputs).is_ok(),

@@ -247,7 +247,7 @@ async fn run_fixture(
         .unwrap_or_else(|error| panic!("the fixture activates: {error}"));
     let sink = Arc::new(TextSink(Mutex::new(Vec::new()), tokio::sync::Notify::new()));
     let session = runtime
-        .mount("view", Arc::clone(&sink) as _)
+        .mount("view", Arc::clone(&sink) as _, None)
         .unwrap_or_else(|error| {
             panic!(
                 "the fixture mounts: {error:?}, fault {:?}",

@@ -92,6 +92,7 @@ async fn redeem(
             HasSelf::<WasmStoreState>::redeem_presentation(
                 accessor,
                 Resource::new_borrow(reference),
+                None,
             )
             .await
         })
@@ -1174,7 +1175,9 @@ async fn close_before_mount_revokes_and_releases_incarnation_owners() {
     let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
         Arc::new(TestSink::default());
     assert_eq!(
-        runtime.mount("view", std::sync::Arc::clone(&writer)).err(),
+        runtime
+            .mount("view", std::sync::Arc::clone(&writer), None)
+            .err(),
         Some(PresentationError::Revoked)
     );
     assert!(writer.is_live());
@@ -1222,7 +1225,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
             .unwrap();
     let writer = Arc::new(LiveSink(AtomicBool::new(false)));
     let session = runtime
-        .mount("view", Arc::clone(&writer) as _)
+        .mount("view", Arc::clone(&writer) as _, None)
         .expect("mount must complete before dispatch blocks");
     assert!(writer.is_live());
 
@@ -1311,7 +1314,7 @@ async fn guest_wasi_context_grants_no_network_filesystem_or_environment() {
             .unwrap();
     let sink = Arc::new(CapturingSink(Mutex::new(Vec::new())));
     let session = runtime
-        .mount("view", Arc::clone(&sink) as _)
+        .mount("view", Arc::clone(&sink) as _, None)
         .unwrap_or_else(|error| {
             panic!(
                 "the probe mounts: {error:?}, fault {:?}",
@@ -1379,7 +1382,7 @@ async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
 
     let writer = Arc::new(LiveSink(AtomicBool::new(false)));
     let session = runtime
-        .mount("view", Arc::clone(&writer) as _)
+        .mount("view", Arc::clone(&writer) as _, None)
         .expect("mount stays inside the budget");
     assert!(writer.is_live());
 
@@ -1478,7 +1481,7 @@ async fn document_driver_delivers_neutral_updates_and_closes_on_guest_trap() {
     .unwrap();
     let writer = Arc::new(RecordingSink::new());
     let surface = runtime
-        .mount("view", Arc::<RecordingSink>::clone(&writer))
+        .mount("view", Arc::<RecordingSink>::clone(&writer), None)
         .unwrap();
     assert_eq!(
         writer.tree(SurfaceTree::text_content),
@@ -1580,7 +1583,7 @@ async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() 
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         let text = writer
             .wait_for(|text| text.contains("status=live") && text.contains("beta=two"))
@@ -1697,7 +1700,7 @@ async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         writer.wait_for(|text| text.contains("status=live")).await;
         let command = |element: u32| {
@@ -1800,7 +1803,7 @@ async fn collection_probe_capability_publication_redemption_and_closure_cross_th
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         writer.wait_for(|text| text.contains("status=live")).await;
         let command = |element: u32| {

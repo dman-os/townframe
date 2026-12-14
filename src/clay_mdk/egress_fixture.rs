@@ -82,6 +82,7 @@ impl presentation_events::Guest for Probe {
     fn mount(
         _publication: String,
         placement: &presentation::MountPoint,
+        _props: Option<clay_mdk::capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let surface = placement.open()?;
         let mut edits = WireMutations::default();
@@ -92,6 +93,15 @@ impl presentation_events::Guest for Probe {
         edits.pop();
         surface.apply(&edits.take())?;
         Ok(surface)
+    }
+
+    fn update_props(
+        _surface: &presentation::Surface,
+        _props: clay_mdk::capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        Err(presentation::PresentationError::Unsupported(
+            "parameterless fixture".into(),
+        ))
     }
 
     fn unmount(_surface: &presentation::Surface) {}
