@@ -78,6 +78,9 @@ pub(crate) enum PairRefusal {
     /// This node already holds the claimed digest bound to a different
     /// `(key, plaintext, framing)`.
     BindingConflict,
+    /// Inventory is still receiving the stored representation. A partial file
+    /// is neither a usable source nor evidence against the document's claim.
+    DownloadPending,
 }
 
 impl PairRefusal {
@@ -90,6 +93,7 @@ impl PairRefusal {
                 eyre::eyre!("reconstructed ciphertext differs from accepted digest")
             }
             Self::BindingConflict => eyre::eyre!("virtual ciphertext binding changed"),
+            Self::DownloadPending => eyre::eyre!("ciphertext download is incomplete"),
         }
     }
 }
@@ -372,7 +376,12 @@ impl CipherBlobProvider {
         }
         // Held until the named tags root the entry in `register_pair_recorded`.
         let _installed = match prepared {
-            Some(prepared) => Some(prepared.install(store).await?),
+            Some(prepared) => {
+                let Some(tag) = prepared.install(store).await? else {
+                    return Ok(Err(PairRefusal::DownloadPending));
+                };
+                Some(tag)
+            }
             None => None,
         };
         self.register_pair_recorded(store, &pair, reader).await?;
@@ -408,7 +417,12 @@ impl CipherBlobProvider {
                     prepared.hash == pair.cipher,
                     "reconstructed ciphertext differs from accepted digest"
                 );
-                Some(prepared.install(store).await?)
+                // The provenance can survive a restart during a download. Don't
+                // publish a pair until the document worker can read all its bytes.
+                let Some(tag) = prepared.install(store).await? else {
+                    continue;
+                };
+                Some(tag)
             } else {
                 None
             };
