@@ -260,7 +260,7 @@ use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 use bindings::townframe::dayframe::presentation::{self as wit_presentation};
 
-pub struct WasmComponentRef(ComponentRef);
+pub struct WasmComponentRef(clay_surface::MountTarget<ComponentRef>);
 
 /// The store task of one [`GuestCall`], see [`WasmIncarnation::start_call`].
 struct GuestCallTask {
@@ -342,7 +342,7 @@ impl WasmStoreState {
             .iter()
             .map(|&reference| {
                 table
-                    .push(WasmComponentRef(reference))
+                    .push(WasmComponentRef(reference.into()))
                     .expect("bounded component resource table")
             })
             .collect())
@@ -537,7 +537,9 @@ impl wit_presentation::HostSurface for WasmStoreState {
             return Ok(Err(convert_error(error)));
         }
         let converted = map_mutations(edits, |reference| {
-            self.table.get(&reference).map(|component| component.0)
+            self.table
+                .get(&reference)
+                .map(|component| component.0.clone())
         })?;
         Ok(self
             .presentation
@@ -1074,7 +1076,7 @@ impl WasmRuntime {
     pub fn mount(
         &self,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     ) -> Result<SurfaceSession, PresentationError> {
         let instance_for_surface = self.instance.clone();
         let incarnation_for_surface = Arc::clone(&self.incarnation);
@@ -1202,7 +1204,7 @@ impl WasmRuntime {
     fn mount_guest_surface(
         &self,
         publication: &str,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
         instance: &Instance,
         incarnation: &Arc<Mutex<Option<WasmIncarnation>>>,
     ) -> Result<u32, PresentationError> {

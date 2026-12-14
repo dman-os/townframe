@@ -5,6 +5,22 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 
+/// Retain the input subscription with a component grant, never with its DOM attributes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountTarget<C> {
+    pub component: C,
+    pub props: Option<PropsFeed>,
+}
+
+impl<C> From<C> for MountTarget<C> {
+    fn from(component: C) -> Self {
+        Self {
+            component,
+            props: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PropsSnapshot(Arc<dyn Any + Send + Sync>);
 

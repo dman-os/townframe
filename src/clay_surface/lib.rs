@@ -18,6 +18,7 @@ mod replay;
 mod stylesheet;
 mod tree;
 mod wire;
+pub use props::MountTarget;
 pub use props::PropsFeed;
 pub use props::PropsSnapshot;
 

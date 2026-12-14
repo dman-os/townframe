@@ -56,7 +56,7 @@ impl Engine for Wcmp {
     fn mount(
         runtime: &WcmpRuntime,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     ) -> Result<SurfaceSession, PresentationError> {
         runtime.mount(publication, writer)
     }

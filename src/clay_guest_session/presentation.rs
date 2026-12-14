@@ -24,13 +24,16 @@ use std::sync::atomic::Ordering;
 /// Host side of one `mount-point` resource: the writer a guest may open exactly
 /// one surface into, plus the revocation flag shared with that surface.
 pub struct Placement {
-    writer: Arc<dyn SurfaceSink<ComponentRef>>,
+    writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     revoked: Arc<AtomicBool>,
     surface_identity: Option<u64>,
 }
 
 impl Placement {
-    pub fn new(writer: Arc<dyn SurfaceSink<ComponentRef>>, revoked: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        revoked: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             writer,
             revoked,
@@ -51,7 +54,7 @@ impl Placement {
 /// surface handle tears down its rendering.
 #[derive(Clone)]
 pub struct Surface {
-    writer: Arc<dyn SurfaceSink<ComponentRef>>,
+    writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     revoked: Arc<AtomicBool>,
     identity: u64,
     ownership: Arc<()>,
@@ -62,7 +65,7 @@ impl Surface {
         self.identity
     }
 
-    pub fn writer(&self) -> &Arc<dyn SurfaceSink<ComponentRef>> {
+    pub fn writer(&self) -> &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> {
         &self.writer
     }
 }
@@ -207,7 +210,7 @@ impl PresentationHost {
     pub fn apply(
         &self,
         surface: &Surface,
-        edits: &[Mutation<ComponentRef>],
+        edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
     ) -> Result<u64, PresentationError> {
         self.admit(surface, edits)?;
         self.check().map_err(|_| PresentationError::Revoked)?;
@@ -217,7 +220,7 @@ impl PresentationHost {
         for mutation in edits {
             if let Mutation::MountComponent(reference) = mutation {
                 self.host
-                    .check_component(*reference)
+                    .check_component(reference.component)
                     .map_err(|error| match error {
                         AccessError::Revoked => PresentationError::Revoked,
                         AccessError::Denied => self.refuse(
@@ -319,7 +322,7 @@ pub fn map_mutations<R, C, E>(
 /// per-string bytes, and total bytes, mirroring `SurfaceTree`'s own limits so a
 /// hostile guest is rejected at the boundary instead of mid-replay.
 pub fn ingress_budget<R>(edits: &[Mutation<R>]) -> Result<(), &'static str> {
-    if edits.len() > SurfaceTree::<ComponentRef>::MAX_BATCH_MUTATIONS {
+    if edits.len() > SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_MUTATIONS {
         return Err("batch mutation limit");
     }
     let mut bytes = 0_usize;
@@ -351,14 +354,16 @@ pub fn ingress_budget<R>(edits: &[Mutation<R>]) -> Result<(), &'static str> {
             | Mutation::InsertBefore(_)
             | Mutation::Remove => [None, None, None],
         };
-        bytes += std::mem::size_of::<Mutation<ComponentRef>>();
+        bytes += std::mem::size_of::<Mutation<clay_surface::MountTarget<ComponentRef>>>();
         for value in strings.into_iter().flatten() {
-            if value.len() > SurfaceTree::<ComponentRef>::MAX_STRING_BYTES {
+            if value.len()
+                > SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES
+            {
                 return Err("string byte limit");
             }
             bytes += value.len();
         }
-        if bytes > SurfaceTree::<ComponentRef>::MAX_BATCH_BYTES {
+        if bytes > SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_BYTES {
             return Err("batch byte limit");
         }
     }

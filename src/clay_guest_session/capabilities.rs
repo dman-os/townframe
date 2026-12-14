@@ -910,10 +910,13 @@ impl PresentationComponent {
         &self.recipient.instance
     }
 
-    pub fn component(&self) -> Result<ComponentRef, CapabilityFailure> {
+    pub fn component(&self) -> Result<clay_surface::MountTarget<ComponentRef>, CapabilityFailure> {
         self.recipient.check()?;
         match self.publication.inner.live(&self.recipient.instance)? {
-            Behavior::Presentation(component) => Ok(*component),
+            Behavior::Presentation(component) => Ok(clay_surface::MountTarget {
+                component: *component,
+                props: self.props(),
+            }),
             Behavior::Call(_) => unreachable!("redeemed under the presentation contract"),
         }
     }

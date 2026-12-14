@@ -98,12 +98,15 @@ impl Provider for TestMethods {
 /// Collects the text the guest renders.
 struct TextSink(Mutex<Vec<String>>);
 
-impl SurfaceSink<ComponentRef> for TextSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for TextSink {
     fn is_live(&self) -> bool {
         true
     }
 
-    fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         let mut texts = self.0.lock().unwrap();
         texts.extend(edits.iter().filter_map(|edit| match edit {
             Mutation::CreateText(text) => Some(text.clone()),
