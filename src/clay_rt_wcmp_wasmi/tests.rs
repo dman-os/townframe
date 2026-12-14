@@ -25,7 +25,7 @@ use std::sync::atomic::Ordering;
 use wcmp::Resource;
 
 pub(super) struct RecordingSink {
-    tree: Mutex<Option<SurfaceTree<ComponentRef>>>,
+    tree: Mutex<Option<SurfaceTree<clay_surface::MountTarget<ComponentRef>>>>,
     changed: tokio::sync::Notify,
 }
 
@@ -37,7 +37,10 @@ impl RecordingSink {
         }
     }
 
-    pub(super) fn tree<R>(&self, read: impl FnOnce(&SurfaceTree<ComponentRef>) -> R) -> R {
+    pub(super) fn tree<R>(
+        &self,
+        read: impl FnOnce(&SurfaceTree<clay_surface::MountTarget<ComponentRef>>) -> R,
+    ) -> R {
         read(self.tree.lock().unwrap().as_ref().expect("surface is live"))
     }
 
@@ -53,12 +56,15 @@ impl RecordingSink {
     }
 }
 
-impl SurfaceSink<ComponentRef> for RecordingSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for RecordingSink {
     fn is_live(&self) -> bool {
         self.tree.lock().unwrap().is_some()
     }
 
-    fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         let result = self
             .tree
             .lock()
@@ -185,12 +191,15 @@ async fn counter_activates_and_mount_dispatch_unmount_complete_on_first_poll() {
 async fn guest_blocking_in_dispatch_fails_as_trap_on_the_wcmp_engine() {
     struct LiveSink(AtomicBool);
 
-    impl SurfaceSink<ComponentRef> for LiveSink {
+    impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for LiveSink {
         fn is_live(&self) -> bool {
             !self.0.load(Ordering::Acquire)
         }
 
-        fn apply(&self, _edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+        fn apply(
+            &self,
+            _edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+        ) -> Result<u64, PresentationError> {
             Ok(0)
         }
 
@@ -302,7 +311,8 @@ async fn close_before_mount_revokes_the_incarnation() {
             .await
             .unwrap();
     host.close_instance(&owner).unwrap();
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     assert_eq!(
         runtime.mount("view", Arc::clone(&writer)).err(),
         Some(PresentationError::Revoked)
@@ -752,7 +762,7 @@ fn component_resource_borrows_resolve_only_granted_handles_and_release_capacity(
             |reference| resolve_component(&state.table, &reference),
         )
         .unwrap(),
-        [Mutation::MountComponent(component)]
+        [Mutation::MountComponent(component.into())]
     );
     assert!(matches!(
         state.grant_components(&[component]),
@@ -1142,12 +1152,15 @@ fn registration_writer_table_entries_revoke_without_affecting_other_instances() 
 #[derive(Default)]
 struct TestSink(AtomicBool);
 
-impl SurfaceSink<ComponentRef> for TestSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for TestSink {
     fn is_live(&self) -> bool {
         !self.0.load(Ordering::Acquire)
     }
 
-    fn apply(&self, _edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        _edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         unreachable!("handle-budget test does not render")
     }
 
@@ -1163,7 +1176,8 @@ fn oversized_adapter_batch_withdraws_before_resolving_component_handles() {
 
     let host = Host::new();
     let owner = host.start("ingress-budget");
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     let (mut state, _incoming) =
         WcmpStoreState::detached(host.clone(), owner.clone(), DocumentLimits::default()).unwrap();
     let placement = state
@@ -1177,7 +1191,7 @@ fn oversized_adapter_batch_withdraws_before_resolving_component_handles() {
         .unwrap()
         .unwrap();
     let mut edits = std::iter::repeat_with(|| wit_presentation::Mutation::Pop)
-        .take(SurfaceTree::<ComponentRef>::MAX_BATCH_MUTATIONS + 1)
+        .take(SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_MUTATIONS + 1)
         .collect::<Vec<_>>();
     *edits.last_mut().unwrap() =
         wit_presentation::Mutation::MountComponent(Resource::new_borrow(u32::MAX));
@@ -1205,7 +1219,8 @@ fn retained_surface_handles_are_bounded_and_release_capacity() {
 
     let host = Host::new();
     let owner = host.start("surface-budget");
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     let (mut state, _incoming) =
         WcmpStoreState::detached(host.clone(), owner.clone(), DocumentLimits::default()).unwrap();
     let placement = state
@@ -1257,7 +1272,7 @@ fn retained_surface_handles_are_bounded_and_release_capacity() {
     ));
     wit_presentation::HostComponentRef::drop(&mut state, component).unwrap();
     let oversized = std::iter::repeat_with(|| wit_presentation::Mutation::Pop)
-        .take(SurfaceTree::<ComponentRef>::MAX_BATCH_MUTATIONS + 1)
+        .take(SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_MUTATIONS + 1)
         .collect::<Vec<_>>();
     assert!(matches!(
         HostSurface::apply(
@@ -1422,11 +1437,23 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
         .unwrap();
     let proxy_b = reader_b.table.push(redeemed_b).unwrap();
     assert_eq!(
-        reader_a.table.get(&proxy_a).unwrap().component().unwrap(),
+        reader_a
+            .table
+            .get(&proxy_a)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component
     );
     assert_eq!(
-        reader_b.table.get(&proxy_b).unwrap().component().unwrap(),
+        reader_b
+            .table
+            .get(&proxy_b)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component
     );
     assert_eq!(reader_a.capabilities.proxy_count(), 1);
@@ -1435,7 +1462,13 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
     drop(reader_a.table.delete(proxy_a).unwrap());
     assert_eq!(reader_a.capabilities.proxy_count(), 0);
     assert_eq!(
-        reader_b.table.get(&proxy_b).unwrap().component().unwrap(),
+        reader_b
+            .table
+            .get(&proxy_b)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component
     );
     let redeemed_b_again = reader_b
@@ -1445,7 +1478,7 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
         .redeem_presentation(None)
         .await
         .unwrap();
-    assert_eq!(redeemed_b_again.component().unwrap(), component);
+    assert_eq!(redeemed_b_again.component().unwrap().component, component);
     drop(redeemed_b_again);
     assert_eq!(reader_b.capabilities.proxy_count(), 1);
 
@@ -1540,7 +1573,13 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         .unwrap();
     let proxy = reader.table.push(redeemed).unwrap();
     assert_eq!(
-        reader.table.get(&proxy).unwrap().component().unwrap(),
+        reader
+            .table
+            .get(&proxy)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component
     );
 
@@ -1562,7 +1601,13 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         .unwrap();
     assert!(bodies(&registrations).is_empty());
     assert_eq!(
-        reader.table.get(&proxy).unwrap().component().unwrap(),
+        reader
+            .table
+            .get(&proxy)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component,
         "removing the row drops the stored attachment, not a proxy already redeemed from it"
     );
@@ -1592,7 +1637,13 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         .unwrap();
     let proxy = reader.table.push(redeemed).unwrap();
     assert_eq!(
-        reader.table.get(&proxy).unwrap().component().unwrap(),
+        reader
+            .table
+            .get(&proxy)
+            .unwrap()
+            .component()
+            .unwrap()
+            .component,
         component
     );
     host.close_instance(&provider_instance).unwrap();

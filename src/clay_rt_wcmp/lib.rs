@@ -108,7 +108,7 @@ use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 pub use bindings::townframe::dayframe::presentation as wit_presentation;
 
-pub struct WcmpComponentRef(ComponentRef);
+pub struct WcmpComponentRef(clay_surface::MountTarget<ComponentRef>);
 
 pub use clay_guest_session::Placement as WcmpPlacement;
 pub use clay_guest_session::Surface as WcmpSurface;
@@ -212,7 +212,7 @@ impl WcmpStoreState {
             .iter()
             .map(|&reference| {
                 self.table
-                    .push(WcmpComponentRef(reference))
+                    .push(WcmpComponentRef(reference.into()))
                     .expect("bounded component resource table")
             })
             .collect())
@@ -492,7 +492,9 @@ impl wit_presentation::HostSurface for WcmpStoreState {
             return Ok(Err(convert_error(error)));
         }
         let converted = map_mutations(edits, |reference| {
-            self.table.get(&reference).map(|component| component.0)
+            self.table
+                .get(&reference)
+                .map(|component| component.0.clone())
         })?;
         Ok(self
             .presentation
@@ -845,7 +847,7 @@ impl WcmpRuntime {
     pub fn mount(
         &self,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     ) -> Result<SurfaceSession, PresentationError> {
         let surface = self.mount_guest_surface(publication, &writer)?;
         let dispatch = self.clone();
@@ -860,7 +862,7 @@ impl WcmpRuntime {
     fn mount_guest_surface(
         &self,
         publication: &str,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
     ) -> Result<u32, PresentationError> {
         let mut guard = self.incarnation.borrow_mut();
         if self.host.check(&self.instance).is_err() {
@@ -944,7 +946,7 @@ impl WcmpRuntime {
     fn dispatch(
         &self,
         surface: u32,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
         event: Event,
     ) -> EventResponse {
         let mut guard = self.incarnation.borrow_mut();
@@ -989,7 +991,11 @@ impl WcmpRuntime {
         }
     }
 
-    fn unmount(&self, surface: u32, writer: &Arc<dyn SurfaceSink<ComponentRef>>) {
+    fn unmount(
+        &self,
+        surface: u32,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+    ) {
         let mut guard = self.incarnation.borrow_mut();
         let trapped = match guard.as_mut() {
             Some(active) if self.host.check(&self.instance).is_ok() => {
@@ -1026,7 +1032,11 @@ impl WcmpRuntime {
         }
     }
 
-    fn trapped(&self, writer: &Arc<dyn SurfaceSink<ComponentRef>>, cause: String) {
+    fn trapped(
+        &self,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        cause: String,
+    ) {
         writer.withdraw();
         self.host.record_fault(&self.instance, cause);
         self.host.close_instance(&self.instance).unwrap();
@@ -1072,7 +1082,7 @@ pub mod test_utils {
     pub fn resolve_component(
         table: &wcmp::ResourceTable,
         reference: &wcmp::Resource<crate::WcmpComponentRef>,
-    ) -> wcmp::Result<clay_host::ComponentRef> {
-        Ok(table.get(reference)?.0)
+    ) -> wcmp::Result<clay_surface::MountTarget<clay_host::ComponentRef>> {
+        Ok(table.get(reference)?.0.clone())
     }
 }

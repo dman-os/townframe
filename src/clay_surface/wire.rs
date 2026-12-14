@@ -187,7 +187,10 @@ pub trait SurfaceSink<C = ()>: Send + Sync {
     fn withdraw(&self);
 }
 
+type PropsHandler = Box<dyn Fn(crate::PropsSnapshot) -> Result<(), PresentationError>>;
+
 pub struct SurfaceSession {
+    update: Option<PropsHandler>,
     dispatch: SurfaceEventHandler,
     on_drop: Option<Box<dyn FnOnce()>>,
 }
@@ -195,6 +198,7 @@ pub struct SurfaceSession {
 impl SurfaceSession {
     pub fn new(dispatch: impl Fn(Event) -> EventResponse + 'static) -> Self {
         Self {
+            update: None,
             dispatch: Rc::new(dispatch),
             on_drop: None,
         }
@@ -205,9 +209,30 @@ impl SurfaceSession {
         on_drop: impl FnOnce() + 'static,
     ) -> Self {
         Self {
+            update: None,
             dispatch: Rc::new(dispatch),
             on_drop: Some(Box::new(on_drop)),
         }
+    }
+
+    pub fn with_props(
+        mut self,
+        update: impl Fn(crate::PropsSnapshot) -> Result<(), PresentationError> + 'static,
+    ) -> Self {
+        self.update = Some(Box::new(update));
+        self
+    }
+
+    pub fn accepts_props(&self) -> bool {
+        self.update.is_some()
+    }
+
+    pub fn update_props(&self, snapshot: crate::PropsSnapshot) -> Result<(), PresentationError> {
+        let update = self
+            .update
+            .as_ref()
+            .ok_or_else(|| PresentationError::Unsupported("view inputs".into()))?;
+        update(snapshot)
     }
 
     pub fn handler(&self) -> SurfaceEventHandler {
