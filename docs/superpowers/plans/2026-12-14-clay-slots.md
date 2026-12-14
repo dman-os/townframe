@@ -42,4 +42,4 @@
 
 - [x] Exercise the shell list/details and navigation rack in `src/daytxt_web/e2e/slots.spec.ts` before migrating the frames in `src/micro_shell/view.rs`. Check native assignment, fallback after removal, keyboard focus, activation exactly once, and a live state update by the supplier. Preserve the light-DOM layout for non-shadow renderers.
 - [x] Check Wry focus and event routing in the application. At wide width on a private display, keyboard Settings row → details, one Back → list without the details control, Forward → details. No Android claim.
-- [ ] Run the release Chromium suite with the three Drawers origins and record actual results in `docs/scratch/clay-pr-ledger.md`.
+- [x] Run the release Chromium suite with the three Drawers origins and record actual results in `docs/scratch/clay-pr-ledger.md`.
