@@ -3,6 +3,7 @@
 //! published component into this micro's tree: in-process *through the installed renderer*, in a
 //! guest by emitting `mount-component` at the slot's position. Micro views reach both through
 //! this module and so never name a renderer crate (ADR 015 §3 dependency direction).
+mod inputs;
 use crate::Capability;
 use crate::Collection;
 use crate::Facet;
@@ -11,7 +12,11 @@ use crate::RefStatus;
 use crate::Row;
 use crate::context::Mount;
 use crate::context::MountInner;
+pub use crate::context::view::ViewProps;
+pub use crate::context::view::use_view_props;
 use dioxus::prelude::*;
+use inputs::Requested;
+use inputs::follow_provider;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::rc::Rc;
@@ -22,6 +27,8 @@ use clay_dioxus::ComponentMount;
 #[derive(Props, Clone, PartialEq)]
 pub struct PresentationSlotProps {
     pub reference: Capability,
+    #[props(default)]
+    pub props: Option<crate::PropValue>,
     /// Optional supplier-owned light children of the live mount. Each root element names its
     /// HTML slot explicitly (`slot=""` for the default). Not shown while unavailable.
     #[props(default)]
@@ -39,42 +46,7 @@ enum SlotState {
     Loading,
     /// The failure, and the reference's status when it failed, which says why in words.
     Unavailable(crate::Error, RefStatus),
-    Mounted(Mount),
-}
-
-/// Follow `reference`'s provider, reporting what the slot should show to `show`, until the
-/// slot is dropped. The redemption is asynchronous (a lazy reference activates its provider)
-/// and the redeemed proxy is held for exactly as long as it is mounted, so dropping the slot
-/// releases the provider (ADR 031 §9).
-///
-/// A redemption that fails shows its failure, and the next redemption waits for the
-/// reference's status to move off the status the failure left it in (a disabled micro enabled,
-/// an unconfigured one configured, a faulted one `retry`'d), so a provider that keeps failing is
-/// never redeemed in a loop. A mounted presentation whose incarnation ends shows as loading and
-/// is redeemed again, which demand-starts the provider's next incarnation. Both waits are woken
-/// by the supervisor's status ticks; nothing polls. They are the same two host waits in-process
-/// and in a guest (`status-changed`, `revoked`), so the slot is written once.
-async fn follow_provider(reference: Capability, mut show: impl FnMut(SlotState)) {
-    loop {
-        // Read before redeeming: a status change after the failure then still wakes the wait
-        // below, where reading it afterwards could miss a provider enabled in between.
-        let before = reference.status();
-        let failure = match reference.redeem_presentation().await {
-            Ok(proxy) => match proxy.component() {
-                Ok(component) => {
-                    show(SlotState::Mounted(component));
-                    proxy.revoked().await;
-                    show(SlotState::Loading);
-                    continue;
-                }
-                Err(failure) => failure,
-            },
-            Err(failure) => failure,
-        };
-        // Redeeming again before the status moves would only fail the same way.
-        show(SlotState::Unavailable(failure, reference.status()));
-        reference.status_changed(before).await;
-    }
+    Mounted(Mount, Option<crate::Error>),
 }
 
 /// Mount the presentation a row attaches (or any other [`Capability`] to a presentation),
@@ -85,15 +57,24 @@ async fn follow_provider(reference: Capability, mut show: impl FnMut(SlotState))
 pub fn PresentationSlot(props: PresentationSlotProps) -> Element {
     let reference = props.reference;
     let chrome = props.placeholder_chrome;
+    // A key on a lone component is not a replacement boundary in Dioxus. Key an
+    // iterator child by the reference generation, never by the row or input revision.
+    let identity = use_hook(|| Rc::new(std::cell::RefCell::new((reference.clone(), 0u64))));
+    let key = {
+        let mut current = identity.borrow_mut();
+        if current.0 != reference {
+            *current = (reference.clone(), current.1.checked_add(1).unwrap());
+        }
+        current.1
+    };
+    let input = props.props;
+    let supplied = props.children;
     #[cfg(feature = "guest")]
     if reference.is_guest() {
-        // Keyed by the reference: a row that keeps its key but attaches another target gets a
-        // fresh task, and dropping the old one releases the previous provider.
-        let key = reference.identity();
-        return rsx! { GuestSlot { key: "{key}", reference, chrome, supplied: props.children } };
+        return rsx! { for key in [key] { GuestSlot { key: "{key}", reference: reference.clone(), input: input.clone(), chrome: chrome.clone(), supplied: supplied.clone() } } };
     }
     #[cfg(feature = "view")]
-    return rsx! { InProcessSlot { reference, chrome, supplied: props.children } };
+    return rsx! { for key in [key] { InProcessSlot { key: "{key}", reference: reference.clone(), input: input.clone(), chrome: chrome.clone(), supplied: supplied.clone() } } };
     #[cfg(not(feature = "view"))]
     unreachable!("without the `view` feature every reference belongs to a guest")
 }
@@ -137,7 +118,10 @@ fn render_state(state: &SlotState, chrome: &Option<Element>, supplied: Option<El
             };
             rsx! { {chrome.clone()} p { role: "alert", "Section unavailable: {reason}." } }
         }
-        SlotState::Mounted(mount) => rsx! { MountedSlot { mount: mount.clone(), supplied } },
+        SlotState::Mounted(mount, error) => rsx! {
+            MountedSlot { mount: mount.clone(), supplied }
+            if let Some(error) = error { p { role: "alert", "{error}" } }
+        },
     }
 }
 
@@ -145,15 +129,18 @@ fn render_state(state: &SlotState, chrome: &Option<Element>, supplied: Option<El
 #[component]
 fn InProcessSlot(
     reference: Capability,
+    input: Option<crate::PropValue>,
     chrome: Option<Element>,
     supplied: Option<Element>,
 ) -> Element {
     let mut state = use_signal(|| SlotState::Loading);
-    // Reactive over the prop: dropping the old future drops its redemption.
-    use_future(use_reactive!(|(reference,)| async move {
-        state.set(SlotState::Loading);
-        follow_provider(reference, |next| state.set(next)).await;
-    }));
+    let inputs = use_hook(Rc::<Requested>::default);
+    inputs.set(input);
+    use_hook(move || {
+        spawn(follow_provider(reference, inputs, move |next| {
+            state.set(next)
+        }))
+    });
     render_state(&state.read(), &chrome, supplied)
 }
 
@@ -163,7 +150,14 @@ fn InProcessSlot(
 /// component that subscribed to the tick.
 #[cfg(feature = "guest")]
 #[component]
-fn GuestSlot(reference: Capability, chrome: Option<Element>, supplied: Option<Element>) -> Element {
+fn GuestSlot(
+    reference: Capability,
+    input: Option<crate::PropValue>,
+    chrome: Option<Element>,
+    supplied: Option<Element>,
+) -> Element {
+    let inputs = use_hook(Rc::<Requested>::default);
+    inputs.set(input);
     let tick = use_context::<crate::guest::ChangeTick>().0;
     let _: u64 = tick();
     let (state, cancel) = use_hook(|| {
@@ -172,7 +166,7 @@ fn GuestSlot(reference: Capability, chrome: Option<Element>, supplied: Option<El
         let cancel = runtime.spawn_for_view(Box::pin({
             let state = Rc::clone(&state);
             let runtime = Rc::clone(&runtime);
-            follow_provider(reference, move |next| {
+            follow_provider(reference, inputs, move |next| {
                 *state.borrow_mut() = next;
                 runtime.notify_views();
             })

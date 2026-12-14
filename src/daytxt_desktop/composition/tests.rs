@@ -97,7 +97,7 @@ async fn redeeming_the_counter_section_runs_the_guest_only_while_held() {
                     .find(|row| row.key == micro_counter_manifest::ID)
                     .unwrap();
                 let detail = row.links[row.value.detail.index()]
-                    .redeem_presentation()
+                    .redeem_presentation(None)
                     .await
                     .unwrap();
                 assert_eq!(runtime.state(&counter), MicroState::Active);

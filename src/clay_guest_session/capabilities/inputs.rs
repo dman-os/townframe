@@ -139,6 +139,17 @@ impl SessionState {
 }
 
 impl CapabilityRef {
+    pub fn prop_input(
+        &self,
+        body: Vec<u8>,
+        links: &[&CapabilityRef],
+    ) -> Result<CollectionValue, CapabilityFailure> {
+        CapabilitySession {
+            state: Arc::clone(&self.0.recipient),
+        }
+        .prop_input(body, links)
+    }
+
     pub(super) fn input_schema(&self) -> Result<Option<&LexRef>, CapabilityFailure> {
         self.0.recipient.check()?;
         match &self.0.target {
@@ -172,6 +183,17 @@ impl InputFeed {
 }
 
 impl PresentationComponent {
+    pub fn prop_input(
+        &self,
+        body: Vec<u8>,
+        links: &[&CapabilityRef],
+    ) -> Result<CollectionValue, CapabilityFailure> {
+        CapabilitySession {
+            state: Arc::clone(&self.recipient),
+        }
+        .prop_input(body, links)
+    }
+
     pub fn props(&self) -> Option<PropsFeed> {
         self.feed.as_ref().map(|feed| feed.reader.clone())
     }
