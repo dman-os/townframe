@@ -533,6 +533,9 @@ pub struct MicroManifest {
     pub endpoints: BTreeMap<String, Endpoint>,
     pub requires: Vec<Request>,
     pub configuration_requests: Vec<ConfigurationRequest>,
+    /// Definitions provided by the declaring package, compiled by the host at admission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemas: Vec<ValueSchema>,
     /// Foreign definitions requested without introducing a runtime dependency.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schema_requests: Vec<LexRef>,
@@ -617,6 +620,15 @@ impl Sidecar {
                 owned(nsid, what)
             }
         };
+        for schema in &manifest.schemas {
+            owned(&schema.id, "value schema")?;
+            if schema.document["id"].as_str() != Some(schema.id.nsid().as_str()) {
+                return Err(format!(
+                    "value schema {} has a mismatched document id",
+                    schema.id
+                ));
+            }
+        }
         for endpoint in manifest.endpoints.values() {
             if let Endpoint::View {
                 props: Some(schema),
@@ -636,6 +648,40 @@ impl Sidecar {
             }
         }
         Ok(())
+    }
+}
+
+/// A capability position in a schema. Identifiers here describe shape, not authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkContract {
+    Presentation,
+    Callback(Nsid),
+}
+
+/// `links` names the `unknown` fields interpreted as links, by JSON Pointer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueSchema {
+    pub id: LexRef,
+    pub document: serde_json::Value,
+    pub links: BTreeMap<String, LinkContract>,
+}
+
+impl ValueSchema {
+    /// A self-contained Lexicon with one `main` definition.
+    pub fn main(
+        id: &str,
+        definition: serde_json::Value,
+        links: impl IntoIterator<Item = (&'static str, LinkContract)>,
+    ) -> Self {
+        Self {
+            id: LexRef::literal(id),
+            document: serde_json::json!({ "lexicon": 1, "id": id, "defs": { "main": definition } }),
+            links: links
+                .into_iter()
+                .map(|(path, target)| (path.into(), target))
+                .collect(),
+        }
     }
 }
 

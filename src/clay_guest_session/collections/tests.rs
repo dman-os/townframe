@@ -368,6 +368,32 @@ async fn timeout_completes_a_caught_up_read_with_an_empty_page() {
     assert!(page.bootstrap_complete);
 }
 
+#[test]
+fn view_props_value_has_one_bounded_record_and_exact_link_coverage() {
+    // Tag 43000, unsigned zero, in the first field of a map.
+    let valid = [0xa1, 0x61, b'a', 0xd9, 0xa7, 0xf8, 0x00];
+    assert!(super::check_body(&valid, 1).is_ok());
+    assert!(super::check_body(&valid, 0).is_err());
+    assert!(super::check_body(&valid, 2).is_err());
+    for invalid in [
+        &valid[..6],
+        &[0xa0, 0x00],
+        &[0xa2, 0x61, b'a', 1, 0x61, b'a', 2],
+        &[0xa1, 1, 2],
+        &[0xd9, 0xa7, 0xf8, 0x20],
+        &[0xc1, 0],
+        &[0x61, 0xff],
+        &[0xff],
+    ] {
+        assert!(super::check_body(invalid, 0).is_err(), "{invalid:?}");
+    }
+    assert!(super::check_body(&[0x18, 0x18], 0).is_ok());
+    assert!(super::check_body(&[0x18], 0).is_err());
+    let mut nested = vec![0x81; 65];
+    nested.push(0);
+    assert!(super::check_body(&nested, 0).is_err());
+}
+
 fn endpoint_row() -> CollectionValue {
     CollectionValue {
         body: vec![0x80],

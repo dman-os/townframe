@@ -100,6 +100,11 @@ pub fn manifest() -> MicroManifest {
     ManifestBuilder::new()
         .view::<ToolbarView>()
         .declares::<ToolbarButtons>()
+        .schema(clay_mdk::ValueSchema::main(BUTTON_KEY_SCHEMA, serde_json::json!({"type":"string"}), []))
+        .schema(clay_mdk::ValueSchema::main(BUTTON_VALUE_SCHEMA, serde_json::json!({
+            "type":"object", "required":["label","icon","action"],
+            "properties":{"label":{"type":"string"},"icon":{"type":"string"},"action":{"type":"unknown"}}
+        }), [("/action", clay_mdk::LinkContract::Callback(clay_mdk::Nsid::literal(ACTION_CONTRACT)))]))
         // The toolbar reads buttons through a binding configuration resolves; with one declared
         // buttons collection the default binds it. It also writes its panel row into the shell's
         // panels collection.

@@ -418,6 +418,7 @@ async fn load_replica<St: OrderedStore>(store: &St) -> Result<ReplicaId, StoreEr
 /// its contribution's binding resolved to. A binding configuration left unbound has nowhere to
 /// put its rows: that is a configuration decision, not a defect, so those rows are skipped.
 async fn install_declared_rows(
+    schemas: &clay_mdk::host::ValueSchemas,
     collections: &CollectionRegistry<BytesRegistrations>,
     installed: &[InstalledMicro],
     resolutions: &[Resolution],
@@ -432,6 +433,28 @@ async fn install_declared_rows(
                 continue;
             }
         };
+        // Check every bound row first: a later failure must not leave an earlier binding
+        // installed. Unresolved bindings have no destination and grant no write authority.
+        let checked = rows.iter().try_for_each(|(binding, entries)| {
+            let Some(bound) = resolution.bound.get(binding) else {
+                return Ok(());
+            };
+            let contract = collections.contract(&bound.id).unwrap();
+            entries.iter().try_for_each(|(key, value)| {
+                clay_guest_session::values::validate_row(
+                    schemas,
+                    &contract,
+                    clay_guest_session::collections::CollectionLimits::default(),
+                    key,
+                    value.as_ref(),
+                )
+                .map_err(|error| format!("{id}: invalid contribution to {binding}: {error:?}"))
+            })
+        });
+        if let Err(error) = checked {
+            errors.push(error);
+            continue;
+        }
         for (binding, rows) in rows {
             let Some(bound) = resolution.bound.get(&binding) else {
                 continue;
@@ -482,13 +505,20 @@ impl CompositionRuntime {
         let mut errors = Vec::new();
         // Admission gate: a package whose sidecar is incoherent or declares an NSID outside its
         // authority (ADR 028 §5) is refused whole, before anything it names is declared.
+        let mut schemas = clay_mdk::host::ValueSchemas::default();
         let installed: Vec<InstalledMicro> = installed
             .into_iter()
-            .filter(|micro| match micro.sidecar.validate() {
-                Ok(()) => true,
-                Err(error) => {
-                    errors.push(format!("{}: {error}", micro.id));
-                    false
+            .filter(|micro| {
+                match micro
+                    .sidecar
+                    .validate()
+                    .and_then(|()| schemas.admit(&micro.sidecar.manifest.schemas))
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", micro.id));
+                        false
+                    }
                 }
             })
             .collect();
@@ -521,6 +551,15 @@ impl CompositionRuntime {
                 );
             }
             for contract in &micro.sidecar.manifest.collection_contracts {
+                if !schemas.contains(&contract.key_schema)
+                    || !schemas.contains(&contract.value_schema)
+                {
+                    errors.push(format!(
+                        "{}: missing key or value schema for {}",
+                        micro.id, contract.id
+                    ));
+                    continue;
+                }
                 let declared = declare(
                     &collections,
                     &store,
@@ -556,11 +595,23 @@ impl CompositionRuntime {
                 )
             })
             .collect();
-        install_declared_rows(&collections, &installed, &resolutions, &mut errors).await?;
+        install_declared_rows(
+            &schemas,
+            &collections,
+            &installed,
+            &resolutions,
+            &mut errors,
+        )
+        .await?;
 
         let enabled_at_boot = admit_installs(&documents, &installed);
 
-        let resources = Resources::new(components.clone(), documents.clone(), collections.clone());
+        let resources = Resources::new(
+            components.clone(),
+            documents.clone(),
+            collections.clone(),
+            Arc::new(schemas),
+        );
         let mut micros = Vec::new();
         let mut collection_requests = BTreeMap::new();
         let mut managed = Vec::new();

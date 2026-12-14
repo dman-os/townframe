@@ -115,6 +115,7 @@ interface collection-registration {
         value-too-large,
         row-limit,
         invalid-attachment,
+        invalid-value,
         capability-limit,
     }
 

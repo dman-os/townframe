@@ -213,6 +213,15 @@ pub fn manifest() -> MicroManifest {
         .config::<ShellArrangement>()
         .config::<ShellTheme>()
         .declares::<ShellPanels>()
+        .schema(clay_mdk::ValueSchema::main(PANEL_KEY_SCHEMA, serde_json::json!({"type":"string"}), []))
+        .schema(clay_mdk::ValueSchema::main(PANEL_VALUE_SCHEMA, serde_json::json!({
+            "type":"object", "required":["title","sockets","content"],
+            "properties": {
+                "title":{"type":"string"},
+                "sockets":{"type":"array","items":{"type":"string","enum":["sidebar","list","details","sheet"]}},
+                "content":{"type":"unknown"}, "details":{"type":"unknown"}, "home":{"type":"boolean"}
+            }
+        }), [("/content", clay_mdk::LinkContract::Presentation), ("/details", clay_mdk::LinkContract::Presentation)]))
         // The shell reads panels through a binding configuration resolves; a second write
         // binding to the same contract carries its own home panel. It also registers its frame
         // into the runtime-defined `shell.roots` collection, which the runtime satisfies.

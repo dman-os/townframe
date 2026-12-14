@@ -45,6 +45,8 @@ pub enum GrantError {
 /// by the collection query language once it exists, and the grant will be the query.
 #[derive(Clone)]
 pub struct Grant<C> {
+    /// Always present for a registry grant. Only bare byte transports have no declaration.
+    pub contract: Option<CollectionContract>,
     pub collection: C,
     pub micro: MicroId,
     pub writer: WriterId,
@@ -123,11 +125,13 @@ impl<C: Clone> CollectionRegistry<C> {
     /// Issue `micro` write authority over every key of collection `id`. Narrower authority
     /// waits for the collection query language: the grant will carry the query.
     pub fn grant(&self, id: &CollectionId, micro: &MicroId) -> Result<Grant<C>, GrantError> {
-        let collection = self
-            .collection(id)
+        let declared = self.declared.lock().unwrap();
+        let entry = declared
+            .get(id)
             .ok_or_else(|| GrantError::Undeclared(id.clone()))?;
         Ok(Grant {
-            collection,
+            contract: Some(entry.contract.clone()),
+            collection: entry.collection.clone(),
             micro: micro.clone(),
             writer: self.writer(micro),
         })

@@ -84,8 +84,13 @@ pub(super) async fn initialize(
         publications: declared,
         micro,
         activator,
+        validator,
         egress,
     } = context;
+    if let Some(validator) = validator {
+        let state = active.store.data_mut();
+        state.collections = state.collections.clone().with_validator(validator);
+    }
     active.store.data_mut().set_egress(egress);
     if let Some(activator) = activator {
         active.store.data().capabilities.attach_activator(activator);

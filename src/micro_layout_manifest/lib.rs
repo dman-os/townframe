@@ -134,6 +134,19 @@ pub fn manifest() -> MicroManifest {
         )
         .config::<LayoutArrangement>()
         .declares::<LayoutPanels>()
+        .schema(clay_mdk::ValueSchema::main(
+            PANEL_KEY_SCHEMA,
+            serde_json::json!({"type":"string"}),
+            [],
+        ))
+        .schema(clay_mdk::ValueSchema::main(
+            PANEL_VALUE_SCHEMA,
+            serde_json::json!({
+                "type":"object", "required":["title","content"],
+                "properties":{"title":{"type":"string"},"content":{"type":"unknown"}}
+            }),
+            [("/content", clay_mdk::LinkContract::Presentation)],
+        ))
         // The layout reads panels through a binding configuration resolves; with one declared
         // panels collection the default binds it. It also writes its panel row into the shell's
         // panels collection.

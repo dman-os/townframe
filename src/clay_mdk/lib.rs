@@ -438,6 +438,7 @@ pub use manifest::InterfaceRef;
 pub use manifest::LINK_TYPE;
 pub use manifest::LOCAL_NAMESPACE;
 pub use manifest::LexRef;
+pub use manifest::LinkContract;
 pub use manifest::LinkDeclaration;
 #[cfg(feature = "contract")]
 pub use manifest::Links;
@@ -453,6 +454,7 @@ pub use manifest::Request;
 pub use manifest::SHELL_LEXICON;
 pub use manifest::SHELL_ROOTS;
 pub use manifest::Sidecar;
+pub use manifest::ValueSchema;
 
 mod component;
 pub use component::ComponentRef;

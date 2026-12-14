@@ -28,6 +28,32 @@ configuration_requests:
         write: true
         create: false
         delete: false
+schemas:
+  - id: org.example.dayframe.settings.sectionKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.settings.sectionKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.settings.section
+    document:
+      defs:
+        main:
+          properties:
+            detail:
+              type: unknown
+            title:
+              type: string
+          required:
+            - title
+            - detail
+          type: object
+      id: org.example.dayframe.settings.section
+      lexicon: 1
+    links:
+      /detail: presentation
 collection_contracts:
   - id: org.example.dayframe.settings.sections
     selector_schema: org.example.dayframe.settings.sectionSelector
