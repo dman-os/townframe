@@ -1827,7 +1827,8 @@ mod grant_requests {
 
     /// Alpha's `ping` routine takes two `#net` permbinds: GET and HEAD to `api.example.org:8443`,
     /// and any verb to `www.example.org` on any port (a permbind without a port, as in Deno's
-    /// `--allow-net`).
+    /// `--allow-net`). Both are native-profile (`browser: false`): the tests reach them over plain
+    /// HTTP, which a browser-workable permbind does not permit.
     fn networked() -> FixtureCartridge {
         let mut cartridge = requesting();
         for (binding, host, port, methods) in [
@@ -1845,6 +1846,7 @@ mod grant_requests {
                     host: host.into(),
                     port,
                     methods,
+                    browser: false,
                     description: format!("{binding} description"),
                     extra: Default::default(),
                 }),
@@ -2084,6 +2086,7 @@ mod grant_requests {
                 host: "[2001:db8::1]".into(),
                 port: Some(8000),
                 methods: None,
+                browser: false,
                 description: "lit description".into(),
                 extra: Default::default(),
             }),

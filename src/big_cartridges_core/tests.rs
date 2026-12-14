@@ -204,17 +204,23 @@ fn routine_uses_must_resolve_and_cannot_widen_a_permbind() {
 }
 
 /// A `#net` permbind names a host a grant datum can be keyed by and upper-case HTTP verbs, and a
-/// use of it asks for no more than it declares (it has no read, write, create or delete).
+/// use of it asks for no more than it declares (it has no read, write, create or delete). One that
+/// claims to be browser-workable claims it of everything it declares, so it cannot declare a verb
+/// a browser never sends or the machine's own loopback.
 #[test]
 fn net_permbinds_name_a_host_and_verbs_and_a_use_asks_for_nothing_more() {
-    let net = |host: &str, port: Option<u16>, methods: Option<&[&str]>| {
+    let net_with = |host: &str, port: Option<u16>, methods: Option<&[&str]>, browser: bool| {
         Permbind::Net(PermbindNet {
             host: host.into(),
             port,
             methods: methods.map(|methods| methods.iter().map(|m| (*m).to_owned()).collect()),
+            browser,
             description: "reaches the service".into(),
             extra: Default::default(),
         })
+    };
+    let net = |host: &str, port: Option<u16>, methods: Option<&[&str]>| {
+        net_with(host, port, methods, true)
     };
     let validated = |permbind: Permbind| {
         let mut cartridge = cartridge();
@@ -224,10 +230,22 @@ fn net_permbinds_name_a_host_and_verbs_and_a_use_asks_for_nothing_more() {
     validated(net("api.example.org", Some(8443), Some(&["GET", "POST"]))).unwrap();
     validated(net("API.Example.org", None, None)).unwrap();
     validated(net("[2001:db8::1]", Some(8000), None)).unwrap();
-    validated(net(NetTarget::HOST_LOOPBACK, Some(8000), None)).unwrap();
+    // The loopback sentinel and a forbidden verb are what only the node's own client performs.
+    validated(net_with(NetTarget::HOST_LOOPBACK, Some(8000), None, false)).unwrap();
+    validated(net_with("example.org", None, Some(&["TRACE"]), false)).unwrap();
     // The sentinel needs the port: a whole-loopback grant is too coarse.
-    validated(net(NetTarget::HOST_LOOPBACK, None, None)).unwrap_err();
+    validated(net_with(NetTarget::HOST_LOOPBACK, None, None, false)).unwrap_err();
     for (permbind, why) in [
+        (
+            net_with(NetTarget::HOST_LOOPBACK, Some(8000), None, true),
+            "the loopback is not browser-workable",
+        ),
+        (
+            net_with("example.org", None, Some(&["TRACE"]), true),
+            "a verb no browser sends",
+        ),
+        (net("", None, None), "no host"),
+        (net("example.org/path", None, None), "a path is not a host"),
         (net("", None, None), "no host"),
         (net("example.org/path", None, None), "a path is not a host"),
         (
@@ -280,6 +298,44 @@ fn net_permbinds_name_a_host_and_verbs_and_a_use_asks_for_nothing_more() {
     cartridge.nodule = Some(nodule);
     let error = cartridge.validate().unwrap_err().to_string();
     assert!(error.contains("does not declare"), "{error}");
+}
+
+/// `browser` is stated only when it is not the default, so a cartridge revision written before the
+/// member keeps its bytes and still reads as browser-workable.
+#[test]
+fn a_net_permbind_states_browser_only_when_it_is_not_the_default() {
+    let permbind = PermbindNet {
+        host: "api.example.org".into(),
+        port: None,
+        methods: None,
+        browser: true,
+        description: "reaches the service".into(),
+        extra: Default::default(),
+    };
+    let written = serde_json::to_value(&permbind).unwrap();
+    assert_eq!(written.get("browser"), None, "{written}");
+    assert_eq!(
+        serde_json::from_value::<PermbindNet>(written).unwrap(),
+        permbind
+    );
+    // A revision written before the member, which never states it.
+    let older: PermbindNet = serde_json::from_value(json!({
+        "host": "api.example.org",
+        "description": "reaches the service",
+    }))
+    .unwrap();
+    assert_eq!(older, permbind);
+
+    let native = PermbindNet {
+        browser: false,
+        ..permbind.clone()
+    };
+    let written = serde_json::to_value(&native).unwrap();
+    assert_eq!(written["browser"], json!(false));
+    assert_eq!(
+        serde_json::from_value::<PermbindNet>(written).unwrap(),
+        native
+    );
 }
 
 #[test]
