@@ -611,6 +611,9 @@ impl CompositionRuntime {
             documents.clone(),
             collections.clone(),
             Arc::new(schemas),
+            installed
+                .iter()
+                .map(|micro| (SupervisorId::from(&micro.id), &micro.sidecar.manifest)),
         );
         let mut micros = Vec::new();
         let mut collection_requests = BTreeMap::new();

@@ -11,7 +11,12 @@
 //! duration of one `call`, and for the lifetime of a retained [`CallBinding`] or
 //! [`PresentationComponent`]. Requests and responses are opaque bytes (CBOR by convention).
 
+use crate::collections::CollectionValue;
+use clay_collection::LexRef;
 use clay_collection::Nsid;
+use clay_surface::PropsFeed;
+use clay_surface::PropsSnapshot;
+mod inputs;
 use clay_host::AccessError;
 use clay_host::Activator;
 use clay_host::ComponentRef;
@@ -23,6 +28,7 @@ use clay_host::MicroId;
 use clay_host::MicroState;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+pub use inputs::InputContracts;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -56,6 +62,7 @@ impl Contract {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CapabilityFailure {
+    InvalidProps(&'static str),
     ContractMismatch,
     Revoked,
     LimitExceeded,
@@ -223,6 +230,11 @@ pub fn admit_publications(
                 declaration.contract.kind()
             ));
         }
+        if publication.inner.props_schema != declaration.props_schema {
+            return Err(format!(
+                "guest published {name:?} with a different input contract"
+            ));
+        }
         if *publication.contract() != declaration.contract {
             return Err(format!(
                 "guest published {name:?} under {:?}, but its manifest declares {:?}",
@@ -283,6 +295,7 @@ struct PublicationInner {
     id: u64,
     name: String,
     contract: Contract,
+    props_schema: Option<LexRef>,
     behavior: Behavior,
     host: Host,
     /// The publishing incarnation. Until it commits initialization the publication is staged
@@ -410,7 +423,8 @@ struct SessionState {
     activator: OnceLock<Activator<CapabilityPublication>>,
     /// The endpoints of the publications this incarnation's manifest declares, by name; see
     /// [`CapabilitySession::own_endpoint`].
-    own: OnceLock<BTreeMap<String, PublicationEndpoint>>,
+    own: OnceLock<(MicroId, BTreeMap<String, DeclaredPublication>)>,
+    inputs: OnceLock<Arc<InputContracts>>,
 }
 
 #[derive(Default)]
@@ -470,6 +484,7 @@ impl CapabilitySession {
                 counts: Mutex::new(Counts::default()),
                 activator: OnceLock::new(),
                 own: OnceLock::new(),
+                inputs: OnceLock::new(),
             }),
         }
     }
@@ -487,22 +502,9 @@ impl CapabilitySession {
     /// attach one by name (see [`Self::own_endpoint`]). Attached once, when the incarnation is
     /// set up.
     pub fn attach_own(&self, micro: &MicroId, declared: &BTreeMap<String, DeclaredPublication>) {
-        let endpoints = declared
-            .iter()
-            .map(|(name, declaration)| {
-                (
-                    name.clone(),
-                    PublicationEndpoint {
-                        micro: micro.clone(),
-                        publication: name.clone(),
-                        contract: declaration.contract.clone(),
-                    },
-                )
-            })
-            .collect();
         self.state
             .own
-            .set(endpoints)
+            .set((micro.clone(), declared.clone()))
             .unwrap_or_else(|_| panic!("a session's own publications are attached once"));
     }
 
@@ -512,8 +514,12 @@ impl CapabilitySession {
     /// row is written after `initialize` returned. `None` when the manifest declares no such
     /// publication, which a write reports as an invalid attachment.
     pub fn own_endpoint(&self, name: &str) -> Option<RowAttachment> {
-        let own = self.state.own.get()?;
-        Some(RowAttachment::Endpoint(own.get(name)?.clone()))
+        let (micro, own) = self.state.own.get()?;
+        Some(RowAttachment::Endpoint(PublicationEndpoint {
+            micro: micro.clone(),
+            publication: name.to_owned(),
+            contract: own.get(name)?.contract.clone(),
+        }))
     }
 
     pub fn publication_count(&self) -> usize {
@@ -591,6 +597,12 @@ impl CapabilitySession {
             inner: Arc::new(PublicationInner {
                 id: NEXT_PUBLICATION.fetch_add(1, Ordering::Relaxed),
                 name: name.to_owned(),
+                props_schema: self
+                    .state
+                    .own
+                    .get()
+                    .and_then(|(_, own)| own.get(name))
+                    .and_then(|declaration| declaration.props_schema.clone()),
                 contract,
                 behavior,
                 host: self.state.host.clone(),
@@ -769,11 +781,23 @@ impl CapabilityRef {
     }
 
     /// A retained presentation proxy: strong while held, inert once its publication closes.
-    pub async fn redeem_presentation(&self) -> Result<PresentationComponent, CapabilityFailure> {
+    pub async fn redeem_presentation(
+        &self,
+        initial: Option<CollectionValue>,
+    ) -> Result<PresentationComponent, CapabilityFailure> {
+        let schema = self.input_schema()?;
+        self.0.recipient.validate_input(schema, initial.as_ref())?;
         let (publication, lease) = self.resolve(PublicationKind::Presentation).await?;
         publication.inner.live(&self.0.recipient.instance)?;
+        if publication.inner.props_schema.as_ref() != schema {
+            return Err(CapabilityFailure::ContractMismatch);
+        }
+        if let Some(value) = &initial {
+            self.0.recipient.check_links(value)?;
+        }
         self.0.recipient.take_proxy()?;
         Ok(PresentationComponent {
+            feed: initial.map(inputs::InputFeed::new),
             publication,
             recipient: Arc::clone(&self.0.recipient),
             changes: self.status_changes(),
@@ -872,6 +896,7 @@ impl Drop for BindingState {
 /// normally; provider closure makes it inert (`component()` reports
 /// `Revoked`) without removing it from its owner.
 pub struct PresentationComponent {
+    feed: Option<inputs::InputFeed>,
     publication: CapabilityPublication,
     recipient: Arc<SessionState>,
     /// The provider's status ticks (lazy references), which is when its incarnation ends.

@@ -240,7 +240,7 @@ pub async fn provider_consumer_graph<E: Incarnations>(engine: E) {
     );
     let observed = harness.observe(&lease);
     assert!(
-        observed.redeem_presentation().await.is_ok(),
+        observed.redeem_presentation(None).await.is_ok(),
         "a committed publication is visible outside its incarnation"
     );
     // The consumer's own initialization already called the provider's `echo` from its
@@ -275,7 +275,7 @@ pub async fn provider_consumer_graph<E: Incarnations>(engine: E) {
     assert_eq!(harness.host.lifecycle(&provider), Lifecycle::Closed);
     assert!(lease.is_revoked());
     assert_eq!(
-        observed.redeem_presentation().await.err(),
+        observed.redeem_presentation(None).await.err(),
         Some(CapabilityFailure::Revoked)
     );
     drop((observed, lease));
@@ -349,7 +349,7 @@ pub async fn lazy_references_activate_retain_and_release<E: Incarnations>(engine
             idle(closed(2)).await;
 
             // A redeemed presentation retains it too, for as long as it is held.
-            let component = view.redeem_presentation().await.unwrap();
+            let component = view.redeem_presentation(None).await.unwrap();
             assert!(component.component().is_ok());
             stays_up(3).await;
             drop(component);
@@ -425,7 +425,7 @@ pub async fn leased_provider_closes_when_idle<E: Incarnations>(engine: E) {
             assert_eq!(harness.log(), ["initialize provider"]);
             let instance = supervisor.instance(&provider_id).unwrap();
             let observed = harness.observe(&lease);
-            assert!(observed.redeem_presentation().await.is_ok());
+            assert!(observed.redeem_presentation(None).await.is_ok());
             drop(lease);
             settle(&supervisor, || {
                 supervisor.state(&provider_id) == MicroState::Idle
@@ -434,7 +434,7 @@ pub async fn leased_provider_closes_when_idle<E: Incarnations>(engine: E) {
             assert_eq!(harness.log(), ["initialize provider", "close provider"]);
             assert_eq!(harness.host.lifecycle(&instance), Lifecycle::Closed);
             assert_eq!(
-                observed.redeem_presentation().await.err(),
+                observed.redeem_presentation(None).await.err(),
                 Some(CapabilityFailure::Revoked)
             );
         } => {}
@@ -769,7 +769,7 @@ impl<E: Incarnations> Factory<CapabilityPublication> for Fixture<E> {
                 // Staged until the supervisor commits this initialization (ADR 030 §5).
                 let staged = shared.observer.mint(publication).unwrap();
                 let outcome = match publication.kind() {
-                    PublicationKind::Presentation => staged.redeem_presentation().await.err(),
+                    PublicationKind::Presentation => staged.redeem_presentation(None).await.err(),
                     PublicationKind::Call => match staged.call(Vec::new()).await {
                         Err(CallError::Capability(failure)) => Some(failure),
                         other => panic!("staged call {name} answered {other:?}"),

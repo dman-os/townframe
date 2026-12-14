@@ -255,7 +255,7 @@ impl Capability {
         Ok(PresentationComponent(match &self.0 {
             #[cfg(feature = "in_process")]
             CapabilityInner::InProcess(reference) => {
-                PresentationInner::InProcess(reference.redeem_presentation().await?)
+                PresentationInner::InProcess(reference.redeem_presentation(None).await?)
             }
             #[cfg(feature = "guest")]
             CapabilityInner::Guest(reference) => {

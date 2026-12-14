@@ -352,6 +352,9 @@ fn call_error(error: CallError) -> cap_wit::CallError {
 
 fn capability_error(failure: CapabilityFailure) -> cap_wit::CapabilityError {
     match failure {
+        CapabilityFailure::InvalidProps(reason) => {
+            cap_wit::CapabilityError::InvalidProps(reason.into())
+        }
         CapabilityFailure::ContractMismatch => cap_wit::CapabilityError::ContractMismatch,
         CapabilityFailure::Revoked => cap_wit::CapabilityError::Revoked,
         CapabilityFailure::LimitExceeded => cap_wit::CapabilityError::LimitExceeded,
@@ -494,7 +497,7 @@ impl<T: 'static> cap_wit::HostCapabilityRefWithStore<T> for HasSelf<WcmpStoreSta
         reference: Resource<CapabilityRef>,
     ) -> wcmp::Result<Result<Resource<PresentationComponent>, cap_wit::CapabilityError>> {
         let (reference, wake) = shared(accessor, &reference, CapabilityRef::share);
-        match awaited(wake, reference.redeem_presentation()).await {
+        match awaited(wake, reference.redeem_presentation(None)).await {
             Ok(component) => {
                 accessor.with(|mut access| Ok(Ok(access.get().table.push(component)?)))
             }
