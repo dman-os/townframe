@@ -133,6 +133,14 @@ fn wasi_body(body: XrpcBody) -> (WasiBody, Option<String>, Option<u64>) {
     }
 }
 
+/// A request body the host can hand to the client again, which a redirect that keeps the body
+/// needs: the guest's stream is read once.
+fn replayable(body: Bytes) -> WasiBody {
+    Full::new(body)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
 fn byte_body(body: WasiBody, mime: Option<String>, length: Option<u64>) -> ByteBody {
     let body = ByteBody::new(
         body.into_data_stream()
@@ -273,10 +281,14 @@ struct Running {
 /// `allow_host_loopback` is the node's switch for the machine's own loopback: only when it is
 /// on does `NetTarget::HOST_LOOPBACK`, for the ports a cartridge holds a `grant/net` for,
 /// reach `127.0.0.1`. A guest's own `127.0.0.1` and `localhost` never do.
+///
+/// `platform` is the client this node performs `#net` requests with (see
+/// [`big_nodule_exec::egress::NetPlatform`]).
 pub async fn boot(
     blobs: Arc<BlobService>,
     working_mounts: Arc<WorkingMounts>,
     dispatch: Client<DispatchProtocol>,
+    platform: big_nodule_exec::egress::NetPlatform,
     allow_host_loopback: bool,
 ) -> Res<(Arc<WasmExecutor>, StopToken)> {
     let signers = Signers::default();
@@ -289,6 +301,7 @@ pub async fn boot(
                 signers: Arc::clone(&signers),
                 mounts: Arc::clone(&mounts),
                 blobs: Arc::clone(&blobs),
+                platform,
                 net: Arc::new(net::NetClients::new(allow_host_loopback)),
             })
             .build()
@@ -970,6 +983,9 @@ struct Egress {
     mounts: Mounts,
     /// What a workload's `materialize` reads from.
     blobs: Arc<BlobService>,
+    /// The client this node performs `#net` requests with (see
+    /// [`big_nodule_exec::egress::NetPlatform`]).
+    platform: big_nodule_exec::egress::NetPlatform,
     /// Performs the requests [`egress::authorize_net`] allowed, refusing the addresses they
     /// resolve to that no `#net` grant could open.
     net: Arc<net::NetClients>,
@@ -1034,25 +1050,106 @@ impl OutgoingHandler for Egress {
                 .expect("signers lock")
                 .get(workload_id)
                 .cloned();
-            if let Err(refusal) = egress::authorize_net(
-                caller.as_ref(),
-                request.method(),
-                request.uri(),
-                request.headers(),
-            ) {
-                return Box::new(async move { answer(refusal) });
-            }
-            egress::strip_node_headers(request.headers_mut());
             let net = Arc::clone(&self.net);
+            let platform = self.platform;
             let workload_id = workload_id.to_owned();
             return Box::new(async move {
-                match net.send(&workload_id, request, options).await {
-                    Ok(sent) => sent,
-                    // A destination in a refused range is answered as an undeclared host is.
-                    Err(refused) => {
-                        tracing::warn!(%workload_id, %refused, "refused a network destination");
-                        answer(egress::net_refused())
+                // The first hop decides the profile. A browser-workable permbind's request is
+                // followed through its redirects here, as a browser would, which needs the body
+                // whole to send it again; any other permbind's is sent once and answered as it
+                // came, the guest following a redirect itself.
+                let profile = match egress::authorize_net(
+                    caller.as_ref(),
+                    platform,
+                    request.method(),
+                    request.uri(),
+                    request.headers(),
+                ) {
+                    Ok(profile) => profile,
+                    Err(refusal) => return answer(refusal),
+                };
+                if profile != egress::NetProfile::Browser {
+                    egress::strip_node_headers(request.headers_mut());
+                    return match net.send(&workload_id, request, options).await {
+                        Ok(sent) => sent,
+                        // A destination in a refused range is answered as an undeclared host is.
+                        Err(refused) => {
+                            tracing::warn!(%workload_id, %refused, "refused a network destination");
+                            answer(egress::net_refused())
+                        }
+                    };
+                }
+                let mut node = hyper::HeaderMap::new();
+                egress::carry_node_headers(request.headers(), &mut node);
+                let (parts, body) = request.into_parts();
+                let mut body = match Limited::new(body, MAX_MESSAGE_OCTETS).collect().await {
+                    Ok(body) => body.to_bytes(),
+                    Err(error) => {
+                        return Err(WasiHttpError::InternalError(Some(format!(
+                            "the request body failed or is over {MAX_MESSAGE_OCTETS} bytes: {error}"
+                        ))));
                     }
+                };
+                let mut request = hyper::Request::from_parts(parts, replayable(body.clone()));
+                let mut redirects = 0;
+                loop {
+                    // Every hop after the first is authorized again: a browser follows a redirect
+                    // to a host the routine may have no permbind or grant for, and here it is
+                    // refused before anything is sent to it.
+                    if redirects > 0
+                        && let Err(refusal) = egress::authorize_net(
+                            caller.as_ref(),
+                            platform,
+                            request.method(),
+                            request.uri(),
+                            request.headers(),
+                        )
+                    {
+                        return answer(refusal);
+                    }
+                    egress::strip_node_headers(request.headers_mut());
+                    let sent = (
+                        request.method().clone(),
+                        request.uri().clone(),
+                        request.headers().clone(),
+                    );
+                    let (response, io) = match net.send(&workload_id, request, options).await {
+                        Ok(Ok(sent)) => sent,
+                        Ok(Err(error)) => return Err(error),
+                        Err(refused) => {
+                            tracing::warn!(%workload_id, %refused, "refused a network destination");
+                            return answer(egress::net_refused());
+                        }
+                    };
+                    let (mut parts, response_body) = response.into_parts();
+                    let hop = egress::redirect_hop(
+                        &sent.0,
+                        &sent.1,
+                        &sent.2,
+                        parts.status,
+                        parts.headers.get(hyper::header::LOCATION),
+                    )
+                    .map_err(|message| WasiHttpError::InternalError(Some(message)))?;
+                    let Some(hop) = hop else {
+                        egress::hide_browser_response_headers(&mut parts.headers);
+                        return Ok((hyper::Response::from_parts(parts, response_body), io));
+                    };
+                    redirects += 1;
+                    if redirects > egress::MAX_REDIRECTS {
+                        return Err(WasiHttpError::InternalError(Some(format!(
+                            "the request followed more than {} redirects",
+                            egress::MAX_REDIRECTS
+                        ))));
+                    }
+                    if !hop.keeps_body {
+                        body = Bytes::new();
+                    }
+                    let mut next = hyper::Request::new(replayable(body.clone()));
+                    *next.method_mut() = hop.method;
+                    *next.uri_mut() = hop.uri;
+                    *next.headers_mut() = hop.headers;
+                    egress::carry_node_headers(&node, next.headers_mut());
+                    request = next;
                 }
             });
         }

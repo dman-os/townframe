@@ -131,8 +131,27 @@ async fn hosted(
     cartridge: FixtureCartridge,
     grant: &[&str],
 ) -> (Node, Arc<FakeExecutor>, Arc<Probe>) {
+    hosted_on(
+        cartridge,
+        grant,
+        big_nodule_exec::egress::NetPlatform::Native,
+    )
+    .await
+}
+
+/// [`hosted`] on a node whose `#net` client is `platform`.
+async fn hosted_on(
+    cartridge: FixtureCartridge,
+    grant: &[&str],
+    platform: big_nodule_exec::egress::NetPlatform,
+) -> (Node, Arc<FakeExecutor>, Arc<Probe>) {
     let executor = FakeExecutor::hosting(Arc::new(Echo::default()), true);
-    let node = crate::e2e::node_with(Some(Arc::clone(&executor) as Arc<dyn NoduleExecutor>)).await;
+    let node = crate::e2e::node_on(
+        Some(Arc::clone(&executor) as Arc<dyn NoduleExecutor>),
+        false,
+        platform,
+    )
+    .await;
     let remote = Probe::new();
     node.dispatch
         .router
@@ -1857,8 +1876,8 @@ mod grant_requests {
     }
 
     impl Node {
-        /// What the egress answers alpha's `ping` routine for a `method` request to `url`:
-        /// `Ok` when it may go out, else the refusal its guest is served.
+        /// What this node's egress answers alpha's `ping` routine for a `method` request to
+        /// `url`: `Ok` when it may go out, else the refusal its guest is served.
         async fn ping_fetches(
             &self,
             executor: &FakeExecutor,
@@ -1878,10 +1897,12 @@ mod grant_requests {
             );
             big_nodule_exec::egress::authorize_net(
                 Some(&caller),
+                self.net_platform,
                 &method,
                 &url.parse().unwrap(),
                 &headers,
             )
+            .map(|_| ())
             .map_err(|(status, body)| {
                 let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
                     panic!("an XRPC error is JSON")
@@ -2058,6 +2079,7 @@ mod grant_requests {
         };
         let (status, body) = big_nodule_exec::egress::authorize_net(
             Some(&caller),
+            node.net_platform,
             &http::Method::GET,
             &API.parse().unwrap(),
             &http::HeaderMap::new(),
@@ -2150,6 +2172,97 @@ mod grant_requests {
             .await
             .unwrap_err();
         assert_eq!(body["error"], "Denied");
+        node.shutdown().await;
+    }
+
+    /// On a node whose only client is the page's `fetch`, a `#net` permbind that states
+    /// `browser: false` is not a way out: no request is filed for it, and a call only it allows
+    /// is refused as unperformable rather than left waiting for a grant — whatever a grant written
+    /// on another node says. A browser-workable permbind is asked for, granted and held to the
+    /// browser's rules as on any node.
+    #[tokio::test]
+    async fn a_browser_node_never_performs_a_native_permbind() {
+        let mut cartridge = networked();
+        cartridge.permbinds.insert(
+            "cdn".into(),
+            Permbind::Net(big_cartridges_core::PermbindNet {
+                host: "cdn.example.org".into(),
+                port: None,
+                methods: None,
+                browser: true,
+                description: "cdn description".into(),
+                extra: Default::default(),
+            }),
+        );
+        uses(&mut cartridge, PING, "cdn", RoutineUse::default());
+        let (node, executor, _) = hosted_on(
+            cartridge,
+            &[],
+            big_nodule_exec::egress::NetPlatform::Browser,
+        )
+        .await;
+        let ping = node.as_ping(&executor).await;
+
+        // No request is filed for what this node cannot perform, so nobody is prompted for a grant
+        // that would not make the call go out.
+        for permbind in ["api", "www"] {
+            let refusal = node.file(ping, permbind, None).await.unwrap_err();
+            assert!(
+                matches!(&refusal, CartridgesError::Rejected(message) if message.contains("browser: false")),
+                "{permbind}: {refusal}"
+            );
+        }
+        assert!(node.pending().await.is_empty());
+        let (status, body) = node
+            .ping_fetches(&executor, http::Method::GET, API)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (status, &body["error"]),
+            (http::StatusCode::FORBIDDEN, &json!("Denied"))
+        );
+        assert!(
+            body["message"].as_str().unwrap().contains("browser: false"),
+            "{body}"
+        );
+
+        // A grant written on a node that could perform it, and synced here, is inert.
+        node.set_grant(
+            node.operator(),
+            ALPHA,
+            GrantKey::Net("api.example.org:8443".parse().unwrap()),
+            Some(GrantBody::present()),
+        )
+        .await
+        .unwrap();
+        let (_, body) = node
+            .ping_fetches(&executor, http::Method::GET, API)
+            .await
+            .unwrap_err();
+        assert_eq!(body["error"], "Denied");
+
+        // A browser-workable permbind is asked for and granted as on any node, and what it then
+        // permits is what a browser's `fetch` can send: HTTPS, not plain HTTP.
+        let filed = node.file(ping, "cdn", None).await.unwrap();
+        let request = filed.request.expect("a request was filed");
+        node.answer(request, GrantAnswer::Allow, None)
+            .await
+            .unwrap();
+        node.ping_fetches(&executor, http::Method::GET, "https://cdn.example.org/v1")
+            .await
+            .unwrap();
+        let (status, body) = node
+            .ping_fetches(&executor, http::Method::GET, "http://cdn.example.org/v1")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (status, &body["error"]),
+            (http::StatusCode::FORBIDDEN, &json!("Denied"))
+        );
+        assert!(
+            body["message"].as_str().unwrap().contains("HTTPS"),
+            "{body}"
+        );
         node.shutdown().await;
     }
 }

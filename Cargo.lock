@@ -2146,6 +2146,7 @@ dependencies = [
  "service_client_core_rs",
  "service_core_rs",
  "tokio",
+ "url",
 ]
 
 [[package]]

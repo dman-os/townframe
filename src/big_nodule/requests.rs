@@ -27,6 +27,7 @@ use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_exec::authority::AuthorityHost;
 use big_nodule_exec::authority::MissingAuthorityLookup;
+use big_nodule_exec::egress::NetPlatform;
 use service_core_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -61,6 +62,9 @@ pub(crate) struct GrantRequests {
     /// The permbinds each admitted cartridge's manifest declares, as the last reconcile saw
     /// them: what a request may name.
     declared: BTreeMap<CartridgeId, Declared>,
+    /// The client this node performs `#net` requests with: a node with only the page's `fetch`
+    /// files no request for a permbind that states `browser: false`.
+    platform: NetPlatform,
 }
 
 /// What a cartridge's last reconcile said of it: the permbinds its manifest declares, and the
@@ -149,6 +153,7 @@ impl GrantRequests {
     /// document.
     pub(crate) fn new(
         core: &crate::CoreCartridge,
+        platform: NetPlatform,
     ) -> (Self, watch::Receiver<Requests>, watch::Receiver<GrantsFeed>) {
         let (queue, receiver) = watch::channel(Requests::new());
         let (grants, grants_receiver) = watch::channel(GrantsFeed::new());
@@ -159,6 +164,7 @@ impl GrantRequests {
                 boot_grants: BTreeMap::from([(core.id.clone(), core.grants.clone())]),
                 declined: BTreeSet::new(),
                 declared: BTreeMap::new(),
+                platform,
             },
             receiver,
             grants_receiver,
@@ -275,6 +281,12 @@ impl GrantRequests {
                     return Err(NodulesError::Rejected(
                         "a net permbind names no drawer".to_owned(),
                     ));
+                }
+                if self.platform == NetPlatform::Browser && !net.browser {
+                    return Err(NodulesError::Rejected(format!(
+                        "permbind `{permbind}` states `browser: false` and this node reaches \
+                         the network only through the page's `fetch`, which cannot perform it"
+                    )));
                 }
                 (
                     net.description.clone(),

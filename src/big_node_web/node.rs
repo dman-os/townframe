@@ -77,6 +77,10 @@ struct WebComposition {
 
 #[async_trait]
 impl NodeComposition for WebComposition {
+    fn net_platform(&self) -> big_nodule_exec::egress::NetPlatform {
+        big_nodule_exec::egress::NetPlatform::Browser
+    }
+
     async fn boot_blobs(&mut self) -> Res<BlobsBackend> {
         Ok(BlobsBackend {
             storage: self.storage.take().expect("blobs boot once"),
@@ -112,6 +116,7 @@ impl NodeComposition for WebComposition {
             handlers,
             Arc::new(big_nodule_rt::DispatchEgress(deps.dispatch)),
             runtime as Arc<dyn wasm_rt::Runtime>,
+            deps.net_platform,
             false,
             None,
         );

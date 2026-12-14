@@ -31,6 +31,7 @@ use big_cabinet_core::authority::Rights;
 use big_nodule_exec::authority::MissingAuthorityLookup;
 use big_nodule_exec::authority::NetUse;
 use big_nodule_exec::authority::RoutineUses;
+use big_nodule_exec::egress::NetPlatform;
 use big_nodule_exec::executor::HandlerSpec;
 use big_nodule_exec::executor::Hosted;
 use big_nodule_exec::executor::NoduleExecutor;
@@ -152,6 +153,8 @@ pub(crate) struct Stores {
     /// The node's schema repo: an enabled nodule's held datums are registered here and retired
     /// when it is disabled, refused, taken over or uninstalled.
     pub(crate) schemas: Arc<SchemaRepo>,
+    /// `NodulesConfig::net_platform`.
+    pub(crate) net_platform: NetPlatform,
     /// `NodulesConfig::allow_slot_takeover`.
     pub(crate) allow_slot_takeover: bool,
     /// `NodulesConfig::core_cartridge`.
@@ -627,6 +630,9 @@ fn routine_uses(
                         uses.nets.push(NetUse {
                             binding: binding.to_string(),
                             permbind: net.clone(),
+                            // What the config documents say. Whether this node can perform a
+                            // native-profile permbind at all is the call's question, answered
+                            // with the node's platform (see `MissingAuthorityLookup::authorize_net`).
                             granted: desired_nets.iter().any(|grant| grant.covers(&target)),
                             target,
                         });
@@ -1068,7 +1074,8 @@ impl State {
         )
         .await?;
         let (installs, installs_rx) = watch::channel(Vec::new());
-        let (grant_requests, requests_rx, grants_rx) = GrantRequests::new(&stores.core_cartridge);
+        let (grant_requests, requests_rx, grants_rx) =
+            GrantRequests::new(&stores.core_cartridge, stores.net_platform);
 
         let mut state = Self {
             stores,

@@ -17,6 +17,23 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::RwLock;
 
+use crate::egress::NetPlatform;
+use crate::egress::NetProfile;
+
+/// Why a `#net` request is not authorized (ADR 049 §4.3). The last two are answers no grant could
+/// change, and the first is the one a person can still change by answering a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetRefusal {
+    /// Declared but not granted: the cartridge's `MissingAuthority`, carrying the request already
+    /// filed for the permbind (nothing files one here: only the routine decides to ask).
+    MissingAuthority(DispatchError),
+    /// The routine takes no `#net` permbind matching the request.
+    Denied,
+    /// The only permbinds matching the request state `browser: false`, and this node performs
+    /// `#net` requests through the page's `fetch` alone.
+    Unperformable,
+}
+
 /// What one routine's `uses` leave to be refused for want of a grant someone may still give.
 #[derive(Debug, Clone, Default)]
 pub struct RoutineUses {
@@ -108,20 +125,29 @@ impl MissingAuthorityLookup {
     }
 
     /// Whether the routine holding the dispatch handle `capability` may send a `method` request
-    /// to `host` on `port` (the URL's own or its scheme's default): its `uses` take a `#net`
-    /// permbind naming that host and port (or the host on every port) and allowing the verb, and
-    /// the cartridge holds a matching `grant/net`. Declared but not granted is the cartridge's `MissingAuthority`,
-    /// carrying the request already filed for the permbind; anything else, which no grant could
-    /// change, is [`DispatchError::Denied`] (ADR 049 §4.3). The one check every executor puts a
-    /// guest's non-dispatch request through.
+    /// to `host` on `port` (the URL's own or its scheme's default) on a node whose `#net` client
+    /// is `platform`: its `uses` take a `#net` permbind naming that host and port (or the host on
+    /// every port) and allowing the verb, and the cartridge holds a matching `grant/net`. The one
+    /// check every executor puts a guest's non-dispatch request through.
+    ///
+    /// `Ok` carries the profile the request is held to, from the permbind that allows it. A
+    /// routine that takes both a browser-workable and a native permbind for the same host and
+    /// verb is allowed by the native one: it declared both, and a node that can perform either
+    /// performs what it declared. On a [`NetPlatform::Browser`] node a native permbind is not a
+    /// way out at all, granted or not: the request is answered as if the routine took only its
+    /// browser-workable permbinds, and [`NetRefusal::Unperformable`] when it takes none that
+    /// match, so that a grant nobody could give here is never asked for.
     pub fn authorize_net(
         &self,
+        platform: NetPlatform,
         capability: CapId,
         method: &str,
         host: &str,
         port: u16,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<NetProfile, NetRefusal> {
         let routines = self.routines.read().expect("routine uses lock");
+        let mut browser_granted = false;
+        let mut native_matches = false;
         let mut ungranted = None;
         for net in routines
             .get(&capability)
@@ -131,14 +157,24 @@ impl MissingAuthorityLookup {
             if !net.target.reaches(host, port) || !net.permbind.allows_method(method) {
                 continue;
             }
-            if net.granted {
-                return Ok(());
+            if !net.permbind.browser && platform == NetPlatform::Browser {
+                native_matches = true;
+            } else if net.granted {
+                if !net.permbind.browser {
+                    return Ok(NetProfile::Native);
+                }
+                browser_granted = true;
+            } else {
+                ungranted.get_or_insert(&net.binding);
             }
-            ungranted.get_or_insert(&net.binding);
+        }
+        if browser_granted {
+            return Ok(NetProfile::Browser);
         }
         Err(match ungranted {
-            Some(binding) => self.missing(binding.clone()),
-            None => DispatchError::Denied,
+            Some(binding) => NetRefusal::MissingAuthority(self.missing(binding.clone())),
+            None if native_matches => NetRefusal::Unperformable,
+            None => NetRefusal::Denied,
         })
     }
 
