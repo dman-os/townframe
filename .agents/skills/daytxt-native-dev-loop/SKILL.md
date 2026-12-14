@@ -187,6 +187,8 @@ The operator has interrupted this loop to ask for less noise. When inspecting a 
 
 ## Recently bitten by
 
+- **Isolated Wry keyboard checks:** start Xvfb first, then launch the private session bus with that `DISPLAY`, `ATSPI_DBUS_IMPLEMENTATION=dbus-daemon` and a short, mode-0700 `XDG_RUNTIME_DIR`. Ask `org.a11y.Bus.GetAddress` for its accessibility bus; do not start a second one for the reader. Verify `org.a11y.atspi.Accessible.GetChildren` at the registry root before testing the app. The node appends `/day/<64 hex>.sock` to the runtime dir and rejects paths over 100 bytes; an accessible “daytxt cannot start” alert is not a missing Settings button. Focus the control via AT-SPI, send Return on the private display and check the *change* of pane: at wide width the list is visible even before Back.
+
 - Capture `a11y.sh --llm-query` to a file, then filter that file. Piping the CLI directly into `head` closes stdout early and makes its Rust printing path panic with `Broken pipe`; that is a CLI output failure, not an application crash.
 - Semantic verification must target the actual lifecycle control, not a configuration switch with a similar label. Expand `Mock node and micro lifecycle controls` before targeting the demo lifecycle buttons. Selectors can include `[role-description="push button"]` to distinguish buttons from switches. The sample's configuration-flag toggle is now labelled separately from micro enablement.
 
