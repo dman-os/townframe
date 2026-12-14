@@ -37,14 +37,19 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
   const originalRow = await sample.evaluateHandle((row) => row);
   await sample.click();
   await expect(flag).toBeVisible();
-  // Cover the projected list without unmounting it or leaving an invisible keyboard target.
   await expect(sample).toBeHidden();
+  // Chromium can hide the pane before it blurs the clicked row. Check focus
+  // loss on the original node, then try to focus it again while still covered.
+  await expect
+    .poll(() => originalRow.evaluate((row) => row.matches(":focus")))
+    .toBe(false);
+  expect(await originalRow.evaluate((row) => row.isConnected)).toBe(true);
   expect(
     await originalRow.evaluate((row) => {
       row.focus();
-      return row.isConnected && !row.matches(":focus");
+      return row.matches(":focus");
     }),
-  ).toBe(true);
+  ).toBe(false);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
