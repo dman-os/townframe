@@ -66,6 +66,7 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
             (
                 view.into(),
                 Endpoint::View {
+                    props: None,
                     implements: None,
                     parts: vec![],
                 },
@@ -73,6 +74,7 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
             (
                 "badge".into(),
                 Endpoint::View {
+                    props: None,
                     implements: None,
                     parts: vec![],
                 },
@@ -105,6 +107,7 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
             })
             .into_iter()
             .collect(),
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
         contributions: vec![],

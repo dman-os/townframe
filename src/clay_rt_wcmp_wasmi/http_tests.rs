@@ -67,6 +67,7 @@ async fn run_dispatch_fixture(
         publications: BTreeMap::from([(
             "view".to_owned(),
             DeclaredPublication {
+                props_schema: None,
                 contract: Contract::Presentation,
             },
         )]),

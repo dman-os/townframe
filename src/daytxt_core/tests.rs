@@ -187,6 +187,7 @@ fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
     shell.manifest.endpoints.insert(
         micro_shell_manifest::NAVIGATION_RACK.into(),
         Endpoint::View {
+            props: None,
             implements: None,
             parts: vec![],
         },
@@ -857,6 +858,7 @@ fn probe_sidecar(
             endpoints: BTreeMap::new(),
             requires: vec![],
             configuration_requests: vec![],
+            schema_requests: vec![],
             collection_contracts: contracts
                 .iter()
                 .map(|contract| clay_mdk::CollectionContract {
@@ -1610,6 +1612,7 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
             .into(),
             requires: vec![],
             configuration_requests: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: vec![clay_mdk::Request {
                 binding: "sources".into(),
@@ -1854,6 +1857,7 @@ fn sheet_micro() -> InstalledMicro {
         endpoints: [(
             "page".into(),
             Endpoint::View {
+                props: None,
                 implements: None,
                 parts: vec![],
             },
@@ -1861,6 +1865,7 @@ fn sheet_micro() -> InstalledMicro {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![clay_mdk::Request {
             binding: "panels".into(),

@@ -304,9 +304,11 @@ impl ContextWorld {
     /// The publications the `context` micro's manifest declares, by name.
     pub(super) fn declared() -> BTreeMap<String, DeclaredPublication> {
         let call = |contract: &str| DeclaredPublication {
+            props_schema: None,
             contract: Contract::Call(Nsid::literal(contract)),
         };
         let presentation = || DeclaredPublication {
+            props_schema: None,
             contract: Contract::Presentation,
         };
         BTreeMap::from([

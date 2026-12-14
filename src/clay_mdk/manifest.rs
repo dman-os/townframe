@@ -360,6 +360,9 @@ pub enum Endpoint {
     View {
         #[serde(skip_serializing_if = "Option::is_none")]
         implements: Option<Nsid>,
+        /// Input contract, not a routing claim.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        props: Option<LexRef>,
         /// Local styling names to forward as `<binding>-<part>`; never a capability grant.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         parts: Vec<String>,
@@ -381,6 +384,7 @@ enum KnownEndpoint {
     #[serde(rename = "org.example.clay.micro.manifestV2#viewEndpoint")]
     View {
         implements: Option<Nsid>,
+        props: Option<LexRef>,
         #[serde(default)]
         parts: Vec<String>,
     },
@@ -393,9 +397,27 @@ impl<'de> Deserialize<'de> for Endpoint {
         let members = serde_json::Value::deserialize(deserializer)?;
         Ok(
             match KnownEndpoint::deserialize(&members).map_err(serde::de::Error::custom)? {
+                KnownEndpoint::Method { .. } | KnownEndpoint::Callback { .. }
+                    if members.get("props").is_some() =>
+                {
+                    return Err(serde::de::Error::custom("only views may declare props"));
+                }
                 KnownEndpoint::Method { nsid } => Self::Method { nsid },
                 KnownEndpoint::Callback { implements } => Self::Callback { implements },
-                KnownEndpoint::View { implements, parts } => Self::View { implements, parts },
+                KnownEndpoint::View { props: None, .. } if members.get("props").is_some() => {
+                    return Err(serde::de::Error::custom(
+                        "omit props on a parameterless view",
+                    ));
+                }
+                KnownEndpoint::View {
+                    implements,
+                    parts,
+                    props,
+                } => Self::View {
+                    implements,
+                    parts,
+                    props,
+                },
                 KnownEndpoint::Unknown => match members {
                     serde_json::Value::Object(members) => Self::Other(members),
                     _ => unreachable!("a tagged enum only deserializes from an object"),
@@ -511,6 +533,9 @@ pub struct MicroManifest {
     pub endpoints: BTreeMap<String, Endpoint>,
     pub requires: Vec<Request>,
     pub configuration_requests: Vec<ConfigurationRequest>,
+    /// Foreign definitions requested without introducing a runtime dependency.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_requests: Vec<LexRef>,
     pub collection_contracts: Vec<CollectionContract>,
     pub collection_requests: Vec<Request>,
     pub contributions: Vec<ContributionDeclaration>,
@@ -586,8 +611,21 @@ impl Sidecar {
                 .iter()
                 .chain(&manifest.collection_requests)
                 .any(|request| request.contract == *nsid);
-            if requested { Ok(()) } else { owned(nsid, what) }
+            if requested || manifest.schema_requests.contains(nsid) {
+                Ok(())
+            } else {
+                owned(nsid, what)
+            }
         };
+        for endpoint in manifest.endpoints.values() {
+            if let Endpoint::View {
+                props: Some(schema),
+                ..
+            } = endpoint
+            {
+                owned_or_requested(schema, "view props")?;
+            }
+        }
         for contract in &self.manifest.collection_contracts {
             owned(&contract.id, "collection contract")?;
             owned_or_requested(&contract.selector_schema, "selector schema")?;
@@ -628,7 +666,14 @@ impl MicroManifest {
                 && s.bytes()
                     .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
         };
+        unique(
+            "schema request",
+            self.schema_requests.iter().map(LexRef::as_str),
+        )?;
         for (binding, endpoint) in &self.endpoints {
+            if binding.starts_with("$cb/") {
+                return Err(format!("reserved callback name {binding:?}"));
+            }
             if let Endpoint::View { parts, .. } = endpoint
                 && !parts.is_empty()
             {

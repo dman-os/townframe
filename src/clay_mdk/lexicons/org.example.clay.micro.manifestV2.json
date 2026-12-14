@@ -29,6 +29,11 @@
           "type": "array",
           "items": { "type": "ref", "ref": "#configurationRequest" }
         },
+        "schema_requests": {
+          "type": "array",
+          "description": "Definitions used without requiring a running provider.",
+          "items": { "type": "string" }
+        },
         "collection_contracts": {
           "type": "array",
           "description": "The collections this package owns.",
@@ -196,6 +201,10 @@
       "type": "object",
       "description": "A mountable presentation. Every view is a presentation component, so `implements` only names the contract another micro requires it by.",
       "properties": {
+        "props": {
+          "type": "string",
+          "description": "Lexicon reference of the required per-mount input, independent of implements. Omit for parameterless views."
+        },
         "parts": {
           "type": "array",
           "description": "Distinct local CSS part names to forward at the first hop as <binding>-<part>. When present and nonempty, both binding and parts are lowercase ASCII names starting with a letter (letters, digits and hyphens; at most 64 bytes). Kit parts forward independently. This grants no authority.",

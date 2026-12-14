@@ -56,15 +56,20 @@ pub trait ConfigDecl {
     type Value: Serialize + DeserializeOwned;
 }
 
-/// A presentation a micro publishes, by the name `initialize` returns it under. What it
-/// presents (properties, events) is being designed separately, so the declaration names the
-/// view only.
+/// A presentation with typed inputs. The wire contract is `ComponentDecl::PROPS_SCHEMA`.
+pub trait ParameterizedView: ComponentDecl {
+    type Props: Serialize + serde::de::DeserializeOwned + 'static;
+}
+
+/// A presentation a micro publishes, by the name `initialize` returns it under.
 pub trait ComponentDecl {
     const NAME: &'static str;
     /// The contract NSID another micro requires this view by, when one does: a requirement
     /// of a view resolves to the sole micro whose view implements it, as a method does by its
     /// NSID. A view nobody requires leaves it out.
     const IMPLEMENTS: Option<&'static str> = None;
+    /// A Lexicon definition, independent of routing. `None` accepts no input.
+    const PROPS_SCHEMA: Option<&'static str> = None;
     /// Local (non-kit) `part` tokens the host forwards through enclosing mounts.
     const PARTS: &'static [&'static str] = &[];
 }

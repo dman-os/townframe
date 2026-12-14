@@ -120,6 +120,7 @@ impl Rig {
             endpoints: spec.endpoints,
             requires: spec.requires,
             configuration_requests: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: spec.requests,
             contributions: vec![],
@@ -147,6 +148,7 @@ fn view(name: &str) -> (String, Endpoint) {
     (
         name.into(),
         Endpoint::View {
+            props: None,
             implements: None,
             parts: vec![],
         },
@@ -224,6 +226,7 @@ async fn declared_presentations_are_published_by_name_and_leased() {
                     (
                         "detail".into(),
                         Endpoint::View {
+                            props: None,
                             implements: None,
                             parts: vec!["title".into()],
                         },
@@ -809,6 +812,7 @@ fn declared_endpoints_keep_the_manifest_contract_and_skip_unknown_members() {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
         contributions: vec![],
@@ -836,6 +840,7 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
             endpoints: [view("view")].into(),
             requires: vec![],
             configuration_requests: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: vec![Request {
                 binding: "roots".into(),

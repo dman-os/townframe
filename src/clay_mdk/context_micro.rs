@@ -86,6 +86,7 @@ pub fn manifest() -> MicroManifest {
             (
                 name.into(),
                 Endpoint::View {
+                    props: None,
                     implements: None,
                     parts: vec![],
                 },
@@ -103,6 +104,7 @@ pub fn manifest() -> MicroManifest {
             })
             .into(),
         configuration_requests: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![Request {
             binding: "feed".into(),
