@@ -152,7 +152,6 @@ pub impl big_cabinet::keyline_drawers::listing::Listing::async fn catch_up (& se
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn dismiss (& self , drawer : DrawerId , doc : & DocId) -> Result < () , ListingError >
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn drawers_listing (& self , doc : & DocId) -> Result < Vec < DrawerId > , ListingError >
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn entries (& self , drawer : DrawerId) -> Result < Vec < Entry > , ListingError >
-pub impl big_cabinet::keyline_drawers::listing::Listing::async fn head (& self) -> Result < u64 , ListingError >
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn inventory_drawer (& self , doc : & DocId) -> Result < Option < DrawerId > , ListingError >
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn is_tracked (& self , drawer : DrawerId) -> Result < bool , ListingError >
 pub impl big_cabinet::keyline_drawers::listing::Listing::async fn open (hive : & Arc < Hive > , db : Database , index : Arc < DatumSetStore > ,) -> Result < Self , ListingError >
@@ -168,7 +167,6 @@ pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn add_links_r
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn add_member (& self , who : Identifier , level : Level) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn add_member_manager (& self , who : Identifier) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn add_relay (& self , who : Identifier) -> Result < () , DrawerError >
-pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn attest (& self , doc : DocumentId) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn cut (& self , parent : DrawerId , through_links : bool) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn delist (& self , doc : DocumentId) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn include (& self , parent : DrawerId , level : Level , through_links : bool ,) -> Result < () , DrawerError >
@@ -181,7 +179,6 @@ pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn remove_rela
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn require_manager (& self) -> Result < GroupKey , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn rotate (& mut self , removed : Identifier) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn set_level (& self , who : Identifier , level : Level) -> Result < () , DrawerError >
-pub impl big_cabinet::keyline_drawers::members::OpenDrawer::async fn supply (& self , doc : DocumentId , by : IndividualId) -> Result < () , DrawerError >
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::fn acting (& self) -> & Realm
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::fn descriptor (& self) -> & DrawerDescriptor
 pub impl big_cabinet::keyline_drawers::members::OpenDrawer::fn hive (& self) -> & Arc < Hive >

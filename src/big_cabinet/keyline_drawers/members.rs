@@ -237,7 +237,7 @@ impl OpenDrawer {
     }
 
     /// Commit `batch` signed by `signer`: the steward for an admin act, the device otherwise.
-    async fn commit(
+    pub(super) async fn commit(
         &self,
         signer: IndividualId,
         batch: MembershipBatch,
@@ -327,11 +327,15 @@ impl OpenDrawer {
         self.commit(self.acting.steward, batch).await.map(drop)
     }
 
-    /// Remove `who` from Curators: they stop signing the listing, and what they signed lapses.
+    /// Remove a curator seat, preserving observed decisions that would otherwise lapse
+    /// on documents the drawer can still list independently of that seat.
     pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+        let version = self.hive.certificate_version().await;
         let curators = self.administered(RoleKind::Curators).await?;
+        self.active_curators().await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(curators), true);
+        self.carry_forward(&mut batch, version, curators).await?;
         self.commit(self.acting.steward, batch).await.map(drop)
     }
 
@@ -498,7 +502,7 @@ impl OpenDrawer {
 
     /// A curator's attestation lists an owned root only, never a shared doc.
     /// Relay can convey ciphertext but cannot keep a plaintext route alive.
-    pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
+    pub(crate) async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let mut batch = MembershipBatch::new();
         batch.add(identifier(self.reference.drawer.node()), doc, Power::Relay);
         self.commit(self.acting.device, batch).await.map(drop)
@@ -506,10 +510,16 @@ impl OpenDrawer {
 
     /// A native Edit supply rides `by`'s own standing. Even a non-curator can
     /// grant access this way, but only a current curator's supply can list a doc.
-    pub async fn supply(&self, doc: DocumentId, by: IndividualId) -> Result<(), DrawerError> {
+    #[cfg(test)]
+    pub(super) async fn supply(
+        &self,
+        doc: DocumentId,
+        by: IndividualId,
+    ) -> Result<(), DrawerError> {
         self.supply_at(doc, by, Level::Edit).await
     }
 
+    #[cfg(test)]
     pub(super) async fn supply_at(
         &self,
         doc: DocumentId,
@@ -522,15 +532,25 @@ impl OpenDrawer {
         self.commit(by, batch).await.map(drop)
     }
 
-    /// Whether `by` currently stands in Curators, the signature the listing counts.
+    // A retired Curators node still has members. Rotation cuts its Edit supply
+    // to the drawer; a handle opened before that cut must not use the old seats.
+    async fn active_curators(&self) -> Result<Identifier, DrawerError> {
+        let curators = identifier(self.role(RoleKind::Curators)?);
+        let drawer = identifier(self.reference.drawer.node());
+        if self.hive.standing(drawer, &[curators]).await[0] < Some(Power::Edit) {
+            return Err(DrawerError::Denied {
+                needs: RoleKind::Curators,
+            });
+        }
+        Ok(curators)
+    }
+
+    /// Whether the target device currently stands in the active generation.
     pub async fn is_curator(&self) -> Result<bool, DrawerError> {
-        let curators = self.role(RoleKind::Curators)?;
+        let curators = self.active_curators().await?;
         Ok(self
             .hive
-            .standing(
-                identifier(curators),
-                &[Identifier::from(self.acting.device)],
-            )
+            .standing(curators, &[self.acting.device.into()])
             .await[0]
             .is_some_and(Power::is_editor))
     }
@@ -538,10 +558,21 @@ impl OpenDrawer {
     /// A curator hides a doc without granting plaintext access via Delisted (a role
     /// the Drawer node itself reaches at Read) or cutting any existing access.
     pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
-        let delisted = self.role(RoleKind::Delisted)?;
+        let version = self.hive.certificate_version().await;
+        let curators = self.active_curators().await?;
+        let signer = self.acting.steward;
+        if !self.hive.standing(curators, &[signer.into()]).await[0].is_some_and(Power::is_editor) {
+            return Err(DrawerError::Denied {
+                needs: RoleKind::Curators,
+            });
+        }
+        let hide = big_hive::certificates::Annotation::Relay {
+            subject: doc.into(),
+            audience: identifier(self.role(RoleKind::Delisted)?),
+        };
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(delisted), doc, Power::Relay);
-        self.commit(self.acting.steward, batch).await.map(drop)
+        batch.annotate_at(version, move |_| Box::pin(async move { Some(vec![hide]) }));
+        self.commit(signer, batch).await.map(drop)
     }
 
     /// The direct memberships of `role`'s node, by member and level.
@@ -567,6 +598,7 @@ impl OpenDrawer {
     /// Rotation is refused if this build does not understand every role: an unhandled role may
     /// need its grants rewired to cut off the old generation or preserve the survivors' access.
     pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
+        let version = self.hive.certificate_version().await;
         let owners = self.administered(RoleKind::Owners).await?;
         // Keep this exhaustive so adding a role requires deciding how rotation handles it.
         for entry in &self.descriptor.roles {
@@ -654,6 +686,8 @@ impl OpenDrawer {
                 _ => {}
             }
         }
+        self.carry_forward(&mut batch, version, key(reserved_curators.id()))
+            .await?;
         self.commit_rewriting(batch, next).await
     }
 }

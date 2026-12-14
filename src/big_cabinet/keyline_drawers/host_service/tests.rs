@@ -92,6 +92,134 @@ async fn boot_test_host() -> TestHost {
     }
 }
 
+async fn assert_canonical_reference(
+    service: &super::Drawers,
+    handle: big_cabinet_core::authority::CapId,
+    mut drawer: big_cabinet_core::drawer::node::DrawerRef,
+    doc: big_cabinet_core::DocId,
+) {
+    // A readable copy names the same drawer, but it won't follow future changes.
+    let open = service.drawers.get(drawer.clone()).await.unwrap();
+    let hive = open.hive();
+    let copy = hive
+        .create_doc(
+            open.acting().steward,
+            big_hive::NewDoc {
+                content: Some(
+                    crate::keyline_drawers::descriptor_doc::stage(open.descriptor()).unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    drawer.descriptor = crate::hive::doc_id(copy);
+    let auth = Authorization::identity(handle);
+    let before = hive.certificate_version().await;
+    let describe = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            auth.metadata(),
+            super::DescribeDrawer {
+                capability: Some(handle),
+                drawer: drawer.clone(),
+            },
+        )
+        .await;
+    let add = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            auth.metadata(),
+            PutDoc {
+                capability: handle,
+                request: big_cabinet_core::drawer::views::AddDoc {
+                    drawer: drawer.clone(),
+                    doc,
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(describe, Err(ClientError::Method(DrawersError::UnknownDrawer(ref d))) if d == &drawer),
+        "{describe:?}"
+    );
+    assert!(
+        matches!(add, Err(ClientError::Method(DrawersError::UnknownDrawer(ref d))) if d == &drawer),
+        "{add:?}"
+    );
+    assert_eq!(hive.certificate_version().await, before);
+}
+
+async fn assert_add_after_delist(
+    service: &super::Drawers,
+    handle: big_cabinet_core::authority::CapId,
+    drawer: big_cabinet_core::drawer::node::DrawerRef,
+    doc: big_cabinet_core::DocId,
+) {
+    let client = &service.client;
+    let auth = Authorization::identity(handle);
+    let call = RequestContext::root;
+    let put = async || {
+        client
+            .call_with(
+                call(),
+                auth.metadata(),
+                PutDoc {
+                    capability: handle,
+                    request: big_cabinet_core::drawer::views::AddDoc {
+                        drawer: drawer.clone(),
+                        doc: doc.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let visible = async || {
+        let views = client
+            .call_with(
+                call(),
+                auth.metadata(),
+                ListDrawers {
+                    capability: Some(handle),
+                },
+            )
+            .await
+            .unwrap();
+        let view = views
+            .drawers
+            .iter()
+            .find(|view| view.drawer == drawer)
+            .unwrap();
+        view.docs
+            .iter()
+            .find(|entry| entry.doc == doc)
+            .map(|entry| entry.kind)
+    };
+    let added = put().await;
+    assert_eq!(added.doc, doc);
+    assert_eq!(added.kind, EntryKind::Shared);
+    assert_eq!(visible().await, Some(EntryKind::Shared));
+    client
+        .call_with(
+            call(),
+            auth.metadata(),
+            super::ChangeListing {
+                capability: handle,
+                drawer: drawer.clone(),
+                change: super::ListingChange::Delist { doc: doc.clone() },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(visible().await, None);
+    // The same request, without a special capability, verb or roster cursor.
+    assert_eq!(put().await, added);
+    assert_eq!(visible().await, Some(EntryKind::Shared));
+}
+
 async fn create_and_retry(
     service: &super::Drawers,
     creator: big_cabinet_core::authority::CapId,
@@ -242,35 +370,8 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
             .await
             .unwrap(),
     );
-    let added = client
-        .call_with(
-            call(),
-            as_handle.metadata(),
-            PutDoc {
-                capability: handle,
-                request: big_cabinet_core::drawer::views::AddDoc {
-                    drawer: default.clone(),
-                    doc: doc.clone(),
-                },
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(added.doc, doc);
-    assert_eq!(added.kind, EntryKind::Shared);
-    assert!(
-        service
-            .drawers
-            .list_drawers()
-            .await
-            .unwrap()
-            .iter()
-            .any(|view| view.drawer == default
-                && view
-                    .docs
-                    .iter()
-                    .any(|entry| entry.doc == doc && entry.kind == EntryKind::Shared))
-    );
+    assert_canonical_reference(&service, handle, default.clone(), doc.clone()).await;
+    assert_add_after_delist(&service, handle, default.clone(), doc.clone()).await;
 
     let denied = client
         .call_with(

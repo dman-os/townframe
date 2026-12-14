@@ -271,6 +271,21 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         .await
         .expect("a non-owner manager founds a ManagerMeta doc");
 
+    // Frank alone accepted and hid a drawer-owned document. Rotating him out
+    // must preserve both decisions under a survivor, without moving the root.
+    let owned = Founding::new()
+        .rooted(vec![(
+            Principal::Id(identifier(drawer_id.node())),
+            Power::Edit,
+        )])
+        .found(&hive, frank.device)
+        .await
+        .unwrap();
+    let as_frank = OpenDrawer::open(&hive, frank, reference.clone())
+        .await
+        .unwrap();
+    as_frank.attest(owned).await.unwrap();
+    as_frank.delist(owned).await.unwrap();
     // Rotation must use the descriptor heads left by the previous rewrite on this handle.
     open.add_inventory("backup").await.unwrap();
     open.rotate(frank_group).await.unwrap();
@@ -284,6 +299,37 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         "ManagerMeta is non-rotating"
     );
     assert!(rotated.descriptor().inventory("backup").is_some());
+    let version = hive.certificate_version().await;
+    assert!(
+        matches!(
+            as_frank.delist(owned).await,
+            Err(DrawerError::Denied { .. })
+        ),
+        "an old handle cannot sign on retired authority"
+    );
+    assert!(
+        matches!(
+            as_alice.remove_curator(bob_group).await,
+            Err(DrawerError::Denied { .. })
+        ),
+        "a surviving manager must reopen the new generation too"
+    );
+    assert_eq!(hive.certificate_version().await, version);
+    drop(as_frank);
+    let signals = hive.delegations_about(&[owned.into()]).await;
+    for role in [
+        drawer_id.node(),
+        rotated.role_node(RoleKind::Delisted).unwrap(),
+    ] {
+        assert!(
+            signals[&owned.into()].iter().any(|edge| {
+                edge.audience == identifier(role)
+                    && edge.power == Power::Relay
+                    && edge.issuer == Identifier::from(open.acting.steward)
+            }),
+            "a survivor must preserve the observed decision for {role:?}"
+        );
+    }
     let new_members = rotated.descriptor().role(&RoleKind::Members).unwrap();
     assert_ne!(
         new_members, old_members,

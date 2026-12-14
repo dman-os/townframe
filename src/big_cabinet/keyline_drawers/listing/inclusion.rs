@@ -12,6 +12,8 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 use std::convert::Infallible;
 
+mod moderation;
+
 async fn drawer(test: &test_hive::TestNode) -> (Placement, OpenDrawer) {
     let drawers = KeylineDrawers::open(
         &test.hive,
@@ -179,7 +181,7 @@ async fn assert_upgrade_lapses(
     listing.db.execute_batch(migration.sql).await.unwrap();
     listing.catch_up().await.unwrap();
     let entry = listing.entry(drawer, &id).await.unwrap().unwrap();
-    assert!(matches!(entry.state, EntryState::Lapsed { .. }));
+    assert_eq!(entry.state, EntryState::Lapsed);
     assert_eq!(entry.signer, signer);
 }
 
@@ -212,7 +214,7 @@ async fn add_attests_an_owned_root_without_supplying_it_into_shared() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn refused_add_does_not_restore_a_withdrawn_supply_under_a_delisting() {
+async fn add_can_sign_a_new_supply_and_reverse_the_delisting_in_one_action() {
     let test = test_hive::node(1).await;
     let (placement, open) = drawer(&test).await;
     let hive = &test.hive;
@@ -225,11 +227,95 @@ async fn refused_add_does_not_restore_a_withdrawn_supply_under_a_delisting() {
     assert!(placement.listed().await.unwrap().is_empty());
     hive.revoke_doc_access(device, doc, shared).await.unwrap();
     assert_eq!(hive.standing(doc.into(), &[shared]).await, [None]);
-    assert!(matches!(
-        placement.supply(&id).await,
-        Err(crate::keyline_drawers::host::HostError::NotListed(_))
-    ));
-    assert_eq!(hive.standing(doc.into(), &[shared]).await, [None]);
+    placement.supply(&id).await.unwrap();
+    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([id]));
+    assert_eq!(
+        hive.standing(doc.into(), &[shared]).await,
+        [Some(Power::Edit)]
+    );
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_grant_activates_an_observed_supply_without_a_listing_row() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let supplier = test.people[0].device;
+    let doc = hive.create_doc(supplier, NewDoc::default()).await.unwrap();
+    let id = crate::hive::doc_id(doc);
+    let device = open.acting().device;
+    hive.grant_doc_access(supplier, doc, device.into(), Power::Read)
+        .await
+        .unwrap();
+    open.supply_at(doc, device, MemberLevel::Read)
+        .await
+        .unwrap();
+    // Walk the supply for the first time without a live backing route, as on a
+    // replica which saw the signed supply before its issuer's grant.
+    let mut cut = MembershipBatch::new();
+    cut.revoke(device, doc, false);
+    commit(hive, supplier, cut).await;
+    let listing = placement.drawers().listing();
+    listing.catch_up().await.unwrap();
+    assert!(
+        listing
+            .entry(open.reference().drawer, &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    hive.grant_doc_access(supplier, doc, device.into(), Power::Read)
+        .await
+        .unwrap();
+    let shared = node(open.role_node(RoleKind::Shared).unwrap());
+    assert_eq!(
+        hive.standing(doc.into(), &[shared]).await,
+        [Some(Power::Read)]
+    );
+    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([id]));
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_add_without_a_new_route_cannot_reverse_a_surviving_delisting() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let supplier = test.people[0].device;
+    let doc = hive.create_doc(supplier, NewDoc::default()).await.unwrap();
+    let id = crate::hive::doc_id(doc);
+    let device = open.acting().device;
+    hive.grant_doc_access(supplier, doc, device.into(), Power::Read)
+        .await
+        .unwrap();
+    placement.supply(&id).await.unwrap();
+    open.delist(doc).await.unwrap();
+    // revoke_doc_access adopts the device's Shared grant, which would leave
+    // the device a reader through this drawer. Cut without adoption here.
+    let mut cut = MembershipBatch::new();
+    cut.revoke(device, doc, false);
+    commit(hive, supplier, cut).await;
+    let before = placement.drawers().listing().head().await.unwrap();
+    assert!(hive.standing(doc.into(), &[device.into()]).await[0] < Some(Power::Read));
+    let outcome = placement.supply(&id).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(crate::keyline_drawers::host::HostError::NotListed(_))
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(placement.drawers().listing().head().await.unwrap(), before);
+    // A later grant can restore access without reversing moderation.
+    hive.grant_doc_access(supplier, doc, device.into(), Power::Read)
+        .await
+        .unwrap();
+    assert!(placement.listed().await.unwrap().is_empty());
+    placement.supply(&id).await.unwrap();
+    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([id]));
     drop((open, placement));
     test.hive.shutdown().await;
 }
@@ -280,6 +366,67 @@ async fn cross_drawer_add_requires_the_target_device_to_read_before_it_signs() {
         .map(|edge| (edge.issuer, edge.power))
         .collect();
     assert_eq!(supplies, [(device, Power::Read)]);
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_read_delisting_is_not_silently_exposed_or_cut_by_add() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let device = open.acting().device;
+    let doc = hive.create_doc(device, NewDoc::default()).await.unwrap();
+    let id = crate::hive::doc_id(doc);
+    placement.supply(&id).await.unwrap();
+    let delisted = node(open.role_node(RoleKind::Delisted).unwrap());
+    hive.grant_doc_access(device, doc, delisted, Power::Read)
+        .await
+        .unwrap();
+    assert!(placement.listed().await.unwrap().is_empty());
+    let before = hive.certificate_version().await;
+    assert!(matches!(
+        placement.supply(&id).await,
+        Err(crate::keyline_drawers::host::HostError::NotListed(_))
+    ));
+    assert_eq!(hive.certificate_version().await, before);
+    assert_eq!(
+        hive.standing(doc.into(), &[delisted]).await,
+        [Some(Power::Read)]
+    );
+    assert!(placement.listed().await.unwrap().is_empty());
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_admin_cannot_override_drawer_moderation() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let outsider = test.people[0].device;
+    let doc = hive.create_doc(outsider, NewDoc::default()).await.unwrap();
+    let id = crate::hive::doc_id(doc);
+    let delisted = node(open.role_node(RoleKind::Delisted).unwrap());
+    hive.grant_doc_access(outsider, doc, open.acting().device.into(), Power::Read)
+        .await
+        .unwrap();
+    placement.supply(&id).await.unwrap();
+    open.delist(doc).await.unwrap();
+    assert!(placement.listed().await.unwrap().is_empty());
+    // The admin can kill the Relay route, not undo another drawer's decision.
+    assert_eq!(
+        hive.standing(delisted, &[outsider.into(), doc.into()])
+            .await,
+        [None, None]
+    );
+    hive.revoke_doc_access(outsider, doc, delisted)
+        .await
+        .unwrap();
+    assert_eq!(hive.standing(doc.into(), &[delisted]).await, [None]);
+    assert!(placement.listed().await.unwrap().is_empty());
+    placement.supply(&id).await.unwrap();
+    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([id]));
     drop((open, placement));
     test.hive.shutdown().await;
 }
@@ -393,10 +540,7 @@ async fn only_a_live_curator_supply_lists_even_with_an_independent_attestation()
     );
     assert!(placement.listed().await.unwrap().is_empty());
     let entry = listing.entry(drawer, &id).await.unwrap().unwrap();
-    assert!(
-        matches!(entry.state, EntryState::Lapsed { .. }),
-        "{entry:?}"
-    );
+    assert_eq!(entry.state, EntryState::Lapsed, "{entry:?}");
     assert_eq!(entry.signer, Identifier::from(device));
     listing.resync(drawer).await.unwrap();
     assert_eq!(listing.entry(drawer, &id).await.unwrap(), Some(entry));

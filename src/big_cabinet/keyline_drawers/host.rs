@@ -13,6 +13,7 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -20,8 +21,10 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
+use big_hive::MembershipBatch;
 use big_hive::Principal;
 use big_hive::Subject;
+use big_hive::certificates::Annotation;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -502,8 +505,8 @@ impl KeylineDrawers {
 
     /// Open a drawer through this node's realm in it.
     pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        let realm = self.entry(reference.drawer).await?.realm;
-        Ok(OpenDrawer::open(&self.hive, realm, reference).await?)
+        let entry = self.entry(reference.drawer).await?;
+        entry.open(&self.hive, reference).await
     }
 
     /// How the graph judges the realm's group in its drawer, following the drawer in the listing
@@ -511,7 +514,20 @@ impl KeylineDrawers {
     pub(super) async fn judge(&self, entry: &RealmEntry) -> Result<Judged, HostError> {
         let group = Identifier::from_bytes(entry.realm.group.0).expect("a realm's group is a key");
         let drawer = entry.realm.drawer;
-        if let Some(standing) = self.listing.standing(group, drawer).await? {
+        if let Some((standing, retired)) =
+            self.listing.standing_and_generation(group, drawer).await?
+        {
+            if retired {
+                // The new descriptor and its grants can arrive in either order. Until
+                // both arrive a subsequent judgment still sees the retired generation.
+                match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
+                    Ok(open) => self.listing.ensure_generation(&open).await?,
+                    Err(DrawerError::Absent | DrawerError::Unreadable) => {
+                        return Ok(Judged::Pending);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             return Ok(Judged::Stands(standing));
         }
         if entry.lapsed_at.is_some() {
@@ -571,12 +587,12 @@ impl KeylineDrawers {
                 (Judged::Lost, None) => {
                     let at = self.listing.head().await?;
                     self.realms.set_standing(drawer, Some(at)).await?;
-                    Standing::Lapsed { at }
+                    Standing::Lapsed
                 }
-                (Judged::Lost, Some(at)) => Standing::Lapsed { at },
+                (Judged::Lost, Some(_)) => Standing::Lapsed,
             };
             let docs = match standing {
-                Standing::Lapsed { .. } => Vec::new(),
+                Standing::Lapsed => Vec::new(),
                 _ => self
                     .listing
                     .entries(drawer)
@@ -637,7 +653,7 @@ impl KeylineDrawers {
     async fn for_placement(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
         let entry = self.entry(reference.drawer).await?;
         self.judge(&entry).await?;
-        Ok(OpenDrawer::open(&self.hive, entry.realm, reference).await?)
+        entry.open(&self.hive, reference).await
     }
 
     async fn for_add(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
@@ -670,21 +686,41 @@ impl KeylineDrawers {
     /// supplying an already owned document must not reclassify it as shared.
     pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
         let drawer = request.drawer.drawer;
+        let version = self.hive.certificate_version().await;
         let open = self.for_add(request.drawer).await?;
+        self.listing.ensure_generation(&open).await?;
         let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
-        // A supply cannot reverse a moderation decision, and a delisting outlives the route it
-        // hid: the row of a delisted doc whose supply was since withdrawn reads `Lapsed`, so ask
-        // the graph. Do not grant access as a side effect of an Add that is already known to be
-        // unable to list.
-        let Some(verdict) = verdict.filter(|verdict| !verdict.hidden) else {
+        let Some(verdict) = verdict else {
             return Err(HostError::NotListed(request.doc));
         };
-        if verdict.listed.is_none() {
-            if verdict.rooted {
-                open.attest(document).await?;
-            } else {
-                open.supply_from_device(document, verdict.shared).await?;
+        if verdict.listed.is_none() || !verdict.hidden.is_empty() {
+            // A lapsed row doesn't say which delistings outlived its supply. Reverse only
+            // observed Relay markers; never cut a plaintext route (including legacy Read).
+            let mut annotations = Vec::new();
+            for hide in verdict.hidden {
+                if hide.power != Power::Relay {
+                    return Err(HostError::NotListed(request.doc));
+                }
+                annotations.push(Annotation::Reverse { target: hide.id });
             }
+            let mut batch = MembershipBatch::new();
+            if verdict.listed.is_none() {
+                if verdict.rooted {
+                    annotations.push(Annotation::Relay {
+                        subject: document.into(),
+                        audience: Identifier::from_bytes(drawer.node().0)
+                            .expect("valid drawer key"),
+                    });
+                } else {
+                    open.prepare_supply(&mut batch, document, verdict.shared)
+                        .await?;
+                }
+            }
+            batch.annotate_at(version, move |_| {
+                let decisions = annotations.clone();
+                Box::pin(async move { Some(decisions) })
+            });
+            open.commit(open.acting().device, batch).await?;
         }
         self.listing.catch_up().await?;
         let entry = self
@@ -707,7 +743,9 @@ impl KeylineDrawers {
         // Replaying a Docs placement must not create another route. Unlike public
         // Add, this is only an access grant; an editor can sign it too.
         if !verdict.is_some_and(|v| v.rooted || v.shared.is_some()) {
-            open.supply_from_device(document, None).await?;
+            let mut batch = MembershipBatch::new();
+            open.prepare_supply(&mut batch, document, None).await?;
+            open.commit(open.acting().device, batch).await?;
         }
         self.listing.catch_up().await?;
         Ok(())
@@ -728,16 +766,26 @@ impl KeylineDrawers {
     }
 }
 
+impl RealmEntry {
+    // A copied descriptor can name the right drawer but miss a later rotation.
+    // Only follow the descriptor bound to this realm at founding or admission.
+    async fn open(self, hive: &Arc<Hive>, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        if self.realm.drawer != reference.drawer || self.descriptor != reference.descriptor {
+            return Err(DrawerError::NotADescriptor.into());
+        }
+        Ok(OpenDrawer::open(hive, self.realm, reference).await?)
+    }
+}
+
 impl OpenDrawer {
     /// Only the target device signs. Another local reader cannot lend it standing:
     /// a cross-drawer grant must already have reached the device before Add.
-    async fn supply_from_device(
+    async fn prepare_supply(
         &self,
+        batch: &mut MembershipBatch,
         document: DocumentId,
         existing: Option<Power>,
     ) -> Result<(), HostError> {
-        use big_cabinet_core::drawer::views::MemberLevel;
-
         let device = self.acting().device;
         let standing = self
             .hive()
@@ -749,11 +797,16 @@ impl OpenDrawer {
         // Cap the certificate itself, not only what it conveys today. A later
         // promotion of the signer must not turn a Read grant into Edit.
         let level = if power == Power::Read || existing == Some(Power::Read) {
-            MemberLevel::Read
+            Power::Read
         } else {
-            MemberLevel::Edit
+            Power::Edit
         };
-        self.supply_at(document, device, level).await?;
+        let shared = self.role_node(RoleKind::Shared)?;
+        batch.add(
+            Identifier::from_bytes(shared.0).expect("valid Shared key"),
+            document,
+            level,
+        );
         Ok(())
     }
 }

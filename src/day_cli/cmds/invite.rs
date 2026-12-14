@@ -391,7 +391,7 @@ fn invite_error(error: CallError<DrawersError>) -> eyre::Report {
             InviteExpired => "invite expired",
             DuplicateInviteBid => "bid already decided",
             AmbiguousInviteBid(_) => "ambiguous bid realm",
-            Denied | NeedsStanding { .. } => "not authorized for this invite",
+            Denied => "not authorized for this invite",
             _ => "invite operation failed; check drawer access and peer connectivity",
         },
         CallError::Refused { .. } => "node refused the invite request",

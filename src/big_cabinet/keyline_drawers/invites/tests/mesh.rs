@@ -23,6 +23,8 @@ use crate::keyline_drawers::invites::InviteFuture;
 use crate::keyline_drawers::invites::InviteNetwork;
 use crate::keyline_drawers::realm::Realm;
 
+mod moderation;
+
 type Peer = (usize, IndividualId);
 
 struct Served {

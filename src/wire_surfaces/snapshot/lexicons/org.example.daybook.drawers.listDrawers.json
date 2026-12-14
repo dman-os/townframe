@@ -17,10 +17,6 @@
     },
     "DrawerView": {
       "properties": {
-        "at": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "docs": {
           "items": {
             "ref": "#ListedDoc",
@@ -83,10 +79,6 @@
     },
     "EntryState": {
       "properties": {
-        "at": {
-          "minimum": 0,
-          "type": "integer"
-        },
         "state": {
           "enum": [
             "listed",
@@ -126,7 +118,7 @@
       "description": "The drawers the acting individual stands in (or lost standing in, until dismissed).",
       "errors": [
         {
-          "description": "The capability does not reach what the request names.",
+          "description": "The caller or their capability does not permit this operation.",
           "name": "Denied"
         },
         {
@@ -145,15 +137,11 @@
           "name": "NotListed"
         },
         {
-          "description": "The acting individual lacks the standing the operation needs in this role.",
-          "name": "NeedsStanding"
+          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "name": "OperationUnavailable"
         },
         {
-          "description": "The drawer has no such role.",
-          "name": "NoRole"
-        },
-        {
-          "description": "This node holds no readable descriptor for the drawer, or the one it holds names another.",
+          "description": "The reference does not match a drawer this node can read.",
           "name": "UnknownDrawer"
         },
         {

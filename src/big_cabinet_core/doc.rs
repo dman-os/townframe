@@ -487,9 +487,9 @@ pub struct CreateDoc {
     /// Deduplicates retries of this create on this node only. Another node given the same id
     /// creates its own, different document.
     pub command: CommandId,
-    /// On Keyline, `drawer <id>` supplies a shared document; `owned <id>` roots it in
-    /// the drawer and requires a curator to attest it. Both use the Drawer node key
-    /// written as a [`DocId`], not the descriptor document's id.
+    /// `drawer <id>` shares the new document with the drawer; `owned <id>` creates a
+    /// drawer-owned document and requires a curator. Both use the drawer id written
+    /// as a [`DocId`], not the descriptor document's id.
     pub placement: String,
     pub datums: BTreeMap<DatumKey, Json>,
 }
@@ -522,7 +522,7 @@ pub struct BranchDoc {
     pub path: String,
     #[serde(default)]
     pub stealth: bool,
-    /// On Keyline, only shared placement (`drawer <id>`) is supported for a branch.
+    /// Only shared placement (`drawer <id>`) is supported for a branch.
     pub placement: String,
 }
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

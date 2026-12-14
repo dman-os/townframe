@@ -15,9 +15,9 @@ use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
@@ -28,14 +28,17 @@ use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMetadata;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersMessage;
 use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::InventoryMetadata;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::LinkChange;
+use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListingChange;
@@ -161,10 +164,10 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawersError {
         None => DrawersError::Failed(error.to_string()),
     };
     match &error {
-        HostError::Drawer(DrawerError::Denied { needs }) => DrawersError::NeedsStanding {
-            needs: needs.clone(),
-        },
-        HostError::Drawer(DrawerError::NoRole(role)) => DrawersError::NoRole(role.clone()),
+        HostError::Drawer(DrawerError::Denied { .. }) => DrawersError::Denied,
+        HostError::Drawer(DrawerError::NoRole(_) | DrawerError::UnknownRotationRole(_)) => {
+            DrawersError::OperationUnavailable
+        }
         HostError::Drawer(
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
         ) => unknown(drawer, &error),
@@ -348,15 +351,29 @@ impl DrawersService {
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: DescribeDrawer,
-    ) -> Result<DrawerDescriptor, DrawersError> {
+    ) -> Result<DrawerMetadata, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Read)?;
         let open = self
             .drawers
-            .get(params.drawer)
+            .get(params.drawer.clone())
             .await
-            .map_err(|error| host_error(error, None))?;
-        Ok(open.descriptor().clone())
+            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        let descriptor = open.descriptor();
+        Ok(DrawerMetadata {
+            drawer: descriptor.drawer_id(),
+            accepts: descriptor.accepts.clone(),
+            realm_default: descriptor.realm_default,
+            managed_links: descriptor.role(&RoleKind::Links).is_some(),
+            inventories: descriptor
+                .inventories
+                .iter()
+                .map(|inventory| InventoryMetadata {
+                    name: inventory.name.clone(),
+                    doc: inventory.doc.clone(),
+                })
+                .collect(),
+        })
     }
 
     async fn prepare_admission(
@@ -444,7 +461,17 @@ impl DrawersService {
             MemberChange::AddMemberManager { who } => {
                 open.add_member_manager(individual_key(who)?).await
             }
-            MemberChange::RemoveMemberManager { who } => open.rotate(individual_key(who)?).await,
+            MemberChange::RemoveMemberManager { who } => {
+                open.rotate(individual_key(who)?)
+                    .await
+                    .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+                return self
+                    .drawers
+                    .listing()
+                    .track(&open)
+                    .await
+                    .map_err(|error| host_error(error.into(), Some(&params.drawer)));
+            }
             MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
             MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
         };
@@ -467,19 +494,16 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let outcome = match params.change {
-            LinkChange::AddLinksRole => open.add_links_role().await,
+            LinkChange::EnableManagedLinks => open.add_links_role().await,
             LinkChange::Include {
                 parent,
                 level,
-                through_links,
+                mode,
             } => {
                 caller.names(parent, DrawerAccess::Read)?;
-                open.include(parent, level, through_links).await
+                open.include(parent, level, mode == LinkMode::Managed).await
             }
-            LinkChange::Cut {
-                parent,
-                through_links,
-            } => open.cut(parent, through_links).await,
+            LinkChange::Cut { parent, mode } => open.cut(parent, mode == LinkMode::Managed).await,
         };
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }
@@ -527,7 +551,6 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let outcome = match &params.change {
-            ListingChange::Attest { doc } => open.attest(document(doc)?).await,
             ListingChange::Delist { doc } => open.delist(document(doc)?).await,
             ListingChange::DismissLapsed { doc } => {
                 return self
@@ -633,7 +656,7 @@ handle! {
     CreateDrawer => DrawerRef, create;
     DefaultDrawer => DrawerRef, default_drawer;
     ListDrawers => DrawerViews, list;
-    DescribeDrawer => DrawerDescriptor, describe;
+    DescribeDrawer => DrawerMetadata, describe;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
