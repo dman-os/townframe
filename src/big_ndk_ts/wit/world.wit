@@ -1,0 +1,15 @@
+package townframe:big-ndk-ts@0.1.0;
+
+/// What every TypeScript nodule built on `@townframe/big_ndk_ts` links against. Like the Rust
+/// `big_ndk` world, it serves XRPC as plain HTTP and sends through the host's egress; the
+/// monotonic clock is the one addition, because a JavaScript guest has no timers of its own and
+/// the kit builds `setTimeout`, `AbortSignal.timeout` and the request deadline on `wait-for`.
+///
+/// The QuickJS runtime the component embeds adds the `wasi:cli`, `wasi:clocks/system-clock`,
+/// `wasi:random` and `wasi:filesystem` imports its libc needs; they are the same WASI 0.3
+/// interfaces a Rust `wasm32-wasip3` guest imports.
+world nodule {
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:http/client@0.3.0;
+  export wasi:http/handler@0.3.0;
+}
