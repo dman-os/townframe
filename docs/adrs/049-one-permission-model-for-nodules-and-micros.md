@@ -130,7 +130,7 @@ How kinds combine (operator, 2026-11-17/18, D52 and D55):
   already in the readable origin's reference, so hiding the edge would hide nothing.
 
 **Network access is a permbind kind** (operator review item 5; named `#net` after Deno's `--allow-net`,
-D53): `#net { host, port?, methods? }`, a host a routine or micro may use the network to reach. It
+D53): `#net { host, port?, methods?, browser? }`, a host a routine or micro may use the network to reach. It
 gates a routine's outgoing `wasi:http` requests to URLs that are not the node's own `dispatch.local`,
 and is the permbind raw `wasi:sockets` will use later.
 
@@ -155,7 +155,8 @@ and is the permbind raw `wasi:sockets` will use later.
   *and* the node's own settings allow host loopback. Neither the cartridge's author nor the person
   granting can open it alone.
 - **Redirects are not followed by the host.** A guest that follows one makes a new request, which is
-  checked like any other.
+  checked like any other. **Amended 2026-12-15:** that is the native profile. A browser-workable
+  permbind's redirects are followed by the host, as a browser follows them (see Review notes).
 
 A rich external service (GitHub,
 Google) is not a raw network grant: a platform cartridge provides it as methods, and a cartridge that wants it declares a
@@ -560,3 +561,35 @@ access question by item 8, and the nodule `atRuntime` question by §4.2 (one que
    the analysis, or does it need its own kind?
 3. **Explicit requests only** (§5): answered, explicit only.
 4. **Prompts for invisible requesters** (§5): answered, a pending panel for human-in-the-loop work plus notifications.
+
+## Review notes
+
+### 2026-12-15 — `#net` states which client performs the request (nodules lane, Slice 1 of the nodule runtime roadmap)
+
+§2's `#net` permbind gains `browser?: boolean`, true when absent: whether a browser's `fetch` can perform what the
+permbind declares. The node's client is a value (`big_nodule_exec::egress::NetPlatform`), decided by the node's
+composition (`NodeComposition::net_platform`) and threaded through the executors' `boot`: what performs a request is
+the composition's choice, not the target the node happens to be compiled for.
+
+- **A browser-workable permbind means the same thing on every node.** Its requests are held to what a browser's
+  `fetch` can send, on native nodes too: HTTPS only, no verb a browser forbids (`CONNECT`, `TRACE`, `TRACK`), no
+  forbidden request header (the WHATWG list, the `proxy-` and `sec-` prefixes, and a method-override header naming a
+  forbidden verb), no credentials in the URL, and `Set-Cookie`/`Set-Cookie2` hidden from the guest. A node refuses
+  such a request rather than sending something the guest did not write, where the web would drop it without a word.
+- **Admission refuses what the web cannot perform.** A permbind that states `browser: true` may not list a forbidden
+  verb or name the host-loopback sentinel. A browser-workable permbind's address policy is the browser's own (CORS, its
+  resolver); the native node still refuses private and special ranges for it.
+- **Redirects are followed by the host for a browser-workable permbind**, which amends §2's rule above; that rule now
+  describes the native profile, where the guest follows a redirect itself. On a native node every hop is put through
+  the same authorization before it is sent, the verb and body change as a browser's would, a hop to another origin loses
+  its `Authorization`, and more than twenty hops fail the request. **On a webnode the browser follows them itself and
+  shows no hop**, so nothing can be authorized before it is made: the URL the answer came from is put through the same
+  authorization, and the answer is withheld when the routine may not reach it. The request to that origin has then
+  already been made; what the guest is denied is its answer. That is accepted for now: closing it needs a client that
+  can ask before following, and the web offers none (`redirect: "manual"` answers an opaque redirect with neither
+  status nor `Location`).
+- **A webnode never performs a native-profile permbind.** No grant request is filed for one, and a call only it allows
+  is refused as unperformable rather than left waiting for a grant; a `grant/net` written on another node and synced
+  here is inert. Writing such a grant through `setCartridgeGrant` is not refused.
+- **A body on `GET` or `HEAD`** is still sent by the native client and refused by the browser's `fetch`; a routine
+  that needs one states `browser: false`.
