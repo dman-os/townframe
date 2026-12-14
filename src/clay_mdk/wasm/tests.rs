@@ -495,18 +495,29 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             }
         }
         shows(&mut dom, &mut tree, "0").await;
-        // The counter inside the guest slot is interactive.
+        // The supplier's controls are siblings of the private presentation under the
+        // counter's mount, not siblings of the mount under an MDK wrapper.
+        let shape = tree.outline();
+        assert!(shape.contains("),span[slot](#),label[slot](#))"), "{shape}");
         click(&mut dom, &mut tree);
-        assert_eq!(tree.text_content(), "1");
+        assert_eq!(tree.text_content(), "1ToolsCaption");
         assert_eq!(supervisor.state(&counter_id), MicroState::Active);
 
         supervisor.disable(&counter_id).await.unwrap();
         shows(&mut dom, &mut tree, "Section unavailable").await;
+        assert!(!tree.text_content().contains("Caption"));
         supervisor.enable(&counter_id);
         shows(&mut dom, &mut tree, "0").await;
         assert_eq!(supervisor.state(&counter_id), MicroState::Active);
 
+        assert_eq!(tree.text_content(), "0ToolsCaption");
+        let mut changes = supervisor.changes();
         drop(dom);
+        // Keep the consumer's lease: loss of its mount alone releases the provider.
+        while supervisor.state(&counter_id) != MicroState::Idle {
+            changes.changed().await.unwrap();
+        }
+        assert_eq!(supervisor.state(&consumer_id), MicroState::Active);
         drop(slot);
         serving.abort();
         supervisor.shutdown().await.unwrap();
