@@ -101,7 +101,24 @@ fn only_explicitly_assigned_elements_can_remain_under_a_component() {
             Err(PresentationError::InvalidBatch(_))
         ));
     }
+    // Move the supplier back to the root: it may now drop the assignment, but
+    // it must assign itself again before returning to the receiver. Its ID lives
+    // through both moves and is retired only when the receiver subtree is removed.
     tree.apply(&[
+        Mutation::PushId(2),
+        Mutation::AppendChildren(1),
+        Mutation::PushId(2),
+        assign(AttributeValue::None),
+        Mutation::Pop,
+    ])
+    .unwrap();
+    assert!(!tree.take_retired_elements().contains(&2));
+    tree.apply(&[
+        Mutation::PushId(1),
+        Mutation::PushId(2),
+        assign(AttributeValue::Text("action".into())),
+        Mutation::AppendChildren(1),
+        Mutation::Pop,
         Mutation::PushId(1),
         Mutation::CloneNode,
         Mutation::SetId(3),
