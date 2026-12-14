@@ -1,0 +1,4 @@
+{
+  "extends": "../big_ndk_ts/tsconfig.json",
+  "include": ["src", "tools", "e2e", "../big_ndk_ts/src/wit.d.ts"]
+}
