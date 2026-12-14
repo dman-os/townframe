@@ -13,6 +13,9 @@
 //! a supervisor driving native micros runs inside a `tokio::task::LocalSet`.
 
 mod declared;
+mod values;
+use clay_guest_session::values::ValueValidator;
+pub use values::ValueSchemas;
 
 pub use clay_docs::DocumentService;
 pub use clay_host::CollectionRegistry;
@@ -91,6 +94,7 @@ use tokio::task::JoinSet;
 /// renderer there is, and a guest's surface can only attach to a registry that owns surfaces.
 #[derive(Clone)]
 pub struct Resources {
+    pub validator: Arc<dyn ValueValidator>,
     pub components: NativeComponents,
     pub documents: DocumentService,
     pub collections: CollectionRegistry<BytesRegistrations>,
@@ -101,8 +105,10 @@ impl Resources {
         components: NativeComponents,
         documents: DocumentService,
         collections: CollectionRegistry<BytesRegistrations>,
+        validator: Arc<dyn ValueValidator>,
     ) -> Self {
         Self {
+            validator,
             components,
             documents,
             collections,
@@ -596,7 +602,8 @@ impl Factory<CapabilityPublication> for NativeFactory {
             capabilities.attach_activator(activator);
             capabilities.attach_own(&micro, &declared);
             let sessions =
-                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default());
+                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default())
+                    .with_validator(resources.validator.clone());
             let configs = grant_configs(&resources.documents, &host, &instance, &manifest)?
                 .into_iter()
                 .map(|(binding, document)| (binding, Config::in_process(document)))
@@ -807,6 +814,7 @@ impl From<clay_guest_session::collections::WriteFailure> for Error {
             WriteFailure::KeyTooLarge | WriteFailure::ValueTooLarge => {
                 Self::Rejected("row exceeds the collection's size limits".into())
             }
+            WriteFailure::InvalidValue => Self::Rejected("row violates collection schema".into()),
             WriteFailure::InvalidAttachment => {
                 Self::Rejected("row names an attachment it does not carry".into())
             }

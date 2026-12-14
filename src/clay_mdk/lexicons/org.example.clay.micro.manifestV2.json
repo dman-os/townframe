@@ -29,6 +29,11 @@
           "type": "array",
           "items": { "type": "ref", "ref": "#configurationRequest" }
         },
+        "schemas": {
+          "type": "array",
+          "description": "Owned value positions: id, Lexicon document and field path to link contract map.",
+          "items": { "type": "ref", "ref": "#valueSchema" }
+        },
         "schema_requests": {
           "type": "array",
           "description": "Definitions used without requiring a running provider.",
@@ -195,6 +200,15 @@
           "type": "string",
           "description": "The NSID of the contract Lexicon."
         }
+      }
+    },
+    "valueSchema": {
+      "type": "object",
+      "required": ["id", "document", "links"],
+      "properties": {
+        "id": { "type": "string" },
+        "document": { "type": "unknown" },
+        "links": { "type": "unknown" }
       }
     },
     "viewEndpoint": {

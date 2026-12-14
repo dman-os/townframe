@@ -162,6 +162,7 @@ fn write_failure(failure: WriteFailure) -> registration_wit::MutationError {
         WriteFailure::KeyTooLarge => registration_wit::MutationError::KeyTooLarge,
         WriteFailure::ValueTooLarge => registration_wit::MutationError::ValueTooLarge,
         WriteFailure::RowLimit => registration_wit::MutationError::RowLimit,
+        WriteFailure::InvalidValue => registration_wit::MutationError::InvalidValue,
         WriteFailure::InvalidAttachment => registration_wit::MutationError::InvalidAttachment,
         WriteFailure::CapabilityLimit => registration_wit::MutationError::CapabilityLimit,
     }

@@ -167,6 +167,7 @@ fn full_grant(
     micro: &str,
 ) -> clay_host::Grant<clay_guest_session::collections::BytesRegistrations> {
     clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: clay_host::MicroId::new(micro),
         writer: clay_collection::WriterId::new(

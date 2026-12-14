@@ -156,6 +156,19 @@ pub fn manifest() -> MicroManifest {
         )
         .config::<SettingsPreferences>()
         .declares::<SettingsSections>()
+        .schema(clay_mdk::ValueSchema::main(
+            SECTION_KEY_SCHEMA,
+            serde_json::json!({"type":"string"}),
+            [],
+        ))
+        .schema(clay_mdk::ValueSchema::main(
+            SECTION_VALUE_SCHEMA,
+            serde_json::json!({
+                "type":"object", "required":["title","detail"],
+                "properties":{"title":{"type":"string"},"detail":{"type":"unknown"}}
+            }),
+            [("/detail", clay_mdk::LinkContract::Presentation)],
+        ))
         // Settings reads sections through a binding configuration resolves; with one declared
         // sections collection the default binds it. It also writes its panel row into the
         // shell's panels collection.

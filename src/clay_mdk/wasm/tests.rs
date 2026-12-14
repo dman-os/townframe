@@ -107,6 +107,7 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
             })
             .into_iter()
             .collect(),
+        schemas: vec![],
         schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
@@ -131,6 +132,7 @@ impl Rig {
             components.clone(),
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+            crate::native::ValueSchemas::test_rows(false),
         );
         let package = counter_package().await;
         let id = clay_host::MicroId::new(MicroId::local("test.wasm").as_str());
@@ -370,6 +372,7 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             components.clone(),
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+            crate::native::ValueSchemas::test_rows(false),
         );
         let feed = LexRef::literal("org.example.clay.test.context#feed");
         let feed_id = clay_collection::CollectionId::minted_for(&feed);
@@ -449,17 +452,18 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             ciborium::into_writer(text, &mut bytes).unwrap();
             bytes
         };
+        // This legacy fixture reads links out of band, not from its text value.
+        let mut seed = resources
+            .collections
+            .grant(&feed_id, &clay_host::MicroId::new("seeder"))
+            .unwrap();
+        seed.contract = None;
         CollectionSession::new(
             host.clone(),
             host.start("seeder"),
             CollectionLimits::default(),
         )
-        .grant_writer(
-            resources
-                .collections
-                .grant(&feed_id, &clay_host::MicroId::new("seeder"))
-                .unwrap(),
-        )
+        .grant_writer(seed)
         .unwrap()
         .put_value(
             cbor("view"),

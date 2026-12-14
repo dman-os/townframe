@@ -853,6 +853,7 @@ impl From<collection_registration::MutationError> for Error {
             }
             // The host's rejection keeps the WIT's word, `attachment`, until the 0.5.0 bump: the
             // in-process backend says the same and the conformance run asserts it for both.
+            MutationError::InvalidValue => Self::Rejected("row violates collection schema".into()),
             MutationError::InvalidAttachment => {
                 Self::Rejected("row names an attachment it does not carry".into())
             }

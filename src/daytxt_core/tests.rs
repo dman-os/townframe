@@ -352,6 +352,68 @@ fn section_refs(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn declared_row_validation_rejects_the_whole_invalid_batch() {
+    let mut counter = stub_counter();
+    let mut bad = counter
+        .sidecar
+        .manifest
+        .contributions
+        .iter()
+        .find(|row| row.key == COUNTER)
+        .unwrap()
+        .clone();
+    bad.id.push_str("-broken");
+    bad.key = "bad".into();
+    bad.value["title"] = serde_json::json!(7);
+    counter.sidecar.manifest.contributions.push(bad);
+    let runtime = memory_runtime(counter).await;
+    let rows = runtime.collection(&sections_id()).unwrap();
+    assert!(rows.get(&cbor_key(COUNTER)).is_none());
+    assert!(rows.get(&cbor_key("bad")).is_none());
+    assert_eq!(runtime.installation_errors.len(), 1);
+    runtime.host.close();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn declared_row_validation_checks_endpoint_kind_and_callback_contract() {
+    for wrong_kind in [false, true] {
+        let mut counter = stub_counter();
+        let manifest = &mut counter.sidecar.manifest;
+        let button = manifest
+            .contributions
+            .iter_mut()
+            .find(|row| row.id == "toolbar-button")
+            .unwrap();
+        if wrong_kind {
+            button.links[0].endpoint = micro_counter_manifest::VIEW.into();
+        } else {
+            manifest.endpoints.insert(
+                button.links[0].endpoint.clone(),
+                Endpoint::Callback {
+                    implements: clay_mdk::Nsid::literal("org.example.test.wrong"),
+                },
+            );
+        }
+        let runtime = CompositionRuntime::new(
+            Arc::new(clay_store::MemoryStore::new()),
+            with_toolbar(counter),
+        )
+        .await
+        .unwrap();
+        assert_eq!(runtime.installation_errors.len(), 1);
+        assert!(runtime.installation_errors[0].contains("invalid contribution"));
+        assert!(
+            runtime
+                .collection(&sections_id())
+                .unwrap()
+                .get(&cbor_key(COUNTER))
+                .is_none()
+        );
+        runtime.host.close();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn manifest_rows_are_installed_before_anything_runs() {
     let runtime = memory_runtime(stub_counter()).await;
     assert!(runtime.installation_errors.is_empty());
@@ -858,6 +920,39 @@ fn probe_sidecar(
             endpoints: BTreeMap::new(),
             requires: vec![],
             configuration_requests: vec![],
+            schemas: if contracts.is_empty() {
+                vec![]
+            } else {
+                let value = if contracts.contains(&SOURCES) {
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.value",
+                        serde_json::json!({
+                            "type":"object","required":["trigger","provider"],
+                            "properties":{"trigger":{"type":"string"},"provider":{"type":"unknown"}}
+                        }),
+                        [(
+                            "/provider",
+                            clay_mdk::LinkContract::Callback(Nsid::literal(
+                                "org.example.test.editor.complete",
+                            )),
+                        )],
+                    )
+                } else {
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.value",
+                        serde_json::json!({"type":"string"}),
+                        [],
+                    )
+                };
+                vec![
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.key",
+                        serde_json::json!({"type":"string"}),
+                        [],
+                    ),
+                    value,
+                ]
+            },
             schema_requests: vec![],
             collection_contracts: contracts
                 .iter()
@@ -1295,6 +1390,10 @@ fn toolbar_catalog(activations: Rc<std::cell::Cell<usize>>) -> Vec<InstalledMicr
             },
         )
     };
+    with_toolbar(counter)
+}
+
+fn with_toolbar(counter: InstalledMicro) -> Vec<InstalledMicro> {
     let toolbar = InstalledMicro {
         enabled_on_admission: true,
         ..InstalledMicro::new(
@@ -1606,12 +1705,13 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
             endpoints: [(
                 "complete".into(),
                 Endpoint::Callback {
-                    implements: Nsid::literal(&format!("{authority}.complete")),
+                    implements: Nsid::literal("org.example.test.editor.complete"),
                 },
             )]
             .into(),
             requires: vec![],
             configuration_requests: vec![],
+            schemas: vec![],
             schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: vec![clay_mdk::Request {
@@ -1865,6 +1965,7 @@ fn sheet_micro() -> InstalledMicro {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schemas: vec![],
         schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![clay_mdk::Request {

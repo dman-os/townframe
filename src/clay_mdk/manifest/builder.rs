@@ -63,6 +63,7 @@ impl ManifestBuilder {
                 endpoints: BTreeMap::new(),
                 requires: vec![],
                 configuration_requests: vec![],
+                schemas: vec![],
                 schema_requests: vec![],
                 collection_contracts: vec![],
                 collection_requests: vec![],
@@ -110,6 +111,11 @@ impl ManifestBuilder {
     fn endpoint(mut self, name: &str, endpoint: Endpoint) -> Self {
         let previous = self.manifest.endpoints.insert(name.into(), endpoint);
         assert!(previous.is_none(), "the manifest serves {name:?} twice");
+        self
+    }
+
+    pub fn schema(mut self, schema: ValueSchema) -> Self {
+        self.manifest.schemas.push(schema);
         self
     }
 

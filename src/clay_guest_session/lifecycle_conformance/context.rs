@@ -43,6 +43,7 @@ async fn collections_and_calls_over<E: Incarnations>(
         crate::collections::CollectionLimits::default(),
     )
     .grant_writer(clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: MicroId::new("seeder"),
         writer: writer_of("seeder"),
@@ -144,6 +145,7 @@ pub(super) fn seeder(
         crate::collections::CollectionLimits::default(),
     )
     .grant_writer(clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: MicroId::new(name),
         writer: writer_of(name),
@@ -355,6 +357,7 @@ impl ContextWorld {
             registrations: BTreeMap::from([(
                 "feed".to_owned(),
                 clay_host::Grant {
+                    contract: None,
                     collection: registrations.clone(),
                     micro: MicroId::new(micro),
                     writer: writer_of(micro),

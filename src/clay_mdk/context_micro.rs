@@ -104,6 +104,7 @@ pub fn manifest() -> MicroManifest {
             })
             .into(),
         configuration_requests: vec![],
+        schemas: vec![],
         schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![Request {
