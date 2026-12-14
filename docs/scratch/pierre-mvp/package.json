@@ -1,0 +1,17 @@
+{
+  "name": "pierre-runtime-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@bytecodealliance/jco": "1.43.0",
+    "@pierre/diffs": "1.6.4",
+    "componentize-qjs": "0.5.0",
+    "esbuild": "0.28.2",
+    "shiki": "3.23.0"
+  }
+}

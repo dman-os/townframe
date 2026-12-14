@@ -1,0 +1,13 @@
+package lab:pierre;
+
+interface dom {
+    operation: func(args: string) -> string;
+}
+
+world comparison {
+    import dom;
+    export start: func(patch: string) -> string;
+    export status: func() -> string;
+    export notify: func(callback: u32, args: string) -> string;
+    export jump: func(fraction: f64) -> string;
+}
