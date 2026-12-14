@@ -19,6 +19,7 @@ use crate::materialize;
 use crate::mount::Mount;
 use crate::net::NetClient;
 use crate::net::NetError;
+use crate::net::Sent;
 
 /// The authority a guest addresses dispatch at. It resolves nowhere: the executor answers it.
 const DISPATCH_AUTHORITY: &str = "dispatch.local";
@@ -55,6 +56,26 @@ impl NoduleEgress for DispatchEgress {
     }
 }
 
+/// What performs a workload's `#net` requests: natively the workload's own HTTP client
+/// ([`NetClient`]), in a browser the worker's `fetch`. It answers a redirect as it came or
+/// follows it itself, and says which.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub(crate) trait NetTransport: Send + Sync + 'static {
+    /// Sends `request`, which `authorize_net` allowed, and reads the response whole, at most
+    /// `max_body_octets` of body.
+    async fn send(
+        &self,
+        request: http::Request<Bytes>,
+        max_body_octets: usize,
+    ) -> Result<Sent, NetError>;
+
+    /// Whether the client follows a `3xx` itself. Such a client never shows the hop, so the
+    /// egress authorizes the URL the answer came from instead of each hop before it is made, and
+    /// cannot host a native-profile request, which promises the guest the redirect itself.
+    fn follows_redirects(&self) -> bool;
+}
+
 /// One workload's egress: the shared [`NoduleEgress`] and the workload's own identity.
 #[derive(Clone)]
 pub(crate) struct WorkloadEgress {
@@ -62,8 +83,8 @@ pub(crate) struct WorkloadEgress {
     caller: WorkloadCaller,
     /// The client this node performs `#net` requests with (see [`egress::NetPlatform`]).
     platform: egress::NetPlatform,
-    /// The workload's own `#net` client and connection pool.
-    net: Arc<NetClient>,
+    /// What performs the workload's `#net` requests.
+    net: Arc<dyn NetTransport>,
     /// The workload's working directory, which `materialize` places blobs in.
     mount: Option<Arc<dyn Mount>>,
 }
@@ -301,3 +322,6 @@ impl Egress for WorkloadEgress {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
