@@ -41,6 +41,8 @@
 //! so rather than letting the browser's `TypeError` stand for it, and a routine that needs such
 //! a request states `browser: false`.
 
+use crate::egress::NetTransport;
+use async_trait::async_trait;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cartridges_core::config::NetTarget;
 use bytes::Bytes;
@@ -327,15 +329,17 @@ impl NetClient {
                 .build(connector),
         }
     }
+}
 
-    pub(crate) fn follows_redirects(&self) -> bool {
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait]
+impl NetTransport for NetClient {
+    fn follows_redirects(&self) -> bool {
         false
     }
 
-    /// Sends `request`, which `authorize_net` allowed, and reads the response whole, at most
-    /// `max_body_octets` of body. A redirect is answered as it came: this client never follows
-    /// one.
-    pub(crate) async fn send(
+    /// A redirect is answered as it came: this client never follows one.
+    async fn send(
         &self,
         request: http::Request<Bytes>,
         max_body_octets: usize,
@@ -394,15 +398,18 @@ impl NetClient {
     pub(crate) fn new(_host_loopback: bool) -> Self {
         Self
     }
+}
 
-    pub(crate) fn follows_redirects(&self) -> bool {
+#[cfg(target_arch = "wasm32")]
+#[async_trait(?Send)]
+impl NetTransport for NetClient {
+    fn follows_redirects(&self) -> bool {
         true
     }
 
-    /// Sends `request`, which `authorize_net` allowed, and reads the response whole, at most
-    /// `max_body_octets` of body. The browser follows a redirect itself, so the answer is
-    /// reported with the URL it came from.
-    pub(crate) async fn send(
+    /// The browser follows a redirect itself, so the answer is reported with the URL it came
+    /// from.
+    async fn send(
         &self,
         request: http::Request<Bytes>,
         max_body_octets: usize,
