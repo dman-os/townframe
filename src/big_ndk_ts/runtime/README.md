@@ -1,0 +1,43 @@
+# The kit's QuickJS runtime
+
+componentize-qjs embeds a prebuilt QuickJS runtime module in every component it makes. The
+runtime npm `componentize-qjs@0.6.2` ships targets WASI preview 2 through the preview 1 adapter;
+the kit needs one that imports WASI 0.3 only, so it builds the same release for `wasm32-wasip3`.
+
+- Source: [andreiltd/componentize-qjs](https://github.com/andreiltd/componentize-qjs) at
+  `2720c11a` (v0.6.2), crate `componentize-qjs-runtime`, features
+  `--no-default-features --features component-model-async`.
+- Patch: [`componentize-qjs-wasip3.patch`](componentize-qjs-wasip3.patch):
+  - The preview 1 adapter state reset used after Wizer is compiled out on p3, which has no adapter.
+  - The async task state moves from context slot 0 to a thread local. wasi-libc keeps the task's
+    stack pointer in slot 0 (WebAssembly/wasi-libc#870, #872) and gives each task its own TLS;
+    sharing the slot corrupted the stack pointer after an async import resumed, which crashed in
+    `dlfree`.
+- Link flags: the runtime is a shared library that wit-component links. It must export
+  `__wasm_library_tls_info`, or the linker gives it a `__wasm_set_tls_base` that traps in
+  `__wasm_init_memory`.
+- Toolchain: the townframe dev shell's nightly Rust (`wasm32-wasip3` target, cargo through mbx)
+  and wasi-sdk 35 for the C parts and bindgen's libclang.
+- Output SHA-256: [`componentize-qjs-runtime.sha256`](componentize-qjs-runtime.sha256)
+  (`e0fccd24…`), reproduced from a clean checkout on Linux x86-64.
+
+## Build
+
+```sh
+git clone https://github.com/andreiltd/componentize-qjs && git -C componentize-qjs checkout 2720c11a
+nix develop -c env WASI_SDK=/path/to/wasi-sdk-35 \
+  bash src/big_ndk_ts/runtime/build.sh "$PWD/componentize-qjs" componentize_qjs_runtime.wasm
+```
+
+`build.sh` applies the patch, builds, prints the SHA-256 and reverts the patch, leaving the
+checkout clean. `componentize.mjs` refuses any runtime whose SHA-256 is not the pinned one; a
+deliberate runtime change updates the pin with the evidence that it was tested.
+
+## Known limits
+
+- Tested under Wasmtime 49.0.2 `serve -Sp3 -Scli -Wcomponent-model-async` and on a native `day`
+  node. Nodules get a fresh instance per dispatch (`big_nodule_wasm` uses `pool_size: 0`, and
+  `wcmp_wasi` also instantiates per request). Do not rely on heap state surviving a call. This
+  says nothing about persistent interactive guests or actual browser linkage.
+- Stage 1 ships this prebuilt runtime inside each ordinary `#wasm` component (about 6.7 MB for the
+  forges nodule). Sharing it across components is source-first packaging, Stage 2.
