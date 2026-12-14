@@ -10,7 +10,7 @@ use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Drawer;
-use clay_dioxus_kit::ListDetails;
+use clay_dioxus_kit::ListDetailsActions;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;
 use clay_dioxus_kit::NavRack;
@@ -22,6 +22,7 @@ use clay_dioxus_kit::Sheet;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Split;
 use clay_dioxus_kit::WidthClass;
+use clay_dioxus_kit::headless::list_details::ListDetailsPanes;
 use clay_dioxus_kit::use_pane_rack;
 use clay_mdk::FacetSnapshot;
 use clay_mdk::FacetState;
@@ -30,6 +31,7 @@ use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::Stylesheet;
 use clay_mdk::hooks::use_facet;
 use clay_mdk::hooks::use_rows;
+use clay_mdk::host::MountTemplate;
 use clay_mdk::host::UserStylesheet;
 use dioxus::prelude::*;
 use micro_shell_manifest::NavigateRequest;
@@ -369,6 +371,48 @@ fn splits(
     (outer, inner)
 }
 
+/// The shell owns the two panel values and their row actions; the scaffold owns
+/// the layout. On Blitz the same scaffold receives the panels at the outlets,
+/// since siblings of an inert `<slot>` would neither project nor fill its pane.
+#[component]
+fn PaneFrame(
+    width: WidthClass,
+    list_name: String,
+    list: Element,
+    details_name: String,
+    details: Option<Element>,
+    current: Option<String>,
+    split: Split,
+    on_resize: EventHandler<Vec<f64>>,
+    on_open: EventHandler<String>,
+    on_back: EventHandler<()>,
+) -> Element {
+    ListDetailsActions::provide(
+        current,
+        move |key| on_open.call(key),
+        move |()| on_back.call(()),
+    );
+    if split.renderer == Renderer::Blitz {
+        return rsx! { ListDetailsPanes { width, list_name, list, details_name, details, split, on_resize } };
+    }
+    static PANES: std::sync::LazyLock<MountTemplate> =
+        std::sync::LazyLock::new(|| MountTemplate::new(micro_shell_manifest::ID, "panes", &[]));
+    PANES.clone().render(
+        None,
+        rsx! {
+            ListDetailsPanes {
+                width, list_name, details_name, split, on_resize,
+                list: rsx! { slot { name: "list", p { role: "status", "No panel selected." } } },
+                details: details.as_ref().map(|_| rsx! { slot { name: "details" } }),
+            }
+            div { slot: "list", display: "contents", {list} }
+            if let Some(details) = details {
+                div { slot: "details", display: "contents", {details} }
+            }
+        },
+    )
+}
+
 #[component]
 fn Frame(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
@@ -453,7 +497,7 @@ fn Frame(shell: Shell) -> Element {
 
     let current = state.navigation.opened(&main.key).map(str::to_owned);
     let list_details = rsx! {
-        ListDetails {
+        PaneFrame {
             width,
             list_name: main.value.title.clone(),
             list: main_slot,
@@ -744,27 +788,32 @@ fn RackButtons(
     let Some(buttons) = Buttons::of(situation) else {
         return rsx! {};
     };
-    rsx! {
-        NavRack {
-            if buttons.toggle {
-                NavButton { kind: NavButtonKind::Sidebar, onclick: on_toggle }
-            }
-            if let Some(enabled) = buttons.back {
-                NavButton {
-                    kind: NavButtonKind::Back,
-                    disabled: !enabled,
-                    onclick: on_back,
-                }
-            }
-            if let Some(enabled) = buttons.forward {
-                NavButton {
-                    kind: NavButtonKind::Forward,
-                    disabled: !enabled,
-                    onclick: on_forward,
-                }
-            }
+    let controls = rsx! {
+        if buttons.toggle {
+            NavButton { kind: NavButtonKind::Sidebar, onclick: on_toggle }
         }
+        if let Some(enabled) = buttons.back {
+            NavButton { kind: NavButtonKind::Back, disabled: !enabled, onclick: on_back }
+        }
+        if let Some(enabled) = buttons.forward {
+            NavButton { kind: NavButtonKind::Forward, disabled: !enabled, onclick: on_forward }
+        }
+    };
+    if try_consume_context::<clay_mdk::host::LightDomStylesheets>().is_some() {
+        return rsx! { NavRack { {controls} } };
     }
+    // The panel still mounts the published navigation presentation where it wants.
+    // The group places a cluster; it does not interpret any of the shell's actions.
+    static CLUSTER: std::sync::LazyLock<MountTemplate> = std::sync::LazyLock::new(|| {
+        MountTemplate::new(micro_shell_manifest::ID, "rack-cluster", &[])
+    });
+    CLUSTER.clone().render(
+        None,
+        rsx! {
+            NavRack { slot {} }
+            span { slot: "", display: "contents", {controls} }
+        },
+    )
 }
 
 /// The navigation rack (ADR 058): separate buttons for the sidebar, back and forward, which ones
@@ -829,6 +878,36 @@ mod tests {
     const SIDEBAR: &str = "Open sidebar";
     const BACK: &str = "Back";
     const FORWARD: &str = "Forward";
+
+    // Blitz cannot distribute light children through a slot. At both widths the adapter
+    // must produce exactly the layout of passing the supplier elements to the kit directly,
+    // including the compact covered-list state and the wide separator. Compare rendered nodes,
+    // not just text: a sibling of an inert <slot> would still contribute the same text.
+    #[test]
+    fn light_dom_panes_match_the_direct_kit_layout() {
+        fn app((projected, width): (bool, f64)) -> Element {
+            use_context_provider(|| clay_mdk::host::LightDomStylesheets);
+            let split = Split::new(vec![1.0, 2.0], width).renderer(Renderer::Blitz);
+            let width = WidthClass::from_px(width);
+            let list = rsx! { button { "Open row" } };
+            let details = Some(rsx! { article { "Row contents" } });
+            if projected {
+                rsx! { PaneFrame { width, list_name: "List", list, details_name: "Details", details,
+                current: None, split, on_resize: |_| {}, on_open: |_| {}, on_back: |_| {} } }
+            } else {
+                rsx! { clay_dioxus_kit::ListDetails { width, list_name: "List", list, details_name: "Details", details,
+                current: None, split, on_resize: |_| {}, on_open: |_| {}, on_back: |_| {} } }
+            }
+        }
+        for width in [420.0, 1280.0] {
+            let render = |projected| {
+                let mut dom = VirtualDom::new_with_props(app, (projected, width));
+                dom.rebuild_in_place();
+                dioxus_ssr::render(&dom)
+            };
+            assert_eq!(render(true), render(false));
+        }
+    }
 
     /// The rack's buttons as the page renders them, in order: each button's accessible name,
     /// with a `!` after it when it is disabled. `None` when no rack is drawn at all.

@@ -32,10 +32,11 @@
   z-index: var(--ct-layer-content);
 }
 
-/* Covered, the list is out of hit-testing outright (`inert` is not in the guest wire
-   vocabulary), so nothing in it can take a click meant for the details. */
+/* Hide the receiving pane, not its supplier: even a slotted control with its own
+   visibility rule must leave tab order, hit testing and the accessibility tree.
+   Its DOM and handlers stay mounted for Back. */
 .ct-list-details [part~="list-details-list"][data-state="covered"] {
-  pointer-events: none;
+  display: none;
 }
 
 .ct-list-details[data-state="stacked"] [part~="list-details-details"] {
