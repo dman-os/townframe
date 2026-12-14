@@ -839,7 +839,7 @@ impl From<CapabilityFailure> for Error {
         match failure {
             CapabilityFailure::Revoked => Self::Revoked,
             CapabilityFailure::Unavailable => Self::Unavailable,
-            CapabilityFailure::InvalidProps(reason) => Self::Rejected(reason.into()),
+            CapabilityFailure::InvalidProps(reason) => Self::InvalidProps(reason.into()),
             CapabilityFailure::ContractMismatch => Self::Denied,
             CapabilityFailure::LimitExceeded => Self::Limit,
         }

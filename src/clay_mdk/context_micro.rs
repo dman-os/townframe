@@ -175,7 +175,7 @@ fn publish_follow(context: &Context, feed: &Registration<String, String>) -> Res
                     // Read before redeeming: a change after the failure then still wakes the
                     // wait, where reading afterwards could miss it.
                     let before = reference.status();
-                    match reference.redeem_presentation().await {
+                    match reference.redeem_presentation(None).await {
                         Ok(proxy) => {
                             proxy.component()?;
                             step(&mut steps, "mounted").await?;
@@ -291,10 +291,10 @@ pub async fn activate(context: Context) -> Result<(), Error> {
     // calls the service if it has one; a failure refuses the activation.
     let mut shown = None;
     if let Some(presentation) = context.require("presentation") {
-        let proxy = presentation.redeem_presentation().await?;
+        let proxy = presentation.redeem_presentation(None).await?;
         // A second proxy is captured by the `detail` view below: views are dropped by the close
         // too, so it is dropped with the provider still live as well.
-        shown = Some(Held(presentation.redeem_presentation().await?));
+        shown = Some(Held(presentation.redeem_presentation(None).await?));
         proxy.component()?;
         if let Some(service) = context.require("service") {
             let answer: String = service.call(&"ping".to_owned()).await?;

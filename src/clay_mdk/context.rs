@@ -63,6 +63,8 @@ pub enum Error {
     #[error("subscription lagged")]
     Lagged,
     /// A value did not decode as the contract's type.
+    #[error("invalid view inputs: {0}")]
+    InvalidProps(String),
     #[error("invalid value: {0}")]
     InvalidValue(String),
     /// A compare-and-set write lost to the row at this stamp (`None`: the key is absent).
@@ -157,16 +159,6 @@ impl Capability {
         }
     }
 
-    /// What tells two guest references apart for a component key: the held resource's address.
-    #[cfg(feature = "guest")]
-    pub(crate) fn identity(&self) -> usize {
-        match &self.0 {
-            #[cfg(feature = "in_process")]
-            CapabilityInner::InProcess(_) => unreachable!("only guest references have an address"),
-            CapabilityInner::Guest(reference) => Rc::as_ptr(reference) as usize,
-        }
-    }
-
     pub fn status(&self) -> RefStatus {
         match &self.0 {
             #[cfg(feature = "in_process")]
@@ -250,23 +242,12 @@ impl Capability {
             }
         }))
     }
-
-    /// Redeem the provider's presentation, activating the provider if the reference is lazy.
-    /// The returned proxy holds the provider live for as long as it is held, so a slot keeps it
-    /// for exactly the life of what it mounts (ADR 031 §9).
-    pub async fn redeem_presentation(&self) -> Result<PresentationComponent, Error> {
-        Ok(PresentationComponent(match &self.0 {
-            #[cfg(feature = "in_process")]
-            CapabilityInner::InProcess(reference) => {
-                PresentationInner::InProcess(reference.redeem_presentation(None).await?)
-            }
-            #[cfg(feature = "guest")]
-            CapabilityInner::Guest(reference) => {
-                PresentationInner::Guest(Rc::new(reference.redeem_presentation(None).await?))
-            }
-        }))
-    }
 }
+
+mod props;
+#[cfg(any(feature = "guest", feature = "view"))]
+pub(crate) mod view;
+pub use props::PropValue;
 
 /// A retained call (see [`Capability::retain_call`]): the provider stays live while this is
 /// held, and dropping it releases the hold. Once the provider's incarnation ends, calls through
@@ -1019,6 +1000,10 @@ impl Context {
         &self,
         render: impl Fn() -> dioxus_core::Element + 'static,
     ) -> Result<(), Error> {
+        assert!(
+            P::PROPS_SCHEMA.is_none(),
+            "use publish_view for parameterized views"
+        );
         self.0.backend.publish_component(P::NAME, Rc::new(render))
     }
 

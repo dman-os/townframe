@@ -398,9 +398,8 @@ struct MountEntry {
 #[derive(Default)]
 pub(crate) struct MountInputs {
     initial: std::cell::RefCell<Option<crate::capability_bank::EncodedValue>>,
-    pub(crate) current: std::cell::OnceCell<
-        dioxus::prelude::Signal<std::rc::Rc<crate::capability_bank::EncodedValue>>,
-    >,
+    pub(crate) current:
+        std::cell::OnceCell<dioxus::prelude::Signal<std::rc::Rc<super::GuestValue>>>,
 }
 
 type RenderFn = std::rc::Rc<dyn Fn() -> dioxus_core::Element>;
@@ -433,7 +432,9 @@ fn MountRoot(props: MountProps) -> dioxus_core::Element {
                 props
                     .inputs
                     .current
-                    .set(dioxus::prelude::Signal::new(std::rc::Rc::new(initial)))
+                    .set(dioxus::prelude::Signal::new(std::rc::Rc::new(
+                        initial.into()
+                    )))
                     .is_ok()
             );
         }
@@ -586,7 +587,7 @@ impl GuestDom {
             .find(|mount| mount.identity == identity)
             .and_then(|mount| mount.inputs.current.get().copied())
             .ok_or(presentation::PresentationError::Revoked)?;
-        self.update(move || signal.set(std::rc::Rc::new(props)))
+        self.update(move || signal.set(std::rc::Rc::new(props.into())))
     }
 
     pub fn unmount(&mut self, surface: &presentation::Surface) {

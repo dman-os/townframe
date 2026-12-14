@@ -23,6 +23,45 @@ The same authoring vocabulary has two backends:
 for guests), `wcmp` (the browser-engine twin of that provider assembly, ADR 018), and
 `wit`/`mirror` (document-mirror authoring over the WIT surface) complete the feature set.
 
+## Inputs and actions on a nested view
+
+The provider declares a `ComponentDecl` with `PROPS_SCHEMA = Some("org.example.card.inputs")`
+and implements `ParameterizedView` with `type Props = CardInputs`. Its package must declare
+or request that Lexicon. For example, `CardInputs` can carry a `String` label, an item ID
+and `on_select: Link`. Declare the link's serialized field (e.g. `/onSelect`) as an `unknown`
+with `LinkContract::Callback` for the select contract. The host checks that position against
+the actual attached call before starting the provider.
+
+```rust,ignore
+// In the supplier, bind once, not on every render. This scope owns the action.
+let action = use_hook(|| {
+    let guard = cx.bind_callback(Nsid::literal("org.example.card.select"), select).unwrap();
+    let capability = guard.capability().unwrap();
+    Rc::new((guard, capability))
+});
+let data = CardInputs { label, item_id, on_select: Link::at(0) };
+let props = PropValue::encode(&data, vec![action.1.clone()]).unwrap();
+rsx! { PresentationSlot { reference: row.links[0].clone(), props } }
+
+// In the provider's activation:
+cx.publish_view::<Card>(|| {
+    let inputs = use_view_props::<CardInputs>();
+    let select = inputs.link(inputs.value.on_select);
+    let id = inputs.value.item_id.clone();
+    let label = inputs.value.label.clone();
+    rsx! { button { onclick: move |_| {
+        let (select, id) = (select.clone(), id.clone());
+        async move { select.call::<_, ()>(&id).await.unwrap(); }
+    }, "{label}" } }
+})?;
+```
+
+Each placement gets its own current value. Changes may coalesce; invalid changes show an
+alert beside the last good view. An ID alone grants no access. Only the attached capability
+can invoke `select`. Replacing an input releases its handles, but not copies a child kept.
+Dropping the guard or closing its owner revokes all those copies. For an incarnation-wide
+manifest callback, `publish_call` returns a handle to the staged action instead.
+
 ## Manifests and contracts
 
 A micro's static declaration is a `MicroManifest` (ADR 030 §§11–15): schema, id, package

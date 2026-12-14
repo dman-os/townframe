@@ -14,6 +14,7 @@
 //! and reads the current state. Reads never cross the boundary; only events and explicit
 //! resyncs do.
 pub use dom::GuestDom;
+pub(crate) use dom::MountInputs;
 pub(crate) use dom::Slots;
 #[cfg(test)]
 pub(crate) use dom::settle;
@@ -780,11 +781,16 @@ pub(crate) async fn feed(reader: Rc<collections::CollectionReader>, feed: Feed) 
     }
 }
 
+impl From<capability_bank::EncodedValue> for GuestValue {
+    fn from(value: capability_bank::EncodedValue) -> Self {
+        Self {
+            body: value.body,
+            capabilities: value.capabilities.into_iter().map(Rc::new).collect(),
+        }
+    }
+}
+
 fn decode_page(page: collections::Page) -> Page<Vec<u8>, Stamped<Option<GuestValue>>> {
-    let value = |value: collections::EncodedValue| GuestValue {
-        body: value.body,
-        capabilities: value.capabilities.into_iter().map(Rc::new).collect(),
-    };
     Page {
         transactions: page
             .transactions
@@ -799,7 +805,7 @@ fn decode_page(page: collections::Page) -> Page<Vec<u8>, Stamped<Option<GuestVal
                             row_version: version(upsert.row_version),
                             value: Stamped {
                                 stamp: upsert.stamp.into(),
-                                value: upsert.value.map(value),
+                                value: upsert.value.map(GuestValue::from),
                             },
                             evidence: match upsert.evidence {
                                 collections::RowEvidence::Authoritative => {
@@ -842,7 +848,7 @@ impl From<documents::DocumentError> for Error {
 impl From<capability_bank::CapabilityError> for Error {
     fn from(error: capability_bank::CapabilityError) -> Self {
         match error {
-            capability_bank::CapabilityError::InvalidProps(reason) => Self::Rejected(reason),
+            capability_bank::CapabilityError::InvalidProps(reason) => Self::InvalidProps(reason),
             capability_bank::CapabilityError::ContractMismatch => Self::Denied,
             capability_bank::CapabilityError::Revoked => Self::Revoked,
             capability_bank::CapabilityError::LimitExceeded => Self::Limit,
