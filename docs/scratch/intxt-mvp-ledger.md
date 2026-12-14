@@ -2,8 +2,10 @@
 
 Status: Active. Operator decisions, proposed implementation and evidence are distinguished below.
 Owner: intxt implements the product; claytxt marshals the MVP integration; nodules owns Cabinet and node contracts.
-Updated: 2026-12-13
+Updated: 2026-12-14
 Scope: The first intxt delivery on the drawer MVP. Continues D1–D101 from `8e6700d2:docs/scratch/intxt-ledger.md`. Read this before the November handoff.
+
+**Current cross-lane proposal:** [Read open PRs, then put them in context](intxt-forge-mvp.md). Start with one intxt application on the webnode and a separate forge service. Reading needs no prior intxt. The live capture and correction story below remains the broader goal, not the proposed first release gate.
 
 ## What the first user should be able to do
 
@@ -192,5 +194,5 @@ A third failure stayed after those: `parallel_commands_all_succeed` hit the 60 s
 
 ## Coordination before submission
 
-- **Nodules:** clarify collection-level add/remove guarantees, owned-create retry, Relay-only child links, retention and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.
+- **Nodules:** integrate the agreed owned-create and replay API when available. Track withdrawal of supply, attestation narrowing, Relay-only child links and the two-drawer case. Prefer Cabinet-level contract tests over product code that understands Keyline.
 - **Claytxt / MVP marshal:** confirm integration and submission bases; the per-process secret store above and the 60 s connect deadline need an owner; settle how a bundled review micro gets schema availability, per-drawer consent and scoped byte reads. Keep the three-node canary. Identify who owns the native-to-web invite and attachment path. Do not treat note sync as attachment proof.

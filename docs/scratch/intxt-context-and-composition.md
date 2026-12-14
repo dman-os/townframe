@@ -2,10 +2,10 @@
 
 Status: Agreed direction, not an ADR. We agreed on the seven conceptual families, scoped assertions, a polymorphic Body and the six delivery cuts. Wire formats, physical placement, cartridge changes and the experiments below remain open.
 Owner: intxt, with claytxt (MVP integration and Clay) and nodules (Cabinet and node contracts).
-Updated: 2026-12-13
+Updated: 2026-12-14
 Scope: Use an agent handoff and a live review to decide what a drawer must say about itself, what applications can contribute, and what a recipient controls.
 
-Read alongside the [MVP ledger](intxt-mvp-ledger.md), especially D102–D111. This note collects the subsequent discussion; it does not replace those decisions. Code observations are at `342c6a545`; recorder/CLI observations refer to `a860ece34`, not this checkout's tip. Earlier design references use the November tree at `e72467dd`, not the current ADRs with the same numbers.
+Read alongside the [MVP ledger](intxt-mvp-ledger.md), especially D102–D111. This note collects the subsequent discussion; it does not replace those decisions. Code observations are at `342c6a545`; recorder/CLI observations were taken at `a860ece34`, and that work is replayed linearly on this branch. Earlier design references use the November tree at `e72467dd`, not the current ADRs with the same numbers.
 
 ## The product test
 
@@ -150,7 +150,9 @@ Reusable read-only base documents, pinned recommendations, independent branches 
 
 ## Delivery cuts and unresolved decisions
 
-The sequence is agreed; the demonstrations below are proposed acceptance tests. Use real work at each cut. Agent handoff and browser review can proceed independently once selection is safe. Cabinet work on withdrawal can start now; demonstrating correction comes last.
+The sequence below records the December 13 agreement; the demonstrations are proposed acceptance tests. Use real work at each cut. Agent handoff and browser review can proceed independently once selection is safe. Cabinet work on withdrawal can start now; demonstrating correction comes last.
+
+**December 14 proposal:** [Read open PRs, then put them in context](intxt-forge-mvp.md) brings a narrower browser review ahead of agent handoff. Forge work can be read before an intxt exists. Only selection creates an authored entry. This tests context and semantic structure without first requiring a recorded session, extensible UI or native-to-web patch transfer.
 
 | Cut | Demonstration | Decision it forces, and who to ask |
 |---|---|---|
