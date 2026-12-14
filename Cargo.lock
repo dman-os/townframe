@@ -16664,6 +16664,8 @@ dependencies = [
  "http",
  "serde",
  "thiserror 2.0.21",
+ "wasmparser 0.261.0",
+ "wat",
 ]
 
 [[package]]

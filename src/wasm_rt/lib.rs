@@ -39,6 +39,8 @@
 //! memory limits are wasmtime-only; [`Runtime::limits`] says what a backend enforces so an
 //! operator can tell.
 
+pub mod kv;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::Deserialize;

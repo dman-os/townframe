@@ -314,6 +314,7 @@ pub struct LocalState {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StateKind {
     Sqlite,
+    Keyvalue,
     #[datum(other)]
     Unknown(String),
 }
