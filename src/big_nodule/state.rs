@@ -605,13 +605,12 @@ fn routine_uses(
         .map(|(routine_key, routine)| {
             let mut uses = RoutineUses::default();
             for binding in routine.uses.keys() {
-                match installed
-                    .resolved
-                    .cartridge
-                    .permbinds
-                    .get(binding)
-                    .expect("admission refuses a routine use without its permbind")
-                {
+                // Local state and revisioned stores share `uses`, but do not
+                // participate in external method or network grant attribution.
+                let Some(permbind) = installed.resolved.cartridge.permbinds.get(binding) else {
+                    continue;
+                };
+                match permbind {
                     Permbind::Method(method)
                         if !effective_operations
                             .operations

@@ -153,6 +153,43 @@ async fn hosted(
     (node, executor, remote)
 }
 
+#[tokio::test]
+async fn local_kv_and_method_uses_lower_to_separate_handles() {
+    let mut cartridge = alpha(&[PING, SETUP], &[REMOTE], &[]);
+    nodule_mut(&mut cartridge).local_state.insert(
+        "prefs".into(),
+        big_cartridges_core::LocalState {
+            kind: big_cartridges_core::StateKind::Keyvalue,
+            extra: Default::default(),
+        },
+    );
+    uses(&mut cartridge, PING, "prefs", writes());
+    uses(&mut cartridge, SETUP, "prefs", writes());
+    uses(&mut cartridge, PING, REMOTE, RoutineUse::default());
+    let (node, executor, _) = hosted(cartridge, &[REMOTE]).await;
+    let capabilities = executor.routine_capabilities()[PING].clone();
+    assert!(capabilities.dispatch.is_some());
+    assert!(capabilities.docs.is_none());
+    assert!(
+        executor
+            .routine_capabilities()
+            .get(SETUP)
+            .and_then(|handles| handles.dispatch)
+            .is_none(),
+        "a private bucket alone does not confer grant-request operations"
+    );
+    let scope = {
+        let state = executor.state.lock().unwrap();
+        assert_eq!(state.kv.len(), 1);
+        state.kv.values().next().unwrap().clone()
+    };
+    assert!(scope.open(REMOTE).is_err());
+    let bucket = scope.open("prefs").unwrap();
+    bucket.set("k", vec![1], false).await.unwrap();
+    assert_eq!(bucket.get("k").await, Err(wasm_rt::kv::Error::Denied));
+    node.shutdown().await;
+}
+
 fn dispatch_of(executor: &FakeExecutor, routine: &str) -> CapId {
     executor.routine_capabilities()[routine]
         .dispatch

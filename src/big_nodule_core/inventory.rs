@@ -207,12 +207,14 @@ impl RoutineScopes {
         // The operation-level flags of the blobs handle the routine's operations need, stated
         // beside each operation's definition (ADR 049 §6.2).
         let mut blobs_flags = serde_json::Map::new();
+        // Admission resolves uses against three disjoint namespaces. Local state and
+        // revisioned stores bind separately; neither mints service or consent handles.
+        let mut uses_permbind = false;
         for (binding, usage) in uses {
-            let permbind = resolved
-                .cartridge
-                .permbinds
-                .get(binding)
-                .expect("admission refuses a routine use without its permbind");
+            let Some(permbind) = resolved.cartridge.permbinds.get(binding) else {
+                continue;
+            };
+            uses_permbind = true;
             match permbind {
                 // Listing a method permbind is the use: method access has no
                 // read/write/create/delete to inspect.
@@ -292,10 +294,10 @@ impl RoutineScopes {
                 Permbind::Net(_) | Permbind::Unknown(_) => {}
             }
         }
-        // A routine with something in its `uses` may always ask for it and wait for the
+        // A routine using a permbind may always ask for it and wait for the
         // answer: filing confers nothing, and the grant that would admit the call is the very
         // thing the request is for, so it cannot be a precondition of it (ADR 049 §4.2).
-        if !uses.is_empty() {
+        if uses_permbind {
             operations.extend(
                 [
                     RequestCartridgeGrant::XRPC.nsid,

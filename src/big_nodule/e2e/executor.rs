@@ -118,6 +118,7 @@ struct FakeState {
     ensures: usize,
     /// The routine capabilities of the last `ensure`, and which routine serves each operation.
     routine_capabilities: BTreeMap<String, RoutineCapabilities>,
+    kv: BTreeMap<String, wasm_rt::kv::Scope>,
     /// The routine capabilities each cartridge was last `ensure`d with: a reconcile of another
     /// cartridge replaces [`Self::routine_capabilities`], and this is what a test with two hosted
     /// cartridges reads.
@@ -242,6 +243,7 @@ impl NoduleExecutor for FakeExecutor {
         let mut state = self.state.lock().unwrap();
         state.ensures += 1;
         state.routine_capabilities = spec.routine_capabilities.clone();
+        state.kv = spec.kv.clone();
         state
             .capabilities_of
             .insert(spec.cartridge_id.clone(), spec.routine_capabilities.clone());
