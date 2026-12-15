@@ -7,6 +7,9 @@
 //! `aria-current` and `data-current`. It is a native
 //! `<button type="button">`, so Enter and Space activate it wherever the renderer has focus; a
 //! disabled one ignores its click whatever the renderer does.
+//!
+//! Public parts: button button-label variant-primary variant-secondary variant-outline variant-ghost
+//! Public parts: variant-destructive size-sm size-md size-lg state-on state-off
 use super::part;
 use dioxus::prelude::*;
 

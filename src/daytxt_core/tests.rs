@@ -186,7 +186,10 @@ fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
     shell.manifest.endpoints.insert("which-row".into(), opened);
     shell.manifest.endpoints.insert(
         micro_shell_manifest::NAVIGATION_RACK.into(),
-        Endpoint::View { implements: None },
+        Endpoint::View {
+            implements: None,
+            parts: vec![],
+        },
     );
     let (resolved, errors) = requirements::resolve(&[
         unbuilt(id(micro_shell_manifest::ID), shell),
@@ -1848,7 +1851,14 @@ async fn slot_lacks(dom: &mut VirtualDom, tree: &mut clay_surface::SurfaceTree, 
 fn sheet_micro() -> InstalledMicro {
     let manifest = clay_mdk::MicroManifest {
         entrypoints: clay_mdk::Entrypoints::micro_client(),
-        endpoints: [("page".into(), Endpoint::View { implements: None })].into(),
+        endpoints: [(
+            "page".into(),
+            Endpoint::View {
+                implements: None,
+                parts: vec![],
+            },
+        )]
+        .into(),
         requires: vec![],
         configuration_requests: vec![],
         collection_contracts: vec![],

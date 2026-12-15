@@ -10,6 +10,9 @@
 //! * removable (`on_remove`): a `<span>` with a `remove` button named `Remove <label>`.
 //!
 //! A chip that both toggles and removes would nest a button in a button, so it is refused.
+//!
+//! Public parts: chip chip-label chip-remove variant-filled variant-outline status-info status-success
+//! Public parts: status-warning status-danger state-on state-off
 use super::Status;
 use super::part;
 use dioxus::prelude::*;

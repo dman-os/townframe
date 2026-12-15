@@ -360,6 +360,9 @@ pub enum Endpoint {
     View {
         #[serde(skip_serializing_if = "Option::is_none")]
         implements: Option<Nsid>,
+        /// Local styling names to forward as `<binding>-<part>`; never a capability grant.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
     },
     /// A member of a newer manifest, kept as the object it was.
     #[serde(untagged)]
@@ -376,7 +379,11 @@ enum KnownEndpoint {
     #[serde(rename = "org.example.clay.micro.manifestV2#callbackEndpoint")]
     Callback { implements: Nsid },
     #[serde(rename = "org.example.clay.micro.manifestV2#viewEndpoint")]
-    View { implements: Option<Nsid> },
+    View {
+        implements: Option<Nsid>,
+        #[serde(default)]
+        parts: Vec<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -388,7 +395,7 @@ impl<'de> Deserialize<'de> for Endpoint {
             match KnownEndpoint::deserialize(&members).map_err(serde::de::Error::custom)? {
                 KnownEndpoint::Method { nsid } => Self::Method { nsid },
                 KnownEndpoint::Callback { implements } => Self::Callback { implements },
-                KnownEndpoint::View { implements } => Self::View { implements },
+                KnownEndpoint::View { implements, parts } => Self::View { implements, parts },
                 KnownEndpoint::Unknown => match members {
                     serde_json::Value::Object(members) => Self::Other(members),
                     _ => unreachable!("a tagged enum only deserializes from an object"),
@@ -613,6 +620,26 @@ impl MicroManifest {
             Ok(())
         }
 
+        // Both sides become unescaped CSS identifiers in `local:binding-local`. Do not
+        // constrain old binding names when they don't contribute styling aliases.
+        let part_name = |s: &str| {
+            s.len() <= 64
+                && s.starts_with(|c: char| c.is_ascii_lowercase())
+                && s.bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        };
+        for (binding, endpoint) in &self.endpoints {
+            if let Endpoint::View { parts, .. } = endpoint
+                && !parts.is_empty()
+            {
+                if !part_name(binding) || parts.len() > 64 || parts.iter().any(|p| !part_name(p)) {
+                    return Err(format!(
+                        "invalid public part declaration on view {binding:?}"
+                    ));
+                }
+                unique("view part", parts.iter().map(String::as_str))?;
+            }
+        }
         unique(
             "requires binding",
             self.requires.iter().map(|it| it.binding.as_str()),

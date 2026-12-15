@@ -13,6 +13,8 @@
 //! Where the rack comes from: a micro provides the shell's rack element once at its root with
 //! [`use_pane_rack`], and every `PanelPage` under it reads that. The `rack` prop overrides it for
 //! one page. The kit cannot name the shell's capability, so it holds only an element.
+//!
+//! Public parts: panel-page panel-page-bar panel-page-body panel-page-rack rack-true rack-false
 use dioxus::prelude::*;
 
 /// The rack element a pane's pages place at their top-left, provided by [`use_pane_rack`].

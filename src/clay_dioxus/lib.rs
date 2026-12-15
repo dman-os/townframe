@@ -295,11 +295,12 @@ impl NativeComponents {
         &self,
         owner: &Instance,
         binding: &str,
+        parts: &[String],
         mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> Result<(ComponentRef, RenderGuard), AccessError> {
         let reference = self.host.publish_component(owner)?;
-        let guard = self.attach_surface(owner, binding, reference, mount_surface);
+        let guard = self.attach_surface(owner, binding, parts, reference, mount_surface);
         Ok((reference, guard))
     }
 
@@ -313,11 +314,12 @@ impl NativeComponents {
         &self,
         owner: &Instance,
         binding: &str,
+        parts: &[String],
         reference: ComponentRef,
         mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> RenderGuard {
-        let template = MountTemplate::new(&owner.name, binding);
+        let template = MountTemplate::new(&owner.name, binding, parts);
         let factory = SurfaceFactory(Rc::new(mount_surface));
         let owner = owner.clone();
         self.retain(
@@ -325,7 +327,7 @@ impl NativeComponents {
             Rc::new(move |mount| {
                 rsx! {
                     MountedSurface {
-                        template,
+                        template: template.clone(),
                         mount: SharedMount(Arc::clone(mount)),
                         owner: owner.clone(),
                         factory: factory.clone(),
@@ -390,18 +392,19 @@ impl RendererRegistry for NativeComponents {
         &self,
         owner: &Instance,
         binding: &str,
+        parts: &[String],
         render: F,
     ) -> Result<(ComponentRef, RenderGuard), AccessError>
     where
         F: Fn() -> Element + 'static,
     {
         let reference = self.host.publish_component(owner)?;
-        let template = MountTemplate::new(&owner.name, binding);
+        let template = MountTemplate::new(&owner.name, binding, parts);
         let guard = self.retain(
             reference,
             Rc::new(move |_mount| {
                 use_context_provider(|| NativeMount);
-                render_mount(template, None, render())
+                render_mount(template.clone(), None, render())
             }),
         );
         Ok((reference, guard))

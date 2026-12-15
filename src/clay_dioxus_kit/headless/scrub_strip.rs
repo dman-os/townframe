@@ -99,6 +99,10 @@
 //!   move then lands on the strip however far the finger travels from the edge.
 //! * Blitz panics on `tabindex` (`KIT-052`), so the slider is a tab stop only where
 //!   [`Renderer::takes_focus`]; elsewhere it is pointer-only.
+//!
+//! Public parts: scrub-strip scrub-strip-bubble scrub-strip-grab-band scrub-strip-label scrub-strip-marker
+//! Public parts: scrub-strip-scrim scrub-strip-status scrub-strip-tick state-engaged state-hover state-idle
+//! Public parts: state-active state-inactive
 
 use super::part;
 use super::sections::Renderer;

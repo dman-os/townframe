@@ -196,6 +196,12 @@
       "type": "object",
       "description": "A mountable presentation. Every view is a presentation component, so `implements` only names the contract another micro requires it by.",
       "properties": {
+        "parts": {
+          "type": "array",
+          "description": "Distinct local CSS part names to forward at the first hop as <binding>-<part>. When present and nonempty, both binding and parts are lowercase ASCII names starting with a letter (letters, digits and hyphens; at most 64 bytes). Kit parts forward independently. This grants no authority.",
+          "maxLength": 64,
+          "items": { "type": "string", "maxLength": 64 }
+        },
         "implements": {
           "type": "string",
           "description": "The NSID of the contract Lexicon."

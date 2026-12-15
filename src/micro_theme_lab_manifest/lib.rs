@@ -109,7 +109,7 @@ mod tests {
                     .values()
                     .any(|endpoint| match endpoint {
                         clay_mdk::Endpoint::Method { nsid } => nsid == request.contract.nsid(),
-                        clay_mdk::Endpoint::View { implements } => {
+                        clay_mdk::Endpoint::View { implements, .. } => {
                             implements.as_ref() == Some(request.contract.nsid())
                         }
                         _ => false,

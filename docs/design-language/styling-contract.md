@@ -45,6 +45,21 @@ Rules for the names:
 - A native pseudo-class is used where one exists (`:hover`, `:active`, `:focus-visible`, `:disabled`), because a theme can then be written for a component it has never seen. State that has no pseudo-class gets a `data-*`.
 - Adding a part, state or axis value is compatible. Renaming or removing one is a breaking change to every theme and is treated like a public API change.
 
+### Style a nested micro from the page
+
+Use `::part()` on the **outer** mount that is visible in the page. For example, open Layout → Lab. Its `view` endpoint declares `parts: ["lab-experiment"]`. This ordinary page CSS styles the buttons inside Lab and pressed kit buttons in Layout:
+
+```css
+:root [data-ct-mount]::part(view-lab-experiment) { border-radius: 1.5rem; }
+:root [data-ct-mount]::part(button state-on) { outline: 2px solid currentColor; }
+```
+
+Lab emits `part="lab-experiment"`; the host writes `lab-experiment:view-lab-experiment` on the Lab mount and `view-lab-experiment` on enclosing mounts. It doesn't forward the list's `lab-experiments` name. That doesn't make the list private: a stylesheet in the immediate parent's root can still use `::part(lab-experiments)` directly on the Lab host. Equal names select a group; they never identify a capability or a single instance. A guest can emit `part`, never `exportparts`.
+
+For the kit, maintain the `Public parts:` lines in each headless module alongside its emitted tokens; the build unions them, including axes, for every shadow boundary. For a micro's own names, `parts` is an optional list of up to 64 distinct names; each name and the binding prefix are at most 64 ASCII bytes, starting with a lowercase letter and continuing with lowercase letters, digits or hyphens. This constraint on a binding applies only when it exports names. Rust declarations use `ComponentDecl::PARTS`; other guest languages use the same JSON and HTML.
+
+No sheet needs to enter a shadow root for this to work. An outside `::part` rule participates in the browser's shadow cascade (normal outer author declarations beat normal inner ones). This is separate from the **in-root** cascade below: a micro's unlayered draft still outranks the shared `user` layer. On Blitz there is no shadow boundary; use `[part~="lab-experiment"]` in its light DOM instead.
+
 ### Examples
 
 ```html

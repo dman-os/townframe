@@ -200,6 +200,7 @@ pub(crate) struct Activation {
     pub(crate) components: NativeComponents,
     /// Every collection request the manifest declares; one configuration left unbound is `None`.
     collections: BTreeMap<String, Option<CollectionSlot>>,
+    endpoints: BTreeMap<String, Endpoint>,
     declared: BTreeMap<String, DeclaredPublication>,
     pub(crate) capabilities: CapabilitySession,
     /// Staged by `activate`; `None` once admission took them, after which publishing is a
@@ -265,9 +266,14 @@ impl Activation {
         name: &str,
         render: Rc<dyn Fn() -> Element>,
     ) -> Result<(), Error> {
-        let (component, view) = self
-            .components
-            .publish(&self.instance, name, move || render())?;
+        let parts = match self.endpoints.get(name) {
+            Some(Endpoint::View { parts, .. }) => parts.as_slice(),
+            // Staging below reports an undeclared or mismatched publication.
+            _ => &[],
+        };
+        let (component, view) =
+            self.components
+                .publish(&self.instance, name, parts, move || render())?;
         self.views.borrow_mut().push(view);
         self.stage(self.capabilities.publish_component(name, component))
     }
@@ -420,6 +426,7 @@ pub(crate) struct Granted {
     /// The manifest's collection requests, which resolve a declared collection type to its
     /// binding.
     pub(crate) requests: Vec<Request>,
+    pub(crate) endpoints: BTreeMap<String, Endpoint>,
     pub(crate) declared: BTreeMap<String, DeclaredPublication>,
     /// Counts the incarnation's running call handlers; the supervisor's factory has no reader
     /// for it, the conformance run does.
@@ -444,6 +451,7 @@ impl Granted {
             requirements,
             collections,
             requests,
+            endpoints,
             declared,
             calls,
         } = self;
@@ -451,6 +459,7 @@ impl Granted {
             instance,
             components,
             collections,
+            endpoints,
             declared,
             capabilities,
             published: RefCell::new(Some(Vec::new())),
@@ -638,7 +647,8 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 configs,
                 requirements,
                 collections,
-                requests: manifest.collection_requests.clone(),
+                requests: manifest.collection_requests,
+                endpoints: manifest.endpoints,
                 declared: declared.clone(),
                 calls: InFlightCalls::default(),
             }

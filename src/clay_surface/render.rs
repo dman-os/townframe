@@ -1,6 +1,10 @@
 //! Projection of a retained [`SurfaceTree`] into the host `VirtualDom`, and the static vocabulary
 //! (tags, attributes, listeners) that projection can name. Ingress validation asks this module
 //! whether a name is projectable, so a batch can never carry a name the renderer cannot emit.
+mod parts;
+use parts::PartBoundary;
+use std::sync::Arc;
+
 use crate::tree::SurfaceNodeId;
 use crate::tree::SurfaceNodeKind;
 use crate::tree::SurfaceTree;
@@ -674,21 +678,24 @@ pub fn render_diff_container(
         };
     }
     static DIFF: std::sync::LazyLock<MountTemplate> =
-        std::sync::LazyLock::new(|| MountTemplate::new("pierre", "diffs-container"));
+        std::sync::LazyLock::new(|| MountTemplate::new("pierre", "diffs-container", &[]));
     // Unlike transparent presentation mounts, a virtualizer measures this host's box.
     attrs.push(Attribute::new("data-ct-box", "", None, false));
     attrs.push(Attribute::new("data-ct-sheet", sheet, None, false));
-    DIFF.project(
-        Some(key.to_string()),
-        attrs.into_boxed_slice(),
-        dioxus_core::DynamicNode::make_node(children.into_iter()),
-    )
+    rsx! { PartBoundary { key: "{key}", mount: DIFF.clone(), host_attrs: attrs, {children.into_iter()} } }
 }
+
+type PartAliases = Arc<[(String, Arc<str>)]>;
 
 /// A presentation's host-owned template. Intern at publication, not per mount or render.
 /// These names have a separate budget: arbitrary guest tags cannot exhaust it.
-#[derive(Clone, Copy, PartialEq)]
-pub struct MountTemplate(Option<Template>);
+#[derive(Clone, PartialEq)]
+pub struct MountTemplate {
+    element: Option<Template>,
+    /// `(local, public)` first-hop mappings, fixed for the life of a publication, not
+    /// interned with the tag: reinstalling a manifest may change its styling contract.
+    aliases: PartAliases,
+}
 
 impl MountTemplate {
     fn tag(owner: &str, binding: &str) -> String {
@@ -715,37 +722,28 @@ impl MountTemplate {
         format!("ct-{slug}-{}", &digest[..8])
     }
 
-    pub fn new(owner: &str, binding: &str) -> Self {
+    /// The headless kit's closed names (including its axes), as a CSS part forwarding list.
+    pub const KIT_EXPORTPARTS: &'static str =
+        include_str!(concat!(env!("OUT_DIR"), "/kit-exportparts"));
+
+    pub fn new(owner: &str, binding: &str, parts: &[String]) -> Self {
         static MOUNTS: NameInterner<Template> = NameInterner::new(4096);
         let tag = Self::tag(owner, binding);
-        Self(match MOUNTS.intern(&tag, element_template) {
-            Ok((_, template)) => Some(template),
-            Err(NamesExhausted) => None,
-        })
+        Self {
+            element: MOUNTS.intern(&tag, element_template).ok().map(|(_, t)| t),
+            aliases: parts
+                .iter()
+                .map(|p| (p.clone(), Arc::from(format!("{binding}-{p}"))))
+                .collect(),
+        }
     }
 
     pub fn render(self, sheet: Option<String>, content: Element) -> Element {
-        let attrs = sheet.map(|css| Attribute::new("data-ct-sheet", css, None, false));
-        self.project(
-            None,
-            attrs.into_iter().collect(),
-            dioxus_core::DynamicNode::make_node(content),
-        )
-    }
-
-    fn project(
-        self,
-        key: Option<String>,
-        attrs: Box<[Attribute]>,
-        child: dioxus_core::DynamicNode,
-    ) -> Element {
-        let Some(template) = self.0 else {
-            return rsx! { p { role: "alert", "Component unavailable: mount name limit reached." } };
-        };
-        Ok(VNode::new(
-            template,
-            dioxus_core::DynamicValues::from_parts(key, Box::new([child]), Box::new([attrs])),
-        ))
+        let host_attrs = sheet
+            .into_iter()
+            .map(|css| Attribute::new("data-ct-sheet", css, None, false))
+            .collect::<Vec<_>>();
+        rsx! { PartBoundary { mount: self, host_attrs, children: content } }
     }
 }
 

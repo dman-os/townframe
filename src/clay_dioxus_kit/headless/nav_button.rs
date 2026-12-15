@@ -13,6 +13,9 @@
 //! * Blitz has no keyboard focus today, so the button is reachable by pointer only there. It is a
 //!   native `<button>` and sets no `tabindex`, which would panic Blitz (`KIT-052`); a renderer
 //!   that has focus makes it keyboard-activatable with no change here.
+//!
+//! Public parts: nav-button nav-button-bar nav-button-bars nav-button-glyph nav-button-icon nav-button-mark
+//! Public parts: kind-sidebar kind-back kind-forward
 use super::part;
 use dioxus::prelude::*;
 

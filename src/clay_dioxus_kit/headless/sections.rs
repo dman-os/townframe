@@ -36,6 +36,9 @@
 //!   it.
 //! * `tabindex` panics Blitz, so keyboard resizing is gated on [`Renderer::takes_focus`], which the host
 //!   sets through [`Split::renderer`]: browser engines turn it on, Blitz leaves it off.
+//!
+//! Public parts: sections-gesture sections-grip sections-handle sections-pane state-open state-collapsed
+//! Public parts: state-idle state-dragging
 use super::part;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;

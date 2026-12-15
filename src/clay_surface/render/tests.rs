@@ -29,6 +29,68 @@ fn binding_identity_is_stable_and_separate_from_guest_names() {
     assert!(!admits_attribute("data-ct-sheet"));
 }
 
+/// Removing a sibling does not retire a grouped CSS alias; removing the last contributor
+/// does. Exercise actual component scope teardown, not just the map's bookkeeping.
+#[test]
+fn only_live_descendants_contribute_public_part_names_to_each_boundary() {
+    use std::cell::Cell;
+
+    fn app(count: Rc<Cell<Option<Signal<usize>>>>) -> Element {
+        let n = use_signal(|| 2_usize);
+        count.set(Some(n));
+        let leaf = MountTemplate::new("provider", "diff", &["tab".into()]);
+        let inner = MountTemplate::new("inner", "frame", &[]).render(None, rsx! {
+            for idx in 0..n() {
+                Fragment { key: "{idx}", {leaf.clone().render(None, rsx! { button { "part": "tab" } })} }
+            }
+        });
+        MountTemplate::new("outer", "workbench", &[]).render(None, inner)
+    }
+    let count = Rc::new(Cell::new(None));
+    let mut dom = VirtualDom::new_with_props(app, Rc::clone(&count));
+    let mut tree: SurfaceTree<()> = SurfaceTree::new();
+    dom.rebuild(&mut tree);
+    let mut n = count.get().unwrap();
+    for count in [2, 1, 0, 2] {
+        dom.in_runtime(|| n.set(count));
+        dom.render_immediate(&mut tree);
+        let root = tree.node(SurfaceNodeId::ROOT).children[0];
+        let frame = tree.node(root).children[0];
+        let exports = |id| {
+            let SurfaceNodeKind::Element { attributes, .. } = &tree.node(id).kind else {
+                panic!("expected a mount")
+            };
+            let AttributeValue::Text(names) = &attributes[&("exportparts".into(), None)] else {
+                panic!("missing forwarding map")
+            };
+            names.split(',').collect::<Vec<_>>()
+        };
+        for ancestor in [root, frame] {
+            let names = exports(ancestor);
+            assert_eq!(
+                names.iter().filter(|name| **name == "diff-tab").count(),
+                usize::from(count > 0)
+            );
+            assert!(!names.contains(&"tab:diff-tab"));
+            assert!(names.contains(&"tabs-tab") && names.contains(&"state-active"));
+        }
+        // Dioxus can leave a placeholder for an empty iteration.
+        let children: Vec<_> = tree
+            .node(frame)
+            .children
+            .iter()
+            .copied()
+            .filter(|id| matches!(tree.node(*id).kind, SurfaceNodeKind::Element { .. }))
+            .collect();
+        assert_eq!(children.len(), count);
+        for child in children {
+            let names = exports(child);
+            assert!(names.contains(&"tab:diff-tab"));
+            assert!(!names.contains(&"diff-tab"));
+        }
+    }
+}
+
 // ── vocabulary snapshots: the probe lists must name every currently-supported entry
 //    (extending vocabulary means extending the probes); a removal or rename then shows
 //    up as a reviewable snapshot diff, and the known-unknowns pin the closed domain ────

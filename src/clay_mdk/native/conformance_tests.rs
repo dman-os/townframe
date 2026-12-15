@@ -120,6 +120,7 @@ impl Incarnations for InProcess {
                 requirements,
                 collections: slots,
                 requests: manifest.collection_requests.clone(),
+                endpoints: manifest.endpoints.clone(),
                 declared,
                 calls: calls.clone(),
             }

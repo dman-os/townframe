@@ -18,7 +18,13 @@ fn canonical_manifest() -> MicroManifest {
     MicroManifest {
         entrypoints: Entrypoints::micro_client(),
         endpoints: BTreeMap::from([
-            ("view".into(), Endpoint::View { implements: None }),
+            (
+                "view".into(),
+                Endpoint::View {
+                    implements: None,
+                    parts: vec![],
+                },
+            ),
             (
                 "increment".into(),
                 Endpoint::Callback {
@@ -181,6 +187,8 @@ fn a_known_endpoint_type_with_malformed_members_is_an_error() {
         serde_json::json!({ "$type": callback, "implements": null }),
         // A view whose `implements` is not an NSID.
         serde_json::json!({ "$type": view, "implements": ["org.example.nav"] }),
+        serde_json::json!({ "$type": view, "parts": "tab" }),
+        serde_json::json!({ "$type": view, "parts": [null] }),
         // No `$type` at all.
         serde_json::json!({ "nsid": "org.example.clay.test.count" }),
     ] {
@@ -189,13 +197,53 @@ fn a_known_endpoint_type_with_malformed_members_is_an_error() {
     }
     assert_eq!(
         endpoint(serde_json::json!({ "$type": view })).unwrap(),
-        Endpoint::View { implements: None }
+        Endpoint::View {
+            implements: None,
+            parts: vec![]
+        }
     );
     // The short `#methodEndpoint` is not a known `$type`: ids are spelled in full.
     assert!(matches!(
         endpoint(serde_json::json!({ "$type": "#methodEndpoint", "nsid": 7 })).unwrap(),
         Endpoint::Other(_)
     ));
+}
+
+#[test]
+fn view_parts_survive_the_wire_and_only_bounded_names_can_be_forwarded() {
+    let mut wire = serde_json::to_value(canonical_manifest()).unwrap();
+    wire["endpoints"]["view"]["parts"] = serde_json::json!(["note-title"]);
+    let manifest: MicroManifest = serde_json::from_value(wire.clone()).unwrap();
+    manifest.validate().unwrap();
+    assert_eq!(serde_json::to_value(manifest).unwrap(), wire);
+    let long = "x".repeat(65);
+    let names: Vec<_> = (0..65).map(|i| format!("part-{i}")).collect();
+    for invalid in [
+        vec![""],
+        vec!["1st"],
+        vec!["a:b"],
+        vec!["a,b"],
+        vec!["x y"],
+        vec!["x", "x"],
+        vec![long.as_str()],
+        names.iter().map(String::as_str).collect(),
+    ] {
+        wire["endpoints"]["view"]["parts"] = serde_json::json!(invalid);
+        assert!(
+            serde_json::from_value::<MicroManifest>(wire.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    wire["endpoints"]["view"]["parts"] = serde_json::json!(["tab"]);
+    wire["endpoints"]["bad:alias"] = wire["endpoints"]["view"].clone();
+    assert!(
+        serde_json::from_value::<MicroManifest>(wire)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
 }
 
 // ── Validation ──

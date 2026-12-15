@@ -14,6 +14,8 @@
 //! A row exists only inside a scaffold in the same Dioxus tree: a list in a Wasm guest renders in
 //! the guest's own tree, where there is no scaffold context, and has to ask the shell to navigate
 //! and cannot mark the open row until the shell can report the open row reactively.
+//!
+//! Public parts: list-row state-current state-idle
 use super::list_details::use_list_details;
 use super::part;
 use dioxus::prelude::*;
