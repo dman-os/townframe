@@ -36,8 +36,8 @@
 //!   it.
 //! * `tabindex` panics Blitz, so keyboard resizing is gated on [`Renderer::takes_focus`], which the host
 //!   sets through [`Split::renderer`]: browser engines turn it on, Blitz leaves it off.
-use dioxus::html::input_data::MouseButton;
 use super::part;
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -91,6 +91,12 @@ pub enum Renderer {
 impl Renderer {
     /// Whether elements take keyboard focus; Blitz panics on `tabindex`.
     pub fn takes_focus(self) -> bool {
+        matches!(self, Self::Browser)
+    }
+
+    /// Whether a component may read its element's rect (`MountedData::get_client_rect`); Blitz has
+    /// no layout at mount time and panics on the read.
+    pub fn measures_layout(self) -> bool {
         matches!(self, Self::Browser)
     }
 

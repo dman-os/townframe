@@ -17,6 +17,7 @@ pub mod drawer;
 pub mod list_details;
 pub mod list_row;
 pub mod nav_button;
+pub mod nav_rack;
 pub mod panel_page;
 pub mod scrub_strip;
 pub mod sections;
@@ -144,7 +145,11 @@ pub(crate) fn focus_on_mount(event: MountedEvent) {
 /// (`None`) adds no token, as its `data-*` attribute is absent. The first token is always the name.
 pub fn part(name: &str, axes: &[(&str, Option<&str>)]) -> String {
     let mut value = String::with_capacity(
-        name.len() + axes.iter().map(|(axis, v)| v.map_or(0, |v| axis.len() + v.len() + 2)).sum::<usize>(),
+        name.len()
+            + axes
+                .iter()
+                .map(|(axis, v)| v.map_or(0, |v| axis.len() + v.len() + 2))
+                .sum::<usize>(),
     );
     value.push_str(name);
     for (axis, axis_value) in axes {

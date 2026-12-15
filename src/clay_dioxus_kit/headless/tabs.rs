@@ -19,10 +19,10 @@
 //!   [`Renderer::takes_focus`]. On Blitz the arrow keys still change the selection, and every tab
 //!   is a tab stop (they are native buttons).
 use super::Orientation;
+use super::part;
 use super::sections::Renderer;
 use super::use_focus_ring;
 use super::use_instance_id;
-use super::part;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -346,11 +346,20 @@ mod tests {
         );
         assert_eq!(page.attr(list, "part").as_deref(), Some("tabs-list"));
         let root = page.by_class("ct-tabs");
-        assert_eq!(page.attr(root, "part").as_deref(), Some("tabs orientation-horizontal"));
+        assert_eq!(
+            page.attr(root, "part").as_deref(),
+            Some("tabs orientation-horizontal")
+        );
         page.assert_axes_mirrored(root);
         assert_eq!(
             page.parts(root),
-            ["tabs-list", "tabs-panel", "tabs-panel", "tabs-panel", "tabs-panel"]
+            [
+                "tabs-list",
+                "tabs-panel",
+                "tabs-panel",
+                "tabs-panel",
+                "tabs-panel"
+            ]
         );
         let overview = page.by_role("tab", "Overview");
         let panel = page.by_role("tabpanel", "Overview body");
