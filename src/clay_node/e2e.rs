@@ -132,6 +132,7 @@ async fn run_fixture(composition: &NodeComposition) -> BTreeMap<String, String> 
         publications: [(
             "view".to_owned(),
             DeclaredPublication {
+                props_schema: None,
                 contract: Contract::Presentation,
             },
         )]

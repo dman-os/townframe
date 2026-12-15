@@ -28,6 +28,7 @@ pub mod egress;
 #[cfg(feature = "test-utils")]
 pub mod lifecycle_conformance;
 pub mod presentation;
+pub mod values;
 pub use presentation::Placement;
 pub use presentation::PresentationHost;
 pub use presentation::Surface;
@@ -45,6 +46,8 @@ pub struct Limits {
 /// published, minted into recipient-local capability references for this incarnation.
 #[derive(Default)]
 pub struct InitialContext {
+    /// Mandatory for any declared writer; empty contexts have no such grants.
+    pub inputs: Option<Arc<capabilities::InputContracts>>,
     /// Opaque, configuration-supplied CBOR.
     pub arguments: Vec<u8>,
     pub configs: BTreeMap<String, DocumentRef>,

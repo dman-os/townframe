@@ -110,6 +110,7 @@ fn manifest() -> MicroManifest {
         endpoints: [(
             Report::NAME.into(),
             Endpoint::View {
+                props: None,
                 implements: None,
                 parts: vec![],
             },
@@ -117,6 +118,8 @@ fn manifest() -> MicroManifest {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schemas: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
         contributions: vec![],

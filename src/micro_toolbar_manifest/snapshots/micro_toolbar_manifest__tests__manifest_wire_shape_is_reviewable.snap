@@ -14,6 +14,36 @@ endpoints:
     $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires: []
 configuration_requests: []
+schemas:
+  - id: org.example.dayframe.toolbar.buttonKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.toolbar.buttonKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.toolbar.button
+    document:
+      defs:
+        main:
+          properties:
+            action:
+              type: unknown
+            icon:
+              type: string
+            label:
+              type: string
+          required:
+            - label
+            - icon
+            - action
+          type: object
+      id: org.example.dayframe.toolbar.button
+      lexicon: 1
+    links:
+      /action:
+        callback: org.example.dayframe.toolbar.action
 collection_contracts:
   - id: org.example.dayframe.toolbar.buttons
     selector_schema: org.example.dayframe.toolbar.buttonSelector

@@ -24,8 +24,8 @@ async fn two_recipients_get_distinct_refs_and_redeem_independently() {
     assert_eq!(ref_a.attachment(), ref_b.attachment());
     assert_eq!(ref_a.attachment(), RowAttachment::Bound(publication));
     assert_ne!(ref_a.recipient_scope(), ref_b.recipient_scope());
-    let proxy_a = ref_a.redeem_presentation().await.unwrap();
-    let proxy_b = ref_b.redeem_presentation().await.unwrap();
+    let proxy_a = ref_a.redeem_presentation(None).await.unwrap();
+    let proxy_b = ref_b.redeem_presentation(None).await.unwrap();
     assert_eq!(proxy_a.component().unwrap(), proxy_b.component().unwrap());
     assert_eq!(consumer_a.proxy_count(), 1);
     drop(proxy_a);
@@ -48,7 +48,7 @@ async fn wrong_contract_use_fails_without_exposing_the_resource() {
         Some(CallError::Capability(CapabilityFailure::ContractMismatch))
     );
     assert_eq!(provider.proxy_count(), 0);
-    assert!(reference.redeem_presentation().await.is_ok());
+    assert!(reference.redeem_presentation(None).await.is_ok());
 }
 
 #[tokio::test]
@@ -63,7 +63,7 @@ async fn lease_drop_and_provider_closure_make_retained_proxies_inert_but_droppab
     let proxy = consumer
         .mint(&lease.publication())
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     assert!(proxy.component().is_ok());
@@ -77,7 +77,7 @@ async fn lease_drop_and_provider_closure_make_retained_proxies_inert_but_droppab
     let proxy = consumer
         .mint(&lease.publication())
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     host.close_instance(&instance).unwrap();
@@ -98,7 +98,7 @@ async fn stale_cleanup_cannot_revoke_a_replacement_publication() {
     let stale_proxy = consumer
         .mint(&stale.publication())
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     host.close_instance(&instance).unwrap();
@@ -118,7 +118,7 @@ async fn stale_cleanup_cannot_revoke_a_replacement_publication() {
     let fresh_proxy = consumer
         .mint(&fresh.publication())
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     assert!(fresh_proxy.component().is_ok());
@@ -142,13 +142,13 @@ async fn limits_release_capacity_on_drop() {
         lease.reference().err(),
         Some(CapabilityFailure::LimitExceeded)
     );
-    let proxy = reference.redeem_presentation().await.unwrap();
+    let proxy = reference.redeem_presentation(None).await.unwrap();
     assert_eq!(
-        reference.redeem_presentation().await.err(),
+        reference.redeem_presentation(None).await.err(),
         Some(CapabilityFailure::LimitExceeded)
     );
     drop(proxy);
-    assert!(reference.redeem_presentation().await.is_ok());
+    assert!(reference.redeem_presentation(None).await.is_ok());
     drop(reference);
     assert_eq!(provider.reference_count(), 0);
     assert!(lease.reference().is_ok());

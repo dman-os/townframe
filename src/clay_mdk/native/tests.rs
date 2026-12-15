@@ -82,6 +82,66 @@ struct Spec {
     requirements: BTreeMap<String, Requirement>,
 }
 
+#[test]
+fn view_props_value_schema_admission_is_atomic() {
+    let mut schemas = super::ValueSchemas::default();
+    let valid = crate::ValueSchema::main(
+        "org.example.cards.title",
+        serde_json::json!({"type":"string"}),
+        [],
+    );
+    let missing_contract = crate::ValueSchema::main(
+        "org.example.cards.input",
+        serde_json::json!({
+            "type":"object", "required":["action"],"properties":{"action":{"type":"unknown"}}
+        }),
+        [],
+    );
+    assert!(schemas.admit(&[valid.clone(), missing_contract]).is_err());
+    assert!(!schemas.contains(&valid.id));
+    schemas.admit(std::slice::from_ref(&valid)).unwrap();
+    let conflicting =
+        crate::ValueSchema::main(valid.id.as_str(), serde_json::json!({"type":"boolean"}), []);
+    assert!(schemas.admit(&[conflicting]).is_err());
+}
+
+#[test]
+fn view_props_value_requires_real_tags_at_declared_paths() {
+    use clay_guest_session::capabilities::PublicationEndpoint;
+    use clay_guest_session::capabilities::RowAttachment;
+    use clay_guest_session::values::ValueValidator;
+    let schemas = super::ValueSchemas::default();
+    let root = LexRef::literal("org.example.clay.shell#root");
+    let links = [RowAttachment::Endpoint(PublicationEndpoint {
+        micro: clay_host::MicroId::new("root"),
+        publication: "presentation".into(),
+        contract: Contract::Presentation,
+    })];
+    let record = |value| {
+        ciborium::Value::Map(vec![
+            ("title".into(), "Root".into()),
+            ("content".into(), value),
+        ])
+    };
+    let tag = ciborium::Value::Tag(43000, Box::new(0.into()));
+    schemas
+        .validate(&root, &record(tag.clone()), &links)
+        .unwrap();
+    let fake = ciborium::Value::Map(vec![
+        ("$type".into(), crate::manifest::LINK_TYPE.into()),
+        ("index".into(), 0.into()),
+    ]);
+    assert!(schemas.validate(&root, &record(fake), &links).is_err());
+    let mut extra = record(tag.clone());
+    extra.as_map_mut().unwrap().push(("other".into(), tag));
+    assert!(schemas.validate(&root, &extra, &links).is_err());
+    assert!(
+        schemas
+            .validate(&LexRef::literal("org.example.missing"), &0.into(), &[])
+            .is_err()
+    );
+}
+
 struct Rig {
     host: Host,
     resources: Resources,
@@ -94,6 +154,8 @@ impl Rig {
             NativeComponents::new(&host),
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+            super::ValueSchemas::test_rows(false),
+            [],
         );
         resources
             .collections
@@ -120,6 +182,8 @@ impl Rig {
             endpoints: spec.endpoints,
             requires: spec.requires,
             configuration_requests: vec![],
+            schemas: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: spec.requests,
             contributions: vec![],
@@ -147,6 +211,7 @@ fn view(name: &str) -> (String, Endpoint) {
     (
         name.into(),
         Endpoint::View {
+            props: None,
             implements: None,
             parts: vec![],
         },
@@ -224,6 +289,7 @@ async fn declared_presentations_are_published_by_name_and_leased() {
                     (
                         "detail".into(),
                         Endpoint::View {
+                            props: None,
                             implements: None,
                             parts: vec!["title".into()],
                         },
@@ -643,7 +709,19 @@ async fn a_published_call_serves_typed_requests_and_reports_handler_rejections()
 #[tokio::test(flavor = "current_thread")]
 async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() {
     in_local_set(async {
-        let rig = Rig::new();
+        struct LinkedRows;
+        impl CollectionDecl for LinkedRows {
+            const NSID: &'static str = ROWS;
+            type Key = String;
+            type Value = crate::host::RootRow;
+        }
+        let mut rig = Rig::new();
+        let inputs = std::sync::Arc::get_mut(&mut rig.resources.inputs).unwrap();
+        inputs.validator = super::ValueSchemas::test_rows(true);
+        inputs.endpoints.insert(
+            clay_host::MicroId::from(&crate::MicroId::local("native.late")),
+            declared_endpoints(&crate::ManifestBuilder::new().view::<DetailPub>().build()),
+        );
         let writer = rig.micro(
             "native.late",
             Spec {
@@ -651,7 +729,7 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
                 ..writes_rows()
             },
             |context| async move {
-                let rows = context.registration::<Rows>().unwrap();
+                let rows = context.registration::<LinkedRows>().unwrap();
                 context.publish::<DetailPub>(blank)?;
                 // The handler runs long after `activate` returned and its staged handles moved.
                 context.publish_call("attach", move |publication: String| {
@@ -659,7 +737,10 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
                     async move {
                         rows.put(
                             &"late".to_owned(),
-                            &"Late".to_owned(),
+                            &crate::host::RootRow {
+                                title: "Late".into(),
+                                content: crate::Link::at(0),
+                            },
                             vec![crate::RowLink::by_name(publication)],
                         )
                         .await?;
@@ -669,7 +750,9 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
                 Ok(())
             },
         );
-        let watched = Rc::new(RefCell::new(None::<Collection<String, String>>));
+        let watched = Rc::new(RefCell::new(
+            None::<Collection<String, crate::host::RootRow>>,
+        ));
         let attach = Rc::new(RefCell::new(None::<Capability>));
         let reader = rig.micro(
             "native.reader",
@@ -689,7 +772,7 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
                     let watched = Rc::clone(&watched);
                     let attach = Rc::clone(&attach);
                     async move {
-                        *watched.borrow_mut() = context.collection::<Rows>();
+                        *watched.borrow_mut() = context.collection::<LinkedRows>();
                         *attach.borrow_mut() = context.require("attach").cloned();
                         Ok(())
                     }
@@ -809,6 +892,8 @@ fn declared_endpoints_keep_the_manifest_contract_and_skip_unknown_members() {
         .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schemas: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
         contributions: vec![],
@@ -836,6 +921,8 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
             endpoints: [view("view")].into(),
             requires: vec![],
             configuration_requests: vec![],
+            schemas: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: vec![Request {
                 binding: "roots".into(),

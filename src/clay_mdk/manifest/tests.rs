@@ -21,6 +21,7 @@ fn canonical_manifest() -> MicroManifest {
             (
                 "view".into(),
                 Endpoint::View {
+                    props: None,
                     implements: None,
                     parts: vec![],
                 },
@@ -57,6 +58,8 @@ fn canonical_manifest() -> MicroManifest {
                 delete: false,
             }],
         }],
+        schemas: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![CollectionContract {
             id: nsid("tallies").into(),
             selector_schema: nsid("tallySelector").into(),
@@ -189,6 +192,7 @@ fn a_known_endpoint_type_with_malformed_members_is_an_error() {
         serde_json::json!({ "$type": view, "implements": ["org.example.nav"] }),
         serde_json::json!({ "$type": view, "parts": "tab" }),
         serde_json::json!({ "$type": view, "parts": [null] }),
+        serde_json::json!({ "$type": view, "props": null }),
         // No `$type` at all.
         serde_json::json!({ "nsid": "org.example.clay.test.count" }),
     ] {
@@ -198,6 +202,7 @@ fn a_known_endpoint_type_with_malformed_members_is_an_error() {
     assert_eq!(
         endpoint(serde_json::json!({ "$type": view })).unwrap(),
         Endpoint::View {
+            props: None,
             implements: None,
             parts: vec![]
         }
@@ -207,6 +212,43 @@ fn a_known_endpoint_type_with_malformed_members_is_an_error() {
         endpoint(serde_json::json!({ "$type": "#methodEndpoint", "nsid": 7 })).unwrap(),
         Endpoint::Other(_)
     ));
+}
+
+#[test]
+fn view_props_declaration_round_trips_and_checks_schema_authority() {
+    let mut wire = serde_json::to_value(canonical_sidecar()).unwrap();
+    let view = &mut wire["endpoints"]["view"];
+    assert!(view.get("props").is_none());
+    view["props"] = serde_json::json!("org.example.test.counter.card#input");
+    let sidecar: Sidecar = serde_json::from_value(wire.clone()).unwrap();
+    sidecar.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&sidecar).unwrap()["endpoints"]["view"],
+        wire["endpoints"]["view"]
+    );
+    wire["endpoints"]["view"]["props"] = serde_json::json!("other.example.cards#input");
+    let foreign: Sidecar = serde_json::from_value(wire.clone()).unwrap();
+    assert!(foreign.validate().unwrap_err().contains("view props"));
+    wire["schema_requests"] = serde_json::json!(["other.example.cards#input"]);
+    serde_json::from_value::<Sidecar>(wire.clone())
+        .unwrap()
+        .validate()
+        .unwrap();
+    wire["endpoints"]["view"]["props"] = serde_json::json!("not a schema");
+    assert!(serde_json::from_value::<Sidecar>(wire).is_err());
+}
+
+#[test]
+fn view_props_declaration_is_not_a_call_or_a_runtime_name() {
+    let mut wire = serde_json::to_value(canonical_manifest()).unwrap();
+    wire["endpoints"]["increment"]["props"] =
+        serde_json::json!("org.example.test.counter.card#input");
+    assert!(serde_json::from_value::<MicroManifest>(wire).is_err());
+    let mut manifest = canonical_manifest();
+    manifest
+        .endpoints
+        .insert("$cb/1".into(), manifest.endpoints["increment"].clone());
+    assert!(manifest.validate().is_err());
 }
 
 #[test]
@@ -735,6 +777,9 @@ fn the_manifest_lexicon_admits_and_states_the_wire() {
     wire.as_object_mut().unwrap().remove("endpoints");
     assert!(!main.is_valid(&wire), "`endpoints` is required");
 
+    let view = def_validator(&document, "viewEndpoint");
+    assert!(view.is_valid(&serde_json::json!({"props": "org.example.cards#input"})));
+    assert!(!view.is_valid(&serde_json::json!({"props": 7})));
     let endpoints = serde_json::to_value(canonical_manifest().endpoints).unwrap();
     for (name, endpoint) in endpoints.as_object().unwrap() {
         let (nsid, def) = endpoint["$type"]

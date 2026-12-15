@@ -10,6 +10,7 @@ interface capability-bank {
     use presentation.{component-ref};
 
     variant capability-error {
+        invalid-props(string),
         contract-mismatch,
         revoked,
         limit-exceeded,

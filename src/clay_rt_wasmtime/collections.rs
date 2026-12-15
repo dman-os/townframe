@@ -162,6 +162,7 @@ fn write_failure(failure: WriteFailure) -> registration_wit::MutationError {
         WriteFailure::KeyTooLarge => registration_wit::MutationError::KeyTooLarge,
         WriteFailure::ValueTooLarge => registration_wit::MutationError::ValueTooLarge,
         WriteFailure::RowLimit => registration_wit::MutationError::RowLimit,
+        WriteFailure::InvalidValue => registration_wit::MutationError::InvalidValue,
         WriteFailure::InvalidAttachment => registration_wit::MutationError::InvalidAttachment,
         WriteFailure::CapabilityLimit => registration_wit::MutationError::CapabilityLimit,
     }
@@ -322,6 +323,9 @@ fn value_from_wire(
 
 fn capability_error(failure: CapabilityFailure) -> cap_wit::CapabilityError {
     match failure {
+        CapabilityFailure::InvalidProps(reason) => {
+            cap_wit::CapabilityError::InvalidProps(reason.into())
+        }
         CapabilityFailure::ContractMismatch => cap_wit::CapabilityError::ContractMismatch,
         CapabilityFailure::Revoked => cap_wit::CapabilityError::Revoked,
         CapabilityFailure::LimitExceeded => cap_wit::CapabilityError::LimitExceeded,
@@ -474,7 +478,7 @@ impl<T: 'static> cap_wit::HostCapabilityRefWithStore<T> for HasSelf<WasmStoreSta
         reference: Resource<CapabilityRef>,
     ) -> wasmtime::Result<Result<Resource<PresentationComponent>, cap_wit::CapabilityError>> {
         let (reference, wake) = shared(accessor, &reference, CapabilityRef::share);
-        match awaited(wake, reference.redeem_presentation()).await {
+        match awaited(wake, reference.redeem_presentation(None)).await {
             Ok(component) => {
                 accessor.with(|mut access| Ok(Ok(access.get().table.push(component)?)))
             }

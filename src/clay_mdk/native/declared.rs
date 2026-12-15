@@ -45,6 +45,14 @@ pub fn declared_rows(
     let manifest = &sidecar.manifest;
     let mut bindings = DeclaredRows::new();
     for contribution in &manifest.contributions {
+        if contribution.links.len()
+            > clay_guest_session::collections::CollectionLimits::default().capabilities_per_value
+        {
+            return Err(format!(
+                "contribution {:?} has too many links",
+                contribution.id
+            ));
+        }
         let mut attachments = vec![None; contribution.links.len()];
         for link in &contribution.links {
             let endpoint = manifest

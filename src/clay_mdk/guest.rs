@@ -824,6 +824,7 @@ impl From<documents::DocumentError> for Error {
 impl From<capability_bank::CapabilityError> for Error {
     fn from(error: capability_bank::CapabilityError) -> Self {
         match error {
+            capability_bank::CapabilityError::InvalidProps(reason) => Self::Rejected(reason),
             capability_bank::CapabilityError::ContractMismatch => Self::Denied,
             capability_bank::CapabilityError::Revoked => Self::Revoked,
             capability_bank::CapabilityError::LimitExceeded => Self::Limit,
@@ -853,6 +854,7 @@ impl From<collection_registration::MutationError> for Error {
             }
             // The host's rejection keeps the WIT's word, `attachment`, until the 0.5.0 bump: the
             // in-process backend says the same and the conformance run asserts it for both.
+            MutationError::InvalidValue => Self::Rejected("row violates collection schema".into()),
             MutationError::InvalidAttachment => {
                 Self::Rejected("row names an attachment it does not carry".into())
             }

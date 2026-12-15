@@ -13,6 +13,9 @@
 //! a supervisor driving native micros runs inside a `tokio::task::LocalSet`.
 
 mod declared;
+mod values;
+use clay_guest_session::values::ValueValidator;
+pub use values::ValueSchemas;
 
 pub use clay_docs::DocumentService;
 pub use clay_host::CollectionRegistry;
@@ -91,18 +94,28 @@ use tokio::task::JoinSet;
 /// renderer there is, and a guest's surface can only attach to a registry that owns surfaces.
 #[derive(Clone)]
 pub struct Resources {
+    pub inputs: Arc<clay_guest_session::capabilities::InputContracts>,
     pub components: NativeComponents,
     pub documents: DocumentService,
     pub collections: CollectionRegistry<BytesRegistrations>,
 }
 
 impl Resources {
-    pub fn new(
+    pub fn new<'a>(
         components: NativeComponents,
         documents: DocumentService,
         collections: CollectionRegistry<BytesRegistrations>,
+        validator: Arc<dyn ValueValidator>,
+        catalog: impl IntoIterator<Item = (clay_host::MicroId, &'a MicroManifest)>,
     ) -> Self {
         Self {
+            inputs: Arc::new(clay_guest_session::capabilities::InputContracts {
+                validator,
+                endpoints: catalog
+                    .into_iter()
+                    .map(|(micro, manifest)| (micro, declared_endpoints(manifest)))
+                    .collect(),
+            }),
             components,
             documents,
             collections,
@@ -242,6 +255,7 @@ impl Activation {
         match self.declared.get(name) {
             Some(DeclaredPublication {
                 contract: Contract::Call(nsid),
+                ..
             }) => nsid.clone(),
             _ => panic!("the manifest declares no call publication {name:?}"),
         }
@@ -594,8 +608,10 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             capabilities.attach_activator(activator);
             capabilities.attach_own(&micro, &declared);
+            capabilities.attach_inputs(resources.inputs.clone());
             let sessions =
-                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default());
+                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default())
+                    .with_validator(resources.inputs.validator.clone());
             let configs = grant_configs(&resources.documents, &host, &instance, &manifest)?
                 .into_iter()
                 .map(|(binding, document)| (binding, Config::in_process(document)))
@@ -717,7 +733,17 @@ pub(crate) fn declared_endpoints(
         .iter()
         .filter_map(|(name, endpoint)| {
             let contract = admitted_endpoint(endpoint)?;
-            Some((name.clone(), DeclaredPublication { contract }))
+            let props_schema = match endpoint {
+                Endpoint::View { props, .. } => props.clone(),
+                _ => None,
+            };
+            Some((
+                name.clone(),
+                DeclaredPublication {
+                    contract,
+                    props_schema,
+                },
+            ))
         })
         .collect()
 }
@@ -780,6 +806,7 @@ impl From<CapabilityFailure> for Error {
         match failure {
             CapabilityFailure::Revoked => Self::Revoked,
             CapabilityFailure::Unavailable => Self::Unavailable,
+            CapabilityFailure::InvalidProps(reason) => Self::Rejected(reason.into()),
             CapabilityFailure::ContractMismatch => Self::Denied,
             CapabilityFailure::LimitExceeded => Self::Limit,
         }
@@ -796,6 +823,7 @@ impl From<clay_guest_session::collections::WriteFailure> for Error {
             WriteFailure::KeyTooLarge | WriteFailure::ValueTooLarge => {
                 Self::Rejected("row exceeds the collection's size limits".into())
             }
+            WriteFailure::InvalidValue => Self::Rejected("row violates collection schema".into()),
             WriteFailure::InvalidAttachment => {
                 Self::Rejected("row names an attachment it does not carry".into())
             }

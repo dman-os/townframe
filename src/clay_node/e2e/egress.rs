@@ -230,6 +230,7 @@ async fn run_fixture(
         publications: [(
             "view".to_owned(),
             DeclaredPublication {
+                props_schema: None,
                 contract: Contract::Presentation,
             },
         )]

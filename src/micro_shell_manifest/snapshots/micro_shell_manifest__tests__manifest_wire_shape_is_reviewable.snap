@@ -59,6 +59,47 @@ configuration_requests:
         write: true
         create: false
         delete: false
+schemas:
+  - id: org.example.dayframe.shell.panelKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.shell.panelKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.shell.panel
+    document:
+      defs:
+        main:
+          properties:
+            content:
+              type: unknown
+            details:
+              type: unknown
+            home:
+              type: boolean
+            sockets:
+              items:
+                enum:
+                  - sidebar
+                  - list
+                  - details
+                  - sheet
+                type: string
+              type: array
+            title:
+              type: string
+          required:
+            - title
+            - sockets
+            - content
+          type: object
+      id: org.example.dayframe.shell.panel
+      lexicon: 1
+    links:
+      /content: presentation
+      /details: presentation
 collection_contracts:
   - id: org.example.dayframe.shell.panels
     selector_schema: org.example.dayframe.shell.panelSelector

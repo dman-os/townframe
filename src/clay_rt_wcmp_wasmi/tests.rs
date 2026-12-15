@@ -103,6 +103,7 @@ fn counter_context() -> InitialContext {
     use clay_guest_session::capabilities::Contract;
     use clay_guest_session::capabilities::DeclaredPublication;
     let presentation = || DeclaredPublication {
+        props_schema: None,
         contract: Contract::Presentation,
     };
     InitialContext {
@@ -112,12 +113,14 @@ fn counter_context() -> InitialContext {
             (
                 "count".to_owned(),
                 DeclaredPublication {
+                    props_schema: None,
                     contract: Contract::Call(Nsid::literal("org.example.dayframe.counter.count")),
                 },
             ),
             (
                 "increment".to_owned(),
                 DeclaredPublication {
+                    props_schema: None,
                     contract: Contract::Call(Nsid::literal("org.example.dayframe.toolbar.action")),
                 },
             ),
@@ -793,6 +796,7 @@ fn full_grant(
     micro: &str,
 ) -> clay_host::Grant<clay_guest_session::collections::BytesRegistrations> {
     clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: clay_host::MicroId::new(micro),
         writer: clay_collection::WriterId::new(
@@ -1405,7 +1409,7 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
         .table
         .get(&ref_a)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy_a = reader_a.table.push(redeemed_a).unwrap();
@@ -1413,7 +1417,7 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
         .table
         .get(&ref_b)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy_b = reader_b.table.push(redeemed_b).unwrap();
@@ -1438,7 +1442,7 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
         .table
         .get(&ref_b)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     assert_eq!(redeemed_b_again.component().unwrap(), component);
@@ -1531,7 +1535,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         .table
         .get(&reference)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy = reader.table.push(redeemed).unwrap();
@@ -1583,7 +1587,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         .table
         .get(&reference)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy = reader.table.push(redeemed).unwrap();
@@ -1749,7 +1753,7 @@ async fn capability_table_resources_release_session_limits_on_drop() {
         .table
         .get(&reference)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy = state.table.push(redeemed).unwrap();
@@ -1758,7 +1762,7 @@ async fn capability_table_resources_release_session_limits_on_drop() {
             .table
             .get(&reference)
             .unwrap()
-            .redeem_presentation()
+            .redeem_presentation(None)
             .await
             .err(),
         Some(CapabilityFailure::LimitExceeded)
@@ -1773,7 +1777,7 @@ async fn capability_table_resources_release_session_limits_on_drop() {
         .table
         .get(&reference)
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
     let proxy = state.table.push(redeemed).unwrap();
