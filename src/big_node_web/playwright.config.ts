@@ -16,6 +16,13 @@ export default defineConfig({
     browserName: "chromium",
     ...devices["Desktop Chrome"],
     trace: "retain-on-failure",
+    // The `#net` fixture serves HTTPS with a certificate it signs itself.
+    ignoreHTTPSErrors: true,
+    // ... at `net.example.org`, which it resolves to itself: a permbind names no private address,
+    // and where a public name resolves is the browser's own affair.
+    launchOptions: {
+      args: ["--host-resolver-rules=MAP net.example.org 127.0.0.1"],
+    },
   },
   webServer: {
     // BIG_NODE_WEB_DEV=1 serves the lighter wasm-dev build, for debug cycles.
