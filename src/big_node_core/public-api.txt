@@ -49,13 +49,13 @@ pub mod big_node_core::peers
 pub struct big_node_core::BlobsBackend  { storage: big_blobs :: Storage, upload_hold_grace: Option < std :: time :: Duration > }
 pub struct big_node_core::Config  { identity_seed: [u8 ; 32], hive: big_hive :: Config, sql: Database, schemas: Arc < SchemaRepo >, secrets: Arc < SecretStore >, index_concurrency: NonZeroUsize, peers: Option < peers :: PeersConfig >, allow_slot_takeover: bool, core_component: Arc < [u8] > }
 pub struct big_node_core::CoreNode  { node_id: String, hive: Arc < big_cabinet :: hive :: Hive >, sql: Database, acting: big_cabinet :: hive :: Acting, authority: Authority, docs_actor: OpenedActor, docs_namespace: Namespace, drawers_actor: OpenedActor, drawers_namespace: Namespace, blobs_actor: OpenedActor, blobs_namespace: Namespace, blobs: big_blobs :: Blobs, blob_workers: big_blobs :: workers :: BlobWorkers, nodules_actor: OpenedActor, cartridges_actor: OpenedActor, dispatch_actor: OpenedActor, indexes: Arc < Indexes >, docs: DocsRepo, drawers: Drawers, default_drawer: DrawerRef, dispatch: Dispatch, executor: Arc < dyn NoduleExecutor >, nodules: Nodules, cartridges: Cartridges, core_component: Arc < [u8] >, peers: Option < peers :: Peers > }
-pub struct big_node_core::ExecutorDeps  { blobs: Arc < BlobService >, dispatch: service_client_core_rs :: transport :: Client < DispatchProtocol >, core_cartridge: CartridgeId }
+pub struct big_node_core::ExecutorDeps  { blobs: Arc < BlobService >, dispatch: service_client_core_rs :: transport :: Client < DispatchProtocol >, core_cartridge: CartridgeId, net_platform: big_nodule_exec :: egress :: NetPlatform }
 pub struct big_node_core::IdentityKeyring< 'a >  { 0: & 'a SecretStore }
 pub struct big_node_core::StopToken  {  }
 pub struct big_node_core::peers::NodeTicket  { addr: iroh :: EndpointAddr, card: ContactCard }
 pub struct big_node_core::peers::Peers  {  }
 pub struct big_node_core::peers::PeersConfig  { loopback_only: bool, listen_port: Option < u16 >, relays: Vec < iroh :: RelayUrl >, dial: Vec < DialTarget >, initial_backoff: Duration, max_backoff: Duration }
-pub trait big_node_core::NodeComposition { async fn boot_blobs (& mut self) -> Res < BlobsBackend >; async fn executor (& mut self , deps : ExecutorDeps) -> Res < HostedExecutor > }
+pub trait big_node_core::NodeComposition { fn net_platform (& self) -> big_nodule_exec :: egress :: NetPlatform; async fn boot_blobs (& mut self) -> Res < BlobsBackend >; async fn executor (& mut self , deps : ExecutorDeps) -> Res < HostedExecutor > }
 pub type big_node_core::HostedExecutor = (Arc < dyn NoduleExecutor > , service_utils_rs :: StopToken)
 pub use big_node_core::info :: GET_NODE_INFO
 pub use big_node_core::info :: GetNodeInfo
