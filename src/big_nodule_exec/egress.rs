@@ -442,6 +442,15 @@ fn browser_cannot_send(method: &Method, uri: &Uri, headers: &HeaderMap) -> Optio
     if uri.scheme_str() != Some("https") {
         return Some("a browser-workable `#net` permbind reaches HTTPS only".to_owned());
     }
+    // `fetch` refuses to construct a request from a URL that carries credentials, so what a
+    // native client would turn into a Basic `authorization` header is a request the web cannot
+    // make at all.
+    if uri
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Some("a browser never sends the credentials in a URL".to_owned());
+    }
     if !PermbindNet::browser_allows_method(method.as_str()) {
         return Some(format!("a browser never sends `{method}`"));
     }
