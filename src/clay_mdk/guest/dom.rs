@@ -301,7 +301,9 @@ impl dioxus_html::RenderedElementBacking for GuestElement {
 
 /// What the guest's standard `document::*` head components have asked for. `document::Style`
 /// with inline text sets the stylesheet that [`GuestDom::render`] sends each mount as
-/// `set-style-sheet` (the latest one wins). A `<link>` (which `document::Stylesheet` and
+/// `set-style-sheet` (the latest one wins), and so does [`crate::hooks::Stylesheet`], which
+/// writes the same head element on every render because `document::Style` creates it only once.
+/// A `<link>` (which `document::Stylesheet` and
 /// `document::Style { href }` create) and a `<script>` would make the host fetch or run
 /// something, which is egress with no capability to grant it, so they are refused: the next
 /// flush fails with `invalid-batch`. Other head elements (`<meta>`, the title) are inert and

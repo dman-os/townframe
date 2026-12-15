@@ -634,18 +634,72 @@ pub(crate) fn intern_custom_element(
     interner: &NameInterner<Template>,
     name: &str,
 ) -> Result<&'static str, NamesExhausted> {
-    interner
-        .intern(name, |tag| {
-            // The shape every static tag's template has: the element with one slot for the spread
-            // attributes and one for its children.
-            let mut builder = RuntimeTemplateBuilder::default();
-            builder.open_element(tag, None);
-            builder.dynamic_attr();
-            builder.dynamic_node(false);
-            builder.close_element();
-            builder.finish()
+    interner.intern(name, element_template).map(|(tag, _)| tag)
+}
+
+fn element_template(tag: &'static str) -> Template {
+    // One slot for the spread attributes and one for children.
+    let mut builder = RuntimeTemplateBuilder::default();
+    builder.open_element(tag, None);
+    builder.dynamic_attr();
+    builder.dynamic_node(false);
+    builder.close_element();
+    builder.finish()
+}
+
+/// A presentation's host-owned template. Intern at publication, not per mount or render.
+/// These names have a separate budget: arbitrary guest tags cannot exhaust it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MountTemplate(Option<Template>);
+
+impl MountTemplate {
+    fn tag(owner: &str, binding: &str) -> String {
+        // The supervisor names the instance by its stable micro id, not its live handle.
+        // Hash the unabridged identity, including punctuation lost in the readable slug.
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"micros/")
+            .update(owner.as_bytes())
+            .update(b"\0")
+            .update(binding.as_bytes());
+        let digest = hash.finalize().to_hex();
+        let slug: String = binding
+            .bytes()
+            .take(MAX_CUSTOM_ELEMENT_NAME_BYTES - 12)
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    char::from(b.to_ascii_lowercase())
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = if slug.is_empty() { "view" } else { &slug };
+        format!("ct-{slug}-{}", &digest[..8])
+    }
+
+    pub fn new(owner: &str, binding: &str) -> Self {
+        static MOUNTS: NameInterner<Template> = NameInterner::new(4096);
+        let tag = Self::tag(owner, binding);
+        Self(match MOUNTS.intern(&tag, element_template) {
+            Ok((_, template)) => Some(template),
+            Err(NamesExhausted) => None,
         })
-        .map(|(tag, _)| tag)
+    }
+
+    pub fn render(self, sheet: Option<String>, content: Element) -> Element {
+        let Some(template) = self.0 else {
+            return rsx! { p { role: "alert", "Component unavailable: mount name limit reached." } };
+        };
+        let attrs = sheet.map(|css| Attribute::new("data-ct-sheet", css, None, false));
+        Ok(VNode::new(
+            template,
+            dioxus_core::DynamicValues::from_parts(
+                None,
+                Box::new([dioxus_core::DynamicNode::make_node(content)]),
+                Box::new([attrs.into_iter().collect()]),
+            ),
+        ))
+    }
 }
 
 fn render_custom_element(

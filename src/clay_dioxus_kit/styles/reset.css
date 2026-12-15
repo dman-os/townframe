@@ -9,8 +9,8 @@
     min-height: 100%;
   }
 
-  /* A micro's mount root (`clay_dioxus`' `ShadowMount`) only hosts its shadow root. */
-  [data-dioxus-shadow] {
+  /* Presentation hosts do not introduce a layout box, including on light-DOM renderers. */
+  [data-ct-mount] {
     display: contents;
   }
 
