@@ -18,15 +18,19 @@ the kit needs one that imports WASI 0.3 only, so it builds the same release for 
   `__wasm_init_memory`.
 - Toolchain: the townframe dev shell's nightly Rust (`wasm32-wasip3` target, cargo through mbx)
   and wasi-sdk 35 for the C parts and bindgen's libclang.
-- Output SHA-256: [`componentize-qjs-runtime.sha256`](componentize-qjs-runtime.sha256)
-  (`e0fccd24…`), reproduced from a clean checkout on Linux x86-64.
+- Output SHA-256: [`componentize-qjs-runtime.sha256`](componentize-qjs-runtime.sha256).
+  Release panic locations include absolute dependency paths. `build.sh` remaps Cargo home and the
+  Rust sysroot to `/cargo` and `/rust` and uses the upstream lockfile. Two separate checkouts with
+  different Cargo home paths produced byte-identical `50f5437f…` modules on Linux x86-64 with
+  `rustc 923c95cdf` and `wasi-sdk-35.0-x86_64-linux.tar.gz` (SHA-256
+  `92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72`).
 
 ## Build
 
 ```sh
 git clone https://github.com/andreiltd/componentize-qjs && git -C componentize-qjs checkout 2720c11a
 nix develop -c env WASI_SDK=/path/to/wasi-sdk-35 \
-  bash src/big_ndk_ts/runtime/build.sh "$PWD/componentize-qjs" componentize_qjs_runtime.wasm
+  bash src/big_ndk_ts/runtime/build.sh "$PWD/componentize-qjs" "$PWD/componentize_qjs_runtime.wasm"
 ```
 
 `build.sh` applies the patch, builds, prints the SHA-256 and reverts the patch, leaving the
