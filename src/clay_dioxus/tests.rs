@@ -466,6 +466,82 @@ fn failed_factory_reports_the_error_and_revokes_escaped_writers() {
 }
 
 #[test]
+fn one_resize_delivery_survives_a_sibling_commit_but_not_listener_or_id_reuse() {
+    let (_host, owner, mount, _) = mounted_writer();
+    let slot = Rc::new(RefCell::new(None));
+    let capture = Rc::clone(&slot);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let received_capture = Rc::clone(&received);
+    let content = || {
+        [
+            Mutation::CreateElement(("section".into(), None)),
+            Mutation::SetId(3),
+            Mutation::AddEventListener("resize".into()),
+            Mutation::AppendChildren(1),
+        ]
+    };
+    let factory = SurfaceFactory(Rc::new(move |_, writer| {
+        let mut batch = counter_initial_batch();
+        batch.extend([
+            Mutation::PushId(1),
+            Mutation::AddEventListener("resize".into()),
+            Mutation::Pop,
+        ]);
+        batch.extend(content());
+        writer.apply(&batch)?;
+        *capture.borrow_mut() = Some(writer.clone());
+        let received = Rc::clone(&received_capture);
+        Ok(SurfaceSession::new(move |event| {
+            assert_eq!(event.name, "resize");
+            received.borrow_mut().push(event.element);
+            if event.element == 1 {
+                writer
+                    .apply(&counter_text_update_batch("measured"))
+                    .unwrap();
+            }
+            EventResponse::default()
+        }))
+    }));
+    fn app((mount, owner, factory): (SharedMount, Instance, SurfaceFactory)) -> Element {
+        rsx! { MountedSurface { template: MountTemplate::new(&owner.name, "view"), mount, owner, factory } }
+    }
+    let mut dom = VirtualDom::new_with_props(app, (SharedMount(mount), owner, factory));
+    let mut tree = SurfaceTree::new();
+    dom.rebuild(&mut tree);
+    let writer = slot.borrow().clone().unwrap();
+    let resize = |tree: &SurfaceTree, dom: &VirtualDom, tag, height| {
+        let size = dioxus_html::geometry::PixelsSize::new(800.0, height);
+        let data = dioxus_html::SerializedResizeData::new(size, size);
+        dom.runtime().handle_event_for_target(
+            RenderTargetId::ROOT,
+            "resize",
+            dioxus_core::Event::new(EventData::Resize(data).into_any(), false),
+            tree.listener_id(tag, "resize").unwrap(),
+        );
+    };
+    // ResizeObserver calls both listeners before the host can project the first commit.
+    resize(&tree, &dom, "button", 512.0);
+    resize(&tree, &dom, "section", 60706.0);
+    assert_eq!(&*received.borrow(), &[1, 3]);
+    writer
+        .apply(&[
+            Mutation::PushId(3),
+            Mutation::RemoveEventListener("resize".into()),
+            Mutation::AddEventListener("resize".into()),
+            Mutation::Pop,
+        ])
+        .unwrap();
+    resize(&tree, &dom, "section", 60706.0);
+    assert_eq!(&*received.borrow(), &[1, 3]);
+    dom.render_immediate(&mut tree);
+    let mut replace = vec![Mutation::PushId(3), Mutation::Remove];
+    replace.extend(content());
+    writer.apply(&replace).unwrap();
+    resize(&tree, &dom, "section", 60706.0);
+    assert_eq!(&*received.borrow(), &[1, 3]);
+}
+
+#[test]
 fn stale_host_listener_is_suppressed_after_external_apply_then_current_listener_dispatches() {
     let (_host, owner, mount, _writer) = mounted_writer();
     let slot = Rc::new(RefCell::new(None));

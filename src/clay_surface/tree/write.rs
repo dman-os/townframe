@@ -42,7 +42,7 @@ impl<C: Clone> WriteMutations for SurfaceTree<C> {
             tag: tag.to_owned(),
             namespace: ns.map(str::to_owned),
             attributes: BTreeMap::new(),
-            listeners: BTreeSet::new(),
+            listeners: BTreeMap::new(),
             element_id: None,
         });
         self.stack.push(StackEntry {
@@ -228,10 +228,13 @@ impl<C: Clone> WriteMutations for SurfaceTree<C> {
             })
             .expect("event listener target must be mapped to an ElementId");
         self.set_mapping(element_id, entry.node);
+        let revision = self.revision + 1;
         let SurfaceNodeKind::Element { listeners, .. } = &mut self.node_mut(entry.node).kind else {
             panic!("add_event_listener called on non-element surface node");
         };
-        if listeners.insert(name.to_owned()) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = listeners.entry(name.to_owned())
+        {
+            entry.insert(revision);
             self.retained_bytes += name.len();
         }
     }
@@ -239,7 +242,7 @@ impl<C: Clone> WriteMutations for SurfaceTree<C> {
     fn remove_event_listener(&mut self, name: &str) {
         let node = self.top().node;
         if let SurfaceNodeKind::Element { listeners, .. } = &mut self.node_mut(node).kind
-            && listeners.remove(name)
+            && listeners.remove(name).is_some()
         {
             self.retained_bytes -= name.len();
         }

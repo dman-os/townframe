@@ -26,7 +26,7 @@ impl<C: Clone> SurfaceTree<C> {
         )
     }
 
-    fn charge_work(work: &mut usize, amount: usize) -> Result<(), PresentationError> {
+    pub(super) fn charge_work(work: &mut usize, amount: usize) -> Result<(), PresentationError> {
         Self::charge(work, amount, Self::MAX_BATCH_WORK, "batch work limit")
     }
 
@@ -82,7 +82,7 @@ impl<C: Clone> SurfaceTree<C> {
                             Self::attribute_bytes(name, ns.as_deref(), value)
                         })
                         .sum::<usize>()
-                    + listeners.iter().map(String::len).sum::<usize>()
+                    + listeners.keys().map(String::len).sum::<usize>()
             }
         }
     }
@@ -195,7 +195,7 @@ impl<C: Clone> SurfaceTree<C> {
         bytes: &mut usize,
         work: &mut usize,
     ) -> Result<(), PresentationError> {
-        Self::charge_work(work, self.stack.len() + 1)?;
+        Self::charge_work(work, 1)?;
         Self::charge(
             bytes,
             std::mem::size_of::<Mutation<C>>(),
@@ -486,7 +486,7 @@ impl<C: Clone> SurfaceTree<C> {
             if self.element_to_node.get(id.raw()).copied().flatten() != Some(top) {
                 return Err(invalid_target());
             }
-            if !listeners.contains(name) {
+            if !listeners.contains_key(name) {
                 if listeners.len() >= Self::MAX_LISTENERS_PER_NODE {
                     return Err(PresentationError::Unsupported(
                         "listener count limit".into(),
@@ -530,10 +530,12 @@ fn validate_element_attribute(
     ns: Option<&str>,
 ) -> Result<(), PresentationError> {
     match (tag, element_ns, name, ns) {
-        ("style", None, "media", None) => Ok(()),
-        ("style", None, "title", None) | (_, _, "media", _) => Err(PresentationError::Unsupported(
-            format!("attribute name or namespace: {name} on <{tag}>"),
-        )),
+        ("style", None, "media", None) | ("diffs-container", None, "stylesheet", None) => Ok(()),
+        ("style", None, "title", None) | (_, _, "media" | "stylesheet", _) => {
+            Err(PresentationError::Unsupported(format!(
+                "attribute name or namespace: {name} on <{tag}>"
+            )))
+        }
         _ => Ok(()),
     }
 }

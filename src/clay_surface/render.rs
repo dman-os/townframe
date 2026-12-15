@@ -80,7 +80,17 @@ impl<C: Clone> SurfaceTree<C> {
                 element_id,
             } => {
                 let mut attrs = Vec::with_capacity(attributes.len() + listeners.len());
+                let mut sheet = None;
                 for ((name, ns), value) in attributes {
+                    // Admission binds this public input to diffs-container alone. Consume it
+                    // here rather than forwarding it to the DOM or accepting a host attribute.
+                    if name == "stylesheet" {
+                        let AttributeValue::Text(css) = value else {
+                            unreachable!("validated stylesheet")
+                        };
+                        sheet = Some(css);
+                        continue;
+                    }
                     let (attr_name, attr_ns) =
                         static_attribute(&DATA_ATTRIBUTES, name, ns.as_deref())
                             .expect("validated surface attribute")
@@ -102,7 +112,7 @@ impl<C: Clone> SurfaceTree<C> {
                 if let Some(guest_element) = *element_id {
                     let guest_node_id =
                         NodeId::try_from(guest_element.raw()).expect("element id fits NodeId");
-                    for listener_name in listeners {
+                    for listener_name in listeners.keys() {
                         attrs.push(
                             surface_listener_attribute(
                                 listener_name,
@@ -120,6 +130,14 @@ impl<C: Clone> SurfaceTree<C> {
                     .iter()
                     .map(|&child| self.render_node(child, dispatch, component, handles));
                 let key = id.1;
+                if tag == "diffs-container" && namespace.is_none() {
+                    return render_diff_container(
+                        key,
+                        attrs,
+                        sheet.cloned().unwrap_or_default(),
+                        children.collect(),
+                    );
+                }
                 render_element_tag(tag, namespace.as_deref(), key, attrs, children)
             }
         }
@@ -198,21 +216,9 @@ pub(crate) fn is_data_attribute_name(name: &str) -> bool {
     })
 }
 
-/// Names the interpreter and the host own, which a guest may not write (ADR 059): `data-dioxus-*`
-/// is the interpreter's (`data-dioxus-id` routes events; `data-dioxus-shadow-sheet` is adopted as
-/// a constructable sheet that never passes the stylesheet sanitizer) and `data-ct-*` is the
-/// host's element machinery. Three of the interpreter's names stay writable because a guest that
-/// links Pierre's code view emits them for its own subtree: the shadow mark, its sheet (whose
-/// value [`attribute_value_policy`] holds to the no-fetch rule) and the scroll proxy. They become
-/// reserved too when Pierre moves onto the element mount (ADR 059, layer 3).
+/// Renderer controls and generated element state belong to the host, never to a guest.
 fn is_reserved_attribute_name(name: &str) -> bool {
-    const GUEST_WRITABLE: &[&str] = &[
-        "data-dioxus-shadow",
-        "data-dioxus-shadow-sheet",
-        "data-dioxus-scroll-proxy",
-    ];
-    (name.starts_with("data-dioxus-") || name.starts_with("data-ct-"))
-        && !GUEST_WRITABLE.contains(&name)
+    name.starts_with("data-dioxus-") || name.starts_with("data-ct-")
 }
 
 /// Whether the guest wire admits a static element `tag` in `namespace` (a custom element is
@@ -261,7 +267,7 @@ pub(crate) fn static_attribute(
             "for", "novalidate", "accept", "href", "rel", "alt", "width", "height", "loading",
             "open", "datetime", "start",
             "reversed", "colspan", "rowspan", "scope", "headers", "label", "low", "high",
-            "optimum", "media",
+            "optimum", "media", "stylesheet",
             "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden", "aria-live",
             "aria-atomic", "aria-busy", "aria-controls", "aria-current", "aria-disabled",
             "aria-expanded", "aria-haspopup", "aria-invalid", "aria-modal", "aria-multiline",
@@ -326,7 +332,7 @@ pub(crate) fn attribute_value_policy(
             // Numbers and booleans cannot carry a URL, but Dioxus stringifies them into
             // attributes whose meaning is a scheme or an autofill token.
             return match (name, namespace) {
-                ("href" | "autocomplete", None | Some(XLINK_NAMESPACE)) => {
+                ("href" | "autocomplete" | "stylesheet", None | Some(XLINK_NAMESPACE)) => {
                     Err("non-text value for a restricted attribute".into())
                 }
                 _ => Ok(()),
@@ -355,9 +361,8 @@ pub(crate) fn attribute_value_policy(
                 );
             }
         }
-        // The sheet a shadow host adopts is applied as a constructable sheet, never as an element,
-        // so it is held to the same no-fetch rule as a guest's own stylesheet.
-        ("data-dioxus-shadow-sheet", None) => {
+        // This component input becomes a private sheet; reject fetching CSS before retention.
+        ("stylesheet", None) => {
             crate::stylesheet::refuse_fetching_stylesheet(text).map_err(Cow::Owned)?;
         }
         // An SVG `<use>` instantiates the element its `href` names, and an external reference
@@ -647,6 +652,39 @@ fn element_template(tag: &'static str) -> Template {
     builder.finish()
 }
 
+/// Light-DOM renderers receive local style elements instead of constructable sheets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightDomStylesheets;
+
+/// The public `diffs-container` binding is presentation only. Direct hosts provide this
+/// adapter to Pierre; a wire guest reaches the same projection after input validation.
+/// Preserve the node's key and listeners on the measured element, not on a wrapper.
+pub fn render_diff_container(
+    key: u64,
+    mut attrs: Vec<Attribute>,
+    sheet: String,
+    children: Vec<Element>,
+) -> Element {
+    if try_consume_context::<LightDomStylesheets>().is_some() {
+        return rsx! {
+            diffs-container { key: "{key}", ..attrs,
+                style { "{sheet}" }
+                {children.into_iter()}
+            }
+        };
+    }
+    static DIFF: std::sync::LazyLock<MountTemplate> =
+        std::sync::LazyLock::new(|| MountTemplate::new("pierre", "diffs-container"));
+    // Unlike transparent presentation mounts, a virtualizer measures this host's box.
+    attrs.push(Attribute::new("data-ct-box", "", None, false));
+    attrs.push(Attribute::new("data-ct-sheet", sheet, None, false));
+    DIFF.project(
+        Some(key.to_string()),
+        attrs.into_boxed_slice(),
+        dioxus_core::DynamicNode::make_node(children.into_iter()),
+    )
+}
+
 /// A presentation's host-owned template. Intern at publication, not per mount or render.
 /// These names have a separate budget: arbitrary guest tags cannot exhaust it.
 #[derive(Clone, Copy, PartialEq)]
@@ -687,17 +725,26 @@ impl MountTemplate {
     }
 
     pub fn render(self, sheet: Option<String>, content: Element) -> Element {
+        let attrs = sheet.map(|css| Attribute::new("data-ct-sheet", css, None, false));
+        self.project(
+            None,
+            attrs.into_iter().collect(),
+            dioxus_core::DynamicNode::make_node(content),
+        )
+    }
+
+    fn project(
+        self,
+        key: Option<String>,
+        attrs: Box<[Attribute]>,
+        child: dioxus_core::DynamicNode,
+    ) -> Element {
         let Some(template) = self.0 else {
             return rsx! { p { role: "alert", "Component unavailable: mount name limit reached." } };
         };
-        let attrs = sheet.map(|css| Attribute::new("data-ct-sheet", css, None, false));
         Ok(VNode::new(
             template,
-            dioxus_core::DynamicValues::from_parts(
-                None,
-                Box::new([dioxus_core::DynamicNode::make_node(content)]),
-                Box::new([attrs.into_iter().collect()]),
-            ),
+            dioxus_core::DynamicValues::from_parts(key, Box::new([child]), Box::new([attrs])),
         ))
     }
 }

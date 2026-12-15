@@ -128,6 +128,12 @@ fn App() -> Element {
     });
     use_context_provider(|| Signal::new(BTreeMap::<String, Rc<MountedData>>::new()));
     use_context_provider(renderer);
+    use_context_provider(|| {
+        pierre_diffs_dioxus::DiffContainer(clay_surface::render_diff_container)
+    });
+    if matches!(renderer(), clay_dioxus_kit::Renderer::Blitz) {
+        provide_context(clay_surface::LightDomStylesheets);
+    }
     let items = LabTab::ALL.map(|tab| TabItem::new(tab.value(), tab.label()));
 
     rsx! {

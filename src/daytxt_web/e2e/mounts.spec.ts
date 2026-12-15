@@ -1,6 +1,59 @@
 import { expect, test } from "@playwright/test";
 import { watchFailures } from "./shell";
 
+test("the Lab's virtualized diff uses a measured, privately styled binding", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  await page.goto("/?enable=all");
+  await page
+    .getByRole("button", { name: "Show Layout" })
+    .click({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Show Lab panel" }).click();
+  const lab = page.getByRole("region", { name: "Lab panel", exact: true });
+  const open = lab.getByRole("button", { name: "Open Large diff" });
+  await open.click({ timeout: 60_000 });
+  const row = lab.locator("[data-line]").first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  const binding = await row.evaluate((line) => {
+    const root = line.getRootNode() as ShadowRoot;
+    const host = root.host;
+    const parent = host.getRootNode() as ShadowRoot;
+    const [, theme, own] = root.adoptedStyleSheets;
+    return {
+      name: host.localName,
+      height: host.getBoundingClientRect().height,
+      shared: theme === parent.adoptedStyleSheets[1],
+      private: own !== parent.adoptedStyleSheets[2] && own.cssRules.length > 0,
+      inlineStyles: root.querySelectorAll("style").length,
+    };
+  });
+  expect(binding.name).toMatch(/^ct-diffs-container-[0-9a-f]{8}$/);
+  expect(binding.height).toBeGreaterThan(0);
+  expect(binding).toMatchObject({
+    shared: true,
+    private: true,
+    inlineStyles: 0,
+  });
+  await expect(
+    page.locator("[data-dioxus-shadow], [data-dioxus-shadow-sheet]"),
+  ).toHaveCount(0);
+  // A first paint alone doesn't exercise delivery of the visibility and scroll
+  // events that advance the guest's window through the 3,000-line fixture.
+  const last = lab.locator("[data-line]").filter({ hasText: "handler_499" });
+  await expect(last).toHaveCount(0);
+  await lab.locator(binding.name).evaluate((host) => {
+    const scroller = host.closest('[tabindex="0"]');
+    if (!scroller) throw new Error("missing keyboard-accessible diff scroller");
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await expect(last.first()).toBeVisible();
+  await lab.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(open).toBeVisible();
+  await expect(page.locator(binding.name)).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
+
 test("the shell and theme lab share one live theme but not the guest draft", async ({
   page,
 }) => {

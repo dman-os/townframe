@@ -790,7 +790,7 @@
     min-width: 100%;
     min-height: 100%;
   }
-  [data-ct-mount] {
+  [data-ct-mount]:not([data-ct-box]) {
     display: contents;
   }
   *, *::before, *::after {

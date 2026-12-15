@@ -48,7 +48,7 @@ await page.evaluate((scroller) => {
         if (r.height > 0) rects.push([r.top, r.bottom]);
       }
       for (const h of scope.querySelectorAll(
-        "diffs-container, [data-dioxus-shadow]",
+        "diffs-container, [data-ct-mount]",
       ))
         if (h.shadowRoot) visit(h.shadowRoot);
     };
@@ -73,9 +73,7 @@ await page.evaluate((scroller) => {
         characterData: true,
       });
     }
-    for (const h of scope.querySelectorAll(
-      "diffs-container, [data-dioxus-shadow]",
-    ))
+    for (const h of scope.querySelectorAll("diffs-container, [data-ct-mount]"))
       if (h.shadowRoot) watch(h.shadowRoot);
   };
   m.extent = () => {

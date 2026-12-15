@@ -50,6 +50,7 @@ pub use pierre_diffs::types::view::DiffLineAnnotation;
 pub use pierre_diffs::types::view::SelectedLineRange;
 pub use pierre_diffs::types::view::SelectionSide;
 pub use pierre_diffs::utils::dom::platform::PlatformInfo;
+pub use render::DiffContainer;
 pub use scroll_root::ScrollRoot;
 pub use scroll_root::use_scroll_root;
 pub use slot::SlotContent;
