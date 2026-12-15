@@ -91,16 +91,22 @@ impl CapabilitySession {
 
 impl SessionState {
     pub(super) fn check_links(&self, value: &CollectionValue) -> Result<(), CapabilityFailure> {
+        // The view may still be live when one of its inputs expires, including while
+        // activation is pending. The supplier can correct the input without a status tick.
         for attachment in &value.attachments {
             match attachment {
                 RowAttachment::Bound(publication) => {
-                    publication.inner.live(&self.instance)?;
+                    publication
+                        .inner
+                        .live(&self.instance)
+                        .map_err(|_| CapabilityFailure::InvalidProps("revoked input capability"))?;
                 }
                 RowAttachment::Endpoint(endpoint) => {
                     self.inputs
                         .get()
                         .ok_or(CapabilityFailure::Unavailable)?
-                        .declaration(endpoint)?;
+                        .declaration(endpoint)
+                        .map_err(|_| CapabilityFailure::InvalidProps("invalid input endpoint"))?;
                 }
             }
         }

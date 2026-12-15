@@ -69,7 +69,7 @@ impl Factory<CapabilityPublication> for Provider {
             }
             let bank = CapabilitySession::new(host, instance, CapabilityLimits::default());
             if let Some(inputs) = script.inputs.get() {
-                bank.attach_inputs(inputs.clone());
+                bank.attach_inputs(Arc::clone(inputs));
                 bank.attach_own(&provider(), &inputs.endpoints[&provider()]);
             }
             let echo = bank
@@ -233,7 +233,7 @@ fn parameterized(world: &World) -> (CapabilitySession, CapabilityRef) {
             )]),
         )]),
     });
-    assert!(world.script.inputs.set(inputs.clone()).is_ok());
+    assert!(world.script.inputs.set(Arc::clone(&inputs)).is_ok());
     let bank = world.recipient("parent");
     bank.attach_inputs(inputs);
     let view = world.lazy(&bank, "view", Contract::Presentation);
@@ -248,14 +248,14 @@ async fn view_props_redemption_is_checked_before_demand_and_independent_afterwar
         .publish_call(
             "first",
             echo_contract(),
-            Arc::new(Echo(world.script.clone())),
+            Arc::new(Echo(Arc::clone(&world.script))),
         )
         .unwrap();
     let second = bank
         .publish_call(
             "second",
             echo_contract(),
-            Arc::new(Echo(world.script.clone())),
+            Arc::new(Echo(Arc::clone(&world.script))),
         )
         .unwrap();
     let input = |lease: &PublishedCapability| {
@@ -300,6 +300,21 @@ async fn view_props_redemption_is_checked_before_demand_and_independent_afterwar
                     Err(CapabilityFailure::InvalidProps(_))
                 ));
             }
+            // A retired input is not a retired view. Slots wait for corrected inputs on
+            // InvalidProps, but a revoked view would leave them waiting for a status change.
+            let retired = bank
+                .publish_call(
+                    "retired",
+                    echo_contract(),
+                    Arc::new(Echo(Arc::clone(&world.script))),
+                )
+                .unwrap();
+            let stale = input(&retired);
+            drop(retired);
+            assert!(matches!(
+                view.redeem_presentation(Some(stale)).await,
+                Err(CapabilityFailure::InvalidProps(_))
+            ));
             assert_eq!(Script::count(&world.script.inits), 0);
             let (a, b) = tokio::join!(
                 view.redeem_presentation(Some(input(&first))),
@@ -317,8 +332,13 @@ async fn view_props_redemption_is_checked_before_demand_and_independent_afterwar
             assert_eq!(bf.current().0, 0);
             let stale = input(&first);
             drop(first);
-            assert_eq!(a.set_props(stale), Err(CapabilityFailure::Revoked));
+            assert!(matches!(
+                a.set_props(stale),
+                Err(CapabilityFailure::InvalidProps(_))
+            ));
             assert_eq!(af.current().0, 1);
+            assert!(!a.is_revoked());
+            a.set_props(input(&second)).unwrap();
             drop((a, b));
             assert_eq!(bank.proxy_count(), 0);
         })
@@ -333,7 +353,7 @@ async fn view_props_redemption_closing_during_activation_leaks_no_proxy() {
         .publish_call(
             "action",
             echo_contract(),
-            Arc::new(Echo(world.script.clone())),
+            Arc::new(Echo(Arc::clone(&world.script))),
         )
         .unwrap();
     let input = bank
