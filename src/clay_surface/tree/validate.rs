@@ -134,10 +134,7 @@ impl<C: Clone> SurfaceTree<C> {
         let anchor = self.stack[split - 1].node;
         let replacing = matches!(mutation, Mutation::ReplaceWith(_));
         let parent = if matches!(mutation, Mutation::AppendChildren(_)) {
-            if !matches!(
-                self.node(anchor).kind,
-                SurfaceNodeKind::Root | SurfaceNodeKind::Element { .. }
-            ) {
+            if matches!(self.node(anchor).kind, SurfaceNodeKind::Text(_)) {
                 return Err(invalid());
             }
             anchor
@@ -167,6 +164,19 @@ impl<C: Clone> SurfaceTree<C> {
         let parent_depth = self.depth(parent, work)?;
         Self::charge_work(work, count)?;
         for &child in &selected {
+            if matches!(self.node(parent).kind, SurfaceNodeKind::Component(_)) {
+                // The supplier's tree contains the light children only. Never admit an
+                // unassigned node here: the interpreter would put it inside the frame.
+                let SurfaceNodeKind::Element { attributes, .. } = &self.node(child).kind else {
+                    return Err(invalid());
+                };
+                Self::charge_work(work, attributes.len())?;
+                if !attributes.iter().any(|((name, ns), value)| {
+                    name == "slot" && ns.is_none() && matches!(value, AttributeValue::Text(_))
+                }) {
+                    return Err(invalid());
+                }
+            }
             let mut ancestor = self.node(child).parent;
             while let Some(id) = ancestor {
                 Self::charge_work(work, 1)?;
@@ -406,6 +416,17 @@ impl<C: Clone> SurfaceTree<C> {
         else {
             return Err(invalid_target());
         };
+        if name == "slot"
+            && ns.is_none()
+            && !matches!(value, AttributeValue::Text(_))
+            && self.node(top).parent.is_some_and(|parent| {
+                matches!(self.node(parent).kind, SurfaceNodeKind::Component(_))
+            })
+        {
+            return Err(PresentationError::InvalidBatch(
+                "a supplied child requires an explicit slot".into(),
+            ));
+        }
         validate_element_attribute(tag, namespace.as_deref(), name, ns)?;
         if let Err(reason) = attribute_value_policy(tag, namespace.as_deref(), name, ns, value) {
             return Err(PresentationError::Unsupported(reason.into()));

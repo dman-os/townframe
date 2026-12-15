@@ -339,7 +339,10 @@ pub async fn activate(context: Context) -> Result<(), Error> {
             let rows = use_rows(&collection);
             rsx! {
                 for row in rows.iter().filter(|row| row.key == VIEW) {
-                    PresentationSlot { key: "{row.key}", reference: row.links[0].clone() }
+                    PresentationSlot { key: "{row.key}", reference: row.links[0].clone(),
+                        span { slot: "tools", "Tools" }
+                        label { slot: "", "Caption" }
+                    }
                 }
             }
         }

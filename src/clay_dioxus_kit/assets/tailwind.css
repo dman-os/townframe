@@ -1706,7 +1706,7 @@
     z-index: var(--ct-layer-content);
   }
   .ct-list-details [part~="list-details-list"][data-state="covered"] {
-    pointer-events: none;
+    display: none;
   }
   .ct-list-details[data-state="stacked"] [part~="list-details-details"] {
     position: absolute;

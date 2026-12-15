@@ -149,23 +149,24 @@ Two kinds of nesting exist and they take different forms.
   and details positions, a sheet, the rack's cluster of ADR 058) declares `<slot name="...">` in its own tree; the parent
   puts what fills each hole as light children carrying `slot="..."`. The child owns its root and its layout; the parent
   owns what goes in.
-- **The interpreter's child rule changes.** Today every child of a shadow host is moved into its root, so a host's light
-  DOM is always empty and a slot can never be filled. The rule becomes: a child that carries a `slot` attribute stays
-  in the host's light DOM; every other child is shadow content. A default-slot child is written `slot=""`. Events from
-  slotted content bubble through the slot to the host as the platform defines, and the interpreter's delegated listener
-  sees them through `composedPath()` (the root is open for that reason).
+- **Child placement is explicit on a Clay mount.** A direct element with a `slot` attribute stays in the host's light DOM;
+  write `slot=""` for the default slot. Other children belong to the private shadow root. The interpreter keeps their
+  logical positions for template walks and edits; renaming an assignment does not detach the focused element. A
+  conventional custom element manages its own shadow root and keeps ordinary HTML assignment rules.
 - **Delegation follows the root.** A bubbling listener is delegated to the root that holds the element, not to the
   document alone: a shadow root hides every event that is not composed (`change`, `submit`, `reset`, `invalid`, `select`,
   `scroll`) from the roots outside it, so a mount that delegated only to the document would never hear a checkbox or a
   select inside it. Each mount's root therefore carries the interpreter's delegated listeners while it is connected, and
   an event that starts inside a root is handled once, by the innermost root the interpreter delegates to; a root it does
   not own (a foreign shadow root) leaves the event to the next one out.
-- Slotted light children are Dioxus nodes of the *parent's* tree, so the parent's signals and event handlers keep
-  working with no wire crossing, and the child cannot read them (a slot assigns nodes for rendering; it does not hand the
-  child a reference).
-- **Over the wire.** A guest reaches a slot through the existing `slot` attribute on its own elements inside a mount
-  node's children, and a guest's own `<slot>` is live only in a root that has light children, which only a host-rendered
-  frame has. The wire needs no new node kind (§2.7).
+- In the Dioxus adapter, the supplier's signals and handlers continue to drive its nodes; assigning them does not
+  hand the receiving micro a reference. Dioxus is not required by the guest contract.
+- **Over the wire.** `MountComponent` can parent explicitly assigned elements in the supplier's retained tree. `Child`
+  addresses only those nodes, never the receiver's private tree. Removing `slot` while attached is invalid; a supplier
+  can remove the node or move it back into its own content. Events at supplied controls still go to the supplier.
+  A receiver (including a guest) renders ordinary `<slot>` outlets. A live outlet shows its native fallback when
+  nothing is assigned. An unavailable presentation is different: there is no receiver, and `PresentationSlot` shows
+  its unavailable chrome. Projection issues no grant, redeems no additional lease and needs no new wire node kind (§2.7).
 - **Accessibility.** Slotting preserves the accessibility tree. `id` references (`aria-labelledby`, `for`,
   `aria-controls`) do not cross a shadow boundary, so a parent cannot label something inside a child; the kit keeps its
   referenced pairs inside one root, and a case that needs to cross takes the slot route.

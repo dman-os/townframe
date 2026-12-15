@@ -82,8 +82,8 @@
       outputHashes = {
         ${git "autosurgeon" "6a1df66f667667f1d14bc2272c4d426815de66b8"} =
           "sha256-dIhUdjaf/dlWufOu6X7694DqP7MHRpvOBdzXx6HFOi4=";
-        ${git "dioxus" "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e"} =
-          "sha256-FhYyZf/1ijvlLzTgDgSMWQ2FEBNV+51pFBPAflHIaRg=";
+        ${git "dioxus" "fc77795bf76f1fe036242fde91eb3beda73b4f67"} =
+          "sha256-u2xjaiH9GDCXt15hpV8fi2IRpAOaWw0vyHt73/3Q5lI=";
         ${git "iroh-blobs" "b3d641036c807b30d9fc62fd22a83801a38386d3"} =
           "sha256-9S3fDD2eMHVECWvnX32I+RnPUNd2lRp3S6+TPZRBYGw=";
         ${git "wasmtime" "38daa7ef0db706828c6fdfd87302fe00212db084"} =
@@ -178,7 +178,7 @@
         cargoLock = repoRoot + "/src/wasm_utils_rs/Cargo.lock";
         outputHashes = lib.getAttrs [
           (git "autosurgeon" "6a1df66f667667f1d14bc2272c4d426815de66b8")
-          (git "dioxus" "6cc735de920c5feecf4e28fa84e01b7a85ca3b7e")
+          (git "dioxus" "fc77795bf76f1fe036242fde91eb3beda73b4f67")
           (git "wasm-component-model-polyfill" "2a8d11a01d6630fabcca1730423e7103b4466d41")
         ] outputHashes;
       };

@@ -9,7 +9,7 @@ type SurfaceTree = super::SurfaceTree<()>;
 type Mutation = super::Mutation<()>;
 
 #[test]
-fn component_slots_are_opaque_leaf_nodes_and_plain_replay_rejects_them_atomically() {
+fn mount_internals_are_opaque_and_plain_replay_rejects_components_atomically() {
     use super::Mutation as SlotMutation;
     let initial = [
         SlotMutation::MountComponent(7_u64),
@@ -51,6 +51,90 @@ fn component_slots_are_opaque_leaf_nodes_and_plain_replay_rejects_them_atomicall
         ))
     );
     assert_eq!(plain, SurfaceTree::new());
+}
+
+#[test]
+fn only_explicitly_assigned_elements_can_remain_under_a_component() {
+    let assign = |value| Mutation::SetAttribute(("slot".into(), None, value));
+    let attached = [
+        Mutation::MountComponent(()),
+        Mutation::SetId(1),
+        Mutation::CreateElement(("button".into(), None)),
+        Mutation::SetId(2),
+        assign(AttributeValue::Text("action".into())),
+        Mutation::AppendChildren(1),
+        Mutation::AppendChildren(1),
+    ];
+    let mut tree = SurfaceTree::new();
+    tree.apply(&attached).unwrap();
+    tree.apply(&[
+        Mutation::PushId(1),
+        Mutation::Child(0),
+        assign(AttributeValue::Text(String::new())),
+        Mutation::Pop,
+    ])
+    .unwrap();
+    for edit in [
+        assign(AttributeValue::None),
+        assign(AttributeValue::Boolean(false)),
+        assign(AttributeValue::Int(1)),
+    ] {
+        let mut copy = tree.clone();
+        assert!(matches!(
+            copy.apply(&[Mutation::PushId(2), edit, Mutation::Pop]),
+            Err(PresentationError::InvalidBatch(_))
+        ));
+        assert!(copy.is_empty());
+    }
+    for insert in [
+        Mutation::InsertBefore(1),
+        Mutation::InsertAfter(1),
+        Mutation::ReplaceWith(1),
+    ] {
+        let mut copy = tree.clone();
+        assert!(matches!(
+            copy.apply(&[
+                Mutation::PushId(2),
+                Mutation::CreateElement(("span".into(), None)),
+                insert
+            ]),
+            Err(PresentationError::InvalidBatch(_))
+        ));
+    }
+    // Move the supplier back to the root: it may now drop the assignment, but
+    // it must assign itself again before returning to the receiver. Its ID lives
+    // through both moves and is retired only when the receiver subtree is removed.
+    tree.apply(&[
+        Mutation::PushId(2),
+        Mutation::AppendChildren(1),
+        Mutation::PushId(2),
+        assign(AttributeValue::None),
+        Mutation::Pop,
+    ])
+    .unwrap();
+    assert!(!tree.take_retired_elements().contains(&2));
+    tree.apply(&[
+        Mutation::PushId(1),
+        Mutation::PushId(2),
+        assign(AttributeValue::Text("action".into())),
+        Mutation::AppendChildren(1),
+        Mutation::Pop,
+        Mutation::PushId(1),
+        Mutation::CloneNode,
+        Mutation::SetId(3),
+        Mutation::AppendChildren(1),
+        Mutation::PushId(1),
+        Mutation::Remove,
+    ])
+    .unwrap();
+    assert!(tree.take_retired_elements().contains(&2));
+    tree.apply(&[
+        Mutation::PushId(3),
+        Mutation::Child(0),
+        assign(AttributeValue::Text("other".into())),
+        Mutation::Pop,
+    ])
+    .unwrap();
 }
 
 #[test]
@@ -636,7 +720,7 @@ fn recycled_elements_have_distinct_host_keys_and_clearing_does_not_reset_identit
         let rendered = tree.render_node(
             child,
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
         )?;
         props
@@ -645,7 +729,7 @@ fn recycled_elements_have_distinct_host_keys_and_clearing_does_not_reset_identit
             .push(rendered.key().map(str::to_owned));
         tree.render(
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
             false,
         )
@@ -1084,7 +1168,7 @@ fn valid_static_attributes_namespaces_and_listeners_project_into_host_vdom() {
         let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
         props.tree.render(
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
             false,
         )
@@ -1154,7 +1238,7 @@ fn open_data_attributes_and_overflow_anchor_pass_ingress_and_render() {
         let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
         props.tree.render(
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
             false,
         )
@@ -1655,7 +1739,7 @@ fn every_admitted_tag_survives_ingress_and_projects_into_the_host_vdom() {
         let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
         props.tree.render(
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
             false,
         )
@@ -1715,7 +1799,7 @@ fn custom_elements_carry_attributes_listeners_and_children_through_the_host_vdom
         let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
         props.tree.render(
             &dispatch,
-            &|_| unreachable!("test has no component slots"),
+            &|_, _| unreachable!("test has no component slots"),
             &crate::ElementHandles::default(),
             false,
         )
@@ -1778,7 +1862,7 @@ fn diff_binding_checks_its_sheet_and_projects_only_the_host_name() {
             let dispatch: SurfaceEventHandler = Rc::new(|_| EventResponse::default());
             tree.render(
                 &dispatch,
-                &|_| unreachable!(),
+                &|_, _| unreachable!(),
                 &crate::ElementHandles::default(),
                 false,
             )

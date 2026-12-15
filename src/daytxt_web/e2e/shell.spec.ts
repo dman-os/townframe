@@ -34,13 +34,29 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
     .getByRole("button", { name: "Open Settings", exact: true })
     .click();
   await expect(home).toBeHidden();
+  const originalRow = await sample.evaluateHandle((row) => row);
   await sample.click();
   await expect(flag).toBeVisible();
-  // The list is covered while the details show.
   await expect(sample).toBeHidden();
+  // Chromium can hide the pane before it blurs the clicked row. Check focus
+  // loss on the original node, then try to focus it again while still covered.
+  await expect
+    .poll(() => originalRow.evaluate((row) => row.matches(":focus")))
+    .toBe(false);
+  expect(await originalRow.evaluate((row) => row.isConnected)).toBe(true);
+  expect(
+    await originalRow.evaluate((row) => {
+      row.focus();
+      return row.matches(":focus");
+    }),
+  ).toBe(false);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
+  expect(
+    await sample.evaluate((row, before) => row === before, originalRow),
+  ).toBe(true);
+  await originalRow.dispose();
   // The row that was open is the list's current one only while its details are.
   await expect(sample).not.toHaveAttribute("aria-current", "true");
 
