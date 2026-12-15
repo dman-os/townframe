@@ -9,7 +9,6 @@
 
 mod collections;
 mod documents;
-mod wasi;
 
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
@@ -24,6 +23,9 @@ use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::capabilities::PublishedCapability;
 use clay_guest_session::collections::CollectionLimits;
 use clay_guest_session::collections::CollectionSession;
+use clay_guest_session::egress::DISPATCH_AUTHORITY;
+use clay_guest_session::egress::DispatchEgress;
+use clay_guest_session::egress::EgressBody;
 use clay_guest_session::presentation::map_mutations;
 use clay_host::ComponentRef;
 use clay_host::Host;
@@ -42,6 +44,9 @@ use clay_surface::ScrollIntoView;
 use clay_surface::ScrollOffsets;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
+use http_body_util::BodyExt;
+use http_body_util::Full;
+use http_body_util::Limited;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -63,6 +68,7 @@ use wcmp::ResourceAny;
 use wcmp::ResourceTable;
 use wcmp::Stalled;
 use wcmp::Store;
+use wcmp_wasi as wasi;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivationError {
@@ -113,12 +119,74 @@ pub struct WcmpStoreState {
     pub collections: CollectionSession,
     pub capabilities: clay_guest_session::capabilities::CapabilitySession,
     collection_limits: CollectionLimits,
-    collection_wake: Option<Arc<IncarnationWake>>,
+    /// The incarnation's wake, for host imports that suspend on something outside the store (a
+    /// collection read, an egress answer). The store polls them with a no-op waker, so each
+    /// drives its future through this (see [`IncarnationWake::drive`]). `None` only for a
+    /// detached state, which has no driver to wake.
+    wake: Option<Arc<IncarnationWake>>,
     /// Where this incarnation's call publications queue their requests (see [`GuestCall`]).
     calls: mpsc::UnboundedSender<GuestCall>,
     /// How many call handlers are in the store, including those whose caller gave up.
     calls_in_flight: InFlightCalls,
     pub presentation: clay_guest_session::PresentationHost,
+    http: wasi::http::HttpState,
+}
+
+/// Cap on an outgoing or incoming HTTP body buffered by [`wcmp_wasi::http`]: matches the 4 MiB
+/// message limit of `big_nodule_exec::egress::MAX_MESSAGE_OCTETS`.
+const MAX_HTTP_BODY_OCTETS: usize = 4 * 1024 * 1024;
+
+/// One incarnation's `wasi:http/client` policy (Clay on the node §3): only requests addressed
+/// to [`DISPATCH_AUTHORITY`] are admitted, any guest-supplied `authorization` header is
+/// stripped before [`DispatchEgress`] sees the request so the guest can never substitute a
+/// credential, and every other authority (or an incarnation given no egress) is refused as
+/// `Denied`.
+#[derive(Default)]
+struct GuestEgress {
+    egress: Option<Arc<dyn DispatchEgress>>,
+    /// The egress answers from outside the store (a node across a message port, a socket), and
+    /// the store polls the send with a no-op waker: without this the answer's wake reaches
+    /// nobody and the guest's request is never resumed.
+    wake: Option<Arc<IncarnationWake>>,
+}
+
+impl wasi::http::Egress for GuestEgress {
+    fn send(&self, request: http::Request<bytes::Bytes>) -> wasi::http::EgressFuture {
+        let admitted = request
+            .uri()
+            .authority()
+            .is_some_and(|authority| authority.as_str() == DISPATCH_AUTHORITY);
+        let Some(egress) = self.egress.as_ref().filter(|_| admitted).map(Arc::clone) else {
+            return Box::pin(async { Err(wasi::http::SendError::Denied) });
+        };
+        let (mut parts, body) = request.into_parts();
+        parts.headers.remove(http::header::AUTHORIZATION);
+        let body: EgressBody = Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let request = http::Request::from_parts(parts, body);
+        let wake = self.wake.clone();
+        Box::pin(async move {
+            let answered = async {
+                let (parts, body) = egress.send(request).await.into_parts();
+                let collected = Limited::new(body, MAX_HTTP_BODY_OCTETS)
+                    .collect()
+                    .await
+                    .map_err(|error| wasi::http::SendError::Internal(error.to_string()))?;
+                Ok(http::Response::from_parts(parts, collected.to_bytes()))
+            };
+            match wake {
+                Some(wake) => wake.drive(answered).await,
+                None => answered.await,
+            }
+        })
+    }
+}
+
+impl wasi::http::HasHttp for WcmpStoreState {
+    fn http(&mut self) -> &mut wasi::http::HttpState {
+        &mut self.http
+    }
 }
 
 #[cfg(feature = "test-utils")]
@@ -178,13 +246,25 @@ impl WcmpStoreState {
                 collections,
                 capabilities,
                 collection_limits,
-                collection_wake: None,
+                wake: None,
                 calls,
                 calls_in_flight: InFlightCalls::default(),
                 presentation: clay_guest_session::PresentationHost::new(host, instance),
+                http: wasi::http::HttpState::new(
+                    Box::new(GuestEgress::default()),
+                    MAX_HTTP_BODY_OCTETS,
+                ),
             },
             incoming,
         ))
+    }
+
+    pub(crate) fn set_egress(&mut self, egress: Option<Arc<dyn DispatchEgress>>) {
+        let wake = self.wake.clone();
+        self.http = wasi::http::HttpState::new(
+            Box::new(GuestEgress { egress, wake }),
+            MAX_HTTP_BODY_OCTETS,
+        );
     }
 }
 
@@ -479,7 +559,8 @@ impl WcmpPackage {
             |state| state,
         )
         .map_err(|error| error.to_string())?;
-        wasi::define(&mut linker, &component, "claytxt").map_err(|error| error.to_string())?;
+        wasi::define(&mut linker, "claytxt").map_err(|error| error.to_string())?;
+        wasi::http::define(&mut linker, &component).map_err(|error| error.to_string())?;
         Ok(Self {
             engine,
             component,
@@ -623,7 +704,7 @@ impl WcmpRuntime {
         )?;
         let wake = Arc::new(IncarnationWake::new());
         let waker = Waker::from(Arc::clone(&wake));
-        state.collection_wake = Some(Arc::clone(&wake));
+        state.wake = Some(Arc::clone(&wake));
         let mut store = Store::new(&package.engine, state).map_err(|error| {
             ActivationError::Initialization(format!("creating Wcmp store: {error}"))
         })?;
@@ -958,8 +1039,8 @@ pub mod test_utils {
     pub use crate::convert_mutation;
     pub use crate::documents::receipt_to_wire;
     pub use crate::documents::wit;
-    pub use crate::wasi::define as define_wasi;
     pub use crate::wit_presentation;
+    pub use wcmp_wasi::define as define_wasi;
 
     /// [`crate::WcmpRuntime::close`], inspecting the store once the guest released its root
     /// and provisions and before the store drops: whatever `inspect` still finds there is what

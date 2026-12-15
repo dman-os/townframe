@@ -14,13 +14,22 @@ path = "lib.rs"
 test-utils = []
 
 [dependencies]
+#
+# internal
 clay_collection = { workspace = true }
 clay_docs = { workspace = true }
 clay_guest_session = { workspace = true }
 clay_host = { workspace = true }
 clay_surface = { workspace = true }
+wcmp_wasi.workspace = true
+
+#
+# misc
+bytes.workspace = true
 futures.workspace = true
 getrandom = { workspace = true, features = ["wasm_js"] }
+http.workspace = true
+http-body-util = "0.1"
 wcmp.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

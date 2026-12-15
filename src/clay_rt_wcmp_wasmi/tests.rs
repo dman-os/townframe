@@ -128,7 +128,7 @@ fn counter_context() -> InitialContext {
 
 #[tokio::test]
 async fn counter_activates_and_mount_dispatch_unmount_complete_on_first_poll() {
-    let package = WcmpPackage::from_env("counter")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "counter")
         .await
         .expect("prepared counter component is valid");
     let host = Host::new();
@@ -199,7 +199,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_on_the_wcmp_engine() {
     let host = Host::new();
     let owner = host.start("sleeper");
     let ended = host.observe_instance(&owner).unwrap();
-    let package = WcmpPackage::from_env("sleeper")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "sleeper")
         .await
         .expect("prepared sleeper component is valid");
     let (runtime, driver) = WcmpRuntime::initialize(
@@ -251,7 +251,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_on_the_wcmp_engine() {
 async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
     let host = Host::new();
     let owner = host.start("overbudget");
-    let package = WcmpPackage::from_env("overbudget")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "overbudget")
         .await
         .expect("prepared overbudget component is valid");
     let (runtime, driver) = WcmpRuntime::initialize(
@@ -289,7 +289,7 @@ async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
 
 #[tokio::test]
 async fn close_before_mount_revokes_the_incarnation() {
-    let package = WcmpPackage::from_env("counter")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "counter")
         .await
         .expect("prepared counter component is valid");
     let host = Host::new();
@@ -350,7 +350,7 @@ async fn document_driver_delivers_neutral_updates() {
     let document = access
         .document(route.document.clone(), route.branch.clone())
         .unwrap();
-    let package = WcmpPackage::from_env("counter")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "counter")
         .await
         .expect("prepared counter component is valid");
     let (runtime, driver) = WcmpRuntime::initialize(
@@ -435,7 +435,7 @@ async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() 
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WcmpPackage::from_env("collection-probe")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let projection =
@@ -545,7 +545,7 @@ async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WcmpPackage::from_env("collection-probe")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let registrations = bytes_registrations(NonZeroUsize::new(64).unwrap(), [21, 22]);
@@ -656,7 +656,7 @@ async fn collection_probe_capability_publication_redemption_and_closure_cross_th
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WcmpPackage::from_env("collection-probe")
+    let package = WcmpPackage::from_env(&crate::engine().unwrap(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let registrations = bytes_registrations(NonZeroUsize::new(64).unwrap(), [41, 42]);
