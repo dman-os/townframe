@@ -4,10 +4,34 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-15 (Layer 6b typed inputs, delegated actions and independent guest verification)
+Updated: 2026-12-15 (Clay draft review map and intxt forge integration handoff)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
+
+## Draft review map (2026-12-15)
+
+**For integration use `review/claytxt-micro-contracts-059` at `26a350706`, not the draft tip.** The runnable series includes the frozen three-origin Drawers host. The review series continues #435 (`43f101e49`) without the historical integration merge, unrelated node history or changes to intxt sources. No earlier PR has been moved or closed. Numbers 115–120 are left for the local preparation and arena work.
+
+| Clay layers | Drafts | What to review |
+| --- | --- | --- |
+| 121–123 | [#582](https://github.com/dman-os/townframe/pull/582)–#584 | ADRs 057–059, kit and rack. These bring the parallel identity, scrub, rack and ADR drafts together; account for their overlap before landing. |
+| 124–129 | [#585](https://github.com/dman-os/townframe/pull/585)–#590 | Portable guest engines, manifest V2, standalone hosts, actor-bound egress, Lab and web consent. |
+| 130–132 | [#591](https://github.com/dman-os/townframe/pull/591)–#593 | Scoped grants, three-origin canary and Drawers evidence. |
+| 133–137 | [#594](https://github.com/dman-os/townframe/pull/594)–#598 | Source checks, live mounts, Pierre, public parts and supplier-owned slots. |
+| 138–142 | [#599](https://github.com/dman-os/townframe/pull/599)–[#603](https://github.com/dman-os/townframe/pull/603) | 6b design, admission, per-mount delivery, callbacks, paired guests, recovery and release verification. |
+
+**Before green or merge:** the review base predates the node/automata workspace split. From #585 it lacks dependencies such as `wcmp_wasi` and `wasm_rt_wasmtime`. Restack against the landed node and runtime work, reconcile the guest port, steward and realm changes from `12a054116..4839cb7c8`, the micros nodule and manifest V2 registry fixture, and check the later hive, blob and node fixes through `54436865d` against nodules' own patches (including #557). Re-resolve workspace manifests, locks and Nix sources there. The draft tip is **not** a tested build. The split checked 195 Clay preparation paths plus the registry schema change, then all 205 post-Drawers paths against their published cuts. Shared Cargo, Nix, Biome and development notes retain the older base's surrounding context. Layer 5's separate documentation commit `386735275` precedes the slot changes in this review sequence.
+
+## Handoff to intxt: one public forge read (2026-12-15)
+
+**Intxt owns integration and the application.** Start a separate integration checkout at the tested Clay SHA above. Do not use it as a submission base. The December proposal lives at `docs/scratch/intxt-forge-mvp.md` on intxt's local `d8f7850b6`; at inspection its published `integration/intxt-mvp` was ten commits behind (`a860ece34`). Browsing does not need the native recording stack. Keep a single launchable root; a Rust MDK root with the existing Pierre adapter is an option, not a requirement for a future JS presentation ABI.
+
+1. **Bring the smallest inputs.** Compare nodules `e1f79cb46..b0d64e587` (browser `#net`) and automata `90c8d9c0c..d6b56019d` (P3 QuickJS, NDK and `forges`). Keep the production `forges.json` and `forges_nodule.wasm` together and check digest and size. Inspect the emitted imports: `e41278e55` adds the missing monotonic-clock `get-resolution` in `src/wcmp_wasi/clocks.rs` independently of optional KV. Neither native forge success nor the browser HTTPS fixture proves the combined path.
+2. **Reconcile, don't replace.** Three-way file comparisons found conflicts in `src/big_nodule_exec/egress.rs` (keep denial when the authority lookup is absent **and** the browser profile checks), `x/big-node-web.ts` (keep guest ports and fixture coordinates), API snapshots, the nodule ledger and pnpm lock. Regenerate derived files. This was a comparison, not a build or merge.
+3. **Install and consent.** `src/clay_node/operator.rs` currently stages a micro with empty Lexicons and `access` skips non-micros. Stage the real handler and procedure Lexicons, publish, pin and enable the nodule without granting it access. Preserve installed versions and user choices. In `src/daytxt_web/shell.rs` install before catalog sync; run the root under its installed actor, never the operator port. In `access.rs` show the service's declared network scope separately from the caller's methods. Confirm effective grant changes for a headless service without waiting on a micro handle. A forge HTTP 403 alone does not establish a missing node grant.
+4. **Keep authority narrow.** Intxt calls `org.example.forges.getPullRequest` and later `org.example.forges.listPullRequests` over dispatch. Only `forges` gets GET to `api.github.com:443`. Check the worker response CSP in `x/daytxt-web.ts`, GitHub CORS, redirects and bounded responses without relaxing page or guest access. Page well below the 4 MiB JSON ceiling. Anonymous first; no credential in intxt, guest configuration, KV, records, URLs or logs. Private sign-in needs a separate host-mediated design.
+5. **Prove it on the webnode.** Choose a currently open PR. From the ordinary shell demonstrate denied → granted → matching revision, commit and hunk → denied after independently withdrawing either grant. No Lab stewardship, drawer, capture setup, prior intxt or test bridge. Handle `Moved` by refreshing; never combine revisions. Supply proper file headers for inline hunks to `pierre_diffs_dioxus::DiffInput::from_patch`; keep omitted and non-text changes distinct. Check a phone viewport, then preserve the three-origin Drawers reload and revocation control. This proof remains outstanding.
 
 ## Change an application you didn't write (2026-12-13)
 
