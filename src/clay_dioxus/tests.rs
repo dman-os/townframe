@@ -1,13 +1,114 @@
 use super::*;
 use clay_surface::ElementAction;
-type SurfaceTree = clay_surface::SurfaceTree<ComponentRef>;
-type Mutation = clay_surface::Mutation<ComponentRef>;
+type SurfaceTree = clay_surface::SurfaceTree<Target>;
+type Mutation = clay_surface::Mutation<Target>;
 use clay_surface::AttributeValue;
 use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
 use std::cell::Cell;
+
+#[tokio::test]
+async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
+    use clay_surface::MountTarget;
+    use clay_surface::PropsFeed;
+    use clay_surface::PropsSnapshot;
+    type Target = MountTarget<ComponentRef>;
+    let host = Host::new();
+    let components = NativeComponents::new(&host);
+    let viewer = host.start("viewer");
+    let owner = host.start("provider");
+    let (a, tx) = PropsFeed::new(PropsSnapshot::new(10u32));
+    let (b, _b_tx) = PropsFeed::new(PropsSnapshot::new(20u32));
+    let (replacement, _replacement_tx) = PropsFeed::new(PropsSnapshot::new(30u32));
+    let rendered = Rc::new(RefCell::new(Vec::new()));
+    let (component, _guard) = components
+        .publish_surface(&owner, "card", &[], {
+            let rendered = rendered.clone();
+            let tx = tx.clone();
+            move |_, writer, initial| {
+                let value = *initial.unwrap().payload::<u32>();
+                rendered.borrow_mut().push((value, 0));
+                writer.apply(&counter_initial_batch())?;
+                writer.apply(&counter_text_update_batch(&value.to_string()))?;
+                if value == 10 {
+                    tx.send_replace((1, PropsSnapshot::new(11u32)));
+                }
+                let rendered = rendered.clone();
+                let state = Cell::new(0);
+                Ok(
+                    SurfaceSession::new(|_| EventResponse::default()).with_props(move |snapshot| {
+                        state.set(state.get() + 1);
+                        let value = *snapshot.payload::<u32>();
+                        rendered.borrow_mut().push((value, state.get()));
+                        writer.apply(&counter_text_update_batch(&value.to_string()))?;
+                        Ok(())
+                    }),
+                )
+            }
+        })
+        .unwrap();
+    let target = |feed| Target {
+        component,
+        props: Some(feed),
+    };
+    fn app(
+        props: (
+            NativeComponents,
+            Instance,
+            Target,
+            Target,
+            Target,
+            Rc<Cell<Option<Signal<bool>>>>,
+        ),
+    ) -> Element {
+        use_context_provider(|| props.0.clone());
+        let replace = use_signal(|| false);
+        props.5.set(Some(replace));
+        let first = if replace() { props.4 } else { props.2 };
+        rsx! {
+            ComponentMount { owner: props.1.clone(), reference: first }
+            ComponentMount { owner: props.1, reference: props.3 }
+        }
+    }
+    let replace = Rc::new(Cell::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        app,
+        (
+            components,
+            viewer,
+            target(a),
+            target(b),
+            target(replacement),
+            replace.clone(),
+        ),
+    );
+    let mut tree = SurfaceTree::new();
+    dom.rebuild(&mut tree);
+    assert_eq!(tree.text_content(), "1020");
+    while tree.text_content() != "1120" {
+        dom.wait_for_work().await;
+        dom.render_immediate(&mut tree);
+    }
+    tx.send_replace((2, PropsSnapshot::new(12u32)));
+    while tree.text_content() != "1220" {
+        dom.wait_for_work().await;
+        dom.render_immediate(&mut tree);
+    }
+    assert_eq!(*rendered.borrow(), [(10, 0), (20, 0), (11, 1), (12, 2)]);
+    replace.get().unwrap().set(true);
+    dom.render_immediate(&mut tree);
+    tx.send_replace((3, PropsSnapshot::new(13u32)));
+    dom.render_immediate(&mut tree);
+    assert_eq!(tree.text_content(), "3020");
+    assert_eq!(
+        *rendered.borrow(),
+        [(10, 0), (20, 0), (11, 1), (12, 2), (30, 0)]
+    );
+    drop(dom);
+    host.close();
+}
 
 #[tokio::test]
 async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_surfaces() {
@@ -24,7 +125,7 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
             let mounts = std::rc::Rc::clone(&mounts);
             let drops = std::rc::Rc::clone(&drops);
             let writers = std::rc::Rc::clone(&child_writers);
-            move |_, writer| {
+            move |_, writer, _| {
                 mounts.set(mounts.get() + 1);
                 writer.apply(&counter_initial_batch())?;
                 writers.borrow_mut().push(writer.clone());
@@ -40,9 +141,9 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
     let (parent, _layout_surface) = components
         .publish_surface(&layout, "layout", &[], {
             let parent_writer = std::rc::Rc::clone(&parent_writer);
-            move |_, writer| {
+            move |_, writer, _| {
                 writer.apply(&[
-                    Mutation::MountComponent(reference),
+                    Mutation::MountComponent(reference.into()),
                     Mutation::SetId(1),
                     Mutation::CreateElement(("button".into(), None)),
                     Mutation::SetAttribute((
@@ -85,7 +186,7 @@ async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_su
     parent_writer
         .apply(&[
             Mutation::PushId(1),
-            Mutation::MountComponent(reference),
+            Mutation::MountComponent(reference.into()),
             Mutation::SetId(1),
             Mutation::ReplaceWith(1),
         ])
@@ -120,10 +221,13 @@ fn recursive_component_slots_are_rejected_without_recursing_into_the_factory() {
         .publish_surface(&owner, "recursive", &[], {
             let self_reference = std::rc::Rc::clone(&self_reference);
             let mounts = std::rc::Rc::clone(&mounts);
-            move |_, writer| {
+            move |_, writer, _| {
                 mounts.set(mounts.get() + 1);
                 writer.apply(&[
-                    Mutation::MountComponent(self_reference.get().unwrap()),
+                    Mutation::MountComponent(MountTarget {
+                        component: self_reference.get().unwrap(),
+                        props: Some(PropsFeed::new(PropsSnapshot::new(())).0),
+                    }),
                     Mutation::AppendChildren(1),
                 ])?;
                 Ok(SurfaceSession::new(|_| EventResponse::default()))
@@ -157,7 +261,7 @@ fn a_surface_attached_to_an_issued_reference_mounts_like_a_published_one() {
     let mounts = Rc::new(Cell::new(0));
     let _surface = components.attach_surface(&owner, "Preview", &[], reference, {
         let mounts = std::rc::Rc::clone(&mounts);
-        move |_, writer| {
+        move |_, writer, _| {
             mounts.set(mounts.get() + 1);
             writer.apply(&counter_initial_batch())?;
             Ok(SurfaceSession::new(|_| EventResponse::default()))
@@ -451,7 +555,7 @@ fn failed_factory_reports_the_error_and_revokes_escaped_writers() {
     let (_host, owner, mount, _writer) = mounted_writer();
     let slot = Rc::new(RefCell::new(None));
     let capture = std::rc::Rc::clone(&slot);
-    let factory = SurfaceFactory(Rc::new(move |_mount, writer| {
+    let factory = SurfaceFactory(Rc::new(move |_mount, writer, _| {
         writer.apply(&counter_initial_batch())?;
         *capture.borrow_mut() = Some(writer);
         Err(PresentationError::Unsupported("factory failed".into()))
@@ -501,7 +605,7 @@ fn one_resize_delivery_survives_a_sibling_commit_but_not_listener_or_id_reuse() 
             Mutation::AppendChildren(1),
         ]
     };
-    let factory = SurfaceFactory(Rc::new(move |_, writer| {
+    let factory = SurfaceFactory(Rc::new(move |_, writer, _| {
         let mut batch = counter_initial_batch();
         batch.extend([
             Mutation::PushId(1),
@@ -569,7 +673,7 @@ fn stale_host_listener_is_suppressed_after_external_apply_then_current_listener_
     let capture = std::rc::Rc::clone(&slot);
     let received = Rc::new(RefCell::new(Vec::new()));
     let received_capture = std::rc::Rc::clone(&received);
-    let factory = SurfaceFactory(Rc::new(move |_mount, writer| {
+    let factory = SurfaceFactory(Rc::new(move |_mount, writer, _| {
         writer.apply(&counter_initial_batch())?;
         *capture.borrow_mut() = Some(writer.clone());
         let received = std::rc::Rc::clone(&received_capture);
@@ -657,7 +761,7 @@ fn surface_mount_renders_in_host_vdom_dispatches_reentrantly_and_revokes_on_inst
     let writer_slot_capture = std::rc::Rc::clone(&writer_slot);
 
     let (reference, _surface) = components
-        .publish_surface(&micro, "counter", &[], move |_mount, writer| {
+        .publish_surface(&micro, "counter", &[], move |_mount, writer, _| {
             writer.apply(&counter_initial_batch())?;
             *writer_slot_capture.borrow_mut() = Some(writer.clone());
             let clicks = Cell::new(0_u64);
@@ -834,7 +938,7 @@ async fn element_commands_run_in_issue_order_after_the_dispatch_and_reads_get_re
             Rc::clone(&replies),
             Rc::clone(&host_calls),
         );
-        move |_mount, writer| {
+        move |_mount, writer, _| {
             writer.apply(&[
                 Mutation::PushId(0),
                 Mutation::CreateElement(("div".into(), None)),
@@ -957,7 +1061,7 @@ async fn removed_elements_drop_their_mounted_entry_and_host_handle() {
     let slot = Rc::new(RefCell::new(None));
     let factory = SurfaceFactory(Rc::new({
         let (slot, replies) = (Rc::clone(&slot), Rc::clone(&replies));
-        move |_mount, writer| {
+        move |_mount, writer, _| {
             *slot.borrow_mut() = Some(writer);
             let replies = Rc::clone(&replies);
             Ok(SurfaceSession::new(move |event| {
@@ -1077,7 +1181,7 @@ async fn removed_elements_drop_their_mounted_entry_and_host_handle() {
 #[test]
 fn a_guest_stylesheet_reaches_the_mount_as_its_shadow_sheet_or_a_light_dom_style() {
     let (_host, owner, mount, _writer) = mounted_writer();
-    let factory = SurfaceFactory(Rc::new(|_mount, writer| {
+    let factory = SurfaceFactory(Rc::new(|_mount, writer, _| {
         let mut batch = counter_initial_batch();
         batch.push(Mutation::SetStyleSheet(
             ".btn { color: red; background: url(https://evil.example/x.png) } @import \"evil.css\";"
@@ -1203,7 +1307,7 @@ fn native_styles_are_declarative_and_share_one_application_theme() {
 #[test]
 fn the_light_dom_theme_changes_and_clears_independently_of_the_guest_sheet() {
     let (_host, owner, mount, _writer) = mounted_writer();
-    let factory = SurfaceFactory(Rc::new(|_mount, writer| {
+    let factory = SurfaceFactory(Rc::new(|_mount, writer, _| {
         let mut batch = counter_initial_batch();
         batch.push(Mutation::SetStyleSheet(".btn { color: red; }".into()));
         writer.apply(&batch)?;
@@ -1279,7 +1383,7 @@ fn a_parent_presentation_never_receives_events_that_began_in_a_child_presentatio
     let (reference, _child_surface) = components
         .publish_surface(&child, "child", &[], {
             let child_events = Rc::clone(&child_events);
-            move |_, writer| {
+            move |_, writer, _| {
                 writer.apply(&[
                     Mutation::PushId(0),
                     Mutation::CreateElement(("input".into(), None)),
@@ -1300,14 +1404,14 @@ fn a_parent_presentation_never_receives_events_that_began_in_a_child_presentatio
     let (parent, _parent_surface) = components
         .publish_surface(&layout, "layout", &[], {
             let parent_events = Rc::clone(&parent_events);
-            move |_, writer| {
+            move |_, writer, _| {
                 writer.apply(&[
                     Mutation::PushId(0),
                     Mutation::CreateElement(("div".into(), None)),
                     Mutation::SetId(1),
                     Mutation::AddEventListener("input".into()),
                     Mutation::AddEventListener("keydown".into()),
-                    Mutation::MountComponent(reference),
+                    Mutation::MountComponent(reference.into()),
                     Mutation::AppendChildren(1),
                     Mutation::AppendChildren(1),
                     Mutation::Pop,

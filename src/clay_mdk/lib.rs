@@ -392,11 +392,16 @@ macro_rules! __export_guest_world {
             fn mount(
                 publication: ::std::string::String,
                 placement: &$crate::presentation::MountPoint,
+                props: Option<$crate::capability_bank::EncodedValue>,
             ) -> ::std::result::Result<
                 $crate::presentation::Surface,
                 $crate::presentation::PresentationError,
             > {
-                $crate::guest::Runtime::mount(&publication, placement)
+                $crate::guest::Runtime::mount(&publication, placement, props)
+            }
+
+            fn update_props(surface: &$crate::presentation::Surface, props: $crate::capability_bank::EncodedValue) -> ::std::result::Result<(), $crate::presentation::PresentationError> {
+                $crate::guest::Runtime::update_props(surface, props)
             }
 
             fn unmount(surface: &$crate::presentation::Surface) {

@@ -5,6 +5,17 @@
 //! [`RendererRegistry`] and [`NativeComponents::publish_surface`].
 use clay_host::AccessError;
 use clay_host::ComponentRef;
+use clay_surface::MountTarget;
+use clay_surface::PropsFeed;
+use clay_surface::PropsSnapshot;
+pub type Target = MountTarget<ComponentRef>;
+
+#[derive(Clone, Default)]
+struct MountInputs(Option<PropsFeed>);
+
+/// Reactive snapshot of this native mount, shadowing any enclosing mount's input.
+#[derive(Clone, Copy)]
+pub struct NativeInputs(pub Option<Signal<PropsSnapshot>>);
 use clay_host::Host;
 use clay_host::Instance;
 use clay_host::Mount;
@@ -48,7 +59,7 @@ type CommandReceiver = mpsc::UnboundedReceiver<(NodeId, ElementCommand)>;
 #[derive(Clone)]
 pub struct SurfaceWriter {
     mount: Arc<Mount>,
-    tree: Arc<Mutex<SurfaceTree<ComponentRef>>>,
+    tree: Arc<Mutex<SurfaceTree<Target>>>,
     ancestors: Vec<Arc<Mount>>,
     ancestor_surfaces: Vec<Arc<AtomicBool>>,
     revoked: Arc<AtomicBool>,
@@ -90,7 +101,7 @@ impl SurfaceWriter {
     /// Move the elements `tree` retired out of the mounted set and queue their host handles for
     /// release. Dioxus recycles element ids, so an entry kept past its element would let a command
     /// hit a detached node, and a virtualized list would grow the set without bound.
-    fn retire_elements(&self, tree: &mut SurfaceTree<ComponentRef>) {
+    fn retire_elements(&self, tree: &mut SurfaceTree<Target>) {
         let retired = tree.take_retired_elements();
         if retired.is_empty() {
             return;
@@ -119,7 +130,7 @@ impl SurfaceWriter {
         self.tree.lock().unwrap().revision()
     }
 
-    pub fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    pub fn apply(&self, edits: &[Mutation<Target>]) -> Result<u64, PresentationError> {
         let mut tree = self.tree.lock().unwrap();
         if !self.is_live() {
             if !self.revoked.swap(true, Ordering::AcqRel) {
@@ -150,12 +161,12 @@ impl SurfaceWriter {
 
 pub use clay_surface::SurfaceSession;
 
-impl clay_surface::SurfaceSink<ComponentRef> for SurfaceWriter {
+impl clay_surface::SurfaceSink<Target> for SurfaceWriter {
     fn is_live(&self) -> bool {
         self.is_live()
     }
 
-    fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(&self, edits: &[Mutation<Target>]) -> Result<u64, PresentationError> {
         self.apply(edits)
     }
 
@@ -244,8 +255,13 @@ async fn run_element_action(
     }
 }
 
-type SurfaceMountFn =
-    Rc<dyn Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>>;
+type SurfaceMountFn = Rc<
+    dyn Fn(
+        Arc<Mount>,
+        SurfaceWriter,
+        Option<PropsSnapshot>,
+    ) -> Result<SurfaceSession, PresentationError>,
+>;
 
 #[derive(Clone)]
 struct SurfaceFactory(SurfaceMountFn);
@@ -296,7 +312,11 @@ impl NativeComponents {
         owner: &Instance,
         binding: &str,
         parts: &[String],
-        mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
+        mount_surface: impl Fn(
+            Arc<Mount>,
+            SurfaceWriter,
+            Option<PropsSnapshot>,
+        ) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> Result<(ComponentRef, RenderGuard), AccessError> {
         let reference = self.host.publish_component(owner)?;
@@ -316,7 +336,11 @@ impl NativeComponents {
         binding: &str,
         parts: &[String],
         reference: ComponentRef,
-        mount_surface: impl Fn(Arc<Mount>, SurfaceWriter) -> Result<SurfaceSession, PresentationError>
+        mount_surface: impl Fn(
+            Arc<Mount>,
+            SurfaceWriter,
+            Option<PropsSnapshot>,
+        ) -> Result<SurfaceSession, PresentationError>
         + 'static,
     ) -> RenderGuard {
         let template = MountTemplate::new(&owner.name, binding, parts);
@@ -403,8 +427,24 @@ impl RendererRegistry for NativeComponents {
         let template = MountTemplate::new(&owner.name, binding, parts);
         let guard = self.retain(
             reference,
-            Rc::new(move |_mount, supplied| {
+            Rc::new(move |mount, supplied| {
                 use_context_provider(|| NativeMount);
+                use_context_provider(|| {
+                    let inputs = consume_context::<MountInputs>();
+                    NativeInputs(inputs.0.map(|feed| {
+                        let mut updates = feed.subscribe();
+                        let initial = updates.borrow_and_update().1.clone();
+                        let mut value = Signal::new(initial);
+                        let mount = mount.clone();
+                        spawn(async move {
+                            while updates.changed().await.is_ok() && mount.is_live() {
+                                let snapshot = updates.borrow_and_update().1.clone();
+                                value.set(snapshot);
+                            }
+                        });
+                        value
+                    }))
+                });
                 render_mount(template.clone(), None, render(), supplied)
             }),
         );
@@ -434,13 +474,22 @@ impl MountPath {
 #[component]
 pub fn ComponentMount(
     owner: Instance,
-    reference: ComponentRef,
+    #[props(into)] reference: Target,
     #[props(default)] components: Option<NativeComponents>,
     #[props(default)] children: Option<Element>,
 ) -> Element {
     let components = components.unwrap_or_else(use_context::<NativeComponents>);
-    // A changed reference is a new mount incarnation, even when its collection entry stays put.
-    rsx! { MountedComponent { key: "{reference:?}", components, owner, reference, supplied: children } }
+    // A fresh redemption is a fresh mount. A revision on the same feed is not.
+    let feed = reference.props;
+    let reference = reference.component;
+    let identity = feed.as_ref().map_or(0, PropsFeed::id);
+    // Dioxus reconciles keys on iterator children. A key on a lone static child leaves
+    // its hooks (including the subscription to the old feed) alive on replacement.
+    rsx! {
+        for (components, owner, feed, supplied) in [(components, owner, feed, children)] {
+            MountedComponent { key: "{reference:?}:{identity}", components, owner, reference, feed, supplied }
+        }
+    }
 }
 
 #[component]
@@ -448,8 +497,10 @@ fn MountedComponent(
     components: NativeComponents,
     owner: Instance,
     reference: ComponentRef,
+    feed: Option<PropsFeed>,
     supplied: Option<Element>,
 ) -> Element {
+    use_context_provider(|| MountInputs(feed));
     let path = use_hook(|| try_consume_context::<MountPath>().unwrap_or_default());
     let rejected =
         path.references.contains(&reference) || path.references.len() >= MountPath::MAX_DEPTH;
@@ -590,12 +641,41 @@ fn MountedSurface(
         path.surfaces.push(Arc::clone(&writer.revoked));
         path
     });
-    let session = use_hook(|| match (factory.0)(Arc::clone(&mount.0), writer.clone()) {
-        Ok(session) => Ok(Rc::new(session)),
-        Err(error) => {
-            writer.withdraw();
-            Err(error)
+    let session = use_hook(|| {
+        // Advance the very receiver we will await before entering the factory. Even an
+        // update made during first render is now pending on that receiver.
+        let mut updates = try_consume_context::<MountInputs>()
+            .unwrap_or_default()
+            .0
+            .map(|feed| feed.subscribe());
+        let initial = updates.as_mut().map(|rx| rx.borrow_and_update().1.clone());
+        let result = (factory.0)(Arc::clone(&mount.0), writer.clone(), initial);
+        let session = match result {
+            Ok(session) if updates.is_none() || session.accepts_props() => Rc::new(session),
+            other => {
+                writer.withdraw();
+                return Err(other
+                    .err()
+                    .unwrap_or_else(|| PresentationError::Unsupported("view inputs".into())));
+            }
+        };
+        if let Some(mut updates) = updates {
+            let active = Rc::downgrade(&session);
+            let writer = writer.clone();
+            spawn(async move {
+                while updates.changed().await.is_ok() && writer.is_live() {
+                    let Some(session) = active.upgrade() else {
+                        break;
+                    };
+                    let snapshot = updates.borrow_and_update().1.clone();
+                    if session.update_props(snapshot).is_err() {
+                        writer.withdraw();
+                        break;
+                    }
+                }
+            });
         }
+        Ok(session)
     });
     let mut revision = use_signal(|| writer.revision());
     let writer_for_watch = writer.clone();
@@ -682,7 +762,7 @@ fn MountedSurface(
         &handler,
         &|reference, supplied| {
             rsx! {
-                ComponentMount { owner: owner.clone(), reference: *reference, children: supplied }
+                ComponentMount { owner: owner.clone(), reference: reference.clone(), children: supplied }
             }
         },
         &handles,

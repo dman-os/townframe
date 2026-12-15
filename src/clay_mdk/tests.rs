@@ -661,6 +661,7 @@ impl<T: 'static> capability_bank::HostCapabilityRefWithStore<T> for HasSelf<Test
     async fn redeem_presentation(
         _accessor: &Accessor<T, Self>,
         _reference: Resource<capability_bank::CapabilityRef>,
+        _props: Option<capability_bank::PropInput>,
     ) -> wasmtime::Result<
         Result<Resource<capability_bank::PresentationComponent>, capability_bank::CapabilityError>,
     > {
@@ -696,6 +697,14 @@ impl<T: 'static> capability_bank::HostCallBindingWithStore<T> for HasSelf<TestHo
 }
 
 impl capability_bank::HostPresentationComponent for TestHost {
+    fn set_props(
+        &mut self,
+        _proxy: Resource<capability_bank::PresentationComponent>,
+        _props: capability_bank::PropInput,
+    ) -> wasmtime::Result<Result<(), capability_bank::CapabilityError>> {
+        Ok(Err(capability_bank::CapabilityError::Revoked))
+    }
+
     fn component(
         &mut self,
         _proxy: Resource<capability_bank::PresentationComponent>,
@@ -944,11 +953,11 @@ fn sdk_each_mount_runs_its_own_render_scope_and_mounting_one_does_not_rerun_anot
     let mut dom = crate::GuestDom::new_with_props(counter, Rc::clone(&renders));
     // No mount, no render: a presentation is rendered only for the surfaces that show it.
     assert_eq!(renders.get(), 0);
-    let first = dom.mount_target(100);
+    let first = dom.mount_target(100, None);
     dom.render().unwrap();
     assert_eq!(sdk_text_edits(&mut dom, first), ["0"]);
     assert_eq!(renders.get(), 1);
-    let second = dom.mount_target(101);
+    let second = dom.mount_target(101, None);
     dom.render().unwrap();
     assert!(sdk_text_edits(&mut dom, first).is_empty());
     assert_eq!(sdk_text_edits(&mut dom, second), ["0"]);
@@ -980,7 +989,7 @@ fn sdk_each_mount_runs_its_own_render_scope_and_mounting_one_does_not_rerun_anot
     assert!(!dom.edits.contains_key(&second));
 
     // A fresh mount starts from fresh hook state, not the state a sibling or a predecessor left.
-    let third = dom.mount_target(102);
+    let third = dom.mount_target(102, None);
     dom.render().unwrap();
     assert_eq!(sdk_text_edits(&mut dom, third), ["0"]);
     assert!(sdk_text_edits(&mut dom, first).is_empty());
@@ -990,7 +999,7 @@ fn sdk_each_mount_runs_its_own_render_scope_and_mounting_one_does_not_rerun_anot
     dom.unmount_target(102);
     assert!(dom.edits.is_empty());
     for identity in 103..111 {
-        let target = dom.mount_target(identity);
+        let target = dom.mount_target(identity, None);
         dom.render().unwrap();
         assert_eq!(sdk_text_edits(&mut dom, target), ["0"]);
         dom.unmount_target(identity);
@@ -1013,8 +1022,8 @@ fn sdk_colliding_element_ids_dispatch_only_to_the_selected_target_scope() {
     }
 
     let mut dom = crate::GuestDom::new(app);
-    let first = dom.mount_target(1);
-    let second = dom.mount_target(2);
+    let first = dom.mount_target(1, None);
+    let second = dom.mount_target(2, None);
     dom.render().unwrap();
     assert_eq!(sdk_text_edits(&mut dom, first), ["0"]);
     assert_eq!(sdk_text_edits(&mut dom, second), ["0"]);
@@ -1059,10 +1068,10 @@ fn sdk_external_updates_render_into_live_mounts_and_later_mounts() {
     let mut count = external.get().unwrap();
     count.set(17);
     dom.render().unwrap();
-    let first = dom.mount_target(10);
+    let first = dom.mount_target(10, None);
     dom.render().unwrap();
     assert_eq!(sdk_text_edits(&mut dom, first), ["17"]);
-    let second = dom.mount_target(11);
+    let second = dom.mount_target(11, None);
     dom.render().unwrap();
     assert!(sdk_text_edits(&mut dom, first).is_empty());
     assert_eq!(sdk_text_edits(&mut dom, second), ["17"]);
@@ -1294,7 +1303,7 @@ async fn shared_store_probe_pins_cross_incarnation_failure_after_guest_trap() ->
         .push(Placement::synthetic(Arc::new(AtomicBool::new(false))))?;
     assert!(matches!(
         events
-            .call_mount(&mut store, "view", Resource::new_borrow(denied.rep()))
+            .call_mount(&mut store, "view", Resource::new_borrow(denied.rep()), None)
             .await?,
         Err(PresentationError::Revoked)
     ));
@@ -1304,7 +1313,12 @@ async fn shared_store_probe_pins_cross_incarnation_failure_after_guest_trap() ->
         .table
         .push(Placement::synthetic(Arc::clone(&first_lifetime)))?;
     let surface = events
-        .call_mount(&mut store, "view", Resource::new_borrow(placement.rep()))
+        .call_mount(
+            &mut store,
+            "view",
+            Resource::new_borrow(placement.rep()),
+            None,
+        )
         .await?
         .unwrap();
     let expected_batches = expected_counter_batches(4);
@@ -1337,6 +1351,7 @@ async fn shared_store_probe_pins_cross_incarnation_failure_after_guest_trap() ->
             &mut store,
             "view",
             Resource::new_borrow(second_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1404,7 +1419,12 @@ async fn separate_stores_isolate_guest_traps() -> wasmtime::Result<()> {
             .push(Placement::synthetic(Arc::clone(&alive)))?;
         let surface = guest
             .townframe_dayframe_presentation_events()
-            .call_mount(&mut store, "view", Resource::new_borrow(placement.rep()))
+            .call_mount(
+                &mut store,
+                "view",
+                Resource::new_borrow(placement.rep()),
+                None,
+            )
             .await?
             .unwrap();
         Ok::<_, wasmtime::Error>((store, guest, surface))
@@ -1549,6 +1569,7 @@ async fn blitz_backend_renders_a_guest_component_into_a_real_tree() -> wasmtime:
             &mut rig.store,
             "view",
             Resource::new_borrow(placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1583,6 +1604,7 @@ async fn two_surfaces_in_one_document_keep_independent_subtrees() -> wasmtime::R
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1591,6 +1613,7 @@ async fn two_surfaces_in_one_document_keep_independent_subtrees() -> wasmtime::R
             &mut rig.store,
             "view",
             Resource::new_borrow(second_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1627,6 +1650,7 @@ async fn wasm_one_incarnation_shares_state_across_live_surfaces_and_remounts()
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1635,6 +1659,7 @@ async fn wasm_one_incarnation_shares_state_across_live_surfaces_and_remounts()
             &mut rig.store,
             "view",
             Resource::new_borrow(second_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1676,6 +1701,7 @@ async fn wasm_one_incarnation_shares_state_across_live_surfaces_and_remounts()
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1706,6 +1732,7 @@ async fn wasm_one_incarnation_shares_state_across_live_surfaces_and_remounts()
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1734,6 +1761,7 @@ async fn wasm_revoked_target_does_not_trap_or_invalidate_live_siblings() -> wasm
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1742,6 +1770,7 @@ async fn wasm_revoked_target_does_not_trap_or_invalidate_live_siblings() -> wasm
             &mut rig.store,
             "view",
             Resource::new_borrow(second_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1775,6 +1804,7 @@ async fn wasm_revoked_target_does_not_trap_or_invalidate_live_siblings() -> wasm
                 &mut rig.store,
                 "view",
                 Resource::new_borrow(first_placement.rep()),
+                None
             )
             .await?,
         Err(PresentationError::Revoked),
@@ -1785,6 +1815,7 @@ async fn wasm_revoked_target_does_not_trap_or_invalidate_live_siblings() -> wasm
             &mut rig.store,
             "view",
             Resource::new_borrow(replacement_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1821,6 +1852,7 @@ async fn dropping_a_blitz_surface_withdraws_its_subtree_without_disturbing_sibli
             &mut rig.store,
             "view",
             Resource::new_borrow(first_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1830,6 +1862,7 @@ async fn dropping_a_blitz_surface_withdraws_its_subtree_without_disturbing_sibli
             &mut rig.store,
             "view",
             Resource::new_borrow(second_placement.rep()),
+            None,
         )
         .await?
         .unwrap();
@@ -1882,7 +1915,7 @@ fn sdk_document_style_sets_the_stylesheet_and_stylesheet_links_are_refused() {
         }
     }
     let mut dom = crate::GuestDom::new(styled);
-    dom.mount_target(1);
+    dom.mount_target(1, None);
     dom.render().unwrap();
     assert_eq!(
         dom.head.sheet.borrow().as_deref(),
@@ -1893,7 +1926,7 @@ fn sdk_document_style_sets_the_stylesheet_and_stylesheet_links_are_refused() {
         rsx! { Stylesheet { href: "https://example.invalid/a.css" } }
     }
     let mut dom = crate::GuestDom::new(linked);
-    dom.mount_target(1);
+    dom.mount_target(1, None);
     let error = dom.render().unwrap_err();
     assert!(
         matches!(&error, crate::presentation::PresentationError::InvalidBatch(reason) if reason.contains("<link>")),
@@ -1929,7 +1962,7 @@ fn a_changed_guest_stylesheet_replaces_the_head_sheet() {
         },
         Rc::new(app),
     );
-    dom.mount_target(1);
+    dom.mount_target(1, None);
     dom.render().unwrap();
     assert_eq!(dom.head.sheet.borrow().as_deref(), Some("a { color: red }"));
     dom.dom.in_runtime(|| {
@@ -1959,7 +1992,7 @@ fn sdk_document_style_attributes_are_honoured_ignored_or_refused() {
         Result<(), crate::presentation::PresentationError>,
     ) {
         let mut dom = crate::GuestDom::new(app);
-        dom.mount_target(1);
+        dom.mount_target(1, None);
         let result = dom.render();
         (dom, result)
     }

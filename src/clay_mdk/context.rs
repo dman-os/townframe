@@ -259,7 +259,7 @@ impl Capability {
             }
             #[cfg(feature = "guest")]
             CapabilityInner::Guest(reference) => {
-                PresentationInner::Guest(Rc::new(reference.redeem_presentation().await?))
+                PresentationInner::Guest(Rc::new(reference.redeem_presentation(None).await?))
             }
         }))
     }
@@ -315,7 +315,7 @@ pub struct Mount(pub(crate) MountInner);
 #[derive(Clone)]
 pub(crate) enum MountInner {
     #[cfg(feature = "in_process")]
-    InProcess(Instance, clay_host::ComponentRef),
+    InProcess(Instance, clay_dioxus::Target),
     #[cfg(feature = "guest")]
     Guest(Rc<crate::presentation::ComponentRef>),
 }

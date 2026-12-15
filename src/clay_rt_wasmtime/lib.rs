@@ -260,7 +260,7 @@ use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 use bindings::townframe::dayframe::presentation::{self as wit_presentation};
 
-pub struct WasmComponentRef(ComponentRef);
+pub struct WasmComponentRef(clay_surface::MountTarget<ComponentRef>);
 
 /// The store task of one [`GuestCall`], see [`WasmIncarnation::start_call`].
 struct GuestCallTask {
@@ -342,7 +342,7 @@ impl WasmStoreState {
             .iter()
             .map(|&reference| {
                 table
-                    .push(WasmComponentRef(reference))
+                    .push(WasmComponentRef(reference.into()))
                     .expect("bounded component resource table")
             })
             .collect())
@@ -537,7 +537,9 @@ impl wit_presentation::HostSurface for WasmStoreState {
             return Ok(Err(convert_error(error)));
         }
         let converted = map_mutations(edits, |reference| {
-            self.table.get(&reference).map(|component| component.0)
+            self.table
+                .get(&reference)
+                .map(|component| component.0.clone())
         })?;
         Ok(self
             .presentation
@@ -1074,7 +1076,8 @@ impl WasmRuntime {
     pub fn mount(
         &self,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<SurfaceSession, PresentationError> {
         let instance_for_surface = self.instance.clone();
         let incarnation_for_surface = Arc::clone(&self.incarnation);
@@ -1083,6 +1086,7 @@ impl WasmRuntime {
             &writer,
             &instance_for_surface,
             &incarnation_for_surface,
+            initial,
         )?;
         let dispatch_host = self.host.clone();
         let dispatch_incarnation = Arc::clone(&incarnation_for_surface);
@@ -1091,8 +1095,9 @@ impl WasmRuntime {
         let drop_host = self.host.clone();
         let drop_incarnation = Arc::clone(&incarnation_for_surface);
         let drop_instance = instance_for_surface.clone();
-        let drop_writer = writer;
+        let drop_writer = Arc::clone(&writer);
 
+        let updates = self.clone();
         Ok(SurfaceSession::with_drop(
             move |event: Event| {
                 let wit_event = presentation_events::Event {
@@ -1196,15 +1201,51 @@ impl WasmRuntime {
                     drop_host.close_instance(&drop_instance).unwrap();
                 }
             },
-        ))
+        )
+        .with_props(move |snapshot| updates.update_props(surface_rep, &writer, snapshot)))
+    }
+
+    fn update_props(
+        &self,
+        surface: u32,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        snapshot: clay_surface::PropsSnapshot,
+    ) -> Result<(), PresentationError> {
+        let mut guard = self.incarnation.lock().unwrap();
+        if !writer.is_live() || self.host.check(&self.instance).is_err() {
+            return Err(PresentationError::Revoked);
+        }
+        let active = guard.as_mut().ok_or(PresentationError::Revoked)?;
+        let props = active.store.data_mut().deliver_props(snapshot)?;
+        active.refuel();
+        let outcome = first_poll(
+            active
+                .client
+                .townframe_dayframe_presentation_events()
+                .call_update_props(&mut active.store, Resource::new_borrow(surface), &props),
+            &active.waker,
+        );
+        let reason = match outcome {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(_))) => "guest refused validated inputs".to_owned(),
+            Ok(Err(trap)) => format!("guest trapped during update-props: {trap}"),
+            Err(_) => "guest suspended during update-props".to_owned(),
+        };
+        guard.take();
+        drop(guard);
+        writer.withdraw();
+        self.host.record_fault(&self.instance, reason);
+        self.host.close_instance(&self.instance).unwrap();
+        Err(PresentationError::Revoked)
     }
 
     fn mount_guest_surface(
         &self,
         publication: &str,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
         instance: &Instance,
         incarnation: &Arc<Mutex<Option<WasmIncarnation>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<u32, PresentationError> {
         let revoked = Arc::clone(&self.revoked);
         let mut guard = incarnation.lock().unwrap();
@@ -1220,6 +1261,21 @@ impl WasmRuntime {
             .table
             .push(Placement::new(Arc::clone(writer), revoked))
             .map_err(|_| PresentationError::Revoked)?;
+        let props = match initial
+            .map(|value| active.store.data_mut().deliver_props(value))
+            .transpose()
+        {
+            Ok(props) => props,
+            Err(error) => {
+                active
+                    .store
+                    .data_mut()
+                    .table
+                    .delete(placement)
+                    .expect("untransferred placement");
+                return Err(error);
+            }
+        };
         let placement_rep = placement.rep();
         active.refuel();
         let mount_result = match first_poll(
@@ -1230,6 +1286,7 @@ impl WasmRuntime {
                     &mut active.store,
                     publication,
                     Resource::new_borrow(placement_rep),
+                    props.as_ref(),
                 ),
             &active.waker,
         ) {

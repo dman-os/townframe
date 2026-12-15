@@ -495,9 +495,17 @@ impl<T: 'static> cap_wit::HostCapabilityRefWithStore<T> for HasSelf<WcmpStoreSta
     async fn redeem_presentation(
         accessor: &Accessor<T, Self>,
         reference: Resource<CapabilityRef>,
+        props: Option<cap_wit::PropInput>,
     ) -> wcmp::Result<Result<Resource<PresentationComponent>, cap_wit::CapabilityError>> {
         let (reference, wake) = shared(accessor, &reference, CapabilityRef::share);
-        match awaited(wake, reference.redeem_presentation(None)).await {
+        let initial = match props
+            .map(|value| accessor.with(|mut access| access.get().prop_input(value)))
+            .transpose()
+        {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(capability_error(error))),
+        };
+        match awaited(wake, reference.redeem_presentation(initial)).await {
             Ok(component) => {
                 accessor.with(|mut access| Ok(Ok(access.get().table.push(component)?)))
             }
@@ -553,7 +561,63 @@ impl<T: 'static> cap_wit::HostPresentationComponentWithStore<T> for HasSelf<Wcmp
     }
 }
 
+impl WcmpStoreState {
+    fn prop_input(&self, value: cap_wit::PropInput) -> Result<CollectionValue, CapabilityFailure> {
+        if value.capabilities.len() > 16 {
+            return Err(CapabilityFailure::LimitExceeded);
+        }
+        let links = value
+            .capabilities
+            .iter()
+            .map(|handle| {
+                self.table
+                    .get(handle)
+                    .map_err(|_| CapabilityFailure::Revoked)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.capabilities.prop_input(value.body, &links)
+    }
+
+    pub(super) fn deliver_props(
+        &mut self,
+        snapshot: clay_surface::PropsSnapshot,
+    ) -> Result<cap_wit::EncodedValue, clay_surface::PresentationError> {
+        let value = snapshot.payload::<CollectionValue>();
+        let references = self.capabilities.mint_inputs(value)?;
+        let mut capabilities = Vec::with_capacity(references.len());
+        for reference in references {
+            match self.table.push(reference) {
+                Ok(handle) => capabilities.push(handle),
+                Err(_) => {
+                    for handle in capabilities {
+                        self.table.delete(handle).expect("untransferred handle");
+                    }
+                    return Err(clay_surface::PresentationError::Unsupported(
+                        "input handle quota".into(),
+                    ));
+                }
+            }
+        }
+        Ok(cap_wit::EncodedValue {
+            body: value.body.clone(),
+            capabilities,
+        })
+    }
+}
+
 impl cap_wit::HostPresentationComponent for WcmpStoreState {
+    fn set_props(
+        &mut self,
+        proxy: Resource<PresentationComponent>,
+        props: cap_wit::PropInput,
+    ) -> wcmp::Result<Result<(), cap_wit::CapabilityError>> {
+        let component = self.table.get(&proxy)?;
+        Ok(self
+            .prop_input(props)
+            .and_then(|value| component.set_props(value))
+            .map_err(capability_error))
+    }
+
     fn component(
         &mut self,
         proxy: Resource<PresentationComponent>,

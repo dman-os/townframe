@@ -58,9 +58,10 @@ impl Engine for Wasmtime {
     fn mount(
         runtime: &WasmRuntime,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<SurfaceSession, PresentationError> {
-        runtime.mount(publication, writer)
+        runtime.mount(publication, writer, initial)
     }
 
     fn close(runtime: WasmRuntime) -> LocalFuture<'static, Result<(), String>> {

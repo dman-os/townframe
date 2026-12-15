@@ -502,6 +502,7 @@ impl Runtime {
     pub fn mount(
         publication: &str,
         placement: &presentation::MountPoint,
+        props: Option<capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let runtime = Self::current();
         let surface = runtime
@@ -510,7 +511,7 @@ impl Runtime {
             .get_mut(publication)
             .unwrap_or_else(|| panic!("host mounted unpublished presentation {publication:?}"))
             .dom
-            .mount(placement)?;
+            .mount(placement, props)?;
         assert!(
             runtime
                 .surfaces
@@ -520,6 +521,26 @@ impl Runtime {
             "surface identity reused"
         );
         Ok(surface)
+    }
+
+    pub fn update_props(
+        surface: &presentation::Surface,
+        props: capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        let runtime = Self::current();
+        let publication = runtime
+            .surfaces
+            .borrow()
+            .get(&surface.identity())
+            .cloned()
+            .ok_or(presentation::PresentationError::Revoked)?;
+        runtime
+            .presentations
+            .borrow_mut()
+            .get_mut(&publication)
+            .unwrap()
+            .dom
+            .update_props(surface.identity(), props)
     }
 
     pub fn unmount(surface: &presentation::Surface) {

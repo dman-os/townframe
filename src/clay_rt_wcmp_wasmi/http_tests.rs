@@ -34,12 +34,15 @@ fn blob_pattern(offset: usize) -> u8 {
 /// Collects the text the guest renders, and wakes a waiter on each batch.
 struct TextSink(Mutex<Vec<String>>, tokio::sync::Notify);
 
-impl SurfaceSink<ComponentRef> for TextSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for TextSink {
     fn is_live(&self) -> bool {
         true
     }
 
-    fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         self.0
             .lock()
             .unwrap()
@@ -81,7 +84,7 @@ async fn run_dispatch_fixture(
             .unwrap_or_else(|error| panic!("the fixture activates: {error}"));
     let sink = Arc::new(TextSink(Mutex::new(Vec::new()), tokio::sync::Notify::new()));
     let session = runtime
-        .mount("view", Arc::clone(&sink) as _)
+        .mount("view", Arc::clone(&sink) as _, None)
         .unwrap_or_else(|error| {
             panic!(
                 "the fixture mounts: {error:?}, fault {:?}",
