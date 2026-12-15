@@ -18,7 +18,7 @@ This document contains the help content for the `day` command-line program.
 * [`day peers ls`↴](#day-peers-ls)
 * [`day drawers`↴](#day-drawers)
 * [`day drawers ls`↴](#day-drawers-ls)
-* [`day drawers members`↴](#day-drawers-members)
+* [`day drawers describe`↴](#day-drawers-describe)
 * [`day invite`↴](#day-invite)
 * [`day invite issue`↴](#day-invite-issue)
 * [`day invite open`↴](#day-invite-open)
@@ -236,7 +236,7 @@ The drawers this node holds a realm in
 ###### **Subcommands:**
 
 * `ls` — List the drawers this node holds a realm in
-* `members` — Show a drawer's roles
+* `describe` — Show a drawer's metadata as JSON
 
 
 
@@ -254,13 +254,13 @@ One drawer per line: its id, how this node stands in it (`owner`, `member read`,
 
 
 
-## `day drawers members`
+## `day drawers describe`
 
-Show a drawer's roles
+Show a drawer's metadata as JSON
 
-One role per line, read from the drawer's descriptor: the role's name and the key of the keyhive group that plays it. Who is in a role is the graph's to say; a member is admitted by the group of their realm.
+Includes accepted document kinds, default status, managed links and blob inventories.
 
-**Usage:** `day drawers members <DRAWER>`
+**Usage:** `day drawers describe <DRAWER>`
 
 ###### **Arguments:**
 
@@ -508,7 +508,7 @@ Raw debug view of what the node holds, as JSON
 ###### **Subcommands:**
 
 * `node` — Everything: node info, installed cartridges and their grants, and every drawer the node holds a realm in with its documents and their datums
-* `drawer` — One drawer: its descriptor, members, documents and their datums
+* `drawer` — One drawer: its metadata, standing, documents and their datums
 * `doc` — One document's datums, or one datum by key
 * `grants` — What cartridges may do: every grant of every cartridge
 * `carts` — Installed cartridges and their nodules
@@ -525,7 +525,7 @@ Everything: node info, installed cartridges and their grants, and every drawer t
 
 ## `day dump drawer`
 
-One drawer: its descriptor, members, documents and their datums
+One drawer: its metadata, standing, documents and their datums
 
 **Usage:** `day dump drawer <DRAWER>`
 

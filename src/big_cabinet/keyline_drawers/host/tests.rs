@@ -232,7 +232,7 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
 
     owner.remove_member(group_id(group)).await.unwrap();
     let lapsed = view(drawers.list_drawers().await.unwrap());
-    assert!(matches!(lapsed, Standing::Lapsed { .. }), "{lapsed:?}");
+    assert_eq!(lapsed, Standing::Lapsed);
     assert_eq!(
         view(drawers.list_drawers().await.unwrap()),
         lapsed,

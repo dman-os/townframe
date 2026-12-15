@@ -86,7 +86,7 @@ impl Following {
         let devices = self.devices().await?;
         let mut held = BTreeSet::new();
         for view in views {
-            if matches!(view.standing, Standing::Lapsed { .. }) {
+            if view.standing == Standing::Lapsed {
                 continue;
             }
             let drawer = view.drawer.drawer;

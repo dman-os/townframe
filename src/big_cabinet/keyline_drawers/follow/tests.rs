@@ -93,10 +93,7 @@ async fn overlapping_drawers(incremental: bool) {
             .unwrap()
             .state
     };
-    assert!(matches!(
-        state(a.acting().drawer).await,
-        EntryState::Lapsed { .. }
-    ));
+    assert_eq!(state(a.acting().drawer).await, EntryState::Lapsed);
     assert_eq!(state(b.acting().drawer).await, EntryState::Listed);
     assert!(!a_interests.borrow().contains(&subject));
     assert!(b_interests.borrow().contains(&subject));

@@ -60,8 +60,9 @@ impl PreparedCiphertext {
     /// The tag is taken before the entry exists: a gc run that starts between the install and
     /// the caller rooting the entry with named tags would otherwise sweep it, since the store
     /// no longer protects a blob merely because it was just written. The caller holds the tag
-    /// until the named tags are set.
-    pub async fn install(self, store: &Store) -> Res<TempTag> {
+    /// until the named tags are set. `None` means that an inventory download
+    /// owns a partial file and the store won't replace it with a virtual entry.
+    pub async fn install(self, store: &Store) -> Res<Option<TempTag>> {
         use iroh_blobs::api::Error;
         use iroh_blobs::api::RequestError;
 
@@ -81,17 +82,26 @@ impl PreparedCiphertext {
                     if io.kind() == std::io::ErrorKind::InvalidInput
             );
             let tree = bao_tree::BaoTree::new(self.length, iroh_blobs::store::IROH_BLOCK_SIZE);
-            if !refused
-                || outboard_len != tree.outboard_size()
-                || store
-                    .sync_reader(self.hash)
-                    .await?
-                    .is_none_or(|reader| reader.len() != self.length)
+            if !refused || outboard_len != tree.outboard_size() {
+                return Err(error.into());
+            }
+            // Check after the refused install, not before the encrypt pass: a
+            // transfer can start in between. Its completion wakes parked claims.
+            if matches!(
+                store.blobs().status(self.hash).await?,
+                iroh_blobs::api::proto::BlobStatus::Partial { .. }
+            ) {
+                return Ok(None);
+            }
+            if store
+                .sync_reader(self.hash)
+                .await?
+                .is_none_or(|reader| reader.len() != self.length)
             {
                 return Err(error.into());
             }
         }
-        Ok(tag)
+        Ok(Some(tag))
     }
 }
 
@@ -390,7 +400,7 @@ pub async fn get_decrypted(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use std::io;
@@ -458,7 +468,7 @@ mod tests {
     }
 
     // Interrupt a real import after its first verified leaf.
-    async fn import_prefix(store: &Store, bytes: &[u8]) -> Res<Hash> {
+    pub(crate) async fn import_prefix(store: &Store, bytes: &[u8]) -> Res<Hash> {
         use bao_tree::io::BaoContentItem;
         use bao_tree::io::mixed::EncodedItem;
         use futures::StreamExt;
@@ -520,13 +530,13 @@ mod tests {
             length,
             outboard: ob.data.clone(),
         };
-        assert!(prepared().install(&store).await.is_err());
+        assert!(prepared().install(&store).await?.is_none());
         assert!(matches!(
             store.blobs().status(hash).await?,
             BlobStatus::Partial { .. }
         ));
         let completed = store.blobs().add_bytes(bytes).temp_tag().await?;
-        let installed = prepared().install(&store).await?;
+        let installed = prepared().install(&store).await?.unwrap();
         assert_eq!(installed.hash(), completed.hash());
         assert_eq!(store.sync_reader(hash).await?.unwrap().len(), length);
         store.shutdown().await?;

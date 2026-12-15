@@ -1,7 +1,7 @@
 # `dump` prints the raw data the node holds
 
 `day dump` is a debug view: every subcommand reads through existing node methods as the operator
-and prints pretty JSON. `dump drawer` shows a drawer's descriptor, view and the datums of its
+and prints pretty JSON. `dump drawer` shows a drawer's metadata, view and the datums of its
 documents; `dump doc` shows one document's datums; `dump node` lists the node's own facts,
 cartridges, grants and every drawer it holds a realm in.
 
@@ -17,7 +17,7 @@ $ sh -c 'cap=$("$DAY" exec org.example.daybook.drawers.mintHostCapability "{\"sc
 $ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "^  \"drawerId\": \"$drawer\""'
 1
 
-$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "\"role\": \"owners\""'
+$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "\"managedLinks\": false"'
 1
 
 $ sh -c 'doc=$(cat "$DAY_NODE/doc-id"); "$DAY" dump doc "$doc" | grep -c "^  \"datums\":"'

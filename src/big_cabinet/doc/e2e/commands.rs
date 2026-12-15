@@ -222,7 +222,7 @@ async fn owned_create_requires_a_live_curator_and_replays_the_attested_founding(
         .iter()
         .find(|entry| entry.doc == shared.doc_id)
         .unwrap();
-    assert!(matches!(entry.state, EntryState::Lapsed { .. }));
+    assert_eq!(entry.state, EntryState::Lapsed);
     assert_eq!(entry.signer, Identifier::from(realm.device));
     assert_eq!(
         hive.standing(document.into(), &[target]).await,

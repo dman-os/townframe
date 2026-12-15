@@ -1,4 +1,4 @@
-//! Request and view types for keyhive-native drawer invites on [`super::DrawersProtocol`] (ADR 077).
+//! Requests and views for drawer invites on [`super::DrawersProtocol`] (ADR 077).
 
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use crate::invite::InviteNotice;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
 
-/// Issue a shareable invite link for `drawer`, recording manager custody in `ManagerMeta`.
+/// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +60,7 @@ pub struct InviteBidView {
     pub did_claim: Option<String>,
 }
 
-/// Summary of an admission decision stored in `ManagerMeta` (custody keys omitted).
+/// Summary of an admission decision, omitting custody keys.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,21 +128,19 @@ pub struct DrawerInvites {
     rename_all_fields = "camelCase"
 )]
 pub enum InviteAction {
-    /// Admit the bid in `invite_realm` directly into `drawer`, enforcing status, expiry, and
-    /// duplicate checks against `ManagerMeta`.
+    /// Admit the bid in `invite_realm` into `drawer` after checking status, expiry and duplicates.
     AdmitBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant_role: Option<KnownInviteGrantRole>,
     },
-    /// Record the bid in `invite_realm` as rejected in `ManagerMeta` without granting standing.
+    /// Reject the bid in `invite_realm` without granting standing.
     RejectBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
     },
-    /// Close `invite_drawer` (marking its invite document closed, revoking its invite reader, and
-    /// marking its `ManagerMeta` record closed).
+    /// Close `invite_drawer` and revoke its invite reader.
     Close { invite_drawer: DrawerId },
 }
 

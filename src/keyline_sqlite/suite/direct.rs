@@ -13,6 +13,7 @@ use keyline::contract::Keyline;
 use keyline::power::Power;
 use keyline::test_utils::conformance::ALICE;
 use keyline::test_utils::conformance::BOB;
+use keyline::test_utils::conformance::CAROL;
 use keyline::test_utils::conformance::DOC;
 use keyline::test_utils::conformance::MEMBERS;
 use keyline::test_utils::conformance::MODS;
@@ -163,6 +164,44 @@ fn the_issuer_of_each_supply_is_read_by_subject_and_by_audience_and_a_lapsed_one
             None
         )),
         "the audience read sees the lapse too"
+    );
+}
+
+#[test]
+fn revocation_signers_include_inert_cuts_but_not_watermarks_or_other_pairs() {
+    let store = SqliteKeyline::<(), _>::new(fresh_db());
+    let signal = d(DOC, MODS, DOC, Power::Relay);
+    let other = d(DOC, MEMBERS, DOC, Power::Relay);
+    let unrelated = d(OWNERS, MODS, OWNERS, Power::Relay);
+    let cuts = [
+        r(ALICE, &signal),
+        r(BOB, &signal),
+        // Even a zero-byte watermark makes the retain map nonempty.
+        r(CAROL, &signal).retaining(BTreeMap::from([(id(DOC), ())])),
+        r(BOB, &other),
+        r(ALICE, &unrelated),
+    ];
+    block_on(Keyline::<Local>::insert(
+        &store,
+        cuts.into_iter().map(sign).collect(),
+    ))
+    .unwrap();
+    let read = || block_on(store.revocation_signers(id(DOC), id(MODS))).unwrap();
+    assert!(read().is_empty());
+    block_on(Keyline::<Local>::insert(
+        &store,
+        vec![sign(signal), sign(other), sign(unrelated)],
+    ))
+    .unwrap();
+    let edge = block_on(store.delegations_into(id(MODS)))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.subject == id(DOC))
+        .unwrap();
+    assert_eq!(edge.conveys, Some(Power::Relay));
+    assert_eq!(
+        read(),
+        BTreeMap::from([(edge.id, BTreeSet::from([id(ALICE), id(BOB)]))])
     );
 }
 

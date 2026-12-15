@@ -1,10 +1,8 @@
-//! The drawer service on Keyline (ADR 073) as a protocol: creating drawers, the realm's default
+//! The drawer service: creating drawers, the realm's default
 //! drawer, the drawers an individual stands in, putting docs in, and changing who is in a drawer.
 //!
-//! It is declared beside the old drawer protocol (`super::protocol`), which the last layer deletes,
-//! and none of its methods names an acting individual: the service resolves it from the call's
-//! capability and origin. What a capability may touch is a [`HostScope`], a narrowing only: who may
-//! do what inside a drawer is the authority graph's to decide, and the service asks Keyline.
+//! The service resolves the acting individual from the call's capability and origin. A [`HostScope`]
+//! limits which drawers a capability can reach; it cannot grant access the individual lacks.
 
 pub mod invites;
 
@@ -32,10 +30,8 @@ pub use invites::SubmittedInviteBid;
 use super::DrawerAccess;
 use super::GroupKey;
 use super::node::DocKind;
-use super::node::DrawerDescriptor;
 use super::node::DrawerId;
 use super::node::DrawerRef;
-use super::node::RoleKind;
 use super::views::AddDoc;
 use super::views::AddedDoc;
 use super::views::DrawerView;
@@ -58,8 +54,7 @@ pub type PrincipalKey = GroupKey;
 pub struct HostScope {
     /// The drawers the handle may name in a request, each at the level it may act at: `Read` lists
     /// and opens it, `Write` also puts docs in it and knows or dismisses it, `Admin` also changes its
-    /// members, links and listing. The level only narrows; Keyline still decides what the acting
-    /// individual may do in the drawer.
+    /// members, links and listing. The handle cannot grant rights the caller lacks.
     pub drawers: BTreeMap<DrawerId, DrawerAccess>,
     /// Whether it may create drawers and resolve the default drawer (which creates on first use).
     pub create: bool,
@@ -80,8 +75,8 @@ impl HostScope {
 pub enum DrawersError {
     #[error("request context failed: {0}")]
     Context(#[from] ContextError),
-    /// The capability does not reach what the request names.
-    #[error("the presented capability does not permit this operation")]
+    /// The caller or their capability does not permit this operation.
+    #[error("not authorized for this drawer operation")]
     Denied,
     #[error("authority failed: {0}")]
     Authority(AuthorityServiceError),
@@ -93,13 +88,10 @@ pub enum DrawersError {
     CommandInFlight { command: crate::doc::CommandId },
     #[error("the drawer does not list {doc}")]
     NotListed { doc: DocId },
-    /// The acting individual lacks the standing the operation needs in this role.
-    #[error("the acting individual lacks the required standing in {needs:?}")]
-    NeedsStanding { needs: RoleKind },
-    /// The drawer has no such role.
-    #[error("the drawer has no {0:?} role")]
-    NoRole(RoleKind),
-    /// This node holds no readable descriptor for the drawer, or the one it holds names another.
+    /// The drawer does not support this operation, for example before managed links are enabled.
+    #[error("this operation is not available for this drawer")]
+    OperationUnavailable,
+    /// The reference does not match a drawer this node can read.
     #[error("{0:?} is not a drawer this node can read")]
     UnknownDrawer(DrawerRef),
     /// A request named a key that is not a valid public key.
@@ -189,12 +181,7 @@ pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
 }
 
-/// Read a drawer's descriptor: the roles that play it, the kinds of doc it accepts, its
-/// manager-only metadata doc and its inventories.
-///
-/// This is the descriptor as the node holds it, not a signed datum: the descriptor is
-/// authority-adjacent metadata whose truth is checked against the graph at founding and on every
-/// rewrite, so the drawer host is asked to open the drawer and answer what it read.
+/// Read a drawer's metadata.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +190,27 @@ pub struct DescribeDrawer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
     pub drawer: DrawerRef,
+}
+
+/// The drawer's settings and named blob inventories.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerMetadata {
+    pub drawer: DrawerId,
+    pub accepts: Vec<DocKind>,
+    pub realm_default: bool,
+    /// Whether the drawer supports links that its managers can cut.
+    pub managed_links: bool,
+    pub inventories: Vec<InventoryMetadata>,
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryMetadata {
+    pub name: String,
+    pub doc: DocId,
 }
 
 /// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
@@ -224,11 +232,9 @@ pub struct PrepareAdmission {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedAdmission {
     pub group: GroupKey,
-    /// The keyhive contact card of the realm's device, in lowercase base32: what the inviter takes to
-    /// run keyhive rounds with the realm and to dial it. A realm card names no identity of the node.
+    /// Contact card for the realm's device, in lowercase base32. It identifies only this realm.
     pub card: String,
-    /// The signed keyhive events that establish the group, each in lowercase base32: a proof the
-    /// inviter takes in before it admits the group (the group is a stranger to its keyhive until then).
+    /// Opaque signed proof of the group, in lowercase base32, for the inviter to verify.
     pub proof: Vec<String>,
 }
 
@@ -241,7 +247,8 @@ pub struct DismissDrawer {
     pub drawer: DrawerId,
 }
 
-/// Put a doc into a drawer ([`AddDoc`]).
+/// Add an existing document, including one previously delisted. A concurrent delisting
+/// not yet seen by this node still applies.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,8 +258,7 @@ pub struct PutDoc {
     pub request: AddDoc,
 }
 
-/// A change of who is in a drawer, signed by the acting individual: each needs the standing the
-/// ADR gives it, which the service reads from Keyline.
+/// A change of membership, subject to the caller's current rights in the drawer.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -261,7 +267,7 @@ pub struct PutDoc {
     rename_all_fields = "camelCase"
 )]
 pub enum MemberChange {
-    /// Admit to Members at a level. Needs Admin over Members.
+    /// Admit a member at the requested level. Requires a member manager or owner.
     AddMember {
         who: PrincipalKey,
         level: MemberLevel,
@@ -288,11 +294,11 @@ pub enum MemberChange {
     AddMemberManager {
         who: PrincipalKey,
     },
-    /// Remove a member manager and rotate the classes below it, as one plan. Needs an owner.
+    /// Remove a member manager. Requires an owner.
     RemoveMemberManager {
         who: PrincipalKey,
     },
-    /// Admit to Relays: served the drawer, unable to read its content. Needs Admin over Relays.
+    /// Allow a relay to serve the drawer without reading its content. Requires an owner.
     AddRelay {
         who: PrincipalKey,
     },
@@ -311,6 +317,17 @@ pub struct ChangeMembers {
     pub change: MemberChange,
 }
 
+/// Who can cut a link between drawers.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkMode {
+    /// The person who made the link.
+    Personal,
+    /// The drawer's managers can also cut the link.
+    Managed,
+}
+
 /// A change of how drawers include each other (ADR 073 section 6).
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,17 +337,17 @@ pub struct ChangeMembers {
     rename_all_fields = "camelCase"
 )]
 pub enum LinkChange {
-    /// Mint the optional Links role, so the drawer's managers can cut inclusions.
-    AddLinksRole,
-    /// Include `parent` in this drawer at `level`, riding the acting individual's standing here.
+    /// Allow links that the drawer's managers can cut.
+    EnableManagedLinks,
+    /// Include `parent` in this drawer at `level`, using the caller's access here.
     Include {
         parent: DrawerId,
         level: MemberLevel,
-        through_links: bool,
+        mode: LinkMode,
     },
     Cut {
         parent: DrawerId,
-        through_links: bool,
+        mode: LinkMode,
     },
 }
 
@@ -353,11 +370,9 @@ pub struct ChangeLinks {
     rename_all_fields = "camelCase"
 )]
 pub enum ListingChange {
-    /// Attest a drawer-owned root. Shared entries require a curator-signed supply instead.
-    Attest { doc: DocId },
     /// Hide a doc from the listing. Members still reach it.
     Delist { doc: DocId },
-    /// Stop showing a lapsed entry (its signer stopped standing in Curators) the user has seen.
+    /// Stop showing a lapsed entry the user has seen.
     DismissLapsed { doc: DocId },
 }
 
@@ -371,8 +386,7 @@ pub struct ChangeListing {
     pub change: ListingChange,
 }
 
-/// Add a named blob inventory to a drawer: a doc rooted in its Meta node, named in the descriptor.
-/// Needs Admin over the drawer (an owner).
+/// Add a named blob inventory to a drawer. Requires an owner.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -396,7 +410,7 @@ method_core::methods! {
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
-    DescribeDrawer => DrawerDescriptor, procedure, "describeDrawer";
+    DescribeDrawer => DrawerMetadata, procedure, "describeDrawer";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -433,5 +447,111 @@ declare_service_protocol! {
             SubmitInviteBid(SubmitInviteBid)
         }
         stream {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawer::views::ListedDoc;
+    use serde_json::json;
+
+    fn drawer() -> DrawerRef {
+        DrawerRef {
+            drawer: DrawerId::new(GroupKey([1; 32])),
+            descriptor: DocId::new([2; 32]),
+        }
+    }
+
+    #[test]
+    fn describe_drawer_returns_product_metadata_without_role_keys() {
+        let wire = json!({
+            "drawer": drawer().drawer,
+            "accepts": ["owned", "shared"],
+            "realmDefault": true,
+            "managedLinks": false,
+            "inventories": [{ "name": "main", "doc": DocId::new([5; 32]) }],
+        });
+        let output: <DescribeDrawer as method_core::Method>::Output =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(output).unwrap(), wire);
+    }
+
+    #[test]
+    fn drawer_errors_do_not_require_or_accept_role_names() {
+        for wire in [json!("Denied"), json!("OperationUnavailable")] {
+            let error: DrawersError = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(error).unwrap(), wire);
+        }
+        for old in [
+            json!({"NoRole": "links"}),
+            json!({"NeedsStanding": {"needs": "curators"}}),
+        ] {
+            assert!(serde_json::from_value::<DrawersError>(old).is_err());
+        }
+    }
+
+    #[test]
+    fn link_changes_distinguish_personal_and_managed_links() {
+        let parent = DrawerId::new(GroupKey([5; 32]));
+        let enable = json!({"change": "enableManagedLinks"});
+        let change: LinkChange = serde_json::from_value(enable.clone()).unwrap();
+        assert_eq!(serde_json::to_value(change).unwrap(), enable);
+        for mode in ["personal", "managed"] {
+            for wire in [
+                json!({"change": "include", "parent": parent, "level": "read", "mode": mode}),
+                json!({"change": "cut", "parent": parent, "mode": mode}),
+            ] {
+                let change: LinkChange = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(serde_json::to_value(change).unwrap(), wire);
+            }
+        }
+        for old in [
+            json!({"change": "addLinksRole"}),
+            json!({"change": "cut", "parent": parent, "throughLinks": true}),
+        ] {
+            assert!(serde_json::from_value::<LinkChange>(old).is_err());
+        }
+    }
+
+    #[test]
+    fn put_doc_adds_without_a_separate_listing_verb() {
+        let mut wire = json!({
+            "capability": CapId::from_bytes([3; 16]),
+            "drawer": drawer(),
+            "doc": DocId::new([4; 32]),
+        });
+        let put: PutDoc = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(put).unwrap(), wire);
+        for change in ["delist", "dismissLapsed"] {
+            wire["change"] = json!(change);
+            let request: ChangeListing = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        }
+        for change in ["attest", "add", "relist", "reverse"] {
+            wire["change"] = json!(change);
+            assert!(
+                serde_json::from_value::<ChangeListing>(wire.clone()).is_err(),
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn lapsed_drawer_round_trips_without_a_position() {
+        let wire = json!({
+            "drawer": drawer(), "standing": "lapsed", "realmDefault": false, "docs": []
+        });
+        let view: DrawerView = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(view).unwrap(), wire);
+    }
+
+    #[test]
+    fn lapsed_doc_round_trips_without_a_position() {
+        let wire = json!({
+            "doc": DocId::new([4; 32]), "kind": "shared", "state": { "state": "lapsed" }
+        });
+        let entry: ListedDoc = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(entry).unwrap(), wire);
     }
 }
