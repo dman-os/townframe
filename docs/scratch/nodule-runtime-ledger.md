@@ -207,16 +207,18 @@ What is not covered:
 
 ### Private observation and node relationships (operator, 2026-12-15)
 
-Current focus: **design before dialing or executor work**. Resume from the [private observation ledger](private-observation-ledger.md),
-which carries the discussion, alternatives, Talek and Signal references, cost examples and open decisions. The December 9
-realm-session gaps below are cases to explain, not an instruction to persist a connection per drawer.
+Current focus: **ADR review and first-delivery scope before implementation**. Resume from the
+[agreed baseline](private-observation-ledger.md#2026-12-15--baseline-for-adr-review) and
+[proposed ADRs and acceptance scenario](private-observation-ledger.md#proposed-adr-boundaries-and-first-delivery).
+The December 9 realm-session gaps below are cases to explain, not an instruction to persist a connection per drawer.
 
 - Default to efficient, private, zero-configuration operation at small scale. Compare per-drawer realms, context identities and
   alternatives against observed metadata and costs. Do not assume a mother is on the path to every resource.
 - Keep authority, placement, observation, indexing and transport separate. A private drawer's activity is sensitive even to
   an outsider who knows its ID. Protect it where possible; assess timing and follow-up reads, not just identifiers.
-- Notifications accelerate discovery; periodic reconciliation remains the backstop. Make freshness programmable. No choice yet
-  among live superparts, shared change summaries, sponsored inboxes or direct reconciliation alone.
+- **First delivery direction:** voluntary anchors with anchor-authored offers, local realm-scoped dialing, exact live sync
+  and common Bloom windows for watched inactive drawers. Hints accelerate discovery; independent authorized reconciliation
+  remains the backstop. Measure idle cost even with no relevant changes. No superparts, inboxes or external distributor required.
 - **Follow-up:** one proxy per drawer for relays too; keep the shard assignment out of the authority graph. Use existing
   `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
   [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
