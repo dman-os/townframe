@@ -9,6 +9,10 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",
+  // Every page load boots the node worker before the shell mounts: about 10 s alone, and
+  // several times that when the suite's parallel browsers share the machine, so the default
+  // 30 s per test is too short for a test that loads the page twice.
+  timeout: 60_000,
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     browserName: "chromium",
