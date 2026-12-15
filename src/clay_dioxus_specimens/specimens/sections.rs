@@ -1,7 +1,7 @@
 use crate::foundations::FoundationSection;
-use crate::specimens::Frame;
 use crate::specimens::COMPACT_PX;
 use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 use clay_dioxus_kit::SectionPane;
 use clay_dioxus_kit::Sections;
 use clay_dioxus_kit::SizeRule;

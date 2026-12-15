@@ -24,8 +24,9 @@ renders structure, ARIA and behaviour, and `styles/kit/<name>.css` is the whole 
 | `Sections` (resizable split) | `headless::sections` | `styles/kit/sections.css` | `specimens/sections.rs` |
 | `ListDetails` (list/details scaffold) | `headless::list_details` | `styles/kit/list_details.css` | `specimens/list_details.rs` |
 | `Sheet` (bottom/side sheet) | `headless::sheet` | `styles/kit/sheet.css` | `specimens/sheet.rs` |
-| `NavButton` (back / open sidebar) | `headless::nav_button` | `styles/kit/nav_button.css` | `specimens/nav_button.rs` |
-| `PanelPage` (app bar pinned over a scrolling body) | `headless::panel_page` | `styles/kit/panel_page.css` | `specimens/panel_page.rs` |
+| `NavButton` (sidebar toggle, back, forward) | `headless::nav_button` | `styles/kit/nav_button.css` | `specimens/nav_button.rs` |
+| `NavRack` (the group of nav buttons) | `headless::nav_rack` | `styles/kit/nav_rack.css` | `specimens/nav_button.rs` |
+| `PanelPage` (app bar pinned over a scrolling body, the rack beside its title; `use_pane_rack` provides it) | `headless::panel_page` | `styles/kit/panel_page.css` | `specimens/panel_page.rs` |
 | `AppBar` (leading slot, title, trailing actions) | `headless::app_bar` | `styles/kit/app_bar.css` | `specimens/app_bar.rs` |
 | `Drawer` (left drawer of a compact host) | `headless::drawer` | `styles/kit/drawer.css` | `specimens/drawer.rs` |
 | `ListRow` (openable, highlighted-when-open list row) | `headless::list_row` | `styles/kit/list_row.css` | `specimens/list_row.rs` |
@@ -49,7 +50,7 @@ the rest are enforced by review.
   stylesheet `styles/kit/<name>.css`. There is no styled Rust part: nothing visual lives in Rust.
   Module item budgets (40) are the pressure against piling components into one file. Checked:
   `cargo x guardrails lint`, `conventions::a_component_is_a_public_headless_module_and_a_skin`.
-- **KIT-003** Types a caller needs to drive a component (`Split`, `NavButtonMode`, `WidthClass`,
+- **KIT-003** Types a caller needs to drive a component (`Split`, `NavButtonKind`, `WidthClass`,
   ...) are re-exported at the root, so callers never import from `headless` for them.
 
 ### Behaviour
@@ -68,7 +69,7 @@ enforces them. They apply to every component.
   stylesheet reads; an inline declaration of any other property is refused at run time by the
   test harness (a guest's wire would admit it, so the harness is the check) and by
   `conventions::contract_parts_set_only_custom_properties_inline`.
-  Variants are explicit enum props (`NavButtonMode`, `ButtonVariant`, `WidthClass`); a component
+  Variants are explicit enum props (`NavButtonKind`, `ButtonVariant`, `WidthClass`); a component
   takes no `class` or `style` pass-through (COMPOSE-003). Geometry the host can only classify is
   px (FOUND-008) and reaches CSS through a custom property or a data attribute, never a number in
   Rust that is a layout decision.
@@ -105,7 +106,7 @@ enforces them. They apply to every component.
 - **KIT-206** The kit is structure and a quiet default; the app's look is a sheet (ADR 057). A
   skin carries layout, states, focus and legibility, and reads everything two reasonable themes
   would choose differently (a radius, a border, a shadow, a fill) from a component token,
-  `--ct-<component>-radius|border|shadow|fill`, never from a literal. `styles/tokens.css` is the
+  `--ct-<component>-radius|border|divider|shadow|fill`, never from a literal. `styles/tokens.css` is the
   token list with its defaults; `styles/identity/daytxt.css`, imported with `layer(identity)`
   between `kit` and `user`, sets them. Checked:
   `conventions::component_tokens_are_listed_and_the_identity_layer_sits_between_kit_and_user`.
@@ -147,7 +148,7 @@ enforces them. They apply to every component.
 ### Accessibility
 
 - **KIT-050** Every interactive part has a role and an accessible name. Names that depend on a
-  mode come from one function (`NavButtonMode::label`), so every mount reads the same.
+  kind come from one function (`NavButtonKind::label`), so every mount reads the same.
 - **KIT-051** Decorative graphics are `aria-hidden`. A covered pane (the list under compact
   details) is `aria-hidden` too.
 - **KIT-052** Activation uses native `<button>`s. A widget that needs `tabindex` is gated on
@@ -312,7 +313,7 @@ KIT-070 are enforced by the harness itself (`src/testing.rs`).
 | KIT-002 | `cargo x guardrails lint` (module item budgets); `conventions::a_component_is_a_public_headless_module_and_a_skin` (the headless module is declared and re-exported, its stylesheet exists, no styled Rust part, tests, README table row) |
 | KIT-010 | `conventions::headless_parts_hold_no_styling` (no class literal but the root's, no utility strings, no skin in `headless/`) |
 | KIT-102 | `conventions::skins_stack_on_the_layer_scale_and_never_name_a_z_index_number` |
-| KIT-040 | `conventions::breakpoints_live_in_width_rs_and_nothing_measures_the_dom` (no `600.0`/`840.0` outside `width.rs`; no `get_client_rect`, `onmounted`, `use_window`, `web_sys`, ...) |
+| KIT-040 | `conventions::breakpoints_live_in_width_rs_and_nothing_measures_the_dom` (no `600.0`/`840.0` outside `width.rs`; no `get_client_rect`, `MountedData`, `use_window`, `web_sys`, ...; `headless/scrub_strip.rs` alone measures its own overlay, gated on `Renderer::measures_layout`) |
 | KIT-052 | `conventions::tabindex_is_only_the_renderer_focus_gate` (`tabindex` only in `headless/sections.rs`, gated on `.takes_focus()`, and `-1` on the modal panels; focus moves only in `headless.rs`) |
 | KIT-053 | the harness panics on a tag, attribute or style property outside the guest vocabulary |
 | KIT-071 | `conventions::tests_neither_sleep_nor_wait` (no sleeps, timers, clocks, threads, async runtimes) |

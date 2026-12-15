@@ -349,7 +349,12 @@ pub(super) fn range_target(
 
 /// `shadowRoot.querySelectorAll(selector).length` for the elements of `tag`
 /// (a descendant of the shadow root) that carry `attribute`, when given.
-pub(super) fn shadow_count(dom: &FakeDom, element: NodeKey, tag: &str, attribute: Option<&str>) -> usize {
+pub(super) fn shadow_count(
+    dom: &FakeDom,
+    element: NodeKey,
+    tag: &str,
+    attribute: Option<&str>,
+) -> usize {
     let shadow = dom
         .doc
         .shadow_root(element)
@@ -366,7 +371,6 @@ pub(super) fn shadow_count(dom: &FakeDom, element: NodeKey, tag: &str, attribute
     }
     count
 }
-
 
 /// `item` as a controlled update would carry it: a `collapsed` state and a
 /// `version`.

@@ -1,7 +1,7 @@
 //! AppBar (`ct-app-bar`): the strip across the top of a panel (FDR 006 "a micro controls its own
 //! app bar").
 //!
-//! Parts: `leading` (conventionally the shell's sidebar/back button), `title` and `trailing`
+//! Parts: `leading` (a button that belongs in the bar itself; the shell's navigation rack floats over the page instead, see `PanelPage`), `title` and `trailing`
 //! (actions); a slot that is absent renders nothing. State: `data-state` is `leading` when the bar
 //! has a leading slot and `bare` when it does not, so a stylesheet can inset a title that has no
 //! button before it. The bar owns no behaviour beyond arranging them; it exists so panels stop
@@ -66,7 +66,11 @@ mod tests {
     #[test]
     fn the_bar_names_its_parts_in_order_and_says_whether_it_has_a_leading_slot() {
         for (with_slots, state, parts) in [
-            (true, "leading", vec!["app-bar-leading", "app-bar-title", "app-bar-trailing"]),
+            (
+                true,
+                "leading",
+                vec!["app-bar-leading", "app-bar-title", "app-bar-trailing"],
+            ),
             (false, "bare", vec!["app-bar-title"]),
         ] {
             let page = Page::with_props(app, with_slots);

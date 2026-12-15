@@ -18,11 +18,11 @@
 //! scaffold renders, and forwarded to `on_open` / `on_back`, so the owner of the navigation
 //! stack hears of every push through one path. Which row is open is the owner's too (`current`);
 //! rows read it through the same context to mark themselves (see [`ListRow`](super::list_row)).
+use super::part;
 use super::sections::SectionPane;
 use super::sections::Sections;
 use super::sections::Split;
 use crate::WidthClass;
-use super::part;
 use dioxus::prelude::*;
 
 /// What the list and the details can ask of the scaffold; obtained with [`use_list_details`].
@@ -218,7 +218,11 @@ mod tests {
     #[test]
     fn the_scaffold_names_its_arrangement_and_parts() {
         for (width, state, parts) in [
-            (WidthClass::Compact, "stacked", vec!["list-details-list", "list-details-details"]),
+            (
+                WidthClass::Compact,
+                "stacked",
+                vec!["list-details-list", "list-details-details"],
+            ),
             (WidthClass::Expanded, "split", vec![]),
         ] {
             let (page, _) = render(width, true);

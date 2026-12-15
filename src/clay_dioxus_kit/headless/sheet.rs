@@ -20,8 +20,8 @@
 //! delivers key events to the sheet). The panel takes focus on mount (`focus_on_mount`, so Escape
 //! works with no focusable child) but focus is neither trapped nor restored; the web
 //! build needs both before it ships (`KIT-052`).
-use crate::WidthClass;
 use super::part;
+use crate::WidthClass;
 use dioxus::prelude::*;
 
 /// Where the sheet sits.
