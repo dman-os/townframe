@@ -14,6 +14,7 @@
 //! and reads the current state. Reads never cross the boundary; only events and explicit
 //! resyncs do.
 pub use dom::GuestDom;
+pub(crate) use dom::MountInputs;
 pub(crate) use dom::Slots;
 #[cfg(test)]
 pub(crate) use dom::settle;
@@ -251,7 +252,7 @@ pub struct Runtime {
     presentations: RefCell<BTreeMap<String, Presentation>>,
     /// The publication each mounted surface belongs to, by surface identity.
     surfaces: RefCell<BTreeMap<u64, String>>,
-    calls: RefCell<BTreeMap<String, RawHandler>>,
+    pub(crate) calls: Rc<crate::context::Handlers>,
     /// The bank's resource of each publication staged, handed to the host when `initialize`
     /// returns.
     staged: RefCell<Vec<(String, capability_bank::PublishedCapability)>>,
@@ -351,7 +352,7 @@ impl Runtime {
             mirror,
             presentations: RefCell::default(),
             surfaces: RefCell::default(),
-            calls: RefCell::default(),
+            calls: Rc::default(),
             staged: RefCell::default(),
             dirty: Cell::new(false),
             tasks: Rc::default(),
@@ -427,7 +428,7 @@ impl Runtime {
         runtime.tasks.close().await;
         runtime.surfaces.take();
         runtime.presentations.take();
-        runtime.calls.take();
+        runtime.calls.clear();
         runtime.readers.take();
         runtime.writers.take();
         RUNTIME.with_borrow_mut(Option::take);
@@ -492,9 +493,7 @@ impl Runtime {
         // Cloned out so no borrow is held while the handler awaits.
         let handler = Self::current()
             .calls
-            .borrow()
             .get(&publication)
-            .cloned()
             .ok_or_else(|| format!("this guest micro serves no call {publication:?}"))?;
         handler(request).await.map_err(|error| error.to_string())
     }
@@ -635,22 +634,21 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn publish_call(&self, name: &str, handler: RawHandler) -> Result<(), Error> {
+    pub(crate) fn publish_call(
+        &self,
+        name: &str,
+        handler: RawHandler,
+    ) -> Result<crate::Capability, Error> {
         let contract = self
             .declared
             .calls
             .get(name)
             .unwrap_or_else(|| panic!("the manifest declares no call publication {name:?}"));
         let published = capability_bank::publish_call(name, contract.as_str())?;
-        assert!(
-            self.calls
-                .borrow_mut()
-                .insert(name.to_owned(), handler)
-                .is_none(),
-            "call {name:?} published twice"
-        );
+        let reference = crate::Capability::guest(Rc::new(published.reference()?));
+        self.calls.insert(name, handler);
         self.staged.borrow_mut().push((name.to_owned(), published));
-        Ok(())
+        Ok(reference)
     }
 
     pub(crate) fn spawn(&self, future: Pin<Box<dyn Future<Output = ()>>>) {
@@ -783,11 +781,16 @@ pub(crate) async fn feed(reader: Rc<collections::CollectionReader>, feed: Feed) 
     }
 }
 
+impl From<capability_bank::EncodedValue> for GuestValue {
+    fn from(value: capability_bank::EncodedValue) -> Self {
+        Self {
+            body: value.body,
+            capabilities: value.capabilities.into_iter().map(Rc::new).collect(),
+        }
+    }
+}
+
 fn decode_page(page: collections::Page) -> Page<Vec<u8>, Stamped<Option<GuestValue>>> {
-    let value = |value: collections::EncodedValue| GuestValue {
-        body: value.body,
-        capabilities: value.capabilities.into_iter().map(Rc::new).collect(),
-    };
     Page {
         transactions: page
             .transactions
@@ -802,7 +805,7 @@ fn decode_page(page: collections::Page) -> Page<Vec<u8>, Stamped<Option<GuestVal
                             row_version: version(upsert.row_version),
                             value: Stamped {
                                 stamp: upsert.stamp.into(),
-                                value: upsert.value.map(value),
+                                value: upsert.value.map(GuestValue::from),
                             },
                             evidence: match upsert.evidence {
                                 collections::RowEvidence::Authoritative => {
@@ -845,7 +848,7 @@ impl From<documents::DocumentError> for Error {
 impl From<capability_bank::CapabilityError> for Error {
     fn from(error: capability_bank::CapabilityError) -> Self {
         match error {
-            capability_bank::CapabilityError::InvalidProps(reason) => Self::Rejected(reason),
+            capability_bank::CapabilityError::InvalidProps(reason) => Self::InvalidProps(reason),
             capability_bank::CapabilityError::ContractMismatch => Self::Denied,
             capability_bank::CapabilityError::Revoked => Self::Revoked,
             capability_bank::CapabilityError::LimitExceeded => Self::Limit,

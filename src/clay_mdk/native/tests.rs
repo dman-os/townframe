@@ -74,6 +74,7 @@ fn host_id(name: &str) -> clay_host::MicroId {
 
 #[derive(Default)]
 struct Spec {
+    schema_requests: Vec<LexRef>,
     endpoints: BTreeMap<String, Endpoint>,
     requests: Vec<Request>,
     requires: Vec<Request>,
@@ -183,7 +184,7 @@ impl Rig {
             requires: spec.requires,
             configuration_requests: vec![],
             schemas: vec![],
-            schema_requests: vec![],
+            schema_requests: spec.schema_requests,
             collection_contracts: vec![],
             collection_requests: spec.requests,
             contributions: vec![],
@@ -796,7 +797,7 @@ async fn a_row_written_after_activate_links_the_writers_own_declared_endpoint() 
             watch.changed().await.unwrap();
         }
         let rows = watch.rows().unwrap();
-        let detail = rows[0].links[0].redeem_presentation().await.unwrap();
+        let detail = rows[0].links[0].redeem_presentation(None).await.unwrap();
         assert!(detail.component().is_ok());
         drop(detail);
         // Neither an undeclared name nor a declared call links as a presentation row. The host's
@@ -980,4 +981,216 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
             .unwrap_err()
             .contains("index 3")
     );
+}
+#[tokio::test(flavor = "current_thread")]
+async fn view_props_callback_can_retire_without_retargeting_pending_calls() {
+    in_local_set(async {
+        let rig = Rig::new();
+        let active = Rc::new(RefCell::new(None));
+        let parent = rig.micro(
+            "native.parent",
+            Spec {
+                eager: true,
+                endpoints: [method("increment")].into(),
+                ..Default::default()
+            },
+            {
+                let active = Rc::clone(&active);
+                move |context| {
+                    let active = Rc::clone(&active);
+                    async move {
+                        let declared =
+                            context.publish_call("increment", |n: u32| async move { Ok(n + 1) })?;
+                        active.replace(Some((context, declared)));
+                        Ok(())
+                    }
+                }
+            },
+        );
+        let supervisor = Supervisor::new(rig.host.clone(), [parent]);
+        assert!(supervisor.reconcile().await.is_empty());
+        let (context, declared) = active.take().unwrap();
+        assert_eq!(declared.call::<_, u32>(&8u32).await, Ok(9));
+        let count = Rc::new(Cell::new(0u32));
+        let bind = || {
+            let count = Rc::clone(&count);
+            context
+                .bind_callback(Nsid::literal(INCREMENT), move |by: u32| {
+                    count.set(count.get() + by);
+                    let now = count.get();
+                    async move { Ok(now) }
+                })
+                .unwrap()
+        };
+        let guard = bind();
+        let handle = guard.capability().unwrap();
+        drop(handle.call::<_, u32>(&99u32));
+        assert_eq!(handle.call::<_, u32>(&2u32).await, Ok(2));
+        let mut queued = std::pin::pin!(handle.call::<_, u32>(&3u32));
+        assert!(futures::poll!(&mut queued).is_pending());
+        drop(guard);
+        let replacement = bind();
+        assert_eq!(queued.await, Err(Error::Revoked));
+        assert_eq!(handle.call::<_, u32>(&1u32).await, Err(Error::Revoked));
+        assert_eq!(count.get(), 2);
+        for _ in 0..=CapabilityLimits::default().publications {
+            drop(bind());
+        }
+        let current = replacement.capability().unwrap();
+        assert_eq!(current.call::<_, u32>(&4u32).await, Ok(6));
+        supervisor.disable(&host_id("native.parent")).await.unwrap();
+        assert_eq!(current.call::<_, u32>(&5u32).await, Err(Error::Revoked));
+        supervisor.shutdown().await.unwrap();
+        rig.host.close();
+    })
+    .await;
+}
+#[cfg(feature = "view")]
+#[tokio::test(flavor = "current_thread")]
+async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
+    use crate::PropValue;
+    use crate::hooks::PresentationSlot;
+    use crate::hooks::use_view_props;
+    use dioxus::prelude::*;
+    struct Card;
+    impl ComponentDecl for Card {
+        const NAME: &'static str = "view";
+        const PROPS_SCHEMA: Option<&'static str> = Some("org.example.clay.test#rowValue");
+    }
+    impl crate::ParameterizedView for Card {
+        type Props = String;
+    }
+    in_local_set(async {
+        let mut rig = Rig::new();
+        let mut manifest = crate::ManifestBuilder::new()
+            .requests_schema(Card::PROPS_SCHEMA.unwrap())
+            .view::<Card>()
+            .build();
+        manifest.endpoints.insert("old".into(),manifest.endpoints["view"].clone());
+        let id = host_id("native.cards");
+        Arc::get_mut(&mut rig.resources.inputs)
+            .unwrap()
+            .endpoints
+            .insert(id.clone(), declared_endpoints(&manifest));
+        let endpoints = manifest.endpoints;
+        let renders = Rc::new(RefCell::new(Vec::new()));
+        let gate = Rc::new(tokio::sync::Notify::new());
+        let started = Rc::new(tokio::sync::Notify::new());
+        let provider = rig.micro(
+            "native.cards",
+            Spec {
+                endpoints,
+                schema_requests: vec![LexRef::literal(Card::PROPS_SCHEMA.unwrap())],
+                ..Spec::default()
+            },
+            {
+                let renders = Rc::clone(&renders);
+                let gate = Rc::clone(&gate);
+                let started = Rc::clone(&started);
+                move |context| {
+                    let renders = Rc::clone(&renders);
+                    let gate = Rc::clone(&gate);
+                    let started = Rc::clone(&started);
+                    async move {
+                        started.notify_one();
+                        gate.notified().await;
+                        struct Old;
+                        impl ComponentDecl for Old {
+                            const NAME: &'static str = "old";
+                            const PROPS_SCHEMA: Option<&'static str> = Card::PROPS_SCHEMA;
+                        }
+                        impl crate::ParameterizedView for Old { type Props = String; }
+                        context.publish_view::<Old>(|| panic!("replaced pending slot rendered"))?;
+                        context.publish_view::<Card>(move || {
+                            let value = use_view_props::<String>();
+                            let local = use_hook(|| Rc::new(Cell::new(0)));
+                            local.set(local.get() + 1);
+                            renders
+                                .borrow_mut()
+                                .push((value.value.to_string(), local.get()));
+                            VNode::empty()
+                        })
+                    }
+                }
+            },
+        );
+        let supervisor = Rc::new(Supervisor::new(rig.host.clone(), [provider]));
+        let driver = tokio::task::spawn_local({
+            let supervisor = Rc::clone(&supervisor);
+            async move { supervisor.drive().await }
+        });
+        let session = CapabilitySession::new(
+            rig.host.clone(),
+            rig.host.start("parent"),
+            CapabilityLimits::default(),
+        );
+        session.attach_inputs(Arc::clone(&rig.resources.inputs));
+        session.attach_activator(supervisor.activator());
+        let reference = |name: &str| Capability::in_process(
+            session
+                .mint_lazy(&PublicationEndpoint {
+                    micro: id.clone(),
+                    publication: name.into(),
+                    contract: Contract::Presentation,
+                })
+                .unwrap(),
+        );
+        let input = |text: &str| PropValue::encode(&text, vec![]).unwrap();
+        let invalid = || PropValue::encode(&42u32, vec![]).unwrap();
+        let requested = Rc::new(RefCell::new(invalid()));
+        let target = Rc::new(RefCell::new(reference("old")));
+        let mut dom = VirtualDom::new_with_props(
+            {
+                let requested = Rc::clone(&requested);
+                let target = Rc::clone(&target);
+                move |()| {
+                    let props = requested.borrow().clone();
+                    let reference = target.borrow().clone();
+                    rsx! { PresentationSlot { reference, props } }
+                }
+            },
+            (),
+        );
+        dom.provide_root_context(rig.resources.components.clone());
+        dom.rebuild_in_place();
+        dom.render_immediate_to_vec();
+        assert_eq!(supervisor.state(&id), MicroState::Idle);
+        let change = |dom: &mut VirtualDom, next| {
+            requested.replace(next);
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate_to_vec().edits
+        };
+        change(&mut dom, input("old"));
+        started.notified().await;
+        target.replace(reference("view"));
+        change(&mut dom, input("A1"));
+        change(&mut dom, input("A2"));
+        gate.notify_one();
+        while renders.borrow().is_empty() {
+            dom.wait_for_work().await;
+            dom.render_immediate_to_vec();
+        }
+        assert_eq!(&*renders.borrow(), &[("A2".to_owned(), 1)]);
+        let refusal = change(&mut dom, invalid());
+        assert!(refusal.iter().any(|edit| matches!(edit,
+            dioxus_core::Mutation::SetAttribute { name, value: dioxus_core::AttributeValue::Text(role), .. }
+            if name == "role" && role == "alert")));
+        assert_eq!(renders.borrow().len(), 1);
+        change(&mut dom, input("A2"));
+        assert!(change(&mut dom, input("A2")).is_empty());
+        change(&mut dom, input("A3"));
+        while renders.borrow().len() < 2 {
+            dom.wait_for_work().await;
+            dom.render_immediate_to_vec();
+        }
+        assert_eq!(
+            &*renders.borrow(),
+            &[("A2".to_owned(), 1), ("A3".to_owned(), 2)]
+        );
+        drop(dom);
+        driver.abort();
+        supervisor.shutdown().await.unwrap();
+        rig.host.close();
+    })
+    .await;
 }

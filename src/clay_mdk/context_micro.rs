@@ -175,7 +175,7 @@ fn publish_follow(context: &Context, feed: &Registration<String, String>) -> Res
                     // Read before redeeming: a change after the failure then still wakes the
                     // wait, where reading afterwards could miss it.
                     let before = reference.status();
-                    match reference.redeem_presentation().await {
+                    match reference.redeem_presentation(None).await {
                         Ok(proxy) => {
                             proxy.component()?;
                             step(&mut steps, "mounted").await?;
@@ -291,10 +291,10 @@ pub async fn activate(context: Context) -> Result<(), Error> {
     // calls the service if it has one; a failure refuses the activation.
     let mut shown = None;
     if let Some(presentation) = context.require("presentation") {
-        let proxy = presentation.redeem_presentation().await?;
+        let proxy = presentation.redeem_presentation(None).await?;
         // A second proxy is captured by the `detail` view below: views are dropped by the close
         // too, so it is dropped with the provider still live as well.
-        shown = Some(Held(presentation.redeem_presentation().await?));
+        shown = Some(Held(presentation.redeem_presentation(None).await?));
         proxy.component()?;
         if let Some(service) = context.require("service") {
             let answer: String = service.call(&"ping".to_owned()).await?;
@@ -319,7 +319,24 @@ pub async fn activate(context: Context) -> Result<(), Error> {
     if let Some(peer) = init {
         peer.call::<String, String>(&"init".to_owned()).await?;
     }
-    context.publish_call("echo", |request: String| async move { Ok(request) })?;
+    let owner = context.clone();
+    context.publish_call("echo", move |request: String| {
+        let owner = owner.clone();
+        async move {
+            if request != "bind-callback" {
+                return Ok(request);
+            }
+            let action = owner.bind_callback(
+                Nsid::literal("org.example.clay.test.increment"),
+                |value: u32| async move { Ok(value + 1) },
+            )?;
+            let handle = action.capability()?;
+            let answer: u32 = handle.call(&41u32).await?;
+            drop(action);
+            assert_eq!(handle.call::<_, u32>(&0u32).await, Err(Error::Revoked));
+            Ok(format!("{answer}:revoked"))
+        }
+    })?;
     // `relay` forwards its request to the `peer` requirement and answers `relay:` plus the
     // peer's answer; a handler in flight holds its own share of the reference.
     let peer = context.require("peer").cloned();

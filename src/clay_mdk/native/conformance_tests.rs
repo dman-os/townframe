@@ -198,6 +198,7 @@ conformance! {
     undeclared_publications_fail_initialization,
     overlapping_calls_complete_out_of_order,
     many_overlapping_calls_complete,
+    view_props_callback_dispatch,
     calls_reenter_their_provider,
     disable_with_calls_in_flight_revokes_callers,
     shutdown_with_calls_in_flight_revokes_callers,

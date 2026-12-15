@@ -462,7 +462,7 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         assert_eq!(root.key, micro_shell_manifest::ID);
         assert_eq!(root.value.title, "Shell");
         let view = root.links[root.value.content.index()]
-            .redeem_presentation()
+            .redeem_presentation(None)
             .await
             .unwrap();
         assert!(view.component().is_ok());
@@ -481,7 +481,7 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
         let detail = counter.links[counter.value.detail.index()]
-            .redeem_presentation()
+            .redeem_presentation(None)
             .await
             .unwrap();
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Active);
@@ -489,7 +489,7 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         settle(&runtime, || runtime.state(&id(COUNTER)) == MicroState::Idle).await;
         // The runtime-written sample row is bound, so it needs no activation to mount.
         let sample = rows.iter().find(|row| row.key == micro_sample::ID).unwrap();
-        assert!(sample.links[0].redeem_presentation().await.is_ok());
+        assert!(sample.links[0].redeem_presentation(None).await.is_ok());
     })
     .await;
 }
@@ -539,11 +539,11 @@ async fn a_disabled_micro_keeps_its_row_but_cannot_be_redeemed_until_enabled() {
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
         let reference = &counter.links[0];
         assert_eq!(
-            reference.redeem_presentation().await.err(),
+            reference.redeem_presentation(None).await.err(),
             Some(Error::Unavailable)
         );
         supervisor.enable(&supervised(COUNTER));
-        assert!(reference.redeem_presentation().await.is_ok());
+        assert!(reference.redeem_presentation(None).await.is_ok());
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Active);
     })
     .await;
@@ -562,7 +562,7 @@ async fn an_unfetchable_guest_faults_alone_until_retried() {
         let rows = sections.rows().unwrap();
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
         assert_eq!(
-            counter.links[0].redeem_presentation().await.err(),
+            counter.links[0].redeem_presentation(None).await.err(),
             Some(Error::Unavailable)
         );
         assert!(matches!(
@@ -579,7 +579,7 @@ async fn an_unfetchable_guest_faults_alone_until_retried() {
         ));
         supervisor.retry(&supervised(COUNTER));
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
-        assert!(counter.links[0].redeem_presentation().await.is_err());
+        assert!(counter.links[0].redeem_presentation(None).await.is_err());
         assert!(matches!(
             runtime.state(&id(COUNTER)),
             MicroState::Faulted(_)
