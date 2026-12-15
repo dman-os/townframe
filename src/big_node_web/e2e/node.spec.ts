@@ -60,7 +60,7 @@ test("an ephemeral node boots only when the page asks for one", async ({
   expect(failures).toEqual([]);
 });
 
-test("a page holds a client of the node over a MessagePort: docs, blobs, core micros nodule and an installed Wasm nodule", async ({
+test("a page holds a client of the node over a MessagePort: docs, blobs, core micros nodule, an installed Wasm nodule and its #net fetch", async ({
   page,
 }) => {
   const failures = watchFailures(page);
@@ -76,6 +76,7 @@ test("a page holds a client of the node over a MessagePort: docs, blobs, core mi
     "the page uploaded and read back the nodule component blob",
     "the core micros nodule minted handles for the installed micro",
     "the test nodule answered echo, config and relay over the port",
+    "the test nodule reached #net through the page's fetch once granted, followed a redirect, and was refused another host, plain HTTP and a forbidden header",
     "the node stopped",
   ]);
   expect(failures).toEqual([]);

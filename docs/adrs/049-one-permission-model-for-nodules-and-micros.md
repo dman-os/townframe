@@ -577,8 +577,15 @@ the composition's choice, not the target the node happens to be compiled for.
   forbidden verb), no credentials in the URL, and `Set-Cookie`/`Set-Cookie2` hidden from the guest. A node refuses
   such a request rather than sending something the guest did not write, where the web would drop it without a word.
 - **Admission refuses what the web cannot perform.** A permbind that states `browser: true` may not list a forbidden
-  verb or name the host-loopback sentinel. A browser-workable permbind's address policy is the browser's own (CORS, its
-  resolver); the native node still refuses private and special ranges for it.
+  verb or name the host-loopback sentinel.
+- **The browser profile widens no address.** A browser's `fetch` can reach `https://localhost` and the LAN, but a
+  browser-workable permbind is held to the address rule every permbind is: it may not name `localhost` or a private
+  address by literal. An envelope has to mean the same thing on every node, and a `#net` grant is a grant to reach a
+  named service on the network, not a grant to reach the services on the person's own machine from a page. What is
+  left to a webnode is what no node can check at admission: where a public name resolves, and whether the destination
+  answers the page's origin. The browser's resolver and CORS rules decide that. The native node refuses private and
+  special ranges at the dial, whichever the name resolved to. A webnode reaching a local companion service over HTTPS
+  would be a deliberate widening of this rule with a grant of its own, not a consequence of the browser profile.
 - **Redirects are followed by the host for a browser-workable permbind**, which amends §2's rule above; that rule now
   describes the native profile, where the guest follows a redirect itself. On a native node every hop is put through
   the same authorization before it is sent, the verb and body change as a browser's would, a hop to another origin loses

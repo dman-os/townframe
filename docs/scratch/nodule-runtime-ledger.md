@@ -164,9 +164,13 @@ What the code says, at this date (so the decisions above are checked against fac
 
 ### Slice 1 landed: the `#net` profile and the browser client (2026-12-15)
 
-On `diag/heavy-lost-write`, unpushed: `e1f79cb46` (ledger), `307105271` (the egress adapter), `fb6b133c7` (`PermbindNet.browser`),
-`5c3223d38` (the shared policy, the platform value and both redirect loops) and the browser client. The decision is in ADR 049's Review notes;
-this is what the code does and what it does not cover.
+On `diag/heavy-lost-write`: `e1f79cb46` (ledger), `307105271` (the egress adapter), `fb6b133c7` (`PermbindNet.browser`),
+`5c3223d38` (the shared policy, the platform value and both redirect loops), `f06937bd1` (the browser client) and `bfa9956d8`
+(ADR 049 Review notes). Tested in `4be0351ef` (both redirect loops, behind `big_nodule_rt::egress::NetTransport`, against a
+scripted destination) and in `src/big_node_web/e2e/node.spec.ts` (the `?port` scenario performs `#net` from the worker: refused
+ungranted, granted through the page's `fetch`, a redirect followed, another host, plain HTTP and a `cookie` header refused; the
+HTTPS fixture is `x/big-node-web.ts`'s second listener, reached as `net.example.org` by the spec browser's resolver rules). The
+decision is in ADR 049's Review notes; this is what the code does and what it does not cover.
 
 - **The egress adapter no longer answers a guest with a lie** (`wasm_rt_wasmtime::EgressAdapter`): every response header reaches
   `wasi:http`, and a transport failure or an over-cap request body is an `internal-error`, not a `502` a guest would read as the
@@ -189,13 +193,10 @@ this is what the code does and what it does not cover.
 
 What is not covered:
 
-- **Nothing drives `fetch` from a worker.** The browser client is verified by compilation (`cargo x guardrails
-  check-matrix --package big_nodule_rt`, wasm32 and native) and by `src/big_node_web/e2e/node.spec.ts`, whose five tests pass with
-  it linked in (an installed Wasm nodule answering over the page's port among them). A `#net` e2e is owed: a routine in
-  `test_nodule_guest` that fetches, a browser-workable permbind and grant for it, and an HTTPS endpoint the browser trusts. The
-  page's `?port` flow, which already installs that guest and calls its routines, is where it belongs.
-- **The native node's browser-profile redirect loop has no end-to-end test**: it needs an HTTPS fixture, and a `browser: true` permbind
-  may not name the loopback sentinel. The hop rules themselves are unit-tested in `big_nodule_exec`.
+- **A browser-workable permbind does not reach the user's own machine.** The operator agreed (2026-12-15) that the
+  browser profile widens no address (ADR 049 Review notes): admission refuses `localhost` and private addresses for every
+  permbind, so a webnode's `#net` is public names only. A webnode reaching a local companion service over HTTPS would
+  need a deliberate widening with a grant of its own.
 - **On the web the intermediate hops cannot be authorized before they are made** (ADR 049 Review notes): the answer is withheld when
   the URL it came from is not authorized, and the request to that origin has already gone out.
 - **The operator's 2026-12-14 wording is not built as written**: a `Required` native-only routine does not stay `NotReady` and an
@@ -244,7 +245,7 @@ Items are open unless noted; verify against the stack before starting.
   - Done 2026-12-04: relay-only peers in `big_node_web` (`PeersConfig::relays`, `wasm32` `endpoint.online()`) with the endpoint key in the WebCrypto-sealed `SecretStore`, proven across reload and two browser contexts syncing a shared drawer through their realm proxies over `big_hive_iroh`'s `web_fixture` relay in `src/big_node_web/e2e/node.spec.ts`.
   - **A resource and scheduling API is owed soon** (see the seam section above): a per-routine or per-cartridge statement of what a call may consume, enforced as fuel/deadline/memory where the backend can and as a watchdog where it cannot (wcmp enforces nothing today), plus the concurrency policy dispatch applies. Long-running work should end up as routines on wflow, not as another bespoke queue.
   - **A real-mount test for `big_nodule_rt`** (`BlobMounts` over a filesystem store) so the engine-neutral executor proves `materialize` end to end, then re-point `big_node`'s blob-in-mount e2e at it; the web node follows once OPFS `wasi:filesystem` exists.
-  - **Fetch / `wasi:http` isomorphism and `#net` parity (2026-12-14):** the egress adapter, the `wasm32` `fetch` client and `PermbindNet` browser-compatibility gating landed 2026-12-15 (see "Slice 1 landed" above). Still owed: link `wasi:http/client@0.3.0` into `clay_rt_wcmp` and `clay_rt_wasmtime` using the handles from `micros.handles`, and a browser e2e that performs a granted `#net` request from a worker.
+  - **Fetch / `wasi:http` isomorphism and `#net` parity (2026-12-14):** the egress adapter, the `wasm32` `fetch` client and `PermbindNet` browser-compatibility gating landed 2026-12-15 (see "Slice 1 landed" above). Still owed: link `wasi:http/client@0.3.0` into `clay_rt_wcmp` and `clay_rt_wasmtime` using the handles from `micros.handles`. (The browser e2e that performs a granted `#net` request from a worker landed with Slice 1.)
   - **MVP private `localState` SQLite and host keyring follow-up (2026-12-14, owed soon):** provision host-mediated `StateKind::Sqlite` `localState` (`visibility: private`, ADR 051 §3.1) over `sqlite_rs` on native and webnode OPFS `WebDb` (accounting for `big_node_web`'s OPFS `POOL_CAPACITY`) for the `forges` MVP PAT store; follow up soon with the host keyring service (`SecretStore` opaque secrets + `KekProvider` non-extractable keys, private by default with optional `public` permbinds).
   - Next: the native tidy-up — one native executor (`big_nodule_rt` + `wasm_rt_wasmtime`) and `big_nodule_wasm`'s direct wash host deleted once working mounts carry over.
 - intxt citizenship C16-C18 (2026-11-24, from the web viewer #310 reading a node over TCP XRPC):
