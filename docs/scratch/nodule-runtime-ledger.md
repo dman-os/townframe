@@ -223,7 +223,7 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
   `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
   [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
 - **Level 1 structural privacy accepted.** Only anchors normally advertise reachability; membership alone publishes no
-  route. Distinguish that from what an anchor learns on a dial. [Draft ADR 080](../adrs/080-voluntary-anchors-and-drawer-reachability.md)
+  route. Distinguish that from what an anchor learns on a dial. [ADR 080](../adrs/080-voluntary-anchors-and-drawer-reachability.md)
   records the agreed transport requirement: demonstrate independent outbound identities in the first delivery, measure
   before choosing the default and document remaining linkage. ADR 075 still uses one stable endpoint key today.
 - **Offline writes drive dialing independently of observation.** Prioritize local changes still awaiting offload after reconnect
@@ -232,8 +232,9 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
 - Relays currently read `Meta`; it isn't a place to hide a member-only route. Compare keeping endorsements in drawer data
   and [summary routing](private-observation-ledger.md#who-chooses-the-summary-channel) at the anchor before adding any new
   metadata authority. No change to Keyline or ADR 075 decided.
-- **Writer dials, anchor pulls.** Investigate coalesced reports of committed progress on the writer's part, not the
-  next replay request. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
+- **Writer dials, anchor pulls.** [Draft ADR 081](../adrs/081-realm-scoped-dialing-and-delivery-progress.md) separates
+  processed progress from evidence of stored bytes. A committed cursor can pass a processed revocation. Verify what each
+  backend's progress covers before retiring an outstanding write. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
   the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
   requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
 - **Observation is not implied by a grant or a copy.** [Live versus broad](private-observation-ledger.md#2026-12-15--what-has-to-be-live):

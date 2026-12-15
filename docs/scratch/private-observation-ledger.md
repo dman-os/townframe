@@ -247,6 +247,13 @@ For operator review, not adopted amendments or an implementation plan:
 
 [ADR 080: Voluntary anchors and drawer reachability](../adrs/080-voluntary-anchors-and-drawer-reachability.md) is drafted for review. **Operator agreed:** unrelated realm contexts must not require a common transport identity. Demonstrate independently identified outbound sessions in the first delivery. Choose the default on measured costs and document any remaining deterministic linkage. Keep transport replaceable, including non-Iroh possibilities; transport abuse controls are separate work. The ADR includes the idle download trade-off and measurement controls. Candidate slices: transport and realm cost measurements; anchor offers and discovery; realm-first dialing; offload evidence; common change publications; end-to-end failure, privacy and cost evaluation. Not an agreed MVP order; direct-first versus relay-first implementation is open.
 
+### 2026-12-15 — reachability reviewed; dialing and progress draft
+
+[ADR 080](../adrs/080-voluntary-anchors-and-drawer-reachability.md) accepted in direction. [Draft ADR 081](../adrs/081-realm-scoped-dialing-and-delivery-progress.md) proposes persisting reasons to dial, not permanent links. Two qualifications to the earlier sketches:
+
+- [Starting a hive driver](../../src/big_hive/facade/content.rs#L605) asks for the principal's part alongside explicit objects. A live lane gives priority, not a guarantee of selective replication. Count collateral traffic in the Wikipedia experiment.
+- A committed cursor can acknowledge processing without proving offload: [processed revocation](../../src/big_hive/sync.rs#L88) settles without acquiring the advertised tree. Before treating a position as delivery evidence, establish how the backend relates a particular outstanding version to holdings in the recipient's actual view. Report format and MVP order remain open.
+
 ## Next decisions and evidence
 
 1. Which outbound default do the measurements justify? Compare today's shared endpoint with session-scoped outbound separation, including part-store binding, reconnect cost and maximum simultaneous active contexts. Keep the agreed no-directory rule distinct from this question.

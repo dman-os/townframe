@@ -1,6 +1,6 @@
 # ADR 080: Voluntary anchors and drawer reachability
 
-**Status:** Proposed for review (direction agreed with the operator, 2026-12-15). Not an implementation report.
+**Status:** Accepted direction (operator review, 2026-12-15). Not an implementation report.
 
 **Amends:** [ADR 056](056-node-relationships-drawer-roles-and-the-default-topology.md) §§3–5 and their consequences.
 Keep the relationship vocabulary, the distinction between relationship and machine profile, and K1–K6.
