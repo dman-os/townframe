@@ -5,7 +5,7 @@ still to be confirmed.
 
 **Amended (2026-12-15):** [ADR 080](080-voluntary-anchors-and-drawer-reachability.md) replaces the defaults in
 §§3–5 for mother involvement, anchor publication and connection sharing. It retains K1–K6.
-[Draft ADR 081](081-realm-scoped-dialing-and-delivery-progress.md) proposes the outbound dialing policy.
+[ADR 081](081-realm-scoped-dialing-and-delivery-progress.md) defines the outbound dialing policy.
 
 **Amends:** [ADR 038](038-node-orientations-and-the-relay-alpha.md) §2. Its same-owner "sister" becomes **twin**,
 and "mother" keeps its meaning. It also settles [ADR 019](019-cabinet-drawers-and-selective-mirroring.md)

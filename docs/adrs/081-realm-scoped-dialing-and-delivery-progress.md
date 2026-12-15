@@ -1,6 +1,6 @@
 # ADR 081: Realm-scoped dialing and delivery progress
 
-**Status:** Proposed for review (2026-12-15). Specifies what the dialer needs to know, not a new RPC or an MVP sequence.
+**Status:** Accepted direction (operator review, 2026-12-15). Specifies what the dialer needs to know, not a new RPC or an MVP sequence.
 
 **Builds on:** [ADR 080: voluntary anchors](080-voluntary-anchors-and-drawer-reachability.md). Refines the
 outbound defaults of [ADR 056 §5](056-node-relationships-drawer-roles-and-the-default-topology.md#L114).
@@ -140,6 +140,34 @@ For example, if A's evidence covers edits through 42 and Alice has since written
 A duplicate or late report for 41 changes nothing. Don't wait for an entire busy part to go quiet. Coalesce
 reports, but allow the final one to arrive even when no more traffic follows. On reconnect, restate or
 re-establish coverage after a lost report. No durable cross-realm progress list is required at the provider.
+
+### 5. Earlier requirements the policy must accommodate
+
+The owner of a reason supplies its scope, eligible contacts and completion or cancellation condition. It
+must not need its own retry loop. These are requirements on that boundary, not a claim that all the
+following features ship together. [ADR 066's transient leases](066-open-versus-serve-and-identity-above-nodes.md#L107)
+still expire; a durable obligation can request a fresh lease after restart. [The opener owns redial](../scratch/big-hive-remaining-work.md#L149).
+
+- **Child drawers.** [ADR 019](019-cabinet-drawers-and-selective-mirroring.md#L429) describes attenuated
+  access through a parent. Cabinet knows which paths remain valid; `big_sync` sees parts, not containment.
+  [Avoid a second replay](../scratch/big-automata-port-ledger.md#L1229) if a parent's mirror or sponsorship
+  already covers the child's required data at the same peer, in the same authorized context and at adequate
+  freshness. A parent edge alone proves none of that. Keep both reasons. If the link is cut, recompute
+  coverage: stop work authorized only through it and resume any uncovered, independently authorized work
+  in its proper realm. Keyline [implements inclusion and cutting](../../src/big_cabinet/keyline_drawers/members.rs#L394)
+  and [tests standing](../../src/big_cabinet/keyline_drawers/members/tests.rs#L451); [listing excludes Links](../../src/big_cabinet/keyline_drawers/listing.rs#L48).
+  Don't infer recursive mirroring, replay deduplication or a child notification from that authority machinery.
+- **Selective mirrors and sponsorship.** In [ADR 019's catch-up case](019-cabinet-drawers-and-selective-mirroring.md#L625),
+  the origin event can precede local selection. Adding an old document to an accepted selection creates
+  durable catch-up even if the origin never changes again. Any eligible carrier can satisfy it; require
+  the selected heads and requested bytes, not another part event. Dropping one reason must not erase another.
+- **Invites.** [ADR 077](077-keyhive-native-invites.md#L152) defers pending-bid redial, admission delivery
+  and manager bid fetching. These are different directions and identities. A bidder needs to retain the
+  bid contact beyond the initial attempt; a manager may need to fetch as the usher and later reach the
+  invitee's offered device. Possession of the usher keys is not possession of the bid documents. A committed
+  admission isn't evidence that the invitee learned it. Respect each phase's authority and lifetime; don't
+  revive an expired invitation or discard an already owed delivery just because review ended. Multiple
+  serving nodes and sponsored inboxes remain separate delivery choices.
 
 ## Alternatives and consequences
 

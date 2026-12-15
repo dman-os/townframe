@@ -254,6 +254,12 @@ For operator review, not adopted amendments or an implementation plan:
 - [Starting a hive driver](../../src/big_hive/facade/content.rs#L605) asks for the principal's part alongside explicit objects. A live lane gives priority, not a guarantee of selective replication. Count collateral traffic in the Wikipedia experiment.
 - A committed cursor can acknowledge processing without proving offload: [processed revocation](../../src/big_hive/sync.rs#L88) settles without acquiring the advertised tree. Before treating a position as delivery evidence, establish how the backend relates a particular outstanding version to holdings in the recipient's actual view. Report format and MVP order remain open.
 
+### 2026-12-15 — earlier dialing requirements and the observation draft
+
+ADR 081 accepted in direction. [New §5](../adrs/081-realm-scoped-dialing-and-delivery-progress.md#5-earlier-requirements-the-policy-must-accommodate) records earlier requirements: [parent/child replay coverage](big-automata-port-ledger.md#L1229), [subset and sponsor catch-up](../adrs/019-cabinet-drawers-and-selective-mirroring.md#L625) and [invite routes](../adrs/077-keyhive-native-invites.md#L152). Keyline has an inclusion/cut path; that is not proof of parent replay coverage. Test removing a parent path while an independent child obligation remains, selecting a document after its event, and reconnecting for a bid or admission with the right acting identity.
+
+[Draft ADR 082](../adrs/082-private-change-observation-and-independent-distribution.md) separates common publications from the first Bloom experiment. Proposed first scope: new served ciphertext heads for covered listed documents, not automatic recursive coverage. A selection change, an admission or a grant can require work without a content edit. Test transition gaps, revocation and secret rotation, and distinguish a new baseline from a received window. The exact scope, secret lifecycle and idle budget still need review.
+
 ## Next decisions and evidence
 
 1. Which outbound default do the measurements justify? Compare today's shared endpoint with session-scoped outbound separation, including part-store binding, reconnect cost and maximum simultaneous active contexts. Keep the agreed no-directory rule distinct from this question.

@@ -232,12 +232,15 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
 - Relays currently read `Meta`; it isn't a place to hide a member-only route. Compare keeping endorsements in drawer data
   and [summary routing](private-observation-ledger.md#who-chooses-the-summary-channel) at the anchor before adding any new
   metadata authority. No change to Keyline or ADR 075 decided.
-- **Writer dials, anchor pulls.** [Draft ADR 081](../adrs/081-realm-scoped-dialing-and-delivery-progress.md) separates
+- **Dialing policy:** [ADR 081 §5](../adrs/081-realm-scoped-dialing-and-delivery-progress.md#5-earlier-requirements-the-policy-must-accommodate)
+  carries forward parent/child replay coverage, selection and sponsorship catch-up, pending invite bids, admission
+  delivery and manager fetching. These are policy requirements, not a claim of completed implementation.
+- **Writer dials, anchor pulls.** [ADR 081](../adrs/081-realm-scoped-dialing-and-delivery-progress.md) separates
   processed progress from evidence of stored bytes. A committed cursor can pass a processed revocation. Verify what each
   backend's progress covers before retiring an outstanding write. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
   the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
   requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
-- **Observation is not implied by a grant or a copy.** [Live versus broad](private-observation-ledger.md#2026-12-15--what-has-to-be-live):
+- **Observation is not implied by a grant or a copy.** [Draft ADR 082](../adrs/082-private-change-observation-and-independent-distribution.md):
   test exact per-context live sessions for active work and common drawer hints for explicit cold watches. Ephemeral seals
   document payloads, not subscriptions. See the [ten-anchor budget](private-observation-ledger.md#incremental-notifications-and-ten-anchor-client-budget)
   for filter memory versus wire cost, Talek deltas and limits of fast windows.
