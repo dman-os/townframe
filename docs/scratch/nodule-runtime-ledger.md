@@ -229,6 +229,10 @@ realm-session gaps below are cases to explain, not an instruction to persist a c
 - Relays currently read `Meta`; it isn't a place to hide a member-only route. Compare keeping endorsements in drawer data
   and [summary routing](private-observation-ledger.md#who-chooses-the-summary-channel) at the anchor before adding any new
   metadata authority. No change to Keyline or ADR 075 decided.
+- **Writer dials, anchor pulls.** Investigate coalesced reports of committed progress on the writer's part, not the
+  next replay request. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
+  the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
+  requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
 
 ### Shelved to this week (D50/D56)
 
