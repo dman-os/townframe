@@ -27,9 +27,8 @@ const target = $.path(metadata.target_directory);
 const site = target.join("daytxt_web/site");
 
 if (!serveOnly) {
-  // Only the shells' packages: the test-only guest fixtures are not served. The one exception is
-  // the `trapper` micro the e2e's sync-export trap spec opens, served when the e2e asks for it
-  // (`DAYTXT_WEB_TRAPPER=1`, which `playwright.config.ts` sets) and never in a plain serve.
+  // Only e2e builds include the trapper and the supplier/cards pair. Playwright sets
+  // DAYTXT_WEB_TRAPPER=1; a plain serve never packages these test guests.
   const packageDirectory = (await prepareDaytxtPackages({
     testFixtures: false,
     trapper: Deno.env.get("DAYTXT_WEB_TRAPPER") === "1",

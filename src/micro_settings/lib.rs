@@ -204,10 +204,18 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let host = Host::new();
+                let manifest = contract::manifest();
+                let mut schemas = clay_mdk::host::ValueSchemas::default();
+                schemas.admit(&manifest.schemas).unwrap();
                 let resources = Resources::new(
                     NativeComponents::new(&host),
                     DocumentService::new(16),
                     CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+                    std::sync::Arc::new(schemas),
+                    [(
+                        MicroId::from(&clay_mdk::MicroId::local(contract::ID)),
+                        &manifest,
+                    )],
                 );
                 resources
                     .collections
@@ -247,7 +255,7 @@ mod tests {
                     factory: factory(
                         resources,
                         clay_mdk::MicroId::local(contract::ID),
-                        contract::manifest(),
+                        manifest,
                         CollectionBindings::new([(
                             contract::SECTIONS_BINDING.to_owned(),
                             BoundCollection::read(clay_mdk::CollectionId::minted_for(

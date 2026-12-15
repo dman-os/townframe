@@ -169,7 +169,7 @@ impl<E: Engine> Factory<CapabilityPublication> for GuestFactory<E> {
                 })
                 .collect::<Result<_, _>>()?;
             let context = InitialContext {
-                inputs: Some(resources.inputs.clone()),
+                inputs: Some(Arc::clone(&resources.inputs)),
                 configs: grant_configs(&resources.documents, &host, &instance, &manifest)?,
                 collections,
                 registrations,

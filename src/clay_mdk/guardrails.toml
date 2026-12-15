@@ -12,6 +12,8 @@ allowed_dependencies = [
     "clay_host",
     "clay_rt_wasmtime",
     "clay_rt_wcmp",
+    "clay_rt_wcmp_wasmi", # Paired guest conformance, native tests only.
+    "clay_store", # Durable collection fixture, native tests only.
     "clay_surface",
     "method_core",
     "service_client_core_rs",

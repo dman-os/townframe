@@ -523,6 +523,8 @@ pub mod package;
 extern crate self as clay_mdk;
 #[cfg(all(test, feature = "view"))]
 mod context_micro;
+#[cfg(all(test, feature = "wasmtime", not(target_arch = "wasm32")))]
+pub mod props_manifest;
 
 #[cfg(feature = "in_process")]
 mod native;

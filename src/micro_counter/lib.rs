@@ -221,18 +221,21 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let host = Host::new();
-                let resources = Resources::new(
-                    NativeComponents::new(&host),
-                    DocumentService::new(16),
-                    CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
-                );
                 // Standalone: no configuration document granted, so the count lives in memory.
                 let manifest = MicroManifest {
                     configuration_requests: vec![],
                     ..micro_counter_manifest::manifest()
                 };
+                let id = MicroId::from(&clay_mdk::MicroId::local(micro_counter_manifest::ID));
+                let resources = Resources::new(
+                    NativeComponents::new(&host),
+                    DocumentService::new(16),
+                    CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+                    std::sync::Arc::new(clay_mdk::host::ValueSchemas::default()),
+                    [(id.clone(), &manifest)],
+                );
                 let counter = ConfiguredMicro {
-                    identity: MicroId::from(&clay_mdk::MicroId::local(micro_counter_manifest::ID)),
+                    identity: id.clone(),
                     eager: true,
                     enabled: true,
                     requirements: BTreeMap::new(),
@@ -246,7 +249,6 @@ mod tests {
                     ),
                 };
                 let supervisor = Supervisor::new(host.clone(), [counter]);
-                let id = MicroId::from(&clay_mdk::MicroId::local(micro_counter_manifest::ID));
                 assert!(supervisor.reconcile().await.is_empty());
                 for name in [micro_counter_manifest::VIEW, micro_counter_manifest::BADGE] {
                     drop(supervisor.acquire(&id, name).await.unwrap());

@@ -435,7 +435,7 @@ impl RendererRegistry for NativeComponents {
                         let mut updates = feed.subscribe();
                         let initial = updates.borrow_and_update().1.clone();
                         let mut value = Signal::new(initial);
-                        let mount = mount.clone();
+                        let mount = Arc::clone(mount);
                         spawn(async move {
                             while updates.changed().await.is_ok() && mount.is_live() {
                                 let snapshot = updates.borrow_and_update().1.clone();
