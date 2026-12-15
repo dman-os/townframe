@@ -207,7 +207,7 @@ What is not covered:
 
 ### Private observation and node relationships (operator, 2026-12-15)
 
-Current focus: **ADR review and first-delivery scope before implementation**. Resume from the
+**ADRs 080–082 accepted in direction (2026-12-15).** Next: settle MVP scope and sequencing before implementation. Resume from the
 [agreed baseline](private-observation-ledger.md#2026-12-15--baseline-for-adr-review) and
 [proposed ADRs and acceptance scenario](private-observation-ledger.md#proposed-adr-boundaries-and-first-delivery).
 The December 9 realm-session gaps below are cases to explain, not an instruction to persist a connection per drawer.
@@ -240,8 +240,10 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
   backend's progress covers before retiring an outstanding write. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
   the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
   requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
-- **Observation is not implied by a grant or a copy.** [Draft ADR 082](../adrs/082-private-change-observation-and-independent-distribution.md):
-  test exact per-context live sessions for active work and common drawer hints for explicit cold watches. Ephemeral seals
+- **Observation is not implied by a grant or a copy.** [ADR 082](../adrs/082-private-change-observation-and-independent-distribution.md):
+  document and relevant Keyline graph changes signal the same drawer. No separate blob signal in the baseline.
+  Parent/child propagation and naming are [deferred](private-observation-ledger.md#2026-12-15--observation-accepted-stopping-point).
+  Test exact per-context live sessions for active work and common drawer hints for explicit cold watches. Ephemeral seals
   document payloads, not subscriptions. See the [ten-anchor budget](private-observation-ledger.md#incremental-notifications-and-ten-anchor-client-budget)
   for filter memory versus wire cost, Talek deltas and limits of fast windows.
 

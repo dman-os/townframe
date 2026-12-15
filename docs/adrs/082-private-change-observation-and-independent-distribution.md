@@ -1,6 +1,6 @@
 # ADR 082: Private change observation and independent distribution
 
-**Status:** Proposed for review (2026-12-15). The first encoding is an experiment, not a wire standard.
+**Status:** Accepted direction (operator review, 2026-12-15). The first encoding is an experiment, not a wire standard.
 
 **Builds on:** [ADR 080: voluntary anchors](080-voluntary-anchors-and-drawer-reachability.md) and
 [ADR 081: realm-scoped dialing](081-realm-scoped-dialing-and-delivery-progress.md).
@@ -61,23 +61,24 @@ or authorized sync; querying once per watch at every boot recreates the disclosu
 
 ### 2. What makes a drawer count as changed?
 
-The unit is settled (a drawer). The **triggers** are open. Consider three things the anchor might learn:
+Both **document changes** and **Keyline graph changes affecting the drawer** trigger the same drawer
+label. A graph change can matter even when no document changes:
 
 | Event | Did the note itself change? | Why a watcher might need to check the drawer |
 |---|---|---|
 | Alice edits a note already in the drawer. | Yes | There is a newer version to fetch. |
 | Alice adds an existing note to the drawer without editing it. | No | A reader can now discover the note. |
 | Alice removes the note from the listing without deleting it. | No | A reader's local list may now be stale. |
+| Alice grants or revokes access. | No | The authorized view may have changed. |
 
-An experiment that only detects new versions of already listed documents catches the first case but can
-miss the other two. A ciphertext-only anchor can recognize a new version by a change in the stored encrypted
-history's tips (the [Sedimentree heads](../../src/big_hive/sync.rs#L34)) without reading the note. Those
-identifiers are **not** the labels inserted into the filter.
+An anchor can recognize a new document version by a change in the stored encrypted history's tips
+(the [Sedimentree heads](../../src/big_hive/sync.rs#L34)) without reading the note. Those identifiers are
+**not** the labels inserted into the filter. Edits, additions, removals and changes in standing all set
+one “check this drawer” flag for the appropriate audience, not one label per event.
 
-For a useful drawer watch, consider edits, additions and removals together. All three can set the same
-“check this drawer” flag. Decide separately which metadata, grant or revocation changes and arrivals of
-missing blob bytes should also set it, and who may learn of them. The publisher must state what it covers.
-Additional triggers need not add another label for a drawer already flagged in the same window.
+Changing a blob reference changes a document, so the baseline needs no separate blob label. The bytes
+may arrive later. A document hint is not evidence of availability; outstanding blob fetches must not
+wait for another document edit.
 
 Even if every kind of change triggers a hint, a negative doesn't prove a replica is current. The client
 could have missed an earlier edit or the anchor might not have received it yet. Count an offline edit when
