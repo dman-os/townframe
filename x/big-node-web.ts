@@ -86,6 +86,17 @@ if (!serveOnly) {
       site.join(guest).toString(),
     );
   }
+  // The optional forge proof runs the production cartridge, even against the Playwright fixture.
+  if (Deno.env.get("BIG_NDK_TS_RUNTIME")) {
+    const forge = root.join("src/forges_nodule");
+    await $`node tools/build.ts`.cwd(forge);
+    for (const asset of ["forges_nodule.wasm", "forges.json"]) {
+      await Deno.copyFile(
+        forge.join("dist", asset).toString(),
+        site.join(asset).toString(),
+      );
+    }
+  }
   // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
   // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
   // module's `boot` and reports each step.
@@ -218,7 +229,7 @@ try {
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init, { guest_port_scenario, open_page_client, page_scenario } from "./big_node_web.js";
+      import init, { forges_scenario, guest_port_scenario, open_page_client, page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
       const params = new URLSearchParams(location.search);
@@ -236,14 +247,11 @@ try {
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
       const channel = hasPort || isPeer || isGuest ? new MessageChannel() : null;
       const guestChannel = isGuest ? new MessageChannel() : null;
-      const testGuestPromise = hasPort
-        ? fetch("./test_nodule_guest.wasm").then(async (response) => {
-            if (!response.ok) {
-              throw new Error("test_nodule_guest.wasm: " + response.status);
-            }
-            return new Uint8Array(await response.arrayBuffer());
-          })
-        : null;
+      const asset = async (name) => {
+        const response = await fetch(name);
+        if (!response.ok) throw new Error(name + ": " + response.status);
+        return new Uint8Array(await response.arrayBuffer());
+      };
       if (channel && guestChannel) {
         worker.postMessage(
           { port: channel.port2, guestPort: guestChannel.port2 },
@@ -326,12 +334,19 @@ try {
             }
           } else if (hasPort && message.step === "the node serves the page's port") {
             try {
-              const [, testGuest] = await Promise.all([init(), testGuestPromise]);
-              for (
-                const text of JSON.parse(
+              if (params.has("forges") && params.has("ephemeral")) {
+                const [, wasm, recipe] = await Promise.all([
+                  init(), asset("./forges_nodule.wasm"), asset("./forges.json"),
+                ]);
+                window.forgeProof = JSON.parse(
+                  await forges_scenario(channel.port1, wasm, recipe, params.has("push")),
+                );
+              } else {
+                const [, testGuest] = await Promise.all([init(), asset("./test_nodule_guest.wasm")]);
+                for (const text of JSON.parse(
                   await page_scenario(channel.port1, testGuest, netHost, netPort),
-                )
-              ) step(text);
+                )) step(text);
+              }
               worker.postMessage({ stop: true });
             } catch (error) {
               fail(String(error?.message ?? error));

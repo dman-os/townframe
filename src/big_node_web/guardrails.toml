@@ -16,6 +16,7 @@ allowed_dependencies = [
     "big_nodule_core",
     "big_nodule_exec",
     "big_nodule_rt",
+    "clay_node",
     "secret_utils_rs",
     "method_core",
     "service_client_core_rs",

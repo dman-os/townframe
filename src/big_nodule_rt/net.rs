@@ -480,6 +480,7 @@ impl NetTransport for NetClient {
                 NetError::Transport(format!("the browser answered from `{url}`: {error}"))
             })?
         };
+        let mut headers = response_headers(&response.headers())?;
         let body = match response.body() {
             None => Bytes::new(),
             Some(stream) => {
@@ -493,12 +494,21 @@ impl NetTransport for NetClient {
                         "the response body timed out".to_owned(),
                     ));
                 }
-                read?
+                let bytes = read?;
+                // Fetch decodes the stream but retains the wire Content-Length. CORS can
+                // expose that length without Content-Encoding (notably on GitHub). Frame
+                // the bytes actually passed to WASI, only after a successful bounded read.
+                // A bodyless HEAD/304 keeps the origin's representation metadata.
+                headers.remove(http::header::CONTENT_ENCODING);
+                if let Some(length) = headers.get_mut(http::header::CONTENT_LENGTH) {
+                    *length = bytes.len().into();
+                }
+                bytes
             }
         };
         let mut answer = http::Response::new(body);
         *answer.status_mut() = status;
-        *answer.headers_mut() = response_headers(&response.headers())?;
+        *answer.headers_mut() = headers;
         Ok(Sent {
             response: answer,
             reached: Some(reached),

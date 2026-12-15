@@ -183,7 +183,13 @@ impl PortClients {
         }
     }
 
-    async fn call_procedure_json(&self, nsid: &str, input: Value) -> Result<Value, JsError> {
+    /// One procedure as the operator, returning its status and parsed JSON body even when the
+    /// operation answered an error envelope.
+    async fn procedure_response(
+        &self,
+        nsid: &str,
+        input: Value,
+    ) -> Result<(http::StatusCode, Value), JsError> {
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -208,14 +214,16 @@ impl PortClients {
         let XrpcBody::Json(body) = response.body else {
             return Err(failure(format!("{nsid} answered with a byte body")));
         };
-        if !response.status.is_success() {
-            return Err(failure(format!(
-                "{nsid} answered {}: {}",
-                response.status,
-                String::from_utf8_lossy(&body)
-            )));
+        let body = serde_json::from_slice(&body).map_err(failure)?;
+        Ok((response.status, body))
+    }
+
+    async fn call_procedure_json(&self, nsid: &str, input: Value) -> Result<Value, JsError> {
+        let (status, body) = self.procedure_response(nsid, input).await?;
+        if !status.is_success() {
+            return Err(failure(format!("{nsid} answered {status}: {body}")));
         }
-        serde_json::from_slice(&body).map_err(failure)
+        Ok(body)
     }
 
     async fn xrpc_status(&self, request: XrpcRequest) -> Result<Value, JsError> {
@@ -949,6 +957,124 @@ pub async fn page_scenario(
     );
 
     Ok(serde_json::to_string(&steps).expect("strings serialize"))
+}
+
+/// The page acts as operator of an ephemeral node. Both the live and intercepted runs install
+/// the production service. Only the intercepted run asks for a second read after a simulated push.
+#[wasm_bindgen]
+pub async fn forges_scenario(
+    port: web_sys::MessagePort,
+    component: Vec<u8>,
+    recipe: Vec<u8>,
+    expect_push: bool,
+) -> Result<String, JsError> {
+    const LIST: &str = "org.example.forges.listPullRequests";
+    const GET: &str = "org.example.forges.getPullRequest";
+    let clients = PortClients::open(port);
+    let composition =
+        clay_node::RemoteComposition::open(clients.transport.clone(), clients.transport.clone());
+    let operator = composition.operator();
+    let result = async {
+        let id = operator
+            .install_service(&recipe, component)
+            .await
+            .map_err(|error| JsError::new(&format!("{error:#}")))?;
+        let net = NetTarget::new("api.github.com", Some(443)).map_err(failure)?;
+        let access = operator
+            .access()
+            .await
+            .map_err(|error| JsError::new(&format!("{error:#}")))?;
+        let service = access
+            .iter()
+            .find(|access| access.cartridge_id == id)
+            .ok_or_else(|| failure("the installed forge service is absent from node access"))?;
+        if !service.permbinds.contains_key("github") || !service.grants.is_empty() {
+            return Err(failure(format!(
+                "unexpected forge access before grant: {service:?}"
+            )));
+        }
+        let repo =
+            json!({"forge": "github", "instance": "github.com", "path": "dman-os/townframe"});
+        let list = json!({"repo": repo, "state": "open", "page": {"perPage": 1}});
+        let denied = async || {
+            // A refusal inside the JS method is its domain error, not an HTTP 403 from dispatch.
+            let (status, body) = clients.procedure_response(LIST, list.clone()).await?;
+            let refusal = &body["operationError"]["Context"]["MissingAuthority"];
+            if status != http::StatusCode::BAD_REQUEST
+                || body["error"] != "MissingAuthority"
+                || refusal["cartridge"] != json!(id)
+                || refusal["permbind"] != "github"
+            {
+                return Err(failure(format!(
+                    "expected network refusal, got {status}: {body}"
+                )));
+            }
+            Ok(())
+        };
+        let set_grant = async |value| {
+            operator
+                .call(SetCartridgeGrant {
+                    cartridge_id: id.clone(),
+                    grant: GrantKey::Net(net.clone()),
+                    value,
+                })
+                .await
+                .map_err(failure)
+        };
+        denied().await?;
+        set_grant(Some(GrantBody::present())).await?;
+        let page = clients.call_procedure_json(LIST, list.clone()).await?;
+        if !page["items"][0]["number"].is_u64() || page["items"][0]["state"] != "open" {
+            return Err(failure("expected an open pull request"));
+        }
+
+        let read = clients
+            .call_procedure_json(
+                GET,
+                json!({
+                    "repo": repo,
+                    "number": 563,
+                    "commits": {"perPage": 2},
+                    "files": {"perPage": 2},
+                }),
+            )
+            .await?;
+        let pull = &read["pullRequest"];
+        let head = &pull["head"]["sha"];
+        let moved = if expect_push {
+            let (status, body) = clients
+                .procedure_response(
+                    GET,
+                    json!({
+                        "repo": repo, "number": 563, "head": head,
+                    }),
+                )
+                .await?;
+            if status != http::StatusCode::BAD_REQUEST
+                || body["error"] != "Moved"
+                || body.get("files").is_some()
+                || body.get("commits").is_some()
+            {
+                return Err(failure(format!("expected Moved, got {status}: {body}")));
+            }
+            body["operationError"]["Moved"]["head"].clone()
+        } else {
+            Value::Null
+        };
+        set_grant(None).await?;
+        denied().await?;
+        let file = &read["files"]["items"][0];
+        Ok(json!({
+            "id": id, "number": pull["number"], "repo": pull["repo"]["id"],
+            "state": pull["state"], "base": pull["base"]["sha"], "head": head,
+            "commit": read["commits"]["items"][0]["sha"], "path": file["path"],
+            "patch": file["patch"], "moved": moved,
+        })
+        .to_string())
+    }
+    .await;
+    composition.stop().await;
+    result
 }
 
 /// Interactive XRPC client over a page `MessagePort`, used by multi-context browser specs to drive

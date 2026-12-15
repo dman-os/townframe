@@ -128,3 +128,36 @@ withdrawal. Run the fixture tests sequentially: they share loopback ports and fi
 revision, first commit and patch SHA-256. Recheck the reference if the PR changes. Both variants
 validate responses against the published schemas and stop and remove their node. Neither tests
 browser `wcmp` linkage, authenticated reads, or an intxt UI.
+
+### Browser proof
+
+From the repository root in `nix develop`, install the workspace with `pnpm install
+--frozen-lockfile` and export `BIG_NDK_TS_RUNTIME` as above. The dedicated Playwright config
+requires the runtime; the normal webnode suite doesn't build a JS component by default.
+
+```sh
+export BIG_NODE_WEB_DEV=1
+pnpm -C src/big_node_web exec playwright test -c forges.config.ts
+FORGES_LIVE=1 pnpm -C src/big_node_web exec playwright test -c forges.config.ts
+```
+
+For assigned ports, set `BIG_NODE_WEB_PORT` and `BIG_NODE_WEB_TLS_PORT` before both runs.
+The page installs the production recipe and handler on an ephemeral worker node. It calls as
+operator over MessagePort XRPC, not as an intxt micro. The service gets only a temporary
+`net:api.github.com:443` grant. Both refused list calls must answer `MissingAuthority` without
+fetching. The default run intercepts GitHub requests at the browser boundary and moves the head
+between reads to check `Moved`. The live run makes anonymous HTTPS requests with certificate
+verification on and checks Townframe #563 against the same SHA-256 as the native proof. It needs
+public access, available GitHub quota and the recorded PR revision. It does not test Daytxt
+consent controls, a micro's method grants, private repositories or mobile rendering.
+
+On 2026-12-15, Chromium on Linux (`wasm-dev` webnode, `wcmp` and the pinned WASI 0.3
+QuickJS runtime) returned open PR [#563](https://github.com/dman-os/townframe/pull/563),
+repository `943015181`, base `2de3b1b1cb30ad905e19e6c4c870d4e7defe9aa6`, head
+`36a97982cc47861bfdc8b4249edf1fcff059a246` and first commit
+`1ab8882007201cbcb5e282e58af80bb01918e93c`. The first file's patch (`docs/adrs/022-authority-actors-capabilities-and-grants.md`,
+`@@ -117,6 +117,8 @@`) matched the direct API response byte for byte by SHA-256
+`5314411b2198ed2a02ec8eaed1f82757c27c83eda10e504086c4177ecbdd385b`.
+The [regression fixture](../big_node_web/e2e/forges.proof.ts) models the compressed-length
+mismatch seen on the commits endpoint: Fetch decoded 1,949 gzip bytes to 9,125 bytes but CORS
+exposed only the wire length. The browser transport now frames the decoded bytes for WASI.

@@ -41,7 +41,8 @@ deliberate runtime change updates the pin with the evidence that it was tested.
 
 - Tested under Wasmtime 49.0.2 `serve -Sp3 -Scli -Wcomponent-model-async` and on a native `day`
   node. Nodules get a fresh instance per dispatch (`big_nodule_wasm` uses `pool_size: 0`, and
-  `wcmp_wasi` also instantiates per request). Do not rely on heap state surviving a call. This
-  says nothing about persistent interactive guests or actual browser linkage.
+  `wcmp_wasi` also instantiates per request). Do not rely on heap state surviving a call. The
+  [Chromium forge proof](../../forges_nodule/README.md#browser-proof) covers the current pin
+  on a worker webnode, not persistent interactive guests.
 - Stage 1 ships this prebuilt runtime inside each ordinary `#wasm` component (about 6.7 MB for the
   forges nodule). Sharing it across components is source-first packaging, Stage 2.

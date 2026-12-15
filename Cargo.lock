@@ -2013,6 +2013,7 @@ dependencies = [
  "big_nodule_core",
  "big_nodule_exec",
  "big_nodule_rt",
+ "clay_node",
  "console_error_panic_hook",
  "futures",
  "getrandom 0.4.3",
