@@ -10,15 +10,15 @@ expression: "serde_json::to_string_pretty(&canonical_manifest()).unwrap()"
   },
   "endpoints": {
     "count": {
-      "$type": "org.example.clay.micro.manifest#methodEndpoint",
+      "$type": "org.example.clay.micro.manifestV2#methodEndpoint",
       "nsid": "org.example.test.counter.count"
     },
     "increment": {
-      "$type": "org.example.clay.micro.manifest#callbackEndpoint",
+      "$type": "org.example.clay.micro.manifestV2#callbackEndpoint",
       "implements": "org.example.test.counter.increment"
     },
     "view": {
-      "$type": "org.example.clay.micro.manifest#viewEndpoint"
+      "$type": "org.example.clay.micro.manifestV2#viewEndpoint"
     }
   },
   "requires": [

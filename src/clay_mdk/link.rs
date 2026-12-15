@@ -14,23 +14,36 @@ pub const LINK_TAG: u64 = 43000;
 /// The body alone conveys no authority: the index names an entry of the row's link list,
 /// which the host mints into a recipient-local capability on read.
 ///
-/// On the wire a row is CBOR and the link is the tagged index. In a human-readable
-/// format (the JSON value of a manifest's declared row) there are no tags, so it is written
-/// as the one-member object `{"$link": n}`, which `declared_rows` turns back into the tag.
+/// On the wire a row is CBOR and the link is the tagged index. In a human-readable format
+/// (the JSON value of a manifest's declared row) there are no tags, so it is written as the
+/// ATProto-typed object `{"$type": LINK_TYPE, "index": n}` (avoiding ATProto's reserved CID
+/// `$link` key), which `declared_rows` turns back into the tag.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Link(ciborium::tag::Required<u64, LINK_TAG>);
 
+#[derive(Serialize, Deserialize)]
+enum LinkTag {
+    #[serde(rename = "org.example.clay.micro.manifestV2#link")]
+    Link,
+}
+
 /// The human-readable form of a [`Link`].
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HumanForm {
-    #[serde(rename = "$link")]
+    #[serde(rename = "$type")]
+    kind: LinkTag,
     index: u64,
 }
 
 impl Serialize for Link {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            HumanForm { index: self.0.0 }.serialize(serializer)
+            HumanForm {
+                kind: LinkTag::Link,
+                index: self.0.0,
+            }
+            .serialize(serializer)
         } else {
             self.0.serialize(serializer)
         }

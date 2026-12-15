@@ -63,31 +63,35 @@ service_client_core_rs = { workspace = true, optional = true }
 # The guest's `Context::call` is the nodule transport itself: `big_ndk`'s `wasi:http` client to
 # `dispatch.local`, not a second implementation.
 big_ndk = { workspace = true, optional = true }
+clay_collection = { workspace = true }
+clay_dioxus = { workspace = true, optional = true }
+clay_docs = { workspace = true, optional = true }
+clay_guest_session = { workspace = true, optional = true }
+clay_host = { workspace = true, optional = true }
+clay_rt_wcmp = { workspace = true, optional = true }
+clay_surface = { workspace = true, optional = true }
+
+#
+# misc
 # The guest's `Context::call` hands its answer from the incarnation's task to the caller.
 futures.workspace = true
 bytes.workspace = true
-
-clay_collection = { workspace = true }
 wit-bindgen = { workspace = true, features = ["async", "macros", "realloc", "async-spawn", "inter-task-wakeup"] }
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 dioxus = { git = "https://github.com/dman-os/dioxus", rev = "49e05de24022388ee0e36802edf59897dbe41db3", default-features = false, features = ["macro", "signals", "hooks", "html", "document"], optional = true }
 dioxus-core = { workspace = true, optional = true }
 dioxus-html = { workspace = true, optional = true }
-clay_host = { workspace = true, optional = true }
-clay_docs = { workspace = true, optional = true }
-clay_guest_session = { workspace = true, optional = true }
 ciborium = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time"], optional = true }
 # `Context::now` in-process: `std::time::Instant` on native, `performance.now()` in the browser.
 web-time = { version = "1.1.0", optional = true }
 thiserror = { workspace = true, optional = true }
-clay_dioxus = { workspace = true, optional = true }
-clay_surface = { workspace = true, optional = true }
-clay_rt_wcmp = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+#
+# internal
 clay_rt_wasmtime = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
@@ -95,6 +99,8 @@ clay_rt_wasmtime = { workspace = true, optional = true }
 gloo-timers = { version = "0.3.0", features = ["futures"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+#
+# misc
 # The lifecycle fixture decodes its CBOR `initial-context.arguments`.
 ciborium.workspace = true
 
@@ -103,11 +109,12 @@ ciborium.workspace = true
 # internal
 # Admits the Lexicon documents this crate ships (`lexicons/`) with the datum Lexicon compiler.
 big_cabinet_core = { workspace = true, features = ["schemars"] }
+# The counter fixture renders the kit's `Button`; the wire test renders the same one natively.
+clay_dioxus_kit = { workspace = true }
 # The engine-conformance scenarios, which the in-process run (`native::conformance_tests`) joins.
 clay_guest_session = { workspace = true, features = ["test-utils"] }
 clay_surface = { workspace = true }
-# The counter fixture renders the kit's `Button`; the wire test renders the same one natively.
-clay_dioxus_kit = { workspace = true }
+wasm_rt_wasmtime.workspace = true
 
 #
 # misc

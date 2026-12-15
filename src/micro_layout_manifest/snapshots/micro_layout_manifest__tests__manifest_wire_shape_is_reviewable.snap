@@ -11,10 +11,10 @@ entrypoints:
   installer: ~
 endpoints:
   view:
-    $type: "org.example.clay.micro.manifest#viewEndpoint"
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires:
-  - binding: nav-button
-    contract: org.example.dayframe.shell.navButton
+  - binding: navigation-rack
+    contract: org.example.dayframe.shell.navigationRack
 configuration_requests:
   - binding: layout
     facets:
@@ -46,7 +46,8 @@ contributions:
     key: dayframe.layout
     value:
       content:
-        $link: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       sockets:
         - list
       title: Layout

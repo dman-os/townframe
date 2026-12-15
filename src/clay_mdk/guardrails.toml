@@ -16,6 +16,7 @@ allowed_dependencies = [
     "method_core",
     "service_client_core_rs",
     "service_core_rs",
+    "wasm_rt_wasmtime", # Native tests use the node's engine configuration.
 ]
 allow_external_api_types = false
 
@@ -32,12 +33,3 @@ required_features = ["guest", "wit"]
 # Guest-side authoring (the guest backend over the WIT imports) as a wasip3 component.
 [builds.wasm32-wasip3]
 required_features = ["guest", "wit"]
-
-[[exemptions]]
-code = "ERROR_DEPENDENCY_GROUP"
-path = "src/clay_mdk/Cargo.toml"
-symbol = "dependency-groups"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "internal crates are not yet grouped under a `#` / `# internal` comment header: move them into one group at the top of each dependency table"
-reference = "docs/scratch/nodule-runtime-ledger.md"
