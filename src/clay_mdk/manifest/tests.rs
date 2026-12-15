@@ -112,7 +112,7 @@ fn unknown_members_round_trip_unchanged() {
     wire["future_member"] = serde_json::json!({ "nested": [1, "two", null] });
     wire["entrypoints"]["future_entry"] =
         serde_json::json!("townframe:dayframe/future-interface@9.0.0");
-    wire["endpoints"]["stream"] = serde_json::json!({ "$type": "org.example.clay.micro.manifest#streamEndpoint", "cursor": ["a", 1] });
+    wire["endpoints"]["stream"] = serde_json::json!({ "$type": "org.example.clay.micro.manifestV2#streamEndpoint", "cursor": ["a", 1] });
     wire["requires"][0]["necessity"] = serde_json::json!("eventual");
     wire["requires"][0]["resolution"] = serde_json::json!("atRuntime");
     wire["collection_contracts"][0]["offered"][1] = serde_json::json!("stream");
@@ -131,7 +131,7 @@ fn unknown_members_round_trip_unchanged() {
     assert_eq!(
         manifest.endpoints["stream"],
         Endpoint::Other(
-            serde_json::json!({ "$type": "org.example.clay.micro.manifest#streamEndpoint", "cursor": ["a", 1] })
+            serde_json::json!({ "$type": "org.example.clay.micro.manifestV2#streamEndpoint", "cursor": ["a", 1] })
                 .as_object()
                 .unwrap()
                 .clone()
@@ -168,9 +168,9 @@ fn unknown_members_round_trip_unchanged() {
 #[test]
 fn a_known_endpoint_type_with_malformed_members_is_an_error() {
     let endpoint = |members: serde_json::Value| serde_json::from_value::<Endpoint>(members);
-    let method = "org.example.clay.micro.manifest#methodEndpoint";
-    let callback = "org.example.clay.micro.manifest#callbackEndpoint";
-    let view = "org.example.clay.micro.manifest#viewEndpoint";
+    let method = "org.example.clay.micro.manifestV2#methodEndpoint";
+    let callback = "org.example.clay.micro.manifestV2#callbackEndpoint";
+    let view = "org.example.clay.micro.manifestV2#viewEndpoint";
     for malformed in [
         // A method without its `nsid`, or with one that is not an NSID.
         serde_json::json!({ "$type": method }),
@@ -583,8 +583,8 @@ mod builder {
             contribution.value,
             serde_json::json!({
                 "title": "T",
-                "back": { "$link": 0 },
-                "front": { "$link": 1 },
+                "back": { "$type": LINK_TYPE, "index": 0 },
+                "front": { "$type": LINK_TYPE, "index": 1 },
             })
         );
         let linked: Vec<_> = contribution
@@ -622,11 +622,14 @@ mod builder {
     }
 
     #[test]
-    fn a_link_is_a_tagged_index_in_cbor_and_an_object_in_json() {
+    fn a_link_is_a_tagged_index_in_cbor_and_an_atproto_typed_object_in_json() {
         let link = Link::at(3);
-        assert_eq!(
-            serde_json::to_value(link).unwrap(),
-            serde_json::json!({ "$link": 3 })
+        let wire = serde_json::to_value(link).unwrap();
+        assert_eq!(wire, serde_json::json!({ "$type": LINK_TYPE, "index": 3 }));
+        assert_eq!(serde_json::from_value::<Link>(wire).unwrap(), link);
+        assert!(
+            serde_json::from_value::<Link>(serde_json::json!({ "$link": 3 })).is_err(),
+            "legacy ATProto-colliding $link form must not silently deserialize"
         );
         let mut bytes = Vec::new();
         ciborium::into_writer(&link, &mut bytes).unwrap();
@@ -666,9 +669,20 @@ fn the_manifest_lexicon_admits_and_states_the_wire() {
     let document = lexicon(MANIFEST_LEXICON);
     assert_eq!(document["id"], MANIFEST_NSID);
     let main = def_validator(&document, "main");
-    let mut wire = serde_json::to_value(canonical_manifest()).unwrap();
+    let mut manifest = canonical_manifest();
+    manifest.contributions[0].value["action"] = serde_json::json!({
+        "$type": LINK_TYPE,
+        "index": 0,
+    });
+    let mut wire = serde_json::to_value(&manifest).unwrap();
     let violations = main.violations(&wire);
     assert!(violations.is_empty(), "{violations:#?}");
+
+    let (link_nsid, link_def) = LINK_TYPE.split_once('#').expect("LINK_TYPE is nsid#def");
+    assert_eq!(link_nsid, MANIFEST_NSID);
+    let link_violations =
+        def_validator(&document, link_def).violations(&serde_json::json!({ "index": 0 }));
+    assert!(link_violations.is_empty(), "{link_violations:#?}");
 
     wire.as_object_mut().unwrap().remove("endpoints");
     assert!(!main.is_valid(&wire), "`endpoints` is required");

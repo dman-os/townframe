@@ -3,12 +3,12 @@ use clay_collection::Stamped;
 use clay_dioxus::NativeComponents;
 use clay_guest_session::capabilities::RowAttachment;
 use clay_host::StartError;
-use clay_mdk::Nsid;
 use clay_mdk::Capability;
 use clay_mdk::CollectionDecl;
 use clay_mdk::ComponentDecl;
 use clay_mdk::Endpoint;
 use clay_mdk::Error;
+use clay_mdk::Nsid;
 use clay_mdk::host::factory;
 use micro_settings_manifest::SECTIONS;
 use micro_settings_manifest::Section;
@@ -160,9 +160,9 @@ fn the_shell_supplies_what_settings_requires_under_its_endpoint_names() {
             .collect::<Vec<_>>(),
         [
             (
-                micro_shell_manifest::NAV_BUTTON,
+                micro_shell_manifest::NAVIGATION_RACK,
                 shell.clone(),
-                micro_shell_manifest::NAV_BUTTON
+                micro_shell_manifest::NAVIGATION_RACK
             ),
             (
                 micro_shell_manifest::OPENED,
@@ -185,7 +185,7 @@ fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
         .unwrap();
     shell.manifest.endpoints.insert("which-row".into(), opened);
     shell.manifest.endpoints.insert(
-        micro_shell_manifest::NAV_BUTTON.into(),
+        micro_shell_manifest::NAVIGATION_RACK.into(),
         Endpoint::View { implements: None },
     );
     let (resolved, errors) = requirements::resolve(&[
@@ -200,8 +200,11 @@ fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
         resolved[1][micro_shell_manifest::OPENED].publication,
         "which-row"
     );
-    // The nav button no longer implements its contract, so nothing supplies it.
-    assert_eq!(resolved[1][micro_shell_manifest::NAV_BUTTON].provider, None);
+    // The navigation rack no longer implements its contract, so nothing supplies it.
+    assert_eq!(
+        resolved[1][micro_shell_manifest::NAVIGATION_RACK].provider,
+        None
+    );
 }
 
 /// The shell (eager), Settings (on demand) and Sample (eager) as the desktop links them, plus a
@@ -1619,7 +1622,7 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
                 key: name.into(),
                 value: serde_json::json!({
                     "trigger": trigger,
-                    "provider": { "$link": 0 },
+                    "provider": clay_mdk::Link::at(0),
                 }),
                 links: vec![clay_mdk::LinkDeclaration {
                     index: 0,
@@ -1778,7 +1781,9 @@ async fn an_untouched_declared_collection_reads_known_empty_without_starting_its
             runtime.shell(),
             runtime.supervisor.activator(),
             &runtime
-                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(SOURCES)))
+                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
+                    SOURCES,
+                )))
                 .expect("the editor's manifest declared the collection"),
         )
         .unwrap();
@@ -1862,7 +1867,7 @@ fn sheet_micro() -> InstalledMicro {
             value: serde_json::json!({
                 "title": "Pick a color",
                 "sockets": ["sheet"],
-                "content": { "$link": 0 },
+                "content": clay_mdk::Link::at(0),
             }),
             links: vec![clay_mdk::LinkDeclaration {
                 index: 0,

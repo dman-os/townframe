@@ -795,7 +795,7 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
                 id: "root".into(),
                 binding: "roots".into(),
                 key: "native.declares".into(),
-                value: serde_json::json!({"title": "Declared", "content": {"$link": 0}}),
+                value: serde_json::json!({"title": "Declared", "content": Link::at(0)}),
                 links: vec![LinkDeclaration {
                     index: 0,
                     endpoint: "view".into(),

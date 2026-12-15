@@ -9,14 +9,14 @@
   },
   "endpoints": {
     "detail": {
-      "$type": "org.example.clay.micro.manifest#viewEndpoint"
+      "$type": "org.example.clay.micro.manifestV2#viewEndpoint"
     },
     "echo": {
-      "$type": "org.example.clay.micro.manifest#methodEndpoint",
+      "$type": "org.example.clay.micro.manifestV2#methodEndpoint",
       "nsid": "org.example.clay.test.context.echo"
     },
     "relay": {
-      "$type": "org.example.clay.micro.manifest#methodEndpoint",
+      "$type": "org.example.clay.micro.manifestV2#methodEndpoint",
       "nsid": "org.example.clay.test.context.relay"
     }
   },

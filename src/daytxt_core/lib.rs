@@ -32,8 +32,8 @@ use clay_docs::FacetRoute;
 use clay_docs::FacetSelection;
 use clay_docs::FacetValue;
 use clay_docs::WatchSelection;
-use clay_guest_session::collections::durable_bytes_registrations;
 use clay_guest_session::collections::BytesRegistrations;
+use clay_guest_session::collections::durable_bytes_registrations;
 use clay_host::CollectionContract;
 use clay_host::ConfiguredMicro;
 use clay_host::Factory;
@@ -43,21 +43,21 @@ use clay_host::LocalFuture;
 use clay_host::MicroId as SupervisorId;
 use clay_host::MicroState;
 use clay_host::Supervisor;
-use clay_mdk::hooks::use_rows;
+use clay_mdk::Collection;
+use clay_mdk::CollectionId;
+use clay_mdk::LexRef;
+use clay_mdk::MicroId;
+use clay_mdk::SHELL_ROOTS;
 use clay_mdk::hooks::PresentationSlot;
-use clay_mdk::host::declared_rows;
-use clay_mdk::host::manifest_scope;
+use clay_mdk::hooks::use_rows;
 use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::CollectionRegistry;
 use clay_mdk::host::DocumentService;
 use clay_mdk::host::Resources;
 use clay_mdk::host::RootRow;
-use clay_mdk::Collection;
-use clay_mdk::CollectionId;
-use clay_mdk::LexRef;
-use clay_mdk::MicroId;
-use clay_mdk::SHELL_ROOTS;
+use clay_mdk::host::declared_rows;
+use clay_mdk::host::manifest_scope;
 use clay_store::BatchOp;
 use clay_store::OrderedStore;
 use clay_store::StoreError;
@@ -74,8 +74,8 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
-use tokio::sync::watch;
 use tokio::sync::Notify;
+use tokio::sync::watch;
 
 /// One installed micro in the launcher-supplied catalog: its self-describing sidecar (package
 /// identity, authority and manifest), its
@@ -116,8 +116,12 @@ impl InstalledMicro {
     pub fn new(
         id: MicroId,
         sidecar: clay_mdk::Sidecar,
-        factory: impl FnOnce(MicroId, Resources, CollectionBindings) -> Rc<dyn Factory<CapabilityPublication>>
-            + 'static,
+        factory: impl FnOnce(
+            MicroId,
+            Resources,
+            CollectionBindings,
+        ) -> Rc<dyn Factory<CapabilityPublication>>
+        + 'static,
     ) -> Self {
         Self {
             id,

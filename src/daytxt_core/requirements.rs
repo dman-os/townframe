@@ -8,9 +8,9 @@ use crate::InstalledMicro;
 use clay_host::Necessity;
 use clay_host::Requirement;
 use clay_mdk::Endpoint;
+use clay_mdk::LexRef;
 use clay_mdk::MicroId;
 use clay_mdk::Necessity as Declared;
-use clay_mdk::LexRef;
 use std::collections::BTreeMap;
 
 /// Every installed micro's `requires` resolved against `installed`, in catalog order and by
@@ -86,7 +86,10 @@ pub(crate) fn resolve(
 /// Each installed micro's endpoint that serves `contract`: a method under it, a view
 /// implementing it. A method or a view is named by its Lexicon's NSID alone, so a reference to
 /// a def other than `main` (a collection token, say) has no supplier among the endpoints.
-fn suppliers<'a>(installed: &'a [InstalledMicro], contract: &LexRef) -> Vec<(&'a MicroId, &'a str)> {
+fn suppliers<'a>(
+    installed: &'a [InstalledMicro],
+    contract: &LexRef,
+) -> Vec<(&'a MicroId, &'a str)> {
     if !contract.is_main() {
         return Vec::new();
     }

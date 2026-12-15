@@ -22,7 +22,7 @@
         },
         "content": {
           "type": "unknown",
-          "description": "A Clay link: a CBOR tag wrapping an index into the row's links, naming the presentation the root mounts. Rows are CBOR, not atproto data, and the link's JSON spelling `{\"$link\": index}` collides with the reserved `$link` of the atproto data model (a CID), so this def documents the shape and no Lexicon codec admits a link."
+          "description": "A Clay link: a CBOR tag (43000) wrapping an index into the row's links, naming the presentation the root mounts. In JSON manifests it is written as `{\"$type\": \"org.example.clay.micro.manifestV2#link\", \"index\": index}`, which is valid ATProto data and avoids colliding with ATProto's CID `$link`."
         }
       }
     }
