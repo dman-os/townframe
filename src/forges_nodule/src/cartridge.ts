@@ -79,6 +79,8 @@ export function cartridge(fixturePort?: number) {
             : "host.daybook.internal",
         port: fixturePort ?? 443,
         methods: ["GET"],
+        // Only the native node can route the plain-HTTP loopback sentinel.
+        ...(fixturePort === undefined ? {} : { browser: false }),
         description: "Read GitHub pull requests, commits, files and checks",
       },
     },

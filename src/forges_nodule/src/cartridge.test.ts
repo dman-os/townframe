@@ -23,6 +23,13 @@ test("the release declares exactly the served methods and their GET-only network
   assert.equal(cart.permbinds.github.host, "api.github.com");
   assert.equal(cart.permbinds.github.port, 443);
   assert.deepEqual(cart.permbinds.github.methods, ["GET"]);
+  assert.equal("browser" in cart.permbinds.github, false);
+  assert.deepEqual(cartridge(8443).permbinds.github, {
+    ...cart.permbinds.github,
+    host: "host.daybook.internal",
+    port: 8443,
+    browser: false,
+  });
   const routines = Object.values(cart.nodule.routines);
   assert.deepEqual(routines.map((r) => r.implements).sort(), served);
   for (const r of routines) {
