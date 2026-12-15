@@ -223,6 +223,12 @@ realm-session gaps below are cases to explain, not an instruction to persist a c
 - **Level 1 structural privacy accepted.** Only anchors normally advertise reachability; membership alone publishes no
   route. Distinguish that from what an anchor learns on a dial. The [outbound endpoint decision](private-observation-ledger.md#next-decisions-and-evidence)
   is open; ADR 075 still uses one stable endpoint key across unrelated sessions.
+- **Offline writes drive dialing independently of observation.** Prioritize local changes still awaiting offload after reconnect
+  or restart, even for closed drawers. A private backup need not satisfy delivery to other members. See the
+  [offload case and anchor alternatives](private-observation-ledger.md#2026-12-15--offline-writes-anchor-recommendations-and-summary-routing).
+- Relays currently read `Meta`; it isn't a place to hide a member-only route. Compare keeping endorsements in drawer data
+  and [summary routing](private-observation-ledger.md#who-chooses-the-summary-channel) at the anchor before adding any new
+  metadata authority. No change to Keyline or ADR 075 decided.
 
 ### Shelved to this week (D50/D56)
 
