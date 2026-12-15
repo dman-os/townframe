@@ -1393,13 +1393,15 @@ async fn a_wasm_guest_reaches_only_the_network_hosts_it_declares_and_is_granted(
     let elsewhere = Outside::start();
     put(&node, &bytes).await;
     let mut fixture = cartridge(&spec, &bytes, &[]);
-    // The test server is on the machine's loopback, which a guest reaches only as the sentinel.
+    // The test server is on the machine's loopback, which a guest reaches only as the sentinel,
+    // and only the node's own HTTP client reaches it: a native-profile permbind.
     fixture.permbinds.insert(
         "net".into(),
         Permbind::Net(big_cartridges_core::PermbindNet {
             host: NetTarget::HOST_LOOPBACK.into(),
             port: Some(outside.port),
             methods: Some(["GET".to_owned()].into()),
+            browser: false,
             description: "the test server".into(),
             extra: Default::default(),
         }),
@@ -1531,6 +1533,7 @@ async fn a_wasm_guest_cannot_reach_the_machine_or_the_lan_without_the_node_switc
                 host: (*host).into(),
                 port: Some(outside.port),
                 methods: None,
+                browser: false,
                 description: "a refused destination".into(),
                 extra: Default::default(),
             }),
