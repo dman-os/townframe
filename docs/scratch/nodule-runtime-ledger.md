@@ -233,6 +233,10 @@ realm-session gaps below are cases to explain, not an instruction to persist a c
   next replay request. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
   the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
   requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
+- **Observation is not implied by a grant or a copy.** [Live versus broad](private-observation-ledger.md#2026-12-15--what-has-to-be-live):
+  test exact per-context live sessions for active work and common drawer hints for explicit cold watches. Ephemeral seals
+  document payloads, not subscriptions. See the [ten-anchor budget](private-observation-ledger.md#incremental-notifications-and-ten-anchor-client-budget)
+  for filter memory versus wire cost, Talek deltas and limits of fast windows.
 
 ### Shelved to this week (D50/D56)
 
