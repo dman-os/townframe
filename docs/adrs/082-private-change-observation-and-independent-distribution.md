@@ -27,12 +27,25 @@ We want a less revealing way to ask **which inactive drawers might be worth cont
 
 ## Decision
 
-### 1. Publish common windows; select locally
+### 1. One label per changed drawer, not per document
+
+Suppose an anchor serves 10,000 drawers. Between 12:00 and 12:05 it sees 200 edits to 30 notes in
+Alice's family drawer and one edit to a recipe in Bob's cooking drawer. Nothing else changes.
+**The anchor inserts two labels into one Bloom filter** if both drawers use the same feed. It does not
+insert 201 edits, 31 document IDs or either drawer's public ID.
+
+- A **channel** (or feed) is a stream of summaries shared by many observers.
+- A **window** is the time interval, here 12:00–12:05. The **summary** is what the publisher sends for that
+  channel and interval. The first encoding we will try is a **Bloom filter**.
+- A **label** is the private test value for one drawer in that channel and interval. See §3.
+- A **watch** is a local request to check a drawer. A **hit** means “this drawer might have changed”.
+  It doesn't identify a document. The client uses ordinary authorized synchronization to learn what changed.
+  A hit is neither a grant nor an instruction to download the whole drawer.
 
 ```text
 anchor observing changes  ── opaque change labels ──▶  publisher
                                                           │
-                                             authenticated common window
+                                           authenticated shared summary
                                                           ▼
 client testing locally    ◀── same bytes for everyone ── cache or forwarder
         │
@@ -43,26 +56,33 @@ Start with one anchor doing all three infrastructure jobs. Splitting them is opt
 summaries from opaque labels and a cache can redistribute them without either holding drawer content. Do not
 require a global feed, customer account or per-user publication. An anchor may operate several channels.
 A service document can advertise a publication domain, channel assignment, cadence and how to authenticate
-the publisher. It does not change every time a window is published. Learn the assignment through introduction
+the publisher. It does not change every time a summary is published. Learn the assignment through introduction
 or authorized sync; querying once per watch at every boot recreates the disclosure we are trying to avoid.
 
-A **window** describes a bounded interval of changes learned by a specified source for a specified scope.
-A **watch** records a local interest, the scope it needs covered and its freshness goal. It is not a grant,
-a retention promise or an exact server-side subscription. A **hit** suggests a check under local policy;
-it is never a credential or evidence of what changed.
+### 2. What makes a drawer count as changed?
 
-### 2. Say what changed and where
+The unit is settled (a drawer). The **triggers** are open. Consider three things the anchor might learn:
 
-For the first comparison, signal a drawer once per window when the anchor learns new served ciphertext
-heads for one or more documents in the covered listing. Use the anchor's observation time, not an author's
-clock: an offline edit arriving today belongs in a window still open today. Replaying identical heads,
-reading a cache or publishing a summary must not generate an endless stream of new changes.
+| Event | Did the note itself change? | Why a watcher might need to check the drawer |
+|---|---|---|
+| Alice edits a note already in the drawer. | Yes | There is a newer version to fetch. |
+| Alice adds an existing note to the drawer without editing it. | No | A reader can now discover the note. |
+| Alice removes the note from the listing without deleting it. | No | A reader's local list may now be stale. |
 
-This is a **document-content** signal, not a claim of whole-drawer freshness. The publisher must declare
-which changes it covers. Evaluate authority changes and revocations, descriptor and listing changes including
-removals, and blob availability separately. An inventory change need not mean bytes arrived. A newly
-selected old document needs catch-up even if its heads never change again. Unsupported changes require
-another path, including authorized repair; do not silently count them as covered.
+An experiment that only detects new versions of already listed documents catches the first case but can
+miss the other two. A ciphertext-only anchor can recognize a new version by a change in the stored encrypted
+history's tips (the [Sedimentree heads](../../src/big_hive/sync.rs#L34)) without reading the note. Those
+identifiers are **not** the labels inserted into the filter.
+
+For a useful drawer watch, consider edits, additions and removals together. All three can set the same
+“check this drawer” flag. Decide separately which metadata, grant or revocation changes and arrivals of
+missing blob bytes should also set it, and who may learn of them. The publisher must state what it covers.
+Additional triggers need not add another label for a drawer already flagged in the same window.
+
+Even if every kind of change triggers a hint, a negative doesn't prove a replica is current. The client
+could have missed an earlier edit or the anchor might not have received it yet. Count an offline edit when
+the anchor learns of it, not when the author wrote it. Don't count replay of the same version, a cache read
+or publication of the summary itself as another edit.
 
 - A shared document can affect multiple covered drawers. Do not publish the same recognizable label for all
   of them. A parent signal does not cover a child unless the publication explicitly covers that scope and
@@ -112,10 +132,10 @@ to discover it.
 
 1. On starting or resuming a watch, establish an authorized baseline or arrange catch-up. A negative about
    recent changes cannot establish that the client already has older data.
-2. Fetch the common windows needed, test locally and coalesce possible hits into pending checks. Record
-   processed coverage only when that work survives a crash, or reprocess the window. Keep gaps explicit;
-   seeing window 43 after 41 does not fill 42. Complete windows may be discarded after processing.
-3. If a window is missing, invalid or past retention, recover it or schedule bounded reconciliation for the
+2. Fetch the shared summaries, test locally and coalesce possible hits into pending checks. Record
+   processed coverage only when that work survives a crash, or reprocess the summary. Keep gaps explicit;
+   seeing window 43 after 41 does not fill 42. Summaries may be discarded after processing.
+3. If a summary is missing, invalid or past retention, recover it or schedule bounded reconciliation for the
    affected interests. If the publisher lost its own change history, report a discontinuity rather than
    certify an empty window. A new baseline can close a gap without reconstructing lost publications.
 4. Independently reconcile watched resources periodically, including after apparently valid negatives.
