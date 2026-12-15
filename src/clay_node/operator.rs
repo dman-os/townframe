@@ -1,0 +1,319 @@
+//! The operator's hand on a node, for a host's own surfaces: installing a package the host
+//! bundles as a cartridge, and reading and changing what an installed cartridge is granted (ADR
+//! 044 section 8, Clay on the node section 5).
+//!
+//! An [`Operator`] is the operator's XRPC port and nothing else: every call it makes is the
+//! operator's, so a host keeps it on its own side and never hands it, or anything it answers, to a
+//! guest. A guest reaches the node only through its [`crate::MicroEgress`], whose handles follow
+//! the grants changed here.
+
+use big_blobs_core::BlobsScope;
+use big_blobs_core::MintBlobsCapability;
+use big_blobs_core::PutBlob;
+use big_cabinet_core::authority::Rights;
+use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::DatumKinds;
+use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::reference::DatumKey;
+use big_cabinet_core::reference::DatumPin;
+use big_cabinet_core::reference::DatumReference;
+use big_cabinet_core::reference::Location;
+use big_cabinet_core::reference::ReferenceDocId;
+use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
+use big_cartridges_core::CartridgeId;
+use big_cartridges_core::Component;
+use big_cartridges_core::Digest;
+use big_cartridges_core::MicroContribution;
+use big_cartridges_core::Permbind;
+use big_cartridges_core::RoutineUse;
+use big_cartridges_core::WasmComponent;
+use big_cartridges_core::protocol::CartridgeGrantRecord;
+use big_cartridges_core::protocol::CartridgesError;
+use big_cartridges_core::protocol::GetCartridge;
+use big_cartridges_core::protocol::GetPublisher;
+use big_cartridges_core::protocol::InstallCartridge;
+use big_cartridges_core::protocol::ListCartridgeGrants;
+use big_cartridges_core::protocol::ListCartridgeInstalls;
+use big_cartridges_core::protocol::PublishCartridgeVersion;
+use big_cartridges_core::protocol::ResolveCartridgePin;
+use big_cartridges_core::protocol::SetCartridgeEnabled;
+use big_cartridges_core::protocol::StageCartridgeVersion;
+use big_cartridges_core::registry::version_key;
+use big_cartridges_core::registry::version_pin;
+use method_core::ByteBody;
+use method_core::Unary;
+use service_client_core_rs::Client;
+use service_client_core_rs::transport::RemoteXrpc;
+use service_client_core_rs::xrpc::HttpTransport;
+use service_client_core_rs::xrpc::HttpTransportError;
+use service_client_core_rs::xrpc::Xrpc;
+use service_client_core_rs::xrpc::XrpcRequest;
+use service_client_core_rs::xrpc::XrpcResponse;
+use service_core_rs::Body;
+use service_core_rs::ClientError;
+use service_core_rs::Envelope;
+use service_core_rs::RequestContext;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::ferr;
+
+/// The component key a package's wasm is published under, as `big_cartridges`' importer names it.
+const COMPONENT: &str = "component";
+
+/// The operator's port as the generic XRPC client takes it. That client, unlike the protocol
+/// clients the catalog holds, carries a byte body, which uploading a component needs.
+#[derive(Clone)]
+struct Port(Arc<dyn RemoteXrpc>);
+
+impl HttpTransport for Port {
+    fn send(
+        &self,
+        request: XrpcRequest,
+    ) -> impl Future<Output = Result<XrpcResponse, HttpTransportError>> {
+        self.0.send(request)
+    }
+}
+
+/// One installed cartridge that contributes a micro, as a consent surface shows it: what its envelope declares, and what
+/// the operator has granted it so far. A permbind with no matching grant is declared only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CartridgeAccess {
+    pub cartridge_id: CartridgeId,
+    pub permbinds: BTreeMap<String, Permbind>,
+    pub grants: Vec<CartridgeGrantRecord>,
+}
+
+/// The operator of the node a composition holds: [`crate::NodeComposition::operator`] or
+/// [`crate::RemoteComposition::operator`]. Cheap to clone; every clone is the same port.
+#[derive(Clone)]
+pub struct Operator(Client<Xrpc<Port>>);
+
+impl Operator {
+    pub(crate) fn over(operator: Arc<dyn RemoteXrpc>) -> Self {
+        Self(Client::new(Xrpc(Port(operator))))
+    }
+
+    /// One node method as the operator, with no handle to present: the port's own identity is
+    /// what the node judges. This is how a host changes a grant (`SetCartridgeGrant`) or lists
+    /// what the node holds for its consent surface.
+    pub async fn call<M: Unary>(&self, request: M) -> Result<M::Output, ClientError<M::Error>> {
+        self.0.call(RequestContext::root(), request).await
+    }
+
+    /// Installs a package the host bundles as a cartridge under the node's own publisher DID,
+    /// with its micro enabled, and answers its id. `manifest_json` is the package's sidecar (as
+    /// `big_cartridges`' importer reads one: `id` is the cartridge name, `package_version` the
+    /// semver major, `authority` the envelope's, and the rest the micro's description), and
+    /// `permbinds` and `uses` are what the envelope declares and the micro takes. Nothing is
+    /// granted: the cartridge reaches only what the operator grants it afterwards.
+    ///
+    /// A cartridge of that id that is already installed is left exactly as it is, version and
+    /// enablement included, so calling this on every start is safe. A version label is
+    /// immutable, so one that is already published is installed as published rather than
+    /// republished: a host that changes its bundled package must change its version.
+    pub async fn install_package(
+        &self,
+        manifest_json: &[u8],
+        component: Vec<u8>,
+        permbinds: BTreeMap<String, Permbind>,
+        uses: BTreeMap<String, RoutineUse>,
+    ) -> Res<CartridgeId> {
+        let serde_json::Value::Object(mut manifest) =
+            serde_json::from_slice(manifest_json).wrap_err("the package manifest is not JSON")?
+        else {
+            return Err(ferr!("the package manifest is not a JSON object"));
+        };
+        let Some(serde_json::Value::String(name)) = manifest.remove("id") else {
+            return Err(ferr!("the package manifest's `id` is not a string"));
+        };
+        let package_version = manifest
+            .remove("package_version")
+            .and_then(|value| value.as_u64())
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| ferr!("the package manifest's `package_version` is not a u32"))?;
+        let authority = match manifest.remove("authority") {
+            None => None,
+            Some(serde_json::Value::String(authority)) => Some(authority),
+            Some(_) => return Err(ferr!("the package manifest's `authority` is not a string")),
+        };
+        let publisher = self
+            .call(GetPublisher {})
+            .await
+            .wrap_err("reading the node's publisher")?
+            .publisher;
+        let id = CartridgeId::new(&publisher, &name)
+            .wrap_err("the package manifest's `id` is not a cartridge name")?;
+        let installs = self
+            .call(ListCartridgeInstalls {})
+            .await
+            .wrap_err("listing the node's installs")?
+            .installs;
+        if installs.iter().any(|record| record.cartridge_id == id) {
+            return Ok(id);
+        }
+        let version: big_cartridges_core::Version = format!("{package_version}.0.0")
+            .parse()
+            .expect("an integer with two zeroes is a semver");
+
+        let put = self
+            .call(MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..BlobsScope::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            })
+            .await
+            .wrap_err("minting the component's upload handle")?
+            .capability_id;
+        let uploaded = self
+            .0
+            .call_with_metadata(
+                Envelope::new(RequestContext::root(), PutBlob { capability: put })
+                    .with_body(Body::Bytes(ByteBody::from_bytes(component))),
+            )
+            .await
+            .wrap_err("uploading the component")?
+            .output;
+        let staged = self
+            .call(StageCartridgeVersion {
+                id: id.clone(),
+                version: version.clone(),
+                lexicons: BTreeMap::new(),
+                sidecars: BTreeMap::new(),
+                components: BTreeMap::from([(
+                    COMPONENT.to_owned(),
+                    Component::Wasm(WasmComponent {
+                        // A provisional reference: the registry answers the stage with the pin
+                        // it wrote the component under, and that is what gets published.
+                        bytes: DatumPin::new(
+                            Location::new(
+                                DatumReference::new(
+                                    ReferenceDocId::SelfDoc,
+                                    DatumKey::new("staged", COMPONENT.as_bytes().to_vec())
+                                        .expect("a valid datum key"),
+                                ),
+                                None,
+                            )
+                            .expect("a location without a fragment is valid"),
+                        ),
+                        digest: Digest(uploaded.blob_id.to_bytes32()),
+                        size: uploaded.length_octets,
+                        media_type: "application/wasm".to_owned(),
+                        extra: Default::default(),
+                    }),
+                )]),
+            })
+            .await;
+        match staged {
+            Ok(mut envelope) => {
+                envelope.authority = authority;
+                envelope.permbinds = permbinds;
+                envelope.micro = Some(MicroContribution {
+                    component: COMPONENT.to_owned(),
+                    schema: CLAY_MICRO_MANIFEST_SCHEMA.to_owned(),
+                    description: manifest.into_iter().collect(),
+                    uses,
+                    extra: Default::default(),
+                });
+                envelope
+                    .validate()
+                    .wrap_err("the package does not make a valid cartridge")?;
+                self.call(PublishCartridgeVersion { envelope })
+                    .await
+                    .wrap_err("publishing the package")?;
+            }
+            Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
+            Err(error) => return Err(error).wrap_err("staging the package"),
+        }
+
+        let doc_id = self
+            .call(GetCartridge { id: id.clone() })
+            .await
+            .wrap_err("reading the published cartridge")?
+            .doc_id;
+        let key = version_key(&version);
+        let reader = self
+            .call(MintDocCapability {
+                capability: None,
+                scope: DocScope {
+                    read: [(doc_id.clone(), DatumKinds::Only([key.tag().clone()].into()))].into(),
+                    ..DocScope::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            })
+            .await
+            .wrap_err("minting a read of the registry document")?
+            .capability_id;
+        // An install pins the version at the registry document's heads (ADR 044 section 2).
+        let heads = self
+            .call(ReadDatums {
+                capability: reader,
+                doc_id: doc_id.clone(),
+                datums: Some([key].into()),
+                at: At::Current,
+                optimistic: false,
+            })
+            .await
+            .wrap_err("reading the published version's heads")?
+            .heads;
+        self.call(InstallCartridge {
+            cartridge: version_pin(doc_id, &version, heads),
+        })
+        .await
+        .wrap_err("installing the package")?;
+        self.call(SetCartridgeEnabled {
+            cartridge_id: id.clone(),
+            component: big_cartridges_core::config::Component::Micro,
+            enabled: true,
+        })
+        .await
+        .wrap_err("enabling the package's micro")?;
+        Ok(id)
+    }
+
+    /// Every installed cartridge that contributes a micro, with what it declares and what it is
+    /// granted, for the host's consent surface. A cartridge with no micro (the node's own core
+    /// among them) is not a Clay host's to show.
+    pub async fn access(&self) -> Res<Vec<CartridgeAccess>> {
+        let installs = self
+            .call(ListCartridgeInstalls {})
+            .await
+            .wrap_err("listing the node's installs")?
+            .installs;
+        let mut grants = self
+            .call(ListCartridgeGrants { cartridge_id: None })
+            .await
+            .wrap_err("listing cartridge grants")?
+            .grants;
+        let mut access = Vec::with_capacity(installs.len());
+        for record in installs {
+            let resolved = self
+                .call(ResolveCartridgePin {
+                    pin: record.install.cartridge,
+                })
+                .await
+                .wrap_err("resolving an install's pin")?;
+            if resolved.cartridge.micro().is_none() {
+                continue;
+            }
+            let (own, others) = grants
+                .into_iter()
+                .partition(|grant| grant.cartridge_id == record.cartridge_id);
+            grants = others;
+            access.push(CartridgeAccess {
+                cartridge_id: record.cartridge_id,
+                permbinds: resolved.cartridge.permbinds,
+                grants: own,
+            });
+        }
+        Ok(access)
+    }
+}
