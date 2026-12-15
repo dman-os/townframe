@@ -13,9 +13,11 @@ use daytxt_core::InstalledMicro;
 use daytxt_core::Renderer;
 use dioxus::prelude::*;
 use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
 
 /// One entry of `packages/index.json`: where the component lives, the BLAKE3 digest the shell
@@ -61,22 +63,65 @@ fn page_query() -> web_sys::UrlSearchParams {
     web_sys::UrlSearchParams::new_with_str(&search).expect("a location's search is a query string")
 }
 
-/// Fetch and compile one indexed package on the browser's `WebAssembly` engine through
-/// the shared `clay_rt_wcmp` seam. The fetched bytes must hash to the indexed digest; a
-/// mismatch is this micro's activation failure, reported in its status row while the rest
-/// of the shell keeps running.
-async fn indexed_package(entry: PackageIndexEntry) -> Result<clay_rt_wcmp::WcmpPackage, String> {
+/// Fetch one indexed package. The fetched bytes must hash to the indexed digest: nothing reads
+/// a package whose bytes are not the ones the index pins.
+async fn verified_package(entry: PackageIndexEntry) -> Result<clay_mdk::package::Package, String> {
     let bytes = fetch_bytes(&entry.location).await?;
+    let location = entry.location;
     let package = clay_mdk::package::Package::new(clay_mdk::LOCAL_NAMESPACE, entry.sidecar, bytes)?;
     if package.digest() != entry.digest {
         return Err(format!(
-            "package at {} hashes to {} but the index pins {}",
-            entry.location,
+            "package at {location} hashes to {} but the index pins {}",
             package.digest(),
             entry.digest
         ));
     }
+    Ok(package)
+}
+
+/// Fetch and compile one indexed package on the browser's `WebAssembly` engine through
+/// the shared `clay_rt_wcmp` seam. A digest mismatch is this micro's activation failure,
+/// reported in its status row while the rest of the shell keeps running.
+async fn indexed_package(entry: PackageIndexEntry) -> Result<clay_rt_wcmp::WcmpPackage, String> {
+    let package = verified_package(entry).await?;
     clay_rt_wcmp_web::load(package.bytes()).await
+}
+
+/// Makes the bundled Lab a cartridge of this device's node, with the node access it declares
+/// (`micro_lab_manifest::node_access`) and nothing granted: the operator consents in the
+/// Settings section `access` contributes. Only a cartridge has an actor on the node, so this
+/// is what lets the Lab's drawer experiment call it at all; the catalog's copy then replaces
+/// the bundled one (see `web_runtime`).
+///
+/// The node keeps its installs, so a browser profile that already holds the Lab is left as it
+/// is and its package is not fetched again.
+async fn install_lab(
+    operator: &clay_node::Operator,
+    entry: &PackageIndexEntry,
+) -> Result<(), String> {
+    let installed = operator
+        .access()
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    if installed
+        .iter()
+        .any(|access| access.cartridge_id.name == micro_lab_manifest::ID)
+    {
+        return Ok(());
+    }
+    let manifest = serde_json::to_vec(&entry.sidecar).expect("a sidecar is JSON");
+    let package = verified_package(entry.clone()).await?;
+    let declared = micro_lab_manifest::node_access();
+    operator
+        .install_package(
+            &manifest,
+            package.bytes().to_vec(),
+            declared.permbinds,
+            declared.uses,
+        )
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// The shell's native built-ins. The shell micro is the frame: eager, and locked because nothing
@@ -158,6 +203,323 @@ fn native_micros() -> Vec<InstalledMicro> {
     ]
 }
 
+/// The bundled packages `packages/index.json` lists. An index that cannot be fetched or parsed
+/// is one installation error in the lifecycle panel, and no package.
+async fn package_index(errors: &mut Vec<String>) -> Vec<PackageIndexEntry> {
+    let bytes = match fetch_bytes("packages/index.json").await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            errors.push(error);
+            return Vec::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        errors.push(format!("package index is not an index: {error}"));
+        Vec::new()
+    })
+}
+
+/// The page's side of the node worker (`node-worker.js`, which `x/daytxt-site.ts` assembles).
+/// The worker boots the node, and the page hands it two `MessagePort`s at once: the operator's,
+/// which this shell alone uses to load the cartridge catalog and to consent to grants, and the
+/// guest origin's, which answers a micro's `dispatch.local` requests as a remote caller (ADR
+/// 052). A micro's package is reached only through the egress the composition binds to it, so a
+/// guest never holds the operator's port or a raw capability.
+struct NodeWorker {
+    /// Held for the page's life: dropping it would stop the worker and the node it holds.
+    worker: web_sys::Worker,
+    composition: clay_node::RemoteComposition,
+}
+
+thread_local! {
+    static NODE: RefCell<Option<NodeWorker>> = const { RefCell::new(None) };
+}
+
+fn doc_capability(cartridge: &str) -> Option<big_cabinet_core::authority::CapId> {
+    NODE.with_borrow(|slot| {
+        slot.as_ref()
+            .and_then(|node| node.composition.doc_capability(cartridge))
+    })
+}
+
+/// Applies `changes` over `operator` and waits until the composition's handle follower has bound
+/// the re-minted handles into the cartridge micro's egress, so a micro used right after consent
+/// changes never sees retiring handles.
+pub(crate) async fn set_cartridge_grants(
+    operator: &clay_node::Operator,
+    changes: Vec<big_cartridges_core::protocol::SetCartridgeGrant>,
+) -> Result<(), String> {
+    let Some(first) = changes.first() else {
+        return Ok(());
+    };
+    let cartridge = first.cartridge_id.to_string();
+    let mut handles = NODE.with_borrow(|slot| {
+        slot.as_ref()
+            .and_then(|node| node.composition.handles_changed(&cartridge))
+    });
+    // When granting everything on a micro that holds no document handle yet, putting the drawer
+    // steward last lets all method grants write back-to-back: `doc_capability` becomes `Some`
+    // only once the follower binds the final steward revision.
+    let awaiting_docs = changes.len() > 1
+        && doc_capability(&cartridge).is_none()
+        && changes.iter().all(|c| c.cartridge_id == first.cartridge_id)
+        && matches!(
+            changes.last(),
+            Some(last)
+                if last.grant == big_cartridges_core::config::GrantKey::UnstableDrawerSteward
+                    && last.value.is_some()
+        );
+    if awaiting_docs {
+        if let Some(generation) = &mut handles {
+            let _: u64 = *generation.borrow_and_update();
+        }
+        for change in changes {
+            operator
+                .call(change)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(generation) = &mut handles {
+            while doc_capability(&cartridge).is_none() {
+                if generation.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+        return Ok(());
+    }
+    for change in changes {
+        let cartridge = change.cartridge_id.to_string();
+        let mut single = NODE.with_borrow(|slot| {
+            slot.as_ref()
+                .and_then(|node| node.composition.handles_changed(&cartridge))
+        });
+        let before = single
+            .as_mut()
+            .map(|generation| *generation.borrow_and_update());
+        operator
+            .call(change)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let (Some(generation), Some(before)) = (&mut single, before) {
+            while *generation.borrow_and_update() <= before {
+                if generation.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Drop for NodeWorker {
+    /// Ending the worker ends the node it holds and releases the `big-node-web` Web Lock, so a
+    /// later page on this origin can boot its own.
+    fn drop(&mut self) {
+        self.worker.terminate();
+    }
+}
+
+/// Starts the node worker, transfers it a fresh operator port and guest port, and waits until it
+/// answers that the node is booted and serving both.
+async fn connect_node() -> Result<NodeWorker, String> {
+    let options = web_sys::WorkerOptions::new();
+    options.set_type(web_sys::WorkerType::Module);
+    let worker = web_sys::Worker::new_with_options("./node-worker.js", &options)
+        .map_err(|error| format!("starting the node worker: {error:?}"))?;
+    let operator = web_sys::MessageChannel::new()
+        .map_err(|error| format!("opening the operator port: {error:?}"))?;
+    let guest = web_sys::MessageChannel::new()
+        .map_err(|error| format!("opening the guest port: {error:?}"))?;
+    let ports = js_sys::Object::new();
+    let transferred = js_sys::Array::new();
+    for (name, channel) in [("operatorPort", &operator), ("guestPort", &guest)] {
+        let port = channel.port1();
+        js_sys::Reflect::set(
+            &ports,
+            &wasm_bindgen::JsValue::from_str(name),
+            port.as_ref(),
+        )
+        .map_err(|error| format!("naming the {name}: {error:?}"))?;
+        transferred.push(&port);
+    }
+    worker
+        .post_message_with_transfer(ports.as_ref(), transferred.as_ref())
+        .map_err(|error| format!("handing the node worker its ports: {error:?}"))?;
+    let operator = port_client(operator.port2());
+    let guest = port_client(guest.port2());
+
+    // The worker reports in JSON text: `{ ready: true }` once it serves both ports, or
+    // `{ failed }` when the node could not boot.
+    let (ready, answered) = futures::channel::oneshot::channel();
+    let mut ready = Some(ready);
+    let on_message =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            let message = event
+                .data()
+                .as_string()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            let Some(message) = message else {
+                return;
+            };
+            // The answer is taken once; any later message finds nothing to send to.
+            let Some(ready) = ready.take() else {
+                return;
+            };
+            if message["ready"].as_bool() == Some(true) {
+                drop(ready.send(Ok(())));
+            } else if let Some(failed) = message["failed"].as_str() {
+                drop(ready.send(Err(failed.to_owned())));
+            }
+        });
+    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    let composition = clay_node::RemoteComposition::open(operator, guest);
+    let booted = answered
+        .await
+        .map_err(|_| "the node worker stopped before it booted the node".to_owned());
+    // The page reads nothing else from the worker: a micro's requests go through its egress.
+    worker.set_onmessage(None);
+    drop(on_message);
+    booted??;
+    Ok(NodeWorker {
+        worker,
+        composition,
+    })
+}
+
+/// The page's end of a port to the node as a service transport. The driver that moves its
+/// frames is polled for as long as the page lives.
+fn port_client(port: web_sys::MessagePort) -> service_port_rs::MessagePortTransport {
+    let (sink, stream) = service_port_rs::web::page_end(port);
+    let (transport, driver) = service_port_rs::client(sink, stream);
+    wasm_bindgen_futures::spawn_local(driver);
+    transport
+}
+
+/// One micro a cartridge contributes, as the node's catalog publishes it: the package the shell
+/// loads from the cartridge's manifest and component, whose `dispatch.local` egress is the
+/// node's live handles for it. A name can only select which bundled package this one replaces;
+/// it selects no actor and no capability.
+fn catalog_micro(
+    composition: &clay_node::RemoteComposition,
+    cartridge: &clay_node::CartridgeMicro,
+    enable_all: bool,
+) -> Result<InstalledMicro, String> {
+    let (namespace, _) = cartridge
+        .micro
+        .split_once('/')
+        .expect("a cartridge id is <did>/<name>");
+    let package = clay_mdk::package::Package::from_json(
+        namespace,
+        &cartridge.manifest_json,
+        cartridge.component.clone(),
+    )
+    .map_err(|error| format!("cartridge {}: {error}", cartridge.micro))?;
+    assert_eq!(
+        package.id().as_str(),
+        cartridge.micro,
+        "the catalog builds the sidecar from the envelope"
+    );
+    let egress = composition.egress(&cartridge.micro);
+    assert!(
+        egress.is_some(),
+        "a micro the catalog just synced holds an egress"
+    );
+    let sidecar = package.sidecar().clone();
+    let bytes = package.bytes().to_vec();
+    Ok(InstalledMicro {
+        enabled_on_admission: enable_all,
+        ..InstalledMicro::new(
+            package.id().clone(),
+            sidecar.clone(),
+            move |id, resources, bindings| {
+                clay_mdk::host::wcmp_factory(
+                    resources,
+                    id,
+                    sidecar.manifest,
+                    bindings,
+                    egress.clone(),
+                    move || {
+                        let bytes = bytes.clone();
+                        async move { clay_rt_wcmp_web::load(&bytes).await }
+                    },
+                )
+            },
+        )
+    })
+}
+
+/// Every enabled micro the node's catalog publishes and the operator's consent panel over
+/// them, with the node worker kept for the page's life. The Lab among `bundled` is installed
+/// on the node first, so the catalog publishes it. A node that cannot boot, or a cartridge
+/// that cannot install or load, is one installation error in the lifecycle panel; the bundled
+/// packages still run.
+async fn node_catalog(
+    errors: &mut Vec<String>,
+    enable_all: bool,
+    bundled: &[PackageIndexEntry],
+) -> Vec<InstalledMicro> {
+    let mut node = match connect_node().await {
+        Ok(node) => node,
+        Err(error) => {
+            mark_node(false);
+            errors.push(format!("node: {error}"));
+            return Vec::new();
+        }
+    };
+    let operator = node.composition.operator();
+    let lab = bundled
+        .iter()
+        .find(|entry| entry.sidecar.id == micro_lab_manifest::ID);
+    if let Some(lab) = lab {
+        if let Err(error) = install_lab(&operator, lab).await {
+            errors.push(format!("installing the Lab on the node: {error}"));
+        }
+    }
+    let loaded = match node.composition.sync_cartridge_micros().await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            mark_node(false);
+            errors.push(format!("node catalog: {error:#}"));
+            Vec::new()
+        }
+    };
+    let mut catalog: Vec<InstalledMicro> = loaded
+        .into_iter()
+        .map(|loaded| match loaded {
+            Ok(cartridge) => catalog_micro(&node.composition, &cartridge, enable_all),
+            Err(error) => Err(format!("cartridge micro: {error:#}")),
+        })
+        .filter_map(|micro| match micro {
+            Ok(micro) => Some(micro),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        })
+        .collect();
+    catalog.push(crate::access::micro(operator));
+    NODE.with_borrow_mut(|slot| *slot = Some(node));
+    mark_node(true);
+    catalog
+}
+
+/// Records on the page's root whether the shell holds a booted node (`data-daytxt-node` is
+/// `connected` or `failed`), for the shell's browser tests to read.
+fn mark_node(connected: bool) {
+    web_sys::window()
+        .expect("the shell runs in a window")
+        .document()
+        .expect("a window has a document")
+        .document_element()
+        .expect("a document has a root element")
+        .set_attribute(
+            "data-daytxt-node",
+            if connected { "connected" } else { "failed" },
+        )
+        .expect("the root element takes attributes");
+}
+
 /// Build the runtime once the package index arrives, over the browser's IndexedDB so manifest
 /// rows persist across reloads. An index that cannot be fetched or parsed is one installation
 /// error in the lifecycle panel; the native built-ins still run. A store that cannot open or
@@ -171,46 +533,45 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
         .get("enable")
         .is_some_and(|value| value == "all");
     let mut errors = Vec::new();
-    match fetch_bytes("packages/index.json").await {
-        Ok(bytes) => match serde_json::from_slice::<Vec<PackageIndexEntry>>(&bytes) {
-            Ok(entries) => {
-                for entry in entries {
-                    // Stand-in namespace until the node's DID installs packages (see
-                    // `clay_mdk::LOCAL_NAMESPACE`); a name that is not a plug name is this
-                    // entry's installation error.
-                    let id = match clay_mdk::MicroId::installed(
-                        clay_mdk::LOCAL_NAMESPACE,
-                        &entry.sidecar.id,
-                    ) {
-                        Ok(id) => id,
-                        Err(error) => {
-                            errors.push(format!("{}: {error}", entry.location));
-                            continue;
-                        }
-                    };
-                    let sidecar = entry.sidecar.clone();
-                    installed.push(InstalledMicro {
-                        enabled_on_admission: enable_all,
-                        ..InstalledMicro::new(
-                            id,
-                            sidecar.clone(),
-                            move |id, resources, bindings| {
-                                clay_mdk::host::wcmp_factory(
-                                    resources,
-                                    id,
-                                    sidecar.manifest,
-                                    bindings,
-                                    move || indexed_package(entry.clone()),
-                                )
-                            },
-                        )
-                    });
-                }
+    let entries = package_index(&mut errors).await;
+    let catalog = node_catalog(&mut errors, enable_all, &entries).await;
+    // A bundled package the node's catalog publishes under the same name is the stand-in for
+    // it (see `clay_mdk::LOCAL_NAMESPACE`): the catalog's copy is the one that runs, since only
+    // it can use the node's credentials.
+    let replaced: BTreeSet<String> = catalog
+        .iter()
+        .map(|micro| micro.sidecar.id.clone())
+        .collect();
+    for entry in entries {
+        // Stand-in namespace until the node's DID installs packages (see
+        // `clay_mdk::LOCAL_NAMESPACE`); a name that is not a plug name is this entry's
+        // installation error.
+        let id = match clay_mdk::MicroId::installed(clay_mdk::LOCAL_NAMESPACE, &entry.sidecar.id) {
+            Ok(id) => id,
+            Err(error) => {
+                errors.push(format!("{}: {error}", entry.location));
+                continue;
             }
-            Err(error) => errors.push(format!("package index is not an index: {error}")),
-        },
-        Err(error) => errors.push(error),
+        };
+        if replaced.contains(&entry.sidecar.id) {
+            continue;
+        }
+        let sidecar = entry.sidecar.clone();
+        installed.push(InstalledMicro {
+            enabled_on_admission: enable_all,
+            ..InstalledMicro::new(id, sidecar.clone(), move |id, resources, bindings| {
+                clay_mdk::host::wcmp_factory(
+                    resources,
+                    id,
+                    sidecar.manifest,
+                    bindings,
+                    None,
+                    move || indexed_package(entry.clone()),
+                )
+            })
+        });
     }
+    installed.extend(catalog);
     let mut runtime = CompositionRuntime::new(std::sync::Arc::new(store), installed)
         .await
         .map_err(|error| format!("cannot load browser storage: {error}"))?;
