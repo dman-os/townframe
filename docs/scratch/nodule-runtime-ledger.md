@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-14
+Updated: 2026-12-15
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -205,6 +205,19 @@ What is not covered:
 - **`setCartridgeGrant` still writes** a `grant/net` for a native-only target on a webnode; only the call treats it as inert.
 - **A body on `GET` or `HEAD`** is still sent by the native client and refused in the browser.
 
+### Private observation and node relationships (operator, 2026-12-15)
+
+Current focus: **design before dialing or executor work**. Resume from the [private observation ledger](private-observation-ledger.md),
+which carries the discussion, alternatives, Talek and Signal references, cost examples and open decisions. The December 9
+realm-session gaps below are cases to explain, not an instruction to persist a connection per drawer.
+
+- Default to efficient, private, zero-configuration operation at small scale. Compare per-drawer realms, context identities and
+  alternatives against observed metadata and costs. Do not assume a mother is on the path to every resource.
+- Keep authority, placement, observation, indexing and transport separate. A private drawer's activity is sensitive even to
+  an outsider who knows its ID. Protect it where possible; assess timing and follow-up reads, not just identifiers.
+- Notifications accelerate discovery; periodic reconciliation remains the backstop. Make freshness programmable. No choice yet
+  among live superparts, shared change summaries, sponsored inboxes or direct reconciliation alone.
+
 ### Shelved to this week (D50/D56)
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
@@ -228,6 +241,10 @@ What is not covered:
 ## To do
 
 Items are open unless noted; verify against the stack before starting.
+
+- **Next (2026-12-15):** choose the small-scale [observation default](private-observation-ledger.md#next-decisions-and-evidence).
+  Start with two intermittent peers and two independently anchored peers. Determine what may be disclosed together before
+  choosing the dialing policy. Keep Wikipedia, RSS and Discord as scale checks, not required infrastructure.
 
 - **Late watermark stamping (2026-12-13): deferred for upstream discussion.** See [Keyhive gaps P3](big-hive-known-problems.md#p3-keyhive-fork-gaps) for the pre-revocation tree refresh, late witnesses, Byzantine fault tolerance on sparse networks, and missing evidence of Edit. No change to retention policy.
 - **Cabinet allocation (2026-12-12).** One node-local command ID space, completed receipts kept for seven days. Send `<key>.createDrawer` in `CreateDrawer.command`; use the returned Drawer node id in `CreateDoc.placement = "owned <id>"`, `<key>.createDoc` in `CreateDoc.command`, and initial datums in that same call. No transport header, allocating `PutDoc`, or follow-up marker write. A fresh handle for the same authorized actor is fine; changed actor, operation or inputs are not. Replay returns the original `DrawerRef` or `WriteReceipt`. `drawer <id>` remains shared placement. Public Add requires an existing document and a curator, and returns a listed entry, not a submission status. **Clarification, 2026-12-13:** Only a live Shared supply conveying at least Read signed by a current target curator or higher qualifies for a shared listing. Someone else's supply can confer access but cannot list, even with a separate curator attestation. Owned listing still requires an Edit root in the drawer and a curator attestation. The re-listing rule is settled (ADR 079 §3): Add reverses observed applicable delistings, not unseen concurrent ones. The target device now signs the required access or acceptance and reversals in one guarded batch. Reversals name exact Relay occurrences; they neither cut plaintext grants nor confer authority over moderation. Removing a curator or rotating managers preserves observed decisions that would lapse on otherwise qualifying documents. It does not adopt a departing signer's Shared supply or late decisions.
