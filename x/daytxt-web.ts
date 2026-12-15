@@ -53,6 +53,27 @@ if (!serveOnly) {
   );
   await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
 
+  // The forge service is a TypeScript nodule compiled against the pinned QuickJS runtime. When
+  // the runtime is available, build the production recipe/component pair for the site; the
+  // shell installs it on its node so intxt can read GitHub without `#net` itself.
+  const forged = Deno.env.get("BIG_NDK_TS_RUNTIME") !== undefined;
+  if (forged) {
+    const forgeDir = root.join("src/forges_nodule");
+    const built = await new Deno.Command("node", {
+      args: ["tools/build.ts"],
+      cwd: forgeDir.toString(),
+      stdout: "piped",
+      stderr: "inherit",
+    }).output();
+    if (!built.success) {
+      throw new Error(`forges service build exited with ${built.code}`);
+    }
+  } else {
+    console.log(
+      "BIG_NDK_TS_RUNTIME is unset: the daytxt site has no bundled forge service",
+    );
+  }
+
   // The site (bindgen outputs, core nodule, package index, tailwind, boot module) is assembled by
   // `x/daytxt-site.ts`, the same script the `daytxt-web` Nix package runs.
   await $`rm -rf ${site}`;
@@ -62,7 +83,16 @@ if (!serveOnly) {
     target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
   } --core-nodule ${coreNodule} --packages ${packageDirectory} --tailwind ${
     root.join("src/clay_dioxus_kit/assets/tailwind.css")
-  } --cargo-lock ${root.join("Cargo.lock")} --out ${site}`;
+  } --cargo-lock ${root.join("Cargo.lock")} --out ${site} ${
+    forged
+      ? [
+        "--service-manifest",
+        root.join("src/forges_nodule/dist/forges.json").toString(),
+        "--service-wasm",
+        root.join("src/forges_nodule/dist/forges_nodule.wasm").toString(),
+      ]
+      : []
+  }`;
 }
 
 if (!buildOnly) {
@@ -101,12 +131,14 @@ if (!buildOnly) {
   // `'wasm-unsafe-eval'` is what `WebAssembly.compile` of the host and every guest component needs.
   // `style-src-attr 'unsafe-inline'` is for the Dioxus interpreter writing per-property styles.
   // `form-action` and `base-uri` do not fall back to `default-src`, so they are set explicitly.
-  // `connect-src` admits only `'self'` plus the local Iroh relay port so the node worker can sync
-  // across browser origins while every foreign origin remains blocked.
+  // `connect-src` admits `'self'`, the local Iroh relay port so the node worker can sync across
+  // browser origins, and GitHub's API for the bundled forge service's browser `#net` requests
+  // (each is still admitted only by an explicit `#net` grant on the node). Every other origin
+  // remains blocked.
   const contentSecurityPolicy = [
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
-    `connect-src 'self'${relayAllow}`,
+    `connect-src 'self'${relayAllow} https://api.github.com`,
     "img-src 'self' blob: data:",
     "font-src 'self'",
     "style-src 'self'",

@@ -4,6 +4,7 @@ import { $ } from "./utils.ts";
 // `micro_<name>_manifest`. The desktop and web shells discover packages by these sidecars.
 export const packagedMicros: readonly string[] = [
   "counter",
+  "intxt",
   "layout",
   "lab",
   "theme_lab",

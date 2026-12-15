@@ -30,6 +30,13 @@ struct PackageIndexEntry {
     sidecar: clay_mdk::Sidecar,
 }
 
+/// One entry of `services/index.json`: a bundled service cartridge's recipe and nodule component.
+#[derive(Clone, Deserialize)]
+struct ServiceIndexEntry {
+    manifest: String,
+    wasm: String,
+}
+
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().expect("the shell runs in a window");
     let response = JsFuture::from(window.fetch_with_str(url))
@@ -87,41 +94,106 @@ async fn indexed_package(entry: PackageIndexEntry) -> Result<clay_rt_wcmp::WcmpP
     clay_rt_wcmp_web::load(package.bytes()).await
 }
 
-/// Makes the bundled Lab a cartridge of this device's node, with the node access it declares
-/// (`micro_lab_manifest::node_access`) and nothing granted: the operator consents in the
-/// Settings section `access` contributes. Only a cartridge has an actor on the node, so this
-/// is what lets the Lab's drawer experiment call it at all; the catalog's copy then replaces
-/// the bundled one (see `web_runtime`).
+/// What a bundled package asks of a node, as its cartridge envelope declares it. Declaring grants
+/// nothing: the operator consents in the Settings section `access` contributes.
+struct Declared {
+    permbinds: std::collections::BTreeMap<String, big_cartridges_core::Permbind>,
+    uses: std::collections::BTreeMap<String, big_cartridges_core::RoutineUse>,
+}
+
+/// Makes a bundled package a cartridge of this device's node, with the node access its manifest
+/// crate declares and nothing granted. Only a cartridge has an actor on the node, so this is
+/// what lets a bundled micro call it at all; the catalog's copy then replaces the bundled one
+/// (see `web_runtime`). A bundled package that declares no node access is no cartridge and is
+/// left to the package index.
 ///
-/// The node keeps its installs, so a browser profile that already holds the Lab is left as it
-/// is and its package is not fetched again.
-async fn install_lab(
+/// The node keeps its installs, so a browser profile that already holds one is left as it is
+/// and its package is not fetched again.
+async fn install_bundled(
     operator: &clay_node::Operator,
     entry: &PackageIndexEntry,
 ) -> Result<(), String> {
+    let Declared { permbinds, uses } = match entry.sidecar.id.as_str() {
+        micro_lab_manifest::ID => {
+            let declared = micro_lab_manifest::node_access();
+            Declared {
+                permbinds: declared.permbinds,
+                uses: declared.uses,
+            }
+        }
+        micro_intxt_manifest::ID => {
+            let declared = micro_intxt_manifest::node_access();
+            Declared {
+                permbinds: declared.permbinds,
+                uses: declared.uses,
+            }
+        }
+        _ => return Ok(()),
+    };
     let installed = operator
         .access()
         .await
         .map_err(|error| format!("{error:#}"))?;
     if installed
         .iter()
-        .any(|access| access.cartridge_id.name == micro_lab_manifest::ID)
+        .any(|access| access.cartridge_id.name == entry.sidecar.id)
     {
         return Ok(());
     }
     let manifest = serde_json::to_vec(&entry.sidecar).expect("a sidecar is JSON");
     let package = verified_package(entry.clone()).await?;
-    let declared = micro_lab_manifest::node_access();
     operator
-        .install_package(
-            &manifest,
-            package.bytes().to_vec(),
-            declared.permbinds,
-            declared.uses,
-        )
+        .install_package(&manifest, package.bytes().to_vec(), permbinds, uses)
         .await
         .map(drop)
         .map_err(|error| format!("{error:#}"))
+}
+
+/// Installs one bundled service cartridge on the node through its recipe and component. A service
+/// already installed is left as it is, so a reload does not fetch its component again. Nothing is
+/// granted: the operator consents in the `access` Settings section.
+async fn install_service(
+    operator: &clay_node::Operator,
+    entry: &ServiceIndexEntry,
+) -> Result<(), String> {
+    let manifest = fetch_bytes(&entry.manifest).await?;
+    let recipe: serde_json::Value = serde_json::from_slice(&manifest)
+        .map_err(|error| format!("{} is not a service recipe: {error}", entry.manifest))?;
+    let name = recipe["name"]
+        .as_str()
+        .ok_or_else(|| format!("{} names no service", entry.manifest))?;
+    let installed = operator
+        .access()
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    if installed
+        .iter()
+        .any(|access| access.cartridge_id.name == name)
+    {
+        return Ok(());
+    }
+    let component = fetch_bytes(&entry.wasm).await?;
+    operator
+        .install_service(&manifest, component)
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// The bundled service cartridges `services/index.json` lists. An index that cannot be fetched or
+/// parsed is one installation error, and no service.
+async fn service_index(errors: &mut Vec<String>) -> Vec<ServiceIndexEntry> {
+    let bytes = match fetch_bytes("services/index.json").await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            errors.push(error);
+            return Vec::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        errors.push(format!("service index is not an index: {error}"));
+        Vec::new()
+    })
 }
 
 /// The shell's native built-ins. The shell micro is the frame: eager, and locked because nothing
@@ -450,10 +522,10 @@ fn catalog_micro(
 }
 
 /// Every enabled micro the node's catalog publishes and the operator's consent panel over
-/// them, with the node worker kept for the page's life. The Lab among `bundled` is installed
-/// on the node first, so the catalog publishes it. A node that cannot boot, or a cartridge
-/// that cannot install or load, is one installation error in the lifecycle panel; the bundled
-/// packages still run.
+/// them, with the node worker kept for the page's life. The bundled packages that declare node
+/// access are installed on the node first, so the catalog publishes them. A node that cannot
+/// boot, or a cartridge that cannot install or load, is one installation error in the lifecycle
+/// panel; the bundled packages still run.
 async fn node_catalog(
     errors: &mut Vec<String>,
     enable_all: bool,
@@ -468,12 +540,17 @@ async fn node_catalog(
         }
     };
     let operator = node.composition.operator();
-    let lab = bundled
-        .iter()
-        .find(|entry| entry.sidecar.id == micro_lab_manifest::ID);
-    if let Some(lab) = lab {
-        if let Err(error) = install_lab(&operator, lab).await {
-            errors.push(format!("installing the Lab on the node: {error}"));
+    for entry in bundled {
+        if let Err(error) = install_bundled(&operator, entry).await {
+            errors.push(format!(
+                "installing {} on the node: {error}",
+                entry.sidecar.id
+            ));
+        }
+    }
+    for service in service_index(errors).await {
+        if let Err(error) = install_service(&operator, &service).await {
+            errors.push(format!("installing a bundled service on the node: {error}"));
         }
     }
     let loaded = match node.composition.sync_cartridge_micros().await {

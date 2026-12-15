@@ -191,10 +191,22 @@ fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
                     ));
                 }
             }
+            Permbind::Net(net) => {
+                // Admission validated the host and port, so the target it names is the grant key.
+                let target = net
+                    .target()
+                    .expect("an installed cartridge's network permbind names a valid target");
+                consents.push(consent(
+                    format!("Network {target}"),
+                    net.description.clone(),
+                    GrantKey::Net(target),
+                    GrantBody::present(),
+                ));
+            }
             // The datum kinds a cartridge reads and writes narrow what a granted drawer
-            // gives it; they are not granted on their own. A network or unknown need has no
-            // consent this panel can give.
-            Permbind::Datum(_) | Permbind::Net(_) | Permbind::Unknown(_) => {}
+            // gives it; they are not granted on their own. An unknown need has no consent this
+            // panel can give.
+            Permbind::Datum(_) | Permbind::Unknown(_) => {}
         }
     }
     consents

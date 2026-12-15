@@ -1,0 +1,33 @@
+[package]
+name = "micro_intxt_manifest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+authoring = ["dep:big_cabinet_core", "dep:big_cartridges_core", "dep:method_core"]
+
+[dependencies]
+#
+# internal
+# Registry authoring is opt-in so emit_manifest and the guest stay small. It is not gated on the
+# target: the browser shell (wasm32-unknown-unknown) installs the bundled intxt micro with this
+# access.
+big_cabinet_core = { workspace = true, optional = true }
+big_cartridges_core = { workspace = true, optional = true }
+method_core = { workspace = true, optional = true }
+clay_mdk = { workspace = true, features = ["contract"] }
+micro_layout_manifest = { workspace = true }
+
+#
+# misc
+serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -4577,6 +4577,7 @@ dependencies = [
  "futures",
  "js-sys",
  "micro_counter_manifest",
+ "micro_intxt_manifest",
  "micro_lab_manifest",
  "micro_sample",
  "micro_settings",
@@ -9355,6 +9356,35 @@ dependencies = [
  "micro_layout_manifest",
  "micro_settings_manifest",
  "micro_toolbar_manifest",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_intxt"
+version = "0.1.0"
+dependencies = [
+ "clay_dioxus_kit",
+ "clay_mdk",
+ "dioxus",
+ "dioxus-core",
+ "dioxus-ssr",
+ "dioxus_storm",
+ "micro_intxt_manifest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "micro_intxt_manifest"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_mdk",
+ "insta",
+ "method_core",
+ "micro_layout_manifest",
  "serde_json",
 ]
 

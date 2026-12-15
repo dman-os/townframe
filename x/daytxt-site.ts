@@ -10,6 +10,7 @@
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
 //                    --tailwind <tailwind.css> --out <site dir> [--cargo-lock <Cargo.lock>]
+//                    [--service-manifest <recipe.json> --service-wasm <component.wasm>]
 //
 // `--cargo-lock` asserts that the `wasm-bindgen` CLI matches the lock's `wasm-bindgen` crate.
 // The caller owns the output directory's emptiness: `--out` must not exist or be empty.
@@ -43,6 +44,13 @@ const packageDirectory = arg("--packages")!;
 const tailwind = arg("--tailwind")!;
 const site = arg("--out")!;
 const cargoLock = arg("--cargo-lock", false);
+const serviceManifest = arg("--service-manifest", false);
+const serviceWasm = arg("--service-wasm", false);
+if ((serviceManifest === undefined) !== (serviceWasm === undefined)) {
+  throw new Error(
+    "--service-manifest and --service-wasm must be given together",
+  );
+}
 
 if (cargoLock !== undefined) {
   const lockedBindgen = (await Deno.readTextFile(cargoLock))
@@ -173,6 +181,27 @@ let guestBytes = 0;
   );
 }
 
+// Service cartridges the shell installs on its node at boot through the operator port. A recipe
+// names a nodule component and its permbinds; the component bytes are verified by the node's
+// registry, not by a package index, because the shell installs the pair as a service rather than
+// loading a micro.
+await Deno.mkdir(`${site}/services`, { recursive: true });
+const services = [];
+if (serviceManifest !== undefined && serviceWasm !== undefined) {
+  const manifestName = serviceManifest.split("/").pop()!;
+  const wasmName = serviceWasm.split("/").pop()!;
+  await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
+  await Deno.copyFile(serviceWasm, `${site}/services/${wasmName}`);
+  services.push({
+    manifest: `services/${manifestName}`,
+    wasm: `services/${wasmName}`,
+  });
+}
+await Deno.writeTextFile(
+  `${site}/services/index.json`,
+  JSON.stringify(services),
+);
+
 function matchesAt(
   buf: Uint8Array,
   offset: number,
@@ -278,6 +307,8 @@ await Deno.writeTextFile(
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <!-- A phone lays the page out at its own width; without this it would scale a desktop one. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>daytxt</title>
   </head>
   <body>

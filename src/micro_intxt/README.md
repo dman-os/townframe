@@ -1,0 +1,69 @@
+# intxt, the first application
+
+One panel that browses the open changes of a repository on a forge and opens one to read what
+the forge says about it. This is delivery step 1 of
+[`docs/scratch/intxt-forge-mvp.md`](../../docs/scratch/intxt-forge-mvp.md): browse, without any
+intxt existing first. Looking at a change records nothing: no intxt, no Cabinet copy, no link
+back to the forge.
+
+## How it reaches a forge
+
+intxt holds no network access and no forge token. Each read is its own call to `dispatch.local`,
+which the host binds to the handles the operator's grants give it:
+
+```text
+intxt guest ─ dispatch.local ─ forges service (nodule, QuickJS) ─ #net ─ api.github.com
+```
+
+The two procedures are `org.example.forges.listPullRequests` and
+`org.example.forges.getPullRequest`, typed in [`protocol.rs`](protocol.rs) against the Lexicons
+the service publishes ([`src/forges_nodule/src/lexicons.ts`](../forges_nodule/src/lexicons.ts)).
+
+## Setup, and the operator bridge
+
+The web shell installs two things on this device's node at boot, and grants neither:
+
+- the bundled intxt package, as a cartridge declaring one `#method` permbind per forge read
+  (`micro_intxt_manifest::node_access()`);
+- the bundled `forges` service, through its recipe and component (`services/index.json`).
+
+The operator consents in **Settings → Node access**, which is the only bridge: "Grant
+dayframe.intxt everything it declares" (the two reads) and "Grant forges everything it
+declares" (the service's network permbind). intxt needs no drawer and no steward grant.
+
+## What the panel says when a read does not answer
+
+| State | What is shown |
+|---|---|
+| intxt's own read is not granted | *Not granted yet*: grant it in Settings, under Node access |
+| the forge service holds no network grant | *Forge access not granted* |
+| the forge would not serve an anonymous read | *Access denied* |
+| the forge cannot be reached, or the node does not answer | *Forge unavailable* / *Node unavailable* |
+| the repository has no open change | *No open changes in owner/name.* |
+
+Only these strings reach the panel: a transport or domain error can carry an untrusted reply
+body, so neither its `Display` nor its `Debug` form is shown.
+
+## Evidence
+
+[`src/daytxt_web/e2e/intxt.spec.ts`](../daytxt_web/e2e/intxt.spec.ts) opens the panel on a phone
+viewport (390×844, touch) in the real webnode shell, with GitHub served by a fixture, and walks
+each state in order:
+
+1. **Denied.** The panel's first listing is refused before anything reaches the forge: *Not granted
+   yet*, and no request left the browser.
+2. **intxt granted, the forge service not.** *Forge access not granted*, and still no request: the
+   two are different things to grant, and the panel says which is missing.
+3. **Granted.** The open changes of `dman-os/townframe` arrive, and opening #563 shows its branches
+   at their revisions, `3 commits · 3 files` and its body. The forge was read for the listing, the
+   change, its commits and its files, and then the head again by the repository's own id.
+4. **Empty.** A repository with no open change answers *No open changes in dman-os/empty.*
+5. **Unavailable.** A forge that cannot be reached answers *Forge unavailable*, and nothing is shown
+   as if it were empty.
+
+No request carried an `authorization`, `cookie` or `x-nodule-capability` header, and the page
+raised no errors.
+
+The site is built with `BIG_NDK_TS_RUNTIME` set, which is what bundles the forge service into it
+(see [the kit's runtime README](../big_ndk_ts/runtime/README.md)). A site built without it ships no
+service at all, so intxt has nothing there to call.

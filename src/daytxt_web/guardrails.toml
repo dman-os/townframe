@@ -14,6 +14,7 @@ allowed_dependencies = [
     "clay_store",
     "daytxt_core",
     "micro_counter_manifest",
+    "micro_intxt_manifest", # The node access the bundled intxt declares.
     "micro_lab_manifest",
     "micro_sample",
     "micro_settings",
