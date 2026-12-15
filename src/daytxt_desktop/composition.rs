@@ -96,10 +96,6 @@ pub(crate) fn scan_packages() -> (Vec<PackageFiles>, Vec<String>) {
     (packages, errors)
 }
 
-/// The file in the package directory holding intxt's nodule handler component, staged beside
-/// the packages by `x/daytxt.ts` (`prepareDaytxtPackages`).
-const INTXT_GUEST_FILE: &str = "intxt.guest.wasm";
-
 /// Assemble the desktop composition over `store`, its packages on Wasmtime, with no node: no
 /// micro has a way to call one. Tests build this; the app uses [`hosted_runtime`].
 #[cfg(test)]
@@ -107,7 +103,13 @@ pub async fn desktop_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
     let (packages, errors) = scan_packages();
-    assemble(store, daytxt_native::wasmtime_engine, packages, errors).await
+    assemble(
+        store,
+        daytxt_native::wasmtime_engine(daytxt_native::standalone_wasmtime()),
+        packages,
+        errors,
+    )
+    .await
 }
 
 /// [`desktop_runtime`] on the desktop's node: the one `day` uses (`DAY_NODE`, else the platform
@@ -120,27 +122,21 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         None => day_node::NodeDir::default_root()
             .map_err(|error| format!("cannot place the node: {error:#}"))?,
     };
-    // The operator's install files and pairing tickets sit in the app's data directory.
+    // Pairing tickets sit in the app's data directory.
     let data_directory =
         data_directory().ok_or("no XDG_DATA_HOME or HOME to place the app's files under")?;
     std::fs::create_dir_all(&data_directory)
         .map_err(|error| format!("cannot create {}: {error}", data_directory.display()))?;
-    let guest_path = package_directory()
-        .ok_or("no package directory to read the intxt guest from")?
-        .join(INTXT_GUEST_FILE);
-    let intxt_guest = std::fs::read(&guest_path)
-        .map_err(|error| format!("cannot read {}: {error}", guest_path.display()))?;
     let (packages, errors) = scan_packages();
     daytxt_native::hosted_runtime(
         store,
         packages,
         errors,
-        daytxt_native::wasmtime_engine,
+        daytxt_native::wasmtime_engine(daytxt_native::standalone_wasmtime()),
         daytxt_native::NodeHost {
             root,
             serve: true,
             pairing_directories: vec![data_directory],
-            intxt_guest,
         },
     )
     .await
@@ -156,7 +152,7 @@ pub(crate) async fn assemble<St: OrderedStore + Send + Sync + 'static>(
     packages: Vec<PackageFiles>,
     errors: Vec<String>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
-    daytxt_native::native_runtime(store, packages, errors, engine, &|_| None, &|_| None).await
+    daytxt_native::native_runtime(store, packages, &[], errors, engine, &|_| None).await
 }
 
 #[cfg(test)]

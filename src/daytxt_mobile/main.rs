@@ -23,9 +23,9 @@ mod android {
     use daytxt_native::Shell;
     use daytxt_native::WryApplication;
     use dioxus::prelude::*;
+    use jni::JNIEnv;
     use jni::objects::JObject;
     use jni::objects::JValue;
-    use jni::JNIEnv;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;
@@ -44,10 +44,7 @@ mod android {
     /// way to put bytes in the APK: it bundles what `asset!` names. Android offers no
     /// directory listing through the resolver, so the names are listed here.
     static PACKAGES: Asset = asset!("/packages");
-    const PACKAGE_NAMES: [&str; 3] = ["counter", "layout", "review"];
-
-    /// intxt's nodule handler component, staged beside the packages (`x/daytxt.ts android`).
-    const INTXT_GUEST_FILE: &str = "intxt.guest.wasm";
+    const PACKAGE_NAMES: [&str; 2] = ["counter", "layout"];
 
     pub(super) fn main() {
         let (data_directory, external) =
@@ -151,15 +148,11 @@ mod android {
                 Err(error) => errors.push(error),
             }
         }
-        let guest_path = format!("{PACKAGES}/{INTXT_GUEST_FILE}");
-        let intxt_guest = dioxus::asset_resolver::read_asset_bytes(&guest_path)
-            .await
-            .map_err(|error| format!("cannot read bundled asset {guest_path}: {error}"))?;
         daytxt_native::hosted_runtime(
             Arc::new(store),
             packages,
             errors,
-            daytxt_native::wasmtime_engine,
+            daytxt_native::wasmtime_engine(daytxt_native::standalone_wasmtime()),
             daytxt_native::NodeHost {
                 root: data_directory.join("node"),
                 // No second process on Android: nothing could reach a socket, and the data
@@ -169,7 +162,6 @@ mod android {
                     .into_iter()
                     .map(PathBuf::from)
                     .collect(),
-                intxt_guest,
             },
         )
         .await

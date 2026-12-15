@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --allow-all
 
-import { prepareDaytxtPackages } from "./daytxt-packages.ts";
+import { packagedMicros, prepareDaytxtPackages } from "./daytxt-packages.ts";
 import { $ } from "./utils.ts";
 
 const prepareOnly = Deno.args.includes("--prepare-only");
@@ -25,12 +25,16 @@ const witBindgen = ["-e", "features", "-i", "wit-bindgen@0.62.0"];
 // mode", and so the parallel trees never race on the package-cache lock.
 await $`cargo fetch --locked`;
 await $`cargo fetch --locked --manifest-path src/wasm_utils_rs/Cargo.toml`;
+const rootGuests = [
+  ...packagedMicros.map((name) => `micro_${name}`),
+  "micro_collection_probe",
+  "clay_mdk",
+];
 const resolutions = [
-  ...["micro_counter", "micro_layout", "micro_collection_probe", "clay_mdk"]
-    .map((guest) =>
-      $`cargo tree --locked --offline ${isolated} -p ${guest} --target wasm32-wasip3 ${witBindgen}`
-        .text()
-    ),
+  ...rootGuests.map((guest) =>
+    $`cargo tree --locked --offline ${isolated} -p ${guest} --target wasm32-wasip3 ${witBindgen}`
+      .text()
+  ),
   $`cargo tree --locked --offline --manifest-path src/wasm_utils_rs/Cargo.toml --workspace --target wasm32-wasip3 ${witBindgen}`
     .text(),
 ];

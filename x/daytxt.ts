@@ -51,10 +51,7 @@ function dx(...args: string[]) {
 
 switch (command) {
   case "desktop": {
-    const env = await prepareDaytxtPackages({
-      testFixtures: false,
-      intxtGuest: true,
-    });
+    const env = await prepareDaytxtPackages({ testFixtures: false });
     const storeFlag = rest.indexOf("--store");
     if (flag("--fresh") && storeFlag >= 0) {
       throw new Error("--fresh and --store are mutually exclusive");
@@ -98,26 +95,20 @@ switch (command) {
     }
     const env = await prepareDaytxtPackages({
       testFixtures: false,
-      intxtGuest: true,
       guestProfile,
     });
-    // The APK carries its packages as assets: `daytxt_mobile` bundles `packages/` with
-    // `asset!`, so stage the prepared counter, layout and review beside the crate (gitignored).
+    // `asset!("/packages")` bundles the entire generated directory, including any obsolete
+    // files left by a previous APK build. Start empty and stage only the mobile packages.
     const staged = root.join("src/daytxt_mobile/packages");
+    await $`rm -rf ${staged}`;
     await Deno.mkdir(staged.toString(), { recursive: true });
-    for (const name of ["counter", "layout", "review"]) {
+    for (const name of ["counter", "layout"]) {
       for (const suffix of ["manifest.json", "component.wasm"]) {
         await $`cp ${
           $.path(env["DAYTXT_PACKAGE_DIR"]).join(`${name}.${suffix}`)
         } ${staged.join(`${name}.${suffix}`)}`;
       }
     }
-    // intxt's nodule handler is not a micro: the phone's node installs it as a cartridge at boot
-    // (`daytxt_native`'s `install_intxt`). `prepareDaytxtPackages` built it
-    // beside the packages; stage it with them.
-    await $`cp ${$.path(env["DAYTXT_PACKAGE_DIR"]).join("intxt.guest.wasm")} ${
-      staged.join("intxt.guest.wasm")
-    }`;
     const abiFlag = rest.indexOf("--abi");
     const abi = abiFlag >= 0 ? rest[abiFlag + 1] : "arm64";
     const androidTargets: Record<string, string> = {

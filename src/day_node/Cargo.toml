@@ -15,8 +15,8 @@ path = "lib.rs"
 big_cabinet.workspace = true
 big_cabinet_core.workspace = true
 big_node.workspace = true
-big_repo.workspace = true
-secrets_rs.workspace = true
+big_node_core.workspace = true
+secret_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs.workspace = true
 
@@ -43,7 +43,7 @@ libc = "0.2"
 [dev-dependencies]
 #
 # internal
-secrets_rs = { workspace = true, features = ["test-support"] }
+secret_utils_rs = { workspace = true, features = ["test-support"] }
 
 #
 # misc
