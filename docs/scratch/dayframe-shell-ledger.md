@@ -8,6 +8,98 @@ Updated: 2026-11-05 (S1, S2, S2b and S3 landed)
 Branch `feat/dayframe-shell`, stacked on PR #79 (`feat/better-collections`). Design: FDR 006
 (shell grammar) and ADR 032 (shell micro and component kit), both accepted 2026-11-05.
 
+## Drawer MVP (UNSTABLE, 2026-12-09)
+
+- The Lab guest may declare `#unstableDrawerSteward`, effective only with the operator's
+  `org.example.daybook.cartridges.grant.unstableDrawerSteward/main` grant. This is an explicitly
+  unstable whole-cartridge superpower over current and future drawers; ordinary `#drawers`
+  consent remains per drawer, and dispatch methods retain their separate `#method` admission.
+- Acceptance must distinguish missing authority, denial, empty content, local persistence, and
+  observed peer synchronization. Reload must restore realm sessions, and revocation must be
+  checked against an authorized online positive-control peer. Role-based cartridge access and
+  bid-as-promise semantics remain deferred to the nodule runtime ledger.
+
+### Consent regression (2026-12-12)
+
+`clay_node::e2e::scoped_drawers::per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_until_withdrawn`
+uses two populated drawers and the Lab's manifest. Method admission alone is not drawer access.
+With only the first drawer granted at Write, the guest can list, read and edit there. The second
+is neither listed nor readable; creating drawers and managing invites remain denied. Granting
+Every drawer widens access; withdrawing it restores the first grant, not a cached wider handle.
+Withdrawing the last drawer removes the handles (`MissingAuthority`, not a successful empty list).
+In the Lab, distinguish **Not granted yet** from **Access denied** and **No notes in this drawer**.
+
+### Browser acceptance and demo notes (2026-12-12)
+
+Use fresh profiles: the shell installs the bundled `dayframe.lab` 1.0.0 only if missing. A
+rebuild alone does not replace a previously installed 1.0.0. A second tab on the same origin
+in one profile waits for the leader lock; it is not a second node. For the three-origin
+[acceptance run](../../src/daytxt_web/gui/bench/README.md), each origin serves the same site
+and advertises the same loopback Iroh relay. Each node starts with a distinct own drawer.
+
+- **Asked to join** is a pending request, not membership. Refresh the owner's drawer to see
+  bids and the applicant's list after admission. **Admitted** does not say the applicant has
+  the content. **Not on this device yet** means a listed note is still missing its body.
+- **Saved on this device** acknowledges a local write. **Changed elsewhere** accompanies a
+  received change. The test checks the actual note text on the other nodes, including a
+  member's edit, the last of five owner edits and a new write after owner and member reload.
+- **Access ended** leaves the old text read-only until **Remove … from this device**. The
+  online control must show a new post-removal edit while the removed peer still shows the
+  old text after Refresh. An old bid's “was admitted” records history, not current standing.
+
+On the first release run over node-157, 17/18 standard Chromium cases passed. The
+three-origin case got through admission and initial delivery to both members, then Bob's
+textarea still held v1 after 60 seconds waiting for v2 (`drawers.spec.ts:968`). The first
+failing assertion alone says nothing about Carol's progress. On failure the spec now reports
+version labels, node state and frame counters for all three devices without their content.
+
+A second run reached revocation. The owner showed v6 and its local save status, the removed
+member showed v5 with an alert, and the still-authorized control also stayed on v5. All three
+reported connected workers and no page errors. Those are distinct observations from the earlier
+intermittent stall creating an invite during the owner's local `ManagerMeta` write, before a
+peer opened the invite. Dialing is not established as the cause.
+
+With `SQLITE_RS_WEB_RULES=1`, the native three-node invite test trapped a self-deadlock:
+`held_by_siblings` called the embedder's `keks` while holding a reader. Realm lookup attempted
+a second read behind a queued writer that needed the first reader to release. List siblings
+before key lookup and limit each read to one sibling's missing references. This is a confirmed
+locking defect, not a trace of the browser stalls. The next strict run reached a different
+failure: `big_blobs` still had a queued inventory when dismissal had already forgotten the
+realm. With no realm there is no local writer. The worker now treats only `NoRealm` as not
+writable and propagates storage and other errors. The native invite scenario checks in-place
+updates by owner and member and requires the remaining member to see the next edit after
+revocation, before dismissal.
+
+After both fixes, the [release sample](../../src/daytxt_web/gui/bench/README.md) passed all 18
+standard Chromium cases. Carol saw v6 after 1,310 ms; Bob retained read-only v5 after Refresh
+and dismissed it. The strict native run passed 23/23 on the same checkout:
+
+```sh
+SQLITE_RS_WEB_RULES=1 cargo nextest run --locked -p big_node -p big_hive -p big_blobs -E 'test(e2e::invites::) | test(sibling_keys::) | test(two_hives::interest::) | test(retention::tests::)'
+```
+
+Keep the full browser canary and don't retry invite creation in the UI. Owner-offline routing,
+attachment sync and bounded native `clay_rt_wasmtime` stdio are separate follow-ups.
+
+## Drawer MVP (2026-12-05)
+
+The next demo is **Lab → Drawers**, in the existing sandboxed `micro_lab`, not a new cartridge product. The test is whether two people can share a drawer, see a note change on the other node, and understand what revocation does. Pegboard, scrub-strip polish, the production review viewer (intxt's stack) and further Web Components work are out of this cut. The UI must not claim encrypted or synced on the strength of a local write receipt.
+
+- **Authority gate:** the same installed cartridge `uses`, operator-approved grants, core `micros.handles`/`awaitHandles`, actor binding and `dispatch.local` path as any other micro. The operator can install or consent, never perform a guest query on its behalf. Missing authority is a different UI state from a successfully empty drawer. Never put a bearer in the DOM, trace or URL. A Lab grant is for the entire Lab micro, not just one experiment.
+- **Handoff to nodules:** the Keyline drawer wire differs from main's. Pin the green commit and check method Lexicons, signed invitation flow, per-operation scopes and revocation there before implementing membership controls. The two-context scenario in `src/big_node_web/e2e/node.spec.ts` on node-149 is transport evidence; its operator-side test bridge is not the guest API. Blob mirroring is a gate for cross-peer attachments, not for a text note. No `/work` mount is needed for this demo.
+- **Acceptance:** use isolated browser storage and distinct node IDs. Drive the guest UI to share and edit, reload, then revoke; check the peer cannot read a *new* edit (not that already-read plaintext disappeared). Keep same-origin tab/leader-lock behavior as a separate test. Record edit-to-peer-visible latency, bytes for a small edit and a burst, idle CPU and memory, plus what a user actually sees while waiting or denied.
+- **Plugin cost:** baseline the packaged Lab before changing its mount. Compare repeated guest interactions on the same laptop, with the Wasm build, browser, and samples recorded. Separate host/renderer totals from guest memory. Conditional next experiment: ADR 059 layer 3's generated element and shared sheets, measured on the same workload; DSD, `exportparts`, slots and external embedding need not precede this demo.
+- **Open question: web events alongside collections?** Collect a concrete transient interaction (e.g. an invitation-completed notification) that does not fit a state map or an existing callback. Before adding an API, specify sender/receiver scope, what a late subscriber misses, and what happens at unmount or revocation. Do not implement a global event bus for the demo.
+
+### What the green handoff must supply
+
+| Boundary | Evidence now | Evidence needed for the demo |
+|---|---|---|
+| Publish and consent | `big_cartridges::import::micro_pair` publishes a standalone sidecar as `description`, with empty `micro.uses`. Adding permissions to the description does not change this. | Publish the actual Lab bytes and author declarations in the staged `Cartridge` envelope; resolve its pin and inspect its `#method` and read `#drawers` uses. Independently consent to one drawer and not a second. |
+| Browser egress | Frozen-main wcmp declines `wasi:http/client.send`. Node-149 has `wcmp_wasi::http::Egress`; its browser test uses a page bridge. | Bind the published guest's requests through the shared egress and worker port. The mounted guest, not a page helper, must see only its granted drawer, and lose it after withdrawal. |
+| Discovery and sharing | At `c36f22b72` the node test calls `introduceTicket`, `connectTicket`, `realmCard`, `introduceRealm`, `welcomeRealm` on its bridge. `PrepareAdmission` and member changes are drawer methods. | Confirm the five peer/realm functions' guest-callable equivalents or the non-guest setup they legitimately require. Check effective powers and a truthful roster separately from `ListDrawers`: Keyline returns standing, not a grant to administer the drawer. |
+| Confidentiality | The webnode test checks a sealed endpoint key and two-way transfer; neither demonstrates that a relay cannot read the note. | Record the protection boundary for the actual note and what the relay can observe. After revoke and a new edit, keep an authorized peer online as a positive control so a disconnected receiver does not count as denial. |
+
 ## Operator decisions (2026-11-05)
 
 - Most micros ship as Wasm; native only where needed. Wasmtime runs on Android.

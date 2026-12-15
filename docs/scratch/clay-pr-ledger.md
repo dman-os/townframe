@@ -4,12 +4,34 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-11-24 (rebased onto node-76; layers 56-63: CI fixed and scoped, NSID clay half, the micro clock, blob reach)
+Updated: 2026-12-05 (local laptop-only drawer preparation on frozen main)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
 
-## Where things are (2026-11-25)
+## Local drawer preparation (2026-12-05)
+
+`stack/claytxt-115-drawer-prep` is linear on frozen main `9f05714ab`; the published branch tips have not been rebased. The first 75 commits project clean path changes from the 90 source edges `a3d9a7322..9a07363d5`. Four integration commits adapt the remaining paths, including #414's Clay host changes, shared CLI boot and packaging without the intxt product. These are topical review layers, not 79 independently buildable releases. `5e9828940` is the integrated common cut.
+
+The next 38 commits through `df155be47` integrate #435's kit and parts changes (`43f101e49`), #424's ADR 059 (`6d389c62c`), #438's identity (`c2c771360`), #429's scrub (`364c623ca`), #412's ADR 058 (`0c661d1f8`) and #426's rack (`02218d6c7`). ADR 057 includes the separate clarification from `be15e0d7d`. #414's source is `00dd8773e`; its old nodules merge is not a parent here. The standalone `micro_review` package stays with intxt. A generated stylesheet may differ from the source tip because that package no longer contributes classes.
+
+**Validation at `6ac07a092`:** the integrated CSS freshness and token self-tests pass (136 contrast pairs); the browser host builds for `wasm32-unknown-unknown` with `wasm-release`. All three workspaces resolve with `cargo metadata --locked --offline`. The affected workspace dependency tree contains `review_mock` but neither `intxt_core` nor `micro_review`. This is not a green CI tip: `nix flake check` stops at Biome with 204 errors. Running the identical hermetic Biome check on `9f05714ab` reproduces 152, all in generated `src/wire_surfaces` snapshots. Of the other 52, 34 are under `src/pierre_diffs`, 10 under `src/daytxt_web`, five in the kit, two in a stylesheet fixture, one in a manifest Lexicon. Keep upstream fixtures byte-exact; don't blanket-reformat the snapshots to hide this gate.
+
+**Scoped browsing on frozen main:** `dfdfe5f30` keeps native credentials with the cartridge's full published ID; the two focused native package tests passed. The `day_cli` seed-migration test also passed. `0796aa816` restores the request's byte stream on typed XRPC uploads (10/10 client tests and crate Clippy). `e268d5145` adds Drawers inside Lab with a parameterless guest query, separate denied/unavailable/empty states, Refresh and Back (4/4 focused tests; native and WASI Clippy). These checks do not establish a two-browser sync result. [Actual component sizes and strict Chromium benchmark](../../src/daytxt_web/gui/bench/README.md).
+
+`72007bc22` binds the mounted micro's live signer, dispatch handle and drawer handle to the parameterless request. Five focused `clay_node` tests passed, including grant removal, re-grant to a different drawer, retained egress after disable, and timeout versus typed denial; all-targets/all-features Clippy passed. This exercises the real egress and the guest's decoder, not Lab running from the signed registry. `f0f6c7b7f` authors optional method/read requests on the real unsigned registry stage; selected Cargo unit graphs exclude the three author-only direct dependencies from ordinary `emit_manifest`. The captured-stage author tests, unchanged sidecar snapshot, Clippy, and all three locked offline workspace resolutions passed.
+
+**Why mounted acceptance stopped:** upload and stage succeeded. Publish refused the envelope before install, enablement or consent. The service reports the datum root; replaying the captured stage through the author identifies the integer at `/envelope/micro/description/contributions/0/value/content/$link` ([exact refusal](../../src/micro_lab_manifest/README.md#live-result-staging-works-publication-is-blocked)). [Clay's `Link`](../../src/clay_mdk/link.rs) writes a row-attachment index; [the row installer](../../src/clay_mdk/native/declared.rs) converts that object to CBOR tag 43000. [Cabinet](../../src/big_cabinet_core/datum/value.rs) checks the entire datum, including open descriptions: `{"$link": ...}` must contain a CID string. This affects eight micro manifest snapshots and the built-in lifecycle contribution, not just Lab.
+
+**Contract decision pending:** keep Cabinet's CID and Clay's runtime CBOR tag unchanged. A distinct, typed JSON row-link object would keep static contributions inspectable; storing the row body as CBOR inside a bytes field would preserve arbitrary CBOR values but require decoding to preview them. Either is a breaking manifest format: [the cartridge schema gate](../../src/big_cartridges_core/lib.rs) calls for a new NSID. Loose sidecars currently have no format ID of their own, and the paired-file importer assigns the schema. Do not silently label an old sidecar with the new format, mutate a signed version, or retry publication before the contract is decided.
+
+**Browser refusal, not permission proof:** the standard `daytxt_web` Chromium suite on `e268d5145` first went 12/13. Drawers passed. The failing frame assertion expected Back disabled after explicitly navigating from the Micro lifecycle section to Layout. Correcting the test to check all three rack buttons and actually return to that section (no UI change) gave **13/13** on the same packaged build; `tsc --noEmit` passed. The real sandboxed guest displayed unavailable, refreshed and reopened, never claiming a successful empty list. Packaged Lab was 62,574,860 bytes, BLAKE3 `6b800a62cc759abaafb0019b8125cbdab1e5c69c75d5760293e4ba1b9526c59e`, verified against the site index. This loose web package is not the private-node stage or a mounted, published Lab.
+
+**Managed guardrails retry:** in a fresh managed checkout, doctor passed. Lint on the assembled tree first flagged the authoring dependency-group header and `ScrubStrip`. With the manifest header corrected, the only remaining lint finding across 1,414 modules is `ERROR_FN_LENGTH` in `src/clay_dioxus_kit/headless/scrub_strip.rs:621` (`170 > 160`). The file is unchanged since the local #429 integration `9a166f7fb`. No budget was raised and the drawer lane did not change scrub behavior.
+
+**Next base:** the green nodules successor to `integration/node-149-phase2` (last inspected: `c36f22b72`, #537), not a future merge to main. The operator-side browser test bridge is not a micro API. [Lab → Drawers acceptance](./dayframe-shell-ledger.md#drawer-mvp-2026-12-05) defines what must work before calling this a two-peer demo.
+
+## Previous stack (2026-11-25)
 
 - **Tip:** layer 79 (#380). #344 (layer 69) was green on CI; layers 70-79 are drafts. Three cuts to main are in
   flight from a lane: the facet-grant port (`clay_docs::FacetAccess`), then the legacy workspace exclusion, then
