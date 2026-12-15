@@ -563,7 +563,7 @@ async fn cap_write_scenario(state: Rc<RefCell<State>>) {
         state.log.push(line);
         render(&mut state);
     };
-    let published = match capability_bank::publish_presentation("cap") {
+    let published = match capability_bank::publish_presentation("cap", None) {
         Ok(published) => published,
         Err(error) => {
             log(format!("cap-publish={}", cap_failure(error)));

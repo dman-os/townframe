@@ -75,7 +75,12 @@ impl Factory<CapabilityPublication> for Provider {
             let echo = bank
                 .publish_call("echo", echo_contract(), Arc::new(Echo(Arc::clone(&script))))
                 .unwrap();
-            let view = bank.publish_presentation("view").unwrap();
+            let view = bank
+                .publish_presentation(
+                    "view",
+                    script.inputs.get().map(|_| "org.example.test.cards#input"),
+                )
+                .unwrap();
             let publications = BTreeMap::from([
                 ("echo".to_owned(), echo.publication()),
                 ("view".to_owned(), view.publication()),
@@ -240,6 +245,18 @@ fn parameterized(world: &World) -> (CapabilitySession, CapabilityRef) {
     (bank, view)
 }
 
+#[test]
+fn view_props_admission_requires_the_served_schema() {
+    let world = World::new();
+    let (bank, _) = parameterized(&world);
+    let declared = &world.script.inputs.get().unwrap().endpoints[&provider()];
+    bank.attach_own(&provider(), declared);
+    for schema in [None, Some("org.example.test.cards#other")] {
+        let lease = bank.publish_presentation("view", schema).unwrap();
+        assert!(admit_publications(declared, [("view".into(), lease)]).is_err());
+    }
+}
+
 #[tokio::test]
 async fn view_props_redemption_is_checked_before_demand_and_independent_afterwards() {
     let world = World::new();
@@ -279,7 +296,7 @@ async fn view_props_redemption_is_checked_before_demand_and_independent_afterwar
         bank.prop_input(vec![], &[&local; 17]),
         Err(CapabilityFailure::LimitExceeded)
     ));
-    let plain = bank.publish_presentation("plain").unwrap();
+    let plain = bank.publish_presentation("plain", None).unwrap();
     assert!(matches!(
         plain
             .reference()

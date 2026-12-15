@@ -282,6 +282,7 @@ impl Activation {
     pub(crate) fn publish_component(
         &self,
         name: &str,
+        schema: Option<&str>,
         render: Rc<dyn Fn() -> Element>,
     ) -> Result<(), Error> {
         let parts = match self.endpoints.get(name) {
@@ -293,7 +294,11 @@ impl Activation {
             self.components
                 .publish(&self.instance, name, parts, move || render())?;
         self.views.borrow_mut().push(view);
-        self.stage(self.capabilities.publish_component(name, component))
+        self.stage(self.capabilities.publish_component(
+            name,
+            component,
+            schema.map(clay_collection::LexRef::literal),
+        ))
     }
 
     pub(crate) fn handlers(&self) -> Result<Rc<crate::context::Handlers>, Error> {
@@ -436,11 +441,13 @@ impl<K: serde::de::DeserializeOwned, V: serde::de::DeserializeOwned> Collection<
         host: &Host,
         instance: &Instance,
         activator: Activator<CapabilityPublication>,
+        inputs: &Arc<clay_guest_session::capabilities::InputContracts>,
         collection: &BytesRegistrations,
     ) -> Result<(Self, impl Future<Output = ()> + 'static + use<K, V>), Error> {
         let capabilities =
             CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
         capabilities.attach_activator(activator);
+        capabilities.attach_inputs(Arc::clone(inputs));
         let sessions =
             CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default());
         let reader = sessions.grant(collection.projection())?;
@@ -514,6 +521,9 @@ impl Granted {
             dispatch: Default::default(),
             calls,
         });
+        // A view can bind its first action during a render outside the supervisor's
+        // LocalSet. Start the incarnation's one dispatch task here, on its owner executor.
+        activation.handlers().expect("new activation is live");
         let context = Context(Rc::new(Shared {
             configs,
             requirements,

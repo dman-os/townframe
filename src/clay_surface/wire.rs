@@ -6,6 +6,10 @@ pub type NodeId = u32;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PresentationError {
+    /// The host could not transfer this revision. No guest export was entered;
+    /// keep the subscription and try the next snapshot, never the same one in a loop.
+    #[error("presentation input unavailable")]
+    InputUnavailable,
     #[error("presentation surface or mount point has been revoked")]
     Revoked,
     #[error("unsupported presentation operation: {0}")]

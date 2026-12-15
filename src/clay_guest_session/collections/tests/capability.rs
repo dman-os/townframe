@@ -38,7 +38,7 @@ fn fabricated_indices_and_copied_cbor_convey_no_authority() {
         host.start("provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
 
     // Index 0 named, but no attachment list at all.
     assert_eq!(
@@ -94,7 +94,7 @@ async fn row_replace_and_remove_release_mirror_refs_but_not_retained_proxies() {
         host.start("provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let consumer = CapabilitySession::new(
         host.clone(),
         host.start("consumer"),

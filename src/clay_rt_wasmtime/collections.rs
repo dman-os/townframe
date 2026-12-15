@@ -367,8 +367,12 @@ impl cap_wit::Host for WasmStoreState {
     fn publish_presentation(
         &mut self,
         name: String,
+        props_schema: Option<String>,
     ) -> wasmtime::Result<Result<Resource<PublishedCapability>, cap_wit::CapabilityError>> {
-        match self.capabilities.publish_presentation(&name) {
+        match self
+            .capabilities
+            .publish_presentation(&name, props_schema.as_deref())
+        {
             Ok(lease) => Ok(Ok(self.table.push(lease)?)),
             Err(failure) => Ok(Err(capability_error(failure))),
         }
@@ -564,7 +568,10 @@ impl WasmStoreState {
         snapshot: clay_surface::PropsSnapshot,
     ) -> Result<cap_wit::EncodedValue, clay_surface::PresentationError> {
         let value = snapshot.payload::<CollectionValue>();
-        let references = self.capabilities.mint_inputs(value)?;
+        let references = self
+            .capabilities
+            .mint_inputs(value)
+            .map_err(|_| clay_surface::PresentationError::InputUnavailable)?;
         let mut capabilities = Vec::with_capacity(references.len());
         for reference in references {
             match self.table.push(reference) {
@@ -573,9 +580,7 @@ impl WasmStoreState {
                     for handle in capabilities {
                         self.table.delete(handle).expect("untransferred handle");
                     }
-                    return Err(clay_surface::PresentationError::Unsupported(
-                        "input handle quota".into(),
-                    ));
+                    return Err(clay_surface::PresentationError::InputUnavailable);
                 }
             }
         }

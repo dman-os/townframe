@@ -629,6 +629,28 @@ fn MountedSurface(
     factory: SurfaceFactory,
     supplied: Option<Element>,
 ) -> Element {
+    // Only a refused *initial* transfer needs a fresh writer and mount scope. Once the
+    // surface exists, bad revisions must leave that session and its local state alone.
+    let retry = use_signal(|| 0u64);
+    rsx! {
+        for attempt in [retry()] {
+            SurfaceAttempt {
+                key: "{attempt}", retry, template: template.clone(), mount: mount.clone(),
+                owner: owner.clone(), factory: factory.clone(), supplied: supplied.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn SurfaceAttempt(
+    mut retry: Signal<u64>,
+    template: MountTemplate,
+    mount: SharedMount,
+    owner: Instance,
+    factory: SurfaceFactory,
+    supplied: Option<Element>,
+) -> Element {
     let path = use_hook(|| try_consume_context::<MountPath>().unwrap_or_default());
     let writer = use_hook(|| {
         let mut writer = SurfaceWriter::new(Arc::clone(&mount.0));
@@ -652,6 +674,16 @@ fn MountedSurface(
         let result = (factory.0)(Arc::clone(&mount.0), writer.clone(), initial);
         let session = match result {
             Ok(session) if updates.is_none() || session.accepts_props() => Rc::new(session),
+            Err(PresentationError::InputUnavailable) if updates.is_some() => {
+                let mut updates = updates.unwrap();
+                writer.withdraw();
+                spawn(async move {
+                    if updates.changed().await.is_ok() {
+                        retry += 1;
+                    }
+                });
+                return Err(PresentationError::InputUnavailable);
+            }
             other => {
                 writer.withdraw();
                 return Err(other
@@ -668,9 +700,12 @@ fn MountedSurface(
                         break;
                     };
                     let snapshot = updates.borrow_and_update().1.clone();
-                    if session.update_props(snapshot).is_err() {
-                        writer.withdraw();
-                        break;
+                    match session.update_props(snapshot) {
+                        Ok(()) | Err(PresentationError::InputUnavailable) => (),
+                        Err(_) => {
+                            writer.withdraw();
+                            break;
+                        }
                     }
                 }
             });

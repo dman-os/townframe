@@ -447,6 +447,9 @@ pub fn convert_element_command(command: wit_presentation::ElementCommand) -> Ele
 
 fn convert_error(error: PresentationError) -> wit_presentation::PresentationError {
     match error {
+        PresentationError::InputUnavailable => {
+            wit_presentation::PresentationError::Unsupported(error.to_string())
+        }
         PresentationError::Revoked => wit_presentation::PresentationError::Revoked,
         PresentationError::Unsupported(message) => {
             wit_presentation::PresentationError::Unsupported(message)

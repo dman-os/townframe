@@ -21,7 +21,7 @@ fn view_props_engine_releases_partially_minted_inputs_and_rejects_revoked_links(
             ..CapabilityLimits::default()
         },
     );
-    let action = provider.publish_presentation("view").unwrap();
+    let action = provider.publish_presentation("view", None).unwrap();
     let value = CollectionValue {
         body: vec![0x82, 0xd9, 0xa7, 0xf8, 0, 0xd9, 0xa7, 0xf8, 1],
         attachments: vec![RowAttachment::Bound(action.publication()); 2],
@@ -42,7 +42,7 @@ fn view_props_engine_releases_partially_minted_inputs_and_rejects_revoked_links(
 #[tokio::test]
 async fn two_recipients_get_distinct_refs_and_redeem_independently() {
     let (host, provider, _instance) = bank(CapabilityLimits::default());
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let publication = lease.publication();
     let consumer_a =
         CapabilitySession::new(host.clone(), host.start("a"), CapabilityLimits::default());
@@ -65,7 +65,7 @@ async fn two_recipients_get_distinct_refs_and_redeem_independently() {
 #[tokio::test]
 async fn wrong_contract_use_fails_without_exposing_the_resource() {
     let (_host, provider, _instance) = bank(CapabilityLimits::default());
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let reference = lease.reference().unwrap();
     // A presentation publication is not a call: nothing is exposed under the other contract.
     assert_eq!(
@@ -88,7 +88,7 @@ async fn lease_drop_and_provider_closure_make_retained_proxies_inert_but_droppab
         host.start("consumer"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let proxy = consumer
         .mint(&lease.publication())
         .unwrap()
@@ -102,7 +102,7 @@ async fn lease_drop_and_provider_closure_make_retained_proxies_inert_but_droppab
     drop(proxy);
     assert_eq!(consumer.proxy_count(), 0);
 
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let proxy = consumer
         .mint(&lease.publication())
         .unwrap()
@@ -123,7 +123,7 @@ async fn stale_cleanup_cannot_revoke_a_replacement_publication() {
         host.start("consumer"),
         CapabilityLimits::default(),
     );
-    let stale = provider.publish_presentation("view").unwrap();
+    let stale = provider.publish_presentation("view", None).unwrap();
     let stale_proxy = consumer
         .mint(&stale.publication())
         .unwrap()
@@ -137,7 +137,7 @@ async fn stale_cleanup_cannot_revoke_a_replacement_publication() {
         replacement_instance,
         CapabilityLimits::default(),
     );
-    let fresh = replacement.publish_presentation("view").unwrap();
+    let fresh = replacement.publish_presentation("view", None).unwrap();
     // Stale lease cleanup happens only now, after the replacement exists.
     drop(stale);
     assert_eq!(
@@ -161,9 +161,9 @@ async fn limits_release_capacity_on_drop() {
         proxies: 1,
     };
     let (_host, provider, _instance) = bank(limits);
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     assert_eq!(
-        provider.publish_presentation("view").err(),
+        provider.publish_presentation("view", None).err(),
         Some(CapabilityFailure::LimitExceeded)
     );
     let reference = lease.reference().unwrap();
@@ -183,7 +183,7 @@ async fn limits_release_capacity_on_drop() {
     assert!(lease.reference().is_ok());
     drop(lease);
     assert_eq!(provider.publication_count(), 0);
-    assert!(provider.publish_presentation("view").is_ok());
+    assert!(provider.publish_presentation("view", None).is_ok());
 }
 #[tokio::test]
 async fn view_props_callback_snapshot_release_is_not_revocation() {
