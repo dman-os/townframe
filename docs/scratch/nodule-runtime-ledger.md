@@ -220,6 +220,9 @@ realm-session gaps below are cases to explain, not an instruction to persist a c
 - **Follow-up:** one proxy per drawer for relays too; keep the shard assignment out of the authority graph. Use existing
   `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
   [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
+- **Level 1 structural privacy accepted.** Only anchors normally advertise reachability; membership alone publishes no
+  route. Distinguish that from what an anchor learns on a dial. The [outbound endpoint decision](private-observation-ledger.md#next-decisions-and-evidence)
+  is open; ADR 075 still uses one stable endpoint key across unrelated sessions.
 
 ### Shelved to this week (D50/D56)
 
