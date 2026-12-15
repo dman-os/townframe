@@ -11,13 +11,27 @@
 
 #![cfg(target_arch = "wasm32")]
 
-/// Compile `bytes` for the browser and assemble the shared linker over them.
+/// The page's `WebAssembly` engine, made once per page: a browser has one `WebAssembly`, and every
+/// package here and every nodule (`wasm_rt_wcmp::runtime(clay_rt_wcmp_web::engine()?)`) runs on it.
+pub fn engine() -> Result<wcmp::Engine, String> {
+    thread_local! {
+        static ENGINE: std::cell::OnceCell<wcmp::Engine> = const { std::cell::OnceCell::new() };
+    }
+    ENGINE.with(|slot| {
+        if let Some(engine) = slot.get() {
+            return Ok(engine.clone());
+        }
+        let engine = wcmp::Engine::with_backend(wcmp_wasm_core_web::Web::new())
+            .map_err(|error| error.to_string())?;
+        Ok(slot.get_or_init(|| engine).clone())
+    })
+}
+
+/// Compile `bytes` on [`engine`] and assemble the shared linker over them.
 ///
 /// # Errors
 ///
 /// Compilation or linker assembly failed; the message is for the shell to report.
 pub async fn load(bytes: &[u8]) -> Result<clay_rt_wcmp::WcmpPackage, String> {
-    let backend = wcmp_wasm_core_web::Web::new();
-    let engine = wcmp::Engine::with_backend(backend).map_err(|error| error.to_string())?;
-    clay_rt_wcmp::WcmpPackage::load(engine, bytes).await
+    clay_rt_wcmp::WcmpPackage::load(engine()?, bytes).await
 }

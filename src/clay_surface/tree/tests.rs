@@ -1680,7 +1680,10 @@ fn host_owned_names_are_refused_from_a_guest() {
             "data-dioxus-shadow-sheet",
             "p { background: url(https://evil.example/x.png) }",
         ),
-        ("data-dioxus-shadow-sheet", "@import \"https://evil.example/x.css\";"),
+        (
+            "data-dioxus-shadow-sheet",
+            "@import \"https://evil.example/x.css\";",
+        ),
         ("data-dioxus-id", "3"),
         ("data-dioxus-anything-else", ""),
         ("data-ct-sheet", "p { color: red }"),
@@ -1709,7 +1712,10 @@ fn host_owned_names_are_refused_from_a_guest() {
     // the mdk's slot marker is the guest's own.
     for (name, value) in [
         ("data-dioxus-shadow", ""),
-        ("data-dioxus-shadow-sheet", "@layer base { p { color: red } }"),
+        (
+            "data-dioxus-shadow-sheet",
+            "@layer base { p { color: red } }",
+        ),
         ("data-dioxus-scroll-proxy", "document"),
         ("data-clay-slot", "7"),
     ] {
