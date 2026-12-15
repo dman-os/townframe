@@ -223,8 +223,9 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
   `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
   [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
 - **Level 1 structural privacy accepted.** Only anchors normally advertise reachability; membership alone publishes no
-  route. Distinguish that from what an anchor learns on a dial. The [outbound endpoint decision](private-observation-ledger.md#next-decisions-and-evidence)
-  is open; ADR 075 still uses one stable endpoint key across unrelated sessions.
+  route. Distinguish that from what an anchor learns on a dial. [Draft ADR 080](../adrs/080-voluntary-anchors-and-drawer-reachability.md)
+  records the agreed transport requirement: demonstrate independent outbound identities in the first delivery, measure
+  before choosing the default and document remaining linkage. ADR 075 still uses one stable endpoint key today.
 - **Offline writes drive dialing independently of observation.** Prioritize local changes still awaiting offload after reconnect
   or restart, even for closed drawers. A private backup need not satisfy delivery to other members. See the
   [offload case and anchor alternatives](private-observation-ledger.md#2026-12-15--offline-writes-anchor-recommendations-and-summary-routing).
