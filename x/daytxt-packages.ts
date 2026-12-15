@@ -68,9 +68,14 @@ export async function prepareDaytxtPackages(
     if (!packagedMicros.includes(name)) continue;
     const stem = name.replaceAll("_", "-");
     await component.copyFile(packages.join(`${stem}.component.wasm`));
-    await $`cargo run --locked ${isolated} -q -p ${`micro_${name}_manifest`} --example emit_manifest -- ${
-      packages.join(`${stem}.manifest.json`)
-    }`;
+    const manifest = packages.join(`${stem}.manifest.json`);
+    await $`cargo run --locked ${isolated} -q -p ${`micro_${name}_manifest`} --example emit_manifest -- ${manifest}`;
+    // The example executable name is shared by the emitters. Never package another
+    // micro's sidecar if concurrent builds replaced the executable before it ran.
+    const { id } = JSON.parse(await Deno.readTextFile(manifest.toString()));
+    if (id !== `dayframe.${stem}`) {
+      throw new Error(`${manifest}: expected dayframe.${stem}, got ${id}`);
+    }
   }
   for (const name of examples) {
     env[`DAYTXT_${name.toUpperCase()}_COMPONENT`] = wasm.join(
