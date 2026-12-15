@@ -447,7 +447,7 @@ fn the_durable_codec_refuses_a_live_publication() {
     let host = Host::new();
     let provider =
         CapabilitySession::new(host.clone(), host.start("p"), CapabilityLimits::default());
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let value = CollectionValue {
         body: vec![0x80],
         attachments: vec![RowAttachment::Bound(lease.publication())],

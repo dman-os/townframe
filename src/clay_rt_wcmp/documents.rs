@@ -92,7 +92,7 @@ pub(super) async fn initialize(
         state.collections = state
             .collections
             .clone()
-            .with_validator(inputs.validator.clone());
+            .with_validator(std::sync::Arc::clone(&inputs.validator));
         state.capabilities.attach_inputs(inputs);
     }
     active.store.data_mut().set_egress(egress);

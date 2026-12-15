@@ -60,12 +60,12 @@ impl Context {
             V::PROPS_SCHEMA.is_some(),
             "parameterized views require a schema"
         );
-        let setup: Rc<dyn Fn() -> Memo<Result<ViewProps<V::Props>, Error>>> = match &self.0.backend
-        {
+        type Setup<P> = Box<dyn Fn() -> Memo<Result<ViewProps<P>, Error>>>;
+        let setup: Setup<V::Props> = match &self.0.backend {
             #[cfg(feature = "in_process")]
             Backend::InProcess(activation) => {
                 let session = activation.capabilities.clone();
-                Rc::new(move || {
+                Box::new(move || {
                     let signal = use_context::<clay_dioxus::NativeInputs>()
                         .0
                         .expect("validated inputs");
@@ -83,7 +83,7 @@ impl Context {
                 })
             }
             #[cfg(feature = "guest")]
-            Backend::Guest(_) => Rc::new(|| {
+            Backend::Guest(_) => Box::new(|| {
                 let inputs = use_context::<Rc<crate::guest::MountInputs>>();
                 let signal = *inputs.current.get().expect("validated inputs");
                 use_memo(move || {
@@ -97,6 +97,7 @@ impl Context {
         };
         self.0.backend.publish_component(
             V::NAME,
+            V::PROPS_SCHEMA,
             Rc::new(move || {
                 let current = setup();
                 use_context_provider(|| current);

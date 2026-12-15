@@ -11,7 +11,7 @@ export const packagedMicros: readonly string[] = [
 
 // Build the guests and print the DAYTXT_* paths for the shells and native tests.
 // `testFixtures` adds components that tests load by environment variable, not packages.
-// `trapper` is different: the web e2e opens it through the shell, so it needs a sidecar.
+// `trapper` adds sidecars for the e2e trapper and supplier/cards pair opened through the shell.
 export async function prepareDaytxtPackages(
   { testFixtures, trapper = false, guestProfile = "wasm-release" }: {
     testFixtures: boolean;
@@ -33,6 +33,9 @@ export async function prepareDaytxtPackages(
     ? ["sleeper", "egress", "dispatch", "overbudget", "lifecycle", "context"]
     : [];
   if (trapper) examples.push("trapper");
+  if (testFixtures || trapper) {
+    examples.push("props_supplier", "props_provider");
+  }
   if (examples.length) {
     await $`cargo build --locked ${isolated} -p clay_mdk ${
       examples.flatMap((name) => ["--example", name])
@@ -65,9 +68,14 @@ export async function prepareDaytxtPackages(
     if (!packagedMicros.includes(name)) continue;
     const stem = name.replaceAll("_", "-");
     await component.copyFile(packages.join(`${stem}.component.wasm`));
-    await $`cargo run --locked ${isolated} -q -p ${`micro_${name}_manifest`} --example emit_manifest -- ${
-      packages.join(`${stem}.manifest.json`)
-    }`;
+    const manifest = packages.join(`${stem}.manifest.json`);
+    await $`cargo run --locked ${isolated} -q -p ${`micro_${name}_manifest`} --example emit_manifest -- ${manifest}`;
+    // The example executable name is shared by the emitters. Never package another
+    // micro's sidecar if concurrent builds replaced the executable before it ran.
+    const { id } = JSON.parse(await Deno.readTextFile(manifest.toString()));
+    if (id !== `dayframe.${stem}`) {
+      throw new Error(`${manifest}: expected dayframe.${stem}, got ${id}`);
+    }
   }
   for (const name of examples) {
     env[`DAYTXT_${name.toUpperCase()}_COMPONENT`] = wasm.join(
@@ -76,6 +84,13 @@ export async function prepareDaytxtPackages(
     ).toString();
   }
   if (trapper) {
+    await wasm.join("examples", "props_supplier.wasm").copyFile(
+      packages.join("supplier.component.wasm"),
+    );
+    await wasm.join("examples", "props_provider.wasm").copyFile(
+      packages.join("cards.component.wasm"),
+    );
+    await $`cargo run --locked ${isolated} -q -p clay_mdk --example emit_props_manifest -- ${packages}`;
     await wasm.join("examples", "trapper.wasm").copyFile(
       packages.join("trapper.component.wasm"),
     );

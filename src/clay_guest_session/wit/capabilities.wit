@@ -81,7 +81,7 @@ interface capability-bank {
     }
 
     /// Publish a presentation named `name`; the host serves it through `mount`.
-    publish-presentation: func(name: string) -> result<published-capability, capability-error>;
+    publish-presentation: func(name: string, props-schema: option<string>) -> result<published-capability, capability-error>;
 
     /// Publish a call named `name` under `contract`, an NSID (ADR 028 §4) naming the call's
     /// request and response Lexicons; the host serves it through the exported

@@ -1,3 +1,4 @@
+mod pair;
 use super::*;
 use crate::ConfigurationRequest;
 use crate::Endpoint;

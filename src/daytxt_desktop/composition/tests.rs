@@ -79,6 +79,7 @@ async fn redeeming_the_counter_section_runs_the_guest_only_while_held() {
                     runtime.host(),
                     &shell,
                     runtime.supervisor().activator(),
+                    runtime.inputs(),
                     &runtime
                         .collection(&clay_mdk::CollectionId::minted_for(
                             &clay_mdk::LexRef::literal(micro_settings_manifest::SECTIONS),

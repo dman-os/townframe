@@ -537,13 +537,18 @@ impl CapabilitySession {
     pub fn publish_presentation(
         &self,
         name: &str,
+        props: Option<&str>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
+        let schema = props
+            .map(clay_collection::LexRef::parse)
+            .transpose()
+            .map_err(|_| CapabilityFailure::ContractMismatch)?;
         let component = self
             .state
             .host
             .publish_component(&self.state.instance)
             .map_err(|_| CapabilityFailure::Revoked)?;
-        self.publish_component(name, component)
+        self.publish_component(name, component, schema)
     }
 
     /// Deposit an existing component reference, named `name`, under the presentation
@@ -552,11 +557,13 @@ impl CapabilitySession {
         &self,
         name: &str,
         component: ComponentRef,
+        props_schema: Option<clay_collection::LexRef>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
         self.publish(
             name,
             Contract::Presentation,
             Behavior::Presentation(component),
+            props_schema,
         )
     }
 
@@ -568,7 +575,7 @@ impl CapabilitySession {
         contract: Nsid,
         target: Arc<dyn CallTarget>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
-        self.publish(name, Contract::Call(contract), Behavior::Call(target))
+        self.publish(name, Contract::Call(contract), Behavior::Call(target), None)
     }
 
     fn publish(
@@ -576,6 +583,7 @@ impl CapabilitySession {
         name: &str,
         contract: Contract,
         behavior: Behavior,
+        props_schema: Option<clay_collection::LexRef>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
         self.state.check()?;
         if let Behavior::Presentation(component) = &behavior {
@@ -598,12 +606,9 @@ impl CapabilitySession {
             inner: Arc::new(PublicationInner {
                 id: NEXT_PUBLICATION.fetch_add(1, Ordering::Relaxed),
                 name: name.to_owned(),
-                props_schema: self
-                    .state
-                    .own
-                    .get()
-                    .and_then(|(_, own)| own.get(name))
-                    .and_then(|declaration| declaration.props_schema.clone()),
+                // Admission compares the implementation's claim to the installed sidecar.
+                // Copying the sidecar here would admit even a parameterless implementation.
+                props_schema,
                 contract,
                 behavior,
                 host: self.state.host.clone(),
@@ -681,6 +686,17 @@ impl CapabilityRef {
     /// A second handle to the same reference. Conveys no new authority and counts once.
     pub fn share(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+
+    /// Equality for a supplier's local inputs, before converting to stored attachments.
+    /// A different session's handle cannot substitute for this one, even for the same target.
+    pub fn same_reference(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.recipient, &other.0.recipient)
+            && match (&self.0.target, &other.0.target) {
+                (Target::Bound(a), Target::Bound(b)) => a == b,
+                (Target::Lazy(a, _), Target::Lazy(b, _)) => a == b,
+                _ => false,
+            }
     }
 
     pub fn recipient_scope(&self) -> u64 {

@@ -982,6 +982,56 @@ fn declared_rows_store_endpoints_and_tag_link_slots() {
             .contains("index 3")
     );
 }
+#[test]
+fn view_props_equality_keeps_recipient_authority() {
+    let host = Host::new();
+    let instance = host.start("parent");
+    let bank =
+        || CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
+    let local = bank();
+    let other = bank();
+    let published = local.publish_presentation("card", None).unwrap();
+    let capability = |session: &CapabilitySession| {
+        Capability::in_process(session.mint(&published.publication()).unwrap())
+    };
+    assert!(capability(&local) == capability(&local));
+    assert!(capability(&local) != capability(&other));
+    host.close();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn view_props_callback_first_bind_outside_the_owner_executor() {
+    let rig = Rig::new();
+    let active = Rc::new(RefCell::new(None));
+    let parent = rig.micro(
+        "native.parent",
+        Spec {
+            eager: true,
+            ..Default::default()
+        },
+        {
+            let active = Rc::clone(&active);
+            move |context| {
+                active.replace(Some(context));
+                async { Ok(()) }
+            }
+        },
+    );
+    let supervisor = Supervisor::new(rig.host.clone(), [parent]);
+    let owner = tokio::task::LocalSet::new();
+    assert!(owner.run_until(supervisor.reconcile()).await.is_empty());
+    let context = active.take().unwrap();
+    // Dioxus renders outside the LocalSet that drives the supervisor.
+    let guard = context
+        .bind_callback(Nsid::literal(INCREMENT), |n: u32| async move { Ok(n + 1) })
+        .unwrap();
+    let action = guard.capability().unwrap();
+    assert_eq!(owner.run_until(action.call::<_, u32>(&1u32)).await, Ok(2));
+    owner.run_until(supervisor.shutdown()).await.unwrap();
+    assert_eq!(action.call::<_, u32>(&1u32).await, Err(Error::Revoked));
+    rig.host.close();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn view_props_callback_can_retire_without_retargeting_pending_calls() {
     in_local_set(async {
@@ -1074,7 +1124,10 @@ async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
             .insert(id.clone(), declared_endpoints(&manifest));
         let endpoints = manifest.endpoints;
         let renders = Rc::new(RefCell::new(Vec::new()));
-        let gate = Rc::new(tokio::sync::Notify::new());
+        // Replacing the pending reference can leave a gap with no demand. The
+        // supervisor may then close the old incarnation and start another. Once
+        // released, the gate must stay open for all subsequent activations.
+        let (release, gate) = tokio::sync::watch::channel(false);
         let started = Rc::new(tokio::sync::Notify::new());
         let provider = rig.micro(
             "native.cards",
@@ -1085,15 +1138,15 @@ async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
             },
             {
                 let renders = Rc::clone(&renders);
-                let gate = Rc::clone(&gate);
+                let gate = gate.clone();
                 let started = Rc::clone(&started);
                 move |context| {
                     let renders = Rc::clone(&renders);
-                    let gate = Rc::clone(&gate);
+                    let mut gate = gate.clone();
                     let started = Rc::clone(&started);
                     async move {
                         started.notify_one();
-                        gate.notified().await;
+                        gate.wait_for(|open| *open).await.unwrap();
                         struct Old;
                         impl ComponentDecl for Old {
                             const NAME: &'static str = "old";
@@ -1161,11 +1214,16 @@ async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
             dom.render_immediate_to_vec().edits
         };
         change(&mut dom, input("old"));
-        started.notified().await;
+        loop {
+            tokio::select! {
+                () = started.notified() => break,
+                () = dom.wait_for_work() => { dom.render_immediate_to_vec(); }
+            }
+        }
         target.replace(reference("view"));
         change(&mut dom, input("A1"));
         change(&mut dom, input("A2"));
-        gate.notify_one();
+        release.send_replace(true);
         while renders.borrow().is_empty() {
             dom.wait_for_work().await;
             dom.render_immediate_to_vec();
@@ -1187,6 +1245,25 @@ async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
             &*renders.borrow(),
             &[("A2".to_owned(), 1), ("A3".to_owned(), 2)]
         );
+        change(&mut dom, invalid());
+        supervisor.disable(&id).await.unwrap();
+        loop {
+            let edits = dom.render_immediate_to_vec().edits;
+            if edits.iter().any(|edit| matches!(edit,
+                dioxus_core::Mutation::SetText { value, .. } | dioxus_core::Mutation::CreateText { value, .. }
+                if value.contains("disabled"))) {
+                break;
+            }
+            dom.wait_for_work().await;
+        }
+        supervisor.enable(&id);
+        while renders.borrow().len() < 3 {
+            dom.wait_for_work().await;
+            let edits = dom.render_immediate_to_vec().edits;
+            assert!(!edits.iter().any(|edit| matches!(edit,
+                dioxus_core::Mutation::SetText { value, .. } if value.contains("Section unavailable"))));
+        }
+        assert_eq!(renders.borrow()[2], ("A3".to_owned(), 1));
         drop(dom);
         driver.abort();
         supervisor.shutdown().await.unwrap();

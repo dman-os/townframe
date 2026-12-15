@@ -54,7 +54,7 @@ async fn staged_rows_and_capabilities_become_visible_together_on_commit() {
         CollectionSession::new(host.clone(), provider.clone(), CollectionLimits::default());
     let capabilities =
         CapabilitySession::new(host.clone(), provider.clone(), CapabilityLimits::default());
-    let published = capabilities.publish_presentation("view").unwrap();
+    let published = capabilities.publish_presentation("view", None).unwrap();
     let first = collections
         .grant_writer(full_grant(&shelf, "provider"))
         .unwrap();
@@ -168,7 +168,7 @@ async fn failed_initialization_exposes_no_rows_or_capabilities() {
                 CollectionSession::new(host.clone(), provider.clone(), CollectionLimits::default());
             let capabilities =
                 CapabilitySession::new(host.clone(), provider, CapabilityLimits::default());
-            let published = capabilities.publish_presentation("view").unwrap();
+            let published = capabilities.publish_presentation("view", None).unwrap();
             let writer = collections
                 .grant_writer(full_grant(&shelf, "provider"))
                 .unwrap();

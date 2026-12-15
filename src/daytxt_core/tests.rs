@@ -346,6 +346,7 @@ fn section_refs(
         &runtime.host,
         runtime.shell(),
         runtime.supervisor.activator(),
+        runtime.inputs(),
         &runtime.collection(&sections_id()).unwrap(),
     )
     .unwrap()
@@ -441,6 +442,38 @@ async fn manifest_rows_are_installed_before_anything_runs() {
             .is_none()
     );
     runtime.host.close();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn observer_rejects_missing_props_before_demand() {
+    let mut counter = stub_counter();
+    let manifest = &mut counter.sidecar.manifest;
+    let schema = LexRef::literal(micro_settings_manifest::SECTION_KEY_SCHEMA);
+    manifest.schema_requests.push(schema.clone());
+    let clay_mdk::Endpoint::View { props, .. } = manifest
+        .endpoints
+        .get_mut(micro_counter_manifest::VIEW)
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    *props = Some(schema);
+    let runtime = memory_runtime(counter).await;
+    served(&runtime, async {
+        let (sections, feed) = section_refs(&runtime);
+        tokio::task::spawn_local(feed);
+        sections.bootstrapped().await;
+        let rows = sections.rows().unwrap();
+        let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
+        assert!(matches!(
+            counter.links[counter.value.detail.index()]
+                .redeem_presentation(None)
+                .await,
+            Err(clay_mdk::Error::InvalidProps(_))
+        ));
+        assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1488,6 +1521,7 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
                 .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
                     micro_shell_manifest::PANELS,
@@ -1526,6 +1560,7 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
                 .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
                     micro_toolbar_manifest::BUTTONS,
@@ -1886,6 +1921,7 @@ async fn an_untouched_declared_collection_reads_known_empty_without_starting_its
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
                 .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
                     SOURCES,

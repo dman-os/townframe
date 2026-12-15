@@ -25,7 +25,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
     let rendered = Rc::new(RefCell::new(Vec::new()));
     let (component, _guard) = components
         .publish_surface(&owner, "card", &[], {
-            let rendered = rendered.clone();
+            let rendered = Rc::clone(&rendered);
             let tx = tx.clone();
             move |_, writer, initial| {
                 let value = *initial.unwrap().payload::<u32>();
@@ -35,7 +35,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
                 if value == 10 {
                     tx.send_replace((1, PropsSnapshot::new(11u32)));
                 }
-                let rendered = rendered.clone();
+                let rendered = Rc::clone(&rendered);
                 let state = Cell::new(0);
                 Ok(
                     SurfaceSession::new(|_| EventResponse::default()).with_props(move |snapshot| {
@@ -53,16 +53,15 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
         component,
         props: Some(feed),
     };
-    fn app(
-        props: (
-            NativeComponents,
-            Instance,
-            Target,
-            Target,
-            Target,
-            Rc<Cell<Option<Signal<bool>>>>,
-        ),
-    ) -> Element {
+    type AppInputs = (
+        NativeComponents,
+        Instance,
+        Target,
+        Target,
+        Target,
+        Rc<Cell<Option<Signal<bool>>>>,
+    );
+    fn app(props: AppInputs) -> Element {
         use_context_provider(|| props.0.clone());
         let replace = use_signal(|| false);
         props.5.set(Some(replace));
@@ -81,7 +80,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
             target(a),
             target(b),
             target(replacement),
-            replace.clone(),
+            Rc::clone(&replace),
         ),
     );
     let mut tree = SurfaceTree::new();
@@ -106,6 +105,57 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
         *rendered.borrow(),
         [(10, 0), (20, 0), (11, 1), (12, 2), (30, 0)]
     );
+    drop(dom);
+    host.close();
+}
+
+#[tokio::test]
+async fn view_props_delivery_recovers_on_the_next_snapshot() {
+    use clay_surface::PropsFeed;
+    use clay_surface::PropsSnapshot;
+    let host = Host::new();
+    let components = NativeComponents::new(&host);
+    let owner = host.start("provider");
+    let viewer = host.start("viewer");
+    let (feed, tx) = PropsFeed::new(PropsSnapshot::new(0u32));
+    let (component, _guard) = components
+        .publish_surface(&owner, "card", &[], move |_, writer, initial| {
+            if *initial.unwrap().payload::<u32>() == 0 {
+                return Err(PresentationError::InputUnavailable);
+            }
+            writer.apply(&counter_initial_batch())?;
+            let calls = Cell::new(0);
+            Ok(
+                SurfaceSession::new(|_| EventResponse::default()).with_props(move |snapshot| {
+                    calls.set(calls.get() + 1);
+                    if *snapshot.payload::<u32>() == 0 {
+                        return Err(PresentationError::InputUnavailable);
+                    }
+                    writer.apply(&counter_text_update_batch(&calls.get().to_string()))?;
+                    Ok(())
+                }),
+            )
+        })
+        .unwrap();
+    let target = Target {
+        component,
+        props: Some(feed),
+    };
+    let mut dom = VirtualDom::new_with_props(
+        move |()| {
+            use_context_provider(|| components.clone());
+            rsx! { ComponentMount { owner: viewer.clone(), reference: target.clone() } }
+        },
+        (),
+    );
+    let mut tree = SurfaceTree::new();
+    dom.rebuild(&mut tree);
+    assert!(tree.text_content().contains("unavailable"));
+    for (revision, value) in [(1, 1u32), (2, 0), (3, 1)] {
+        tx.send_replace((revision, PropsSnapshot::new(value)));
+        dom.render_immediate(&mut tree);
+    }
+    assert_eq!(tree.text_content(), "2");
     drop(dom);
     host.close();
 }

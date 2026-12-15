@@ -603,6 +603,7 @@ impl capability_bank::Host for TestHost {
     fn publish_presentation(
         &mut self,
         _name: String,
+        _props_schema: Option<String>,
     ) -> wasmtime::Result<
         Result<Resource<capability_bank::PublishedCapability>, capability_bank::CapabilityError>,
     > {

@@ -43,6 +43,23 @@ path = "emit_trapper_manifest.rs"
 required-features = ["guest"]
 
 [[example]]
+name = "props_supplier"
+path = "props_supplier.rs"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "props_provider"
+path = "props_provider.rs"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "emit_props_manifest"
+path = "emit_props_manifest.rs"
+required-features = ["guest"]
+
+[[example]]
 name = "context"
 path = "context_fixture.rs"
 crate-type = ["cdylib"]
@@ -115,6 +132,8 @@ clay_dioxus_kit = { workspace = true }
 # The engine-conformance scenarios, which the in-process run (`native::conformance_tests`) joins.
 clay_guest_session = { workspace = true, features = ["test-utils"] }
 clay_surface = { workspace = true }
+clay_rt_wcmp_wasmi.workspace = true
+clay_store.workspace = true
 wasm_rt_wasmtime.workspace = true
 
 #

@@ -661,7 +661,7 @@ async fn capability_delivery_mints_distinct_recipient_refs_that_redeem_independe
         host.start("capability-provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let projection =
         BytesProjection::with_source(BytesSource, NonZeroUsize::new(8).unwrap(), [41, 42]);
     projection.publish(vec![Change::Upsert {
@@ -780,7 +780,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_turns_inert_when_l
         host.start("retained-provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let projection =
         BytesProjection::with_source(BytesSource, NonZeroUsize::new(8).unwrap(), [43, 44]);
     projection.publish(vec![Change::Upsert {
@@ -867,7 +867,7 @@ async fn registration_writer_surfaces_invalid_attachment_for_fabricated_capabili
         )
         .unwrap();
     let writer_rep = writer.rep();
-    let lease = cap_wit::Host::publish_presentation(&mut state, "view".into())
+    let lease = cap_wit::Host::publish_presentation(&mut state, "view".into(), None)
         .unwrap()
         .unwrap();
     let publication = state.table.get(&lease).unwrap().publication();
@@ -963,7 +963,7 @@ async fn capability_bank_table_drops_release_reference_and_proxy_capacity() {
         },
     );
     let mut store = Store::new(&engine(), state);
-    let lease = cap_wit::Host::publish_presentation(store.data_mut(), "view".into())
+    let lease = cap_wit::Host::publish_presentation(store.data_mut(), "view".into(), None)
         .unwrap()
         .unwrap();
     assert_eq!(store.data().capabilities.publication_count(), 1);

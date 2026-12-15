@@ -357,7 +357,7 @@ impl Clone for Capability {
     }
 }
 
-/// Two references are equal when they store back as the same link (in-process) or are the
+/// Two references are equal when they name the same link in the same session (in-process) or are the
 /// same held reference (guest), so a re-rendered row that still names the same target does not
 /// remount its slot.
 impl PartialEq for Capability {
@@ -365,7 +365,7 @@ impl PartialEq for Capability {
         match (&self.0, &other.0) {
             #[cfg(feature = "in_process")]
             (CapabilityInner::InProcess(left), CapabilityInner::InProcess(right)) => {
-                left.attachment() == right.attachment()
+                left.same_reference(right)
             }
             #[cfg(feature = "guest")]
             (CapabilityInner::Guest(left), CapabilityInner::Guest(right)) => {
@@ -698,13 +698,14 @@ impl Backend {
     fn publish_component(
         &self,
         name: &str,
+        schema: Option<&str>,
         render: Rc<dyn Fn() -> dioxus_core::Element>,
     ) -> Result<(), Error> {
         match self {
             #[cfg(feature = "in_process")]
-            Self::InProcess(activation) => activation.publish_component(name, render),
+            Self::InProcess(activation) => activation.publish_component(name, schema, render),
             #[cfg(feature = "guest")]
-            Self::Guest(runtime) => runtime.publish_component(name, render),
+            Self::Guest(runtime) => runtime.publish_component(name, schema, render),
         }
     }
 
@@ -1004,7 +1005,9 @@ impl Context {
             P::PROPS_SCHEMA.is_none(),
             "use publish_view for parameterized views"
         );
-        self.0.backend.publish_component(P::NAME, Rc::new(render))
+        self.0
+            .backend
+            .publish_component(P::NAME, None, Rc::new(render))
     }
 
     /// Stage the call publication `name`, served by `handler` under the contract the manifest

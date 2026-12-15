@@ -92,7 +92,7 @@ impl micro_lifecycle::Guest for Lifecycle {
             publications: vec![
                 micro_lifecycle::NamedPublication {
                     name: PRESENTATION.into(),
-                    capability: capability_bank::publish_presentation(PRESENTATION)
+                    capability: capability_bank::publish_presentation(PRESENTATION, None)
                         .map_err(|error| unavailable(PRESENTATION, error))?,
                 },
                 micro_lifecycle::NamedPublication {
