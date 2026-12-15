@@ -44,9 +44,8 @@ pub struct PropsFeed {
 impl PropsFeed {
     pub fn new(initial: PropsSnapshot) -> (Self, watch::Sender<(u64, PropsSnapshot)>) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .unwrap();
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert_ne!(id, 0, "props feed identity exhausted");
         let (sender, values) = watch::channel((0, initial));
         (Self { id, values }, sender)
     }

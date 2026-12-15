@@ -641,10 +641,10 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             capabilities.attach_activator(activator);
             capabilities.attach_own(&micro, &declared);
-            capabilities.attach_inputs(resources.inputs.clone());
+            capabilities.attach_inputs(Arc::clone(&resources.inputs));
             let sessions =
                 CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default())
-                    .with_validator(resources.inputs.validator.clone());
+                    .with_validator(Arc::clone(&resources.inputs.validator));
             let configs = grant_configs(&resources.documents, &host, &instance, &manifest)?
                 .into_iter()
                 .map(|(binding, document)| (binding, Config::in_process(document)))

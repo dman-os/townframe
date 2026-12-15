@@ -393,6 +393,66 @@ async fn declare<St: OrderedStore + Send + Sync + 'static>(
         .map(|id| (id, registrations)))
 }
 
+async fn declare_catalog<St: OrderedStore + Send + Sync + 'static>(
+    installed: &[InstalledMicro],
+    schemas: &clay_mdk::host::ValueSchemas,
+    collections: &CollectionRegistry<BytesRegistrations>,
+    store: &Arc<St>,
+    documents: &DocumentService,
+    errors: &mut Vec<String>,
+) -> Result<(DeclaredCollections, BytesRegistrations), StoreError> {
+    // The host mints each declared collection's id (see `DeclaredCollections`).
+    let mut declared_collections = DeclaredCollections::default();
+
+    let shell_roots = LexRef::literal(SHELL_ROOTS);
+    let (shell_roots_id, roots_collection) = declare(
+        collections,
+        store,
+        CollectionContract {
+            id: shell_roots.clone(),
+            key_schema: LexRef::literal("org.example.clay.shell#rootKey"),
+            value_schema: LexRef::literal("org.example.clay.shell#root"),
+        },
+    )
+    .await?
+    .expect("the root declares shell.roots first");
+    declared_collections.declare(&shell_roots, &shell_roots_id);
+    for micro in installed {
+        for request in &micro.sidecar.manifest.configuration_requests {
+            documents.mock_documents().bind_config(
+                request.binding.clone(),
+                config_document(&request.binding),
+                CONFIG_BRANCH.into(),
+            );
+        }
+        for contract in &micro.sidecar.manifest.collection_contracts {
+            if !schemas.contains(&contract.key_schema) || !schemas.contains(&contract.value_schema)
+            {
+                errors.push(format!(
+                    "{}: missing key or value schema for {}",
+                    micro.id, contract.id
+                ));
+                continue;
+            }
+            let declared = declare(
+                collections,
+                store,
+                CollectionContract {
+                    id: contract.id.clone(),
+                    key_schema: contract.key_schema.clone(),
+                    value_schema: contract.value_schema.clone(),
+                },
+            )
+            .await?;
+            match declared {
+                Ok((id, _)) => declared_collections.declare(&contract.id, &id),
+                Err(error) => errors.push(format!("{}: {error}", micro.id)),
+            }
+        }
+    }
+    Ok((declared_collections, roots_collection))
+}
+
 /// The replica identity of this store: read from the `replica` subspace, or generated once and
 /// stored there on the store's first boot, so it is the same on every later boot. It is the
 /// replica half of every writer identity (`clay_collection::WriterId`), and so of every stamp
@@ -526,56 +586,15 @@ impl CompositionRuntime {
         // requirement several micros serve is an installation error and left unsupplied.
         let (requirements, supply_errors) = requirements::resolve(&installed);
         errors.extend(supply_errors);
-        // The host mints each declared collection's id (see `DeclaredCollections`).
-        let mut declared_collections = DeclaredCollections::default();
-
-        let shell_roots = LexRef::literal(SHELL_ROOTS);
-        let (shell_roots_id, roots_collection) = declare(
+        let (declared_collections, roots_collection) = declare_catalog(
+            &installed,
+            &schemas,
             &collections,
             &store,
-            CollectionContract {
-                id: shell_roots.clone(),
-                key_schema: LexRef::literal("org.example.clay.shell#rootKey"),
-                value_schema: LexRef::literal("org.example.clay.shell#root"),
-            },
+            &documents,
+            &mut errors,
         )
-        .await?
-        .expect("the root declares shell.roots first");
-        declared_collections.declare(&shell_roots, &shell_roots_id);
-        for micro in &installed {
-            for request in &micro.sidecar.manifest.configuration_requests {
-                documents.mock_documents().bind_config(
-                    request.binding.clone(),
-                    config_document(&request.binding),
-                    CONFIG_BRANCH.into(),
-                );
-            }
-            for contract in &micro.sidecar.manifest.collection_contracts {
-                if !schemas.contains(&contract.key_schema)
-                    || !schemas.contains(&contract.value_schema)
-                {
-                    errors.push(format!(
-                        "{}: missing key or value schema for {}",
-                        micro.id, contract.id
-                    ));
-                    continue;
-                }
-                let declared = declare(
-                    &collections,
-                    &store,
-                    CollectionContract {
-                        id: contract.id.clone(),
-                        key_schema: contract.key_schema.clone(),
-                        value_schema: contract.value_schema.clone(),
-                    },
-                )
-                .await?;
-                match declared {
-                    Ok((id, _)) => declared_collections.declare(&contract.id, &id),
-                    Err(error) => errors.push(format!("{}: {error}", micro.id)),
-                }
-            }
-        }
+        .await?;
         // Collection bindings resolve from the stored datum (or, with none, the manifest's
         // defaults) once every collection is declared; the factory reads the shared handle at
         // each initialize, and a contribution lands in whichever collection its binding resolved

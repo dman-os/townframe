@@ -102,7 +102,7 @@ pub(super) async fn initialize(
         state.collections = state
             .collections
             .clone()
-            .with_validator(inputs.validator.clone());
+            .with_validator(Arc::clone(&inputs.validator));
         state.capabilities.attach_inputs(inputs);
     }
     active.store.data_mut().http_hooks.egress = egress;

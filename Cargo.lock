@@ -3247,6 +3247,8 @@ dependencies = [
  "clay_host",
  "clay_rt_wasmtime",
  "clay_rt_wcmp",
+ "clay_rt_wcmp_wasmi",
+ "clay_store",
  "clay_surface",
  "dioxus",
  "dioxus-core",

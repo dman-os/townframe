@@ -236,7 +236,7 @@ impl Tasks {
 /// What the manifest declares that guest code needs to check its own calls against.
 struct Declared {
     collections: BTreeMap<String, Access>,
-    calls: BTreeMap<String, clay_collection::Nsid>,
+    calls: BTreeMap<String, (clay_collection::Nsid, bool)>,
 }
 
 /// One incarnation's guest-side state: the mirror every granted binding routes through, the
@@ -329,10 +329,10 @@ impl Runtime {
                     .endpoints
                     .iter()
                     .filter_map(|(name, endpoint)| match endpoint {
-                        Endpoint::Method { nsid: contract }
-                        | Endpoint::Callback {
-                            implements: contract,
-                        } => Some((name.clone(), contract.clone())),
+                        Endpoint::Method { nsid } => Some((name.clone(), (nsid.clone(), false))),
+                        Endpoint::Callback { implements } => {
+                            Some((name.clone(), (implements.clone(), true)))
+                        }
                         _ => None,
                     })
                     .collect(),
@@ -491,11 +491,29 @@ impl Runtime {
     /// Serve one call: `publication` names the handler `publish_call` registered.
     pub async fn call(publication: String, request: Vec<u8>) -> Result<Vec<u8>, String> {
         // Cloned out so no borrow is held while the handler awaits.
-        let handler = Self::current()
+        let runtime = Self::current();
+        let handler = runtime
             .calls
             .get(&publication)
             .ok_or_else(|| format!("this guest micro serves no call {publication:?}"))?;
-        handler(request).await.map_err(|error| error.to_string())
+        let result = handler(request).await;
+        // The call executor is outside DOM event dispatch. There is no subsequent
+        // frame to paint signals changed by a callback. Flush scheduled work only:
+        // unlike notify_views this does not invalidate unrelated subscribers.
+        if runtime
+            .declared
+            .calls
+            .get(&publication)
+            .is_none_or(|(_, callback)| *callback)
+        {
+            for presentation in runtime.presentations.borrow_mut().values_mut() {
+                presentation
+                    .dom
+                    .render()
+                    .expect("callback presentation commit failed");
+            }
+        }
+        result.map_err(|error| error.to_string())
     }
 
     pub fn mount(
@@ -639,7 +657,7 @@ impl Runtime {
         name: &str,
         handler: RawHandler,
     ) -> Result<crate::Capability, Error> {
-        let contract = self
+        let (contract, _) = self
             .declared
             .calls
             .get(name)

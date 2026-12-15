@@ -25,7 +25,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
     let rendered = Rc::new(RefCell::new(Vec::new()));
     let (component, _guard) = components
         .publish_surface(&owner, "card", &[], {
-            let rendered = rendered.clone();
+            let rendered = Rc::clone(&rendered);
             let tx = tx.clone();
             move |_, writer, initial| {
                 let value = *initial.unwrap().payload::<u32>();
@@ -35,7 +35,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
                 if value == 10 {
                     tx.send_replace((1, PropsSnapshot::new(11u32)));
                 }
-                let rendered = rendered.clone();
+                let rendered = Rc::clone(&rendered);
                 let state = Cell::new(0);
                 Ok(
                     SurfaceSession::new(|_| EventResponse::default()).with_props(move |snapshot| {
@@ -53,16 +53,15 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
         component,
         props: Some(feed),
     };
-    fn app(
-        props: (
-            NativeComponents,
-            Instance,
-            Target,
-            Target,
-            Target,
-            Rc<Cell<Option<Signal<bool>>>>,
-        ),
-    ) -> Element {
+    type AppInputs = (
+        NativeComponents,
+        Instance,
+        Target,
+        Target,
+        Target,
+        Rc<Cell<Option<Signal<bool>>>>,
+    );
+    fn app(props: AppInputs) -> Element {
         use_context_provider(|| props.0.clone());
         let replace = use_signal(|| false);
         props.5.set(Some(replace));
@@ -81,7 +80,7 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
             target(a),
             target(b),
             target(replacement),
-            replace.clone(),
+            Rc::clone(&replace),
         ),
     );
     let mut tree = SurfaceTree::new();
