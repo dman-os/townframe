@@ -28,25 +28,18 @@ use big_cartridges_core::PermbindDatum;
 use big_cartridges_core::PermbindDrawers;
 use big_cartridges_core::PermbindMethod;
 use big_cartridges_core::RoutineUse;
-use big_cartridges_core::config::Component;
 use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
-use big_cartridges_core::protocol::GetCartridge;
-use big_cartridges_core::protocol::InstallCartridge;
-use big_cartridges_core::protocol::PublishCartridgeVersion;
-use big_cartridges_core::protocol::SetCartridgeEnabled;
-use big_cartridges_core::protocol::SetCartridgeGrant;
-use big_cartridges_core::registry::version_key;
-use big_cartridges_core::registry::version_pin;
+use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;
 use big_cartridges_core::test_support::FixtureCartridge;
-use big_dispatch::Caller;
-use big_dispatch::Operation;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::InvocationContext;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use bytes::Bytes;
 use clay_guest_session::InitialContext;
 use clay_guest_session::capabilities::Contract;
@@ -71,7 +64,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use operator::Operator;
+
 mod egress;
+mod operator;
+mod scoped_drawers;
 
 const ECHO: &str = "org.example.clay.test.dispatch.echo";
 const REVEAL: &str = "org.example.clay.test.dispatch.reveal";
@@ -123,7 +120,12 @@ impl SurfaceSink<ComponentRef> for TextSink {
 async fn run_fixture(composition: &NodeComposition) -> BTreeMap<String, String> {
     let host = Host::new();
     let instance = host.start("dispatch-fixture");
-    let package = WasmPackage::from_env("dispatch")
+    let engine = clay_rt_wasmtime::WasmEngine::new(
+        wasm_rt_wasmtime::wasmtime::Engine::new(&wasm_rt_wasmtime::engine_config())
+            .expect("the node's engine config is valid"),
+    )
+    .expect("wasmtime engine");
+    let package = WasmPackage::from_env(&engine, "dispatch")
         .await
         .expect("the prepared dispatch component is valid");
     let context = InitialContext {
@@ -208,9 +210,10 @@ async fn a_wasmtime_micro_calls_a_granted_method_through_the_composition() {
         serve: false,
     };
     let composition = NodeComposition::boot(config()).await.unwrap();
-    let node_id = composition.node().node_id.clone();
+    let node_id = composition.node().core.node_id.clone();
     composition
         .node()
+        .core
         .dispatch
         .router
         .register(
@@ -252,7 +255,7 @@ async fn a_wasmtime_micro_calls_a_granted_method_through_the_composition() {
 
     let again = NodeComposition::boot(config()).await.unwrap();
     assert_eq!(
-        again.node().node_id,
+        again.node().core.node_id,
         node_id,
         "the identity is the directory's"
     );
@@ -358,15 +361,12 @@ async fn a_node_dials_the_ticket_in_its_bootstrap_file() {
     .unwrap();
 
     for (this, other) in [(&phone, &host), (&host, &phone)] {
-        let peers = this.node().peers.as_ref().unwrap();
-        let other = other.node().repo.local_peer_id().to_bytes32().unwrap();
+        let peers = this.node().core.peers.as_ref().unwrap();
+        let other = other.node().core.contact_card().await.id();
         let mut events = peers.subscribe();
         loop {
             let connected = peers.connected().await.unwrap();
-            if connected
-                .iter()
-                .any(|peer| peer.to_bytes32().unwrap() == other)
-            {
+            if connected.contains(&other.into()) {
                 break;
             }
             match events.recv().await {
@@ -412,24 +412,20 @@ async fn a_micro_reads_documents_only_from_its_granted_drawers() {
     composition
         .install_micro(MicroInstall {
             drawers: vec![(granted_drawer.clone(), DrawerAccess::Read)],
-            // The shape the review micro's install takes: its methods, its drawers and a config
-            // datum naming them, to which the composition adds the capability.
+            // Configuration supplies data, never credentials: the node mints both handles.
             config: Some(InstallConfig {
-                blob_drawers: None,
+                blob_drawers: Some(vec![granted_drawer.clone()]),
                 tag: "org.example.test.config".to_owned(),
                 key: "main".to_owned(),
-                value: serde_json::Map::from_iter([(
-                    "drawers".to_owned(),
-                    json!([granted_drawer.to_string()]),
-                )]),
+                value: serde_json::Map::from_iter([
+                    ("drawers".to_owned(), json!([granted_drawer.to_string()])),
+                    ("docCap".to_owned(), json!("not a capability")),
+                    ("blobCap".to_owned(), json!("not a capability")),
+                ]),
             }),
             ..install(
                 FIXTURE,
-                &[
-                    ReadDatums::XRPC.nsid,
-                    "org.example.test.summarize",
-                    "org.example.test.poll",
-                ],
+                &[ReadDatums::XRPC.nsid, big_blobs_core::ReadBlob::XRPC.nsid],
             )
         })
         .await
@@ -443,23 +439,47 @@ async fn a_micro_reads_documents_only_from_its_granted_drawers() {
         (tag.as_str(), key.as_str()),
         ("org.example.test.config", "main")
     );
+    let blob_cap = serde_json::from_value(config["blobCap"].clone()).unwrap();
+    let resolve = async |capability| {
+        composition
+            .node()
+            .core
+            .authority
+            .client
+            .call(
+                RequestContext::root(),
+                big_cabinet_core::authority::ResolveAuthority { capability },
+            )
+            .await
+            .unwrap()
+            .capability
+    };
+    let docs = resolve(capability).await;
+    let blobs = resolve(blob_cap).await;
+    assert_ne!(docs.object, blobs.object, "different domain handles");
+    assert!(docs.subject.is_some());
+    assert_eq!(
+        docs.subject, blobs.subject,
+        "both belong to the micro's actor"
+    );
     assert_eq!(
         *config,
         json!({
             "drawers": [granted_drawer.to_string()],
-            "docCap": serde_json::to_value(capability).unwrap(),
+            "docCap": capability,
+            "blobCap": blob_cap,
         }),
-        "the config datum carries the install's members and the minted capability"
+        "the config datum carries the install's members and the minted capabilities"
     );
 
-    let (status, read) = read_datums(&egress, capability, &granted_doc).await;
+    let (status, read) = read_datums(&egress, &granted_doc).await;
     assert_eq!(status, 200, "{read}");
     let text = serde_json::to_string(&read).unwrap();
     assert!(
         text.contains("visible"),
         "the granted drawer's note is read: {text}"
     );
-    let (status, denied) = read_datums(&egress, capability, &other_doc).await;
+    let (status, denied) = read_datums(&egress, &other_doc).await;
     assert_eq!(
         (status, denied["error"].as_str()),
         (400, Some("Denied")),
@@ -484,81 +504,6 @@ async fn a_micro_reads_documents_only_from_its_granted_drawers() {
             .is_none()
     );
     composition.stop().await.unwrap();
-}
-
-/// Drives a node's cartridges service as its operator, as the CLI and the phone's install do.
-struct Operator(intxt_core::client::Caller<crate::OperatorTransport>);
-
-impl Operator {
-    fn of(composition: &NodeComposition) -> Self {
-        Self(intxt_core::client::Caller::new(
-            composition.operator_transport(),
-            RequestContext::root(),
-            None,
-            "cartridge-micro-test".to_owned(),
-        ))
-    }
-
-    /// Publishes `fixture` and installs it by the pin of the version just published, with its
-    /// micro enabled.
-    async fn install_micro(&self, fixture: FixtureCartridge) -> CartridgeId {
-        let (id, version) = (
-            fixture.resolved.cartridge.id.clone(),
-            fixture.resolved.cartridge.version.clone(),
-        );
-        let component = fixture
-            .blobs
-            .values()
-            .next()
-            .expect("the fixture carries its micro's component");
-        intxt_core::install::put_blob(&self.0, component)
-            .await
-            .unwrap();
-        let staged = self.0.call(fixture.stage_request()).await.unwrap();
-        self.0
-            .call(PublishCartridgeVersion {
-                envelope: fixture.publishable(staged),
-            })
-            .await
-            .unwrap();
-        let doc_id = self
-            .0
-            .call(GetCartridge { id: id.clone() })
-            .await
-            .unwrap()
-            .doc_id;
-        let (heads, _) = self.0.read(&doc_id, &version_key(&version)).await.unwrap();
-        self.0
-            .call(InstallCartridge {
-                cartridge: version_pin(doc_id, &version, heads),
-            })
-            .await
-            .unwrap();
-        self.set_micro_enabled(&id, true).await;
-        id
-    }
-
-    async fn set_micro_enabled(&self, id: &CartridgeId, enabled: bool) {
-        self.0
-            .call(SetCartridgeEnabled {
-                cartridge_id: id.clone(),
-                component: Component::Micro,
-                enabled,
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn grant(&self, id: &CartridgeId, grant: GrantKey, value: Option<GrantBody>) {
-        self.0
-            .call(SetCartridgeGrant {
-                cartridge_id: id.clone(),
-                grant,
-                value,
-            })
-            .await
-            .unwrap();
-    }
 }
 
 /// A micro-only cartridge: the contribution names `component`, whose bytes are `wasm`, and
@@ -629,16 +574,27 @@ async fn call_method(egress: &Arc<dyn DispatchEgress>, nsid: &str, input: &Value
     (status, serde_json::from_slice(&body).unwrap())
 }
 
-/// A micro a cartridge contributes is loaded from the catalog by the `component` its contribution
-/// names, and its egress is minted from its `uses` intersected with the cartridge's grants: a
-/// method it uses but was not granted is denied, one it was granted but does not use is denied
-/// (the grant is the cartridge's, and each component's `uses` narrows it), a grant that is
-/// given or revoked reaches the running micro's egress through its grants follower, and a
-/// disabled micro is dropped on the next sync.
-#[tokio::test]
-async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
+/// Waits until `observe` answers, looking again each time the micro's handles are bound anew
+/// (`changes` is [`NodeComposition::handles_changed`]). A grant is one move of the cartridge's
+/// grants and the node may re-mint once per move or once for several, so a bound handle is not a
+/// sign that the last grant has reached it: the observation is.
+async fn once_bound<T>(
+    changes: &mut tokio::sync::watch::Receiver<u64>,
+    mut observe: impl AsyncFnMut() -> Option<T>,
+) -> T {
+    loop {
+        changes.borrow_and_update();
+        if let Some(observed) = observe().await {
+            return observed;
+        }
+        changes.changed().await.unwrap();
+    }
+}
+
+/// A node that boots with the test methods ([`ECHO`], [`REVEAL`]) registered in its dispatch.
+async fn boot_with_test_methods() -> (tempfile::TempDir, NodeComposition) {
     let dir = tempfile::tempdir().unwrap();
-    let mut composition = NodeComposition::boot(NodeConfig {
+    let composition = NodeComposition::boot(NodeConfig {
         root: dir.path().to_owned(),
         bootstrap: vec![],
         schemas: no_schemas(),
@@ -649,6 +605,7 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
     .unwrap();
     composition
         .node()
+        .core
         .dispatch
         .router
         .register(
@@ -664,6 +621,19 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
             ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(TestMethods))),
         )
         .expect("the test methods are unclaimed");
+    (dir, composition)
+}
+
+/// A micro a cartridge contributes is loaded from the catalog by the `component` its contribution
+/// names, and its handles are the node's: the `micros` nodule mints them from its `uses`
+/// intersected with the cartridge's grants, and the composition only presents them. A method it
+/// uses but was not granted is denied, one it was granted but does not use is denied (the grant
+/// is the cartridge's, and each component's `uses` narrows it), a grant that is given or revoked
+/// reaches the running micro's egress through the handles follower, and a disabled micro is
+/// dropped on the next sync.
+#[tokio::test]
+async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
+    let (_dir, mut composition) = boot_with_test_methods().await;
     let operator = Operator::of(&composition);
     assert!(
         composition
@@ -710,7 +680,7 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
     let (status, denied) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
     assert_eq!(
         (status, denied["error"].as_str()),
-        (403, Some("Denied")),
+        (403, Some("MissingAuthority")),
         "nothing is granted yet: {denied}"
     );
 
@@ -724,14 +694,14 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
             )
             .await;
     }
-    // The micro's grants follower mints its handles again, and the egress the micro holds
-    // presents the new capability from its next call.
-    changes.changed().await.unwrap();
-    let (status, answer) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
-    assert_eq!(
-        (status, &answer),
-        (200, &json!({"operation": ECHO, "echo": "ping"}))
-    );
+    // The node re-mints the micro's handles, the follower binds them, and the egress the micro
+    // holds presents the new capability from its next call.
+    let answer = once_bound(&mut changes, async || {
+        let (status, answer) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
+        (status == 200).then_some(answer)
+    })
+    .await;
+    assert_eq!(answer, json!({"operation": ECHO, "echo": "ping"}));
     let (status, denied) = call_method(&egress, REVEAL, &json!({"text": "ping"})).await;
     assert_eq!(
         (status, denied["error"].as_str()),
@@ -742,12 +712,11 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
     operator
         .grant(&id, GrantKey::Method(ECHO.to_owned()), None)
         .await;
-    changes.changed().await.unwrap();
-    let (status, _) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
-    assert_eq!(
-        status, 403,
-        "a revoked grant is gone once the follower mints again"
-    );
+    once_bound(&mut changes, async || {
+        let (status, _) = call_method(&egress, ECHO, &json!({"text": "ping"})).await;
+        (status == 403).then_some(())
+    })
+    .await;
 
     operator.set_micro_enabled(&id, false).await;
     assert!(
@@ -759,6 +728,60 @@ async fn a_cartridge_micro_is_minted_from_its_uses_and_the_cartridges_grants() {
         "a disabled micro is not loaded"
     );
     assert!(composition.egress(&micro).is_none(), "and it holds nothing");
+    composition.stop().await.unwrap();
+}
+
+/// Mounting a micro never waits on the handles poll, and the one poll follows every cartridge the
+/// host has mounted: a second cartridge synced while the first's poll is held (up to
+/// [`AWAIT_MAX_HOLD_MS`]) mounts at once, and its grants then reach its egress.
+#[tokio::test]
+async fn a_cartridge_micro_mounts_while_the_handles_poll_is_held_and_is_followed_after() {
+    let (_dir, mut composition) = boot_with_test_methods().await;
+    let operator = Operator::of(&composition);
+    let permbinds = || [("echo", method_permbind(ECHO))];
+    let uses = || [("echo", RoutineUse::default())];
+    let first = operator
+        .install_micro(micro_cartridge("cart-first", permbinds(), uses()))
+        .await;
+    for loaded in composition.sync_cartridge_micros().await.unwrap() {
+        loaded.unwrap();
+    }
+    // The follower is now polling for the first cartridge alone.
+    let second = operator
+        .install_micro(micro_cartridge("cart-second", permbinds(), uses()))
+        .await;
+    let mounting = std::time::Instant::now();
+    for loaded in composition.sync_cartridge_micros().await.unwrap() {
+        loaded.unwrap();
+    }
+    assert!(
+        mounting.elapsed() < std::time::Duration::from_millis(AWAIT_MAX_HOLD_MS.into()),
+        "mounting waited out the poll"
+    );
+
+    let (first_micro, second_micro) = (first.to_string(), second.to_string());
+    let mut changes = composition.handles_changed(&second_micro).unwrap();
+    operator
+        .grant(
+            &second,
+            GrantKey::Method(ECHO.to_owned()),
+            Some(GrantBody::present()),
+        )
+        .await;
+    let second_egress = composition.egress(&second_micro).unwrap();
+    let answer = once_bound(&mut changes, async || {
+        let (status, answer) = call_method(&second_egress, ECHO, &json!({"text": "ping"})).await;
+        (status == 200).then_some(answer)
+    })
+    .await;
+    assert_eq!(answer, json!({"operation": ECHO, "echo": "ping"}));
+    let (status, _) = call_method(
+        &composition.egress(&first_micro).unwrap(),
+        ECHO,
+        &json!({"text": "ping"}),
+    )
+    .await;
+    assert_eq!(status, 403, "the first cartridge was never granted ECHO");
     composition.stop().await.unwrap();
 }
 
@@ -842,18 +865,20 @@ async fn a_cartridge_micros_document_capability_follows_the_granted_drawers() {
             Some(GrantBody::present()),
         )
         .await;
-    changes.changed().await.unwrap();
-    let capability = composition
-        .doc_capability(&micro)
-        .expect("a granted drawer the micro uses mints it a document capability");
+    // The two grants are two moves of the cartridge's grants, so the node may re-mint after the
+    // first alone: the micro reads once both have reached its handles.
     let egress = composition.egress(&micro).unwrap();
-    let (status, read) = read_datums(&egress, capability, &granted_doc).await;
-    assert_eq!(status, 200, "{read}");
+    let (_capability, read) = once_bound(&mut changes, async || {
+        let capability = composition.doc_capability(&micro)?;
+        let (status, read) = read_datums(&egress, &granted_doc).await;
+        (status == 200).then_some((capability, read))
+    })
+    .await;
     assert!(
         serde_json::to_string(&read).unwrap().contains("visible"),
         "the granted drawer's note is read: {read}"
     );
-    let (status, denied) = read_datums(&egress, capability, &other_doc).await;
+    let (status, denied) = read_datums(&egress, &other_doc).await;
     assert_eq!(
         (status, denied["error"].as_str()),
         (400, Some("Denied")),

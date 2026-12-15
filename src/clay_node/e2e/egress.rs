@@ -12,17 +12,17 @@ use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::operation::OperationKind;
-use big_dispatch::Caller;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
-use big_dispatch::Operation;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::InvocationContext;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use bytes::Bytes;
 use clay_guest_session::InitialContext;
 use clay_guest_session::capabilities::Contract;
@@ -38,7 +38,7 @@ use clay_surface::PresentationError;
 use clay_surface::SurfaceSink;
 use method_core::ByteBody;
 use method_core::Encoding;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
@@ -109,7 +109,7 @@ async fn node() -> Node {
         .expect("mock keyring");
     let sql = sqlite_rs::test_support::db(&[]).expect("database");
     let (authority, authority_stop) =
-        big_cabinet::authority::boot(&secrets, "test-node", sql.clone())
+        big_cabinet::authority::boot(&secrets, "test-node", [7; 32], sql.clone())
             .await
             .expect("authority boot");
     let dispatch_actor = authority
@@ -218,7 +218,12 @@ async fn run_fixture(
 ) -> std::collections::BTreeMap<String, String> {
     let host = Host::new();
     let instance = host.start("dispatch-fixture");
-    let package = WasmPackage::from_env("dispatch")
+    let engine = clay_rt_wasmtime::WasmEngine::new(
+        wasm_rt_wasmtime::wasmtime::Engine::new(&wasm_rt_wasmtime::engine_config())
+            .expect("the node's engine config is valid"),
+    )
+    .expect("wasmtime engine");
+    let package = WasmPackage::from_env(&engine, "dispatch")
         .await
         .expect("the prepared dispatch component is valid");
     let context = InitialContext {
