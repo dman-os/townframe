@@ -217,6 +217,9 @@ realm-session gaps below are cases to explain, not an instruction to persist a c
   an outsider who knows its ID. Protect it where possible; assess timing and follow-up reads, not just identifiers.
 - Notifications accelerate discovery; periodic reconciliation remains the backstop. Make freshness programmable. No choice yet
   among live superparts, shared change summaries, sponsored inboxes or direct reconciliation alone.
+- **Follow-up:** one proxy per drawer for relays too; keep the shard assignment out of the authority graph. Use existing
+  `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
+  [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
 
 ### Shelved to this week (D50/D56)
 
