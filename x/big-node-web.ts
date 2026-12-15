@@ -11,6 +11,12 @@
 // service against `/fixture.json` from `big_hive_iroh --example web_fixture`; `?audit` exposes
 // secret-store inspection; `?peer` opens a `PageClient` for multi-context peering e2e), and serves
 // XRPC over `MessagePort`; `src/big_node_web/e2e` drives it.
+//
+// `?port` also reaches a `#net` fixture: a second listener, this one HTTPS with a self-signed
+// certificate for `net.example.org`, so a nodule's browser-workable `#net` request leaves the worker
+// through the page's `fetch` to a server the test controls. A permbind never names `localhost` or a
+// private address, so the fixture's name is a public one; the spec's browser resolves it to this
+// machine (`playwright.config.ts`).
 
 import { $ } from "./utils.ts";
 
@@ -19,6 +25,12 @@ const serveOnly = Deno.args.includes("--serve-only");
 // `--dev` builds the `wasm-dev` profile: a faster, lighter link for debug cycles.
 const profile = Deno.args.includes("--dev") ? "wasm-dev" : "wasm-release";
 const root = $.relativeDir("../");
+const port = Number(Deno.env.get("PORT") ?? "0");
+const tlsPort = Number(
+  Deno.env.get("BIG_NODE_WEB_TLS_PORT") ?? String(port + 1),
+);
+const netHost = "net.example.org";
+const netOrigin = `https://${netHost}:${tlsPort}`;
 
 // Web builds resolve features in isolation (see CONTRIBUTING.md on
 // `resolver.feature-unification`).
@@ -206,6 +218,8 @@ try {
       const params = new URLSearchParams(location.search);
       const hasPort = params.has("port");
       const isPeer = params.has("peer");
+      const netHost = ${JSON.stringify(netHost)};
+      const netPort = ${tlsPort};
       const step = (text) => {
         const item = document.createElement("li");
         item.textContent = text;
@@ -282,7 +296,11 @@ try {
           } else if (hasPort && message.step === "the node serves the page's port") {
             try {
               const [, testGuest] = await Promise.all([init(), testGuestPromise]);
-              for (const text of JSON.parse(await page_scenario(channel.port1, testGuest))) step(text);
+              for (
+                const text of JSON.parse(
+                  await page_scenario(channel.port1, testGuest, netHost, netPort),
+                )
+              ) step(text);
               worker.postMessage({ stop: true });
             } catch (error) {
               fail(String(error?.message ?? error));
@@ -330,7 +348,6 @@ if (!buildOnly) {
     ".wasm": "application/wasm",
   };
   const hostname = Deno.env.get("HOST") ?? "127.0.0.1";
-  const port = Number(Deno.env.get("PORT") ?? "0");
   Deno.serve({ hostname, port }, async (request) => {
     const path = decodeURIComponent(new URL(request.url).pathname);
     const name = path === "/" ? "index.html" : path.slice(1);
@@ -355,6 +372,45 @@ if (!buildOnly) {
         "content-type": types[extension] ?? "application/octet-stream",
       },
     });
+  });
+  // The `#net` fixture: HTTPS on its own port, for the host a browser-workable permbind names.
+  // The certificate is thrown away with the build and self-signed; the spec's browser context
+  // ignores the error it raises. A cross-origin `fetch` from the page's worker is answered for
+  // whoever asks, preflight included: what a request carried is the test's to see, and the host
+  // under test decides what may leave.
+  const tls = target.join("big_node_web/tls");
+  await $`mkdir -p ${tls}`;
+  await $`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${tls}/key.pem -out ${tls}/cert.pem -days 30 -subj /CN=${netHost} -addext subjectAltName=DNS:${netHost},IP:127.0.0.1`;
+  const certificate = Deno.readTextFileSync(tls.join("cert.pem").toString());
+  const key = Deno.readTextFileSync(tls.join("key.pem").toString());
+  Deno.serve({ hostname, port: tlsPort, cert: certificate, key }, (request) => {
+    const url = new URL(request.url);
+    const headers = new Headers({
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": request.headers.get(
+        "access-control-request-headers",
+      ) ?? "*",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+    });
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers });
+    }
+    if (url.pathname === "/redirect") {
+      headers.set("location", `${netOrigin}/thing?followed=yes`);
+      return new Response(null, { status: 302, headers });
+    }
+    if (url.pathname === "/elsewhere") {
+      headers.set("location", `https://127.0.0.1:${tlsPort}/thing`);
+      return new Response(null, { status: 302, headers });
+    }
+    headers.set("content-type", "application/json");
+    headers.set("set-cookie", "session=1; Secure");
+    const seen: Record<string, string> = {};
+    request.headers.forEach((value, name) => seen[name] = value);
+    return new Response(
+      JSON.stringify({ path: url.pathname, search: url.search, seen }),
+      { headers },
+    );
   });
   // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
   // nothing.
