@@ -1,6 +1,6 @@
 version = 1
 role = "runtime"
-dependency_reason = "A native Clay host's node-holding composition: it boots the host's own big_node from its data directory, gives each Wasmtime micro its own actor, minted handles and a dispatch egress, and follows the cartridges that contribute micros (Clay on the node sections 1 to 5)."
+dependency_reason = "A native Clay host's node-holding composition: it boots the host's own big_node from its data directory, gives each Wasmtime micro its own actor, minted handles and a dispatch egress, and is a client of the node's micros nodule for the micros that cartridges contribute (Clay on the node sections 1 to 5, ADR 052)."
 allowed_dependencies = [
     "big_blobs_core",
     "big_cabinet",
@@ -8,23 +8,25 @@ allowed_dependencies = [
     "big_cartridges_core",
     "big_dispatch",
     "big_dispatch_core",
+    "big_dispatch_router",
     "big_node",
-    "big_nodule",
     "big_nodule_core",
+    "big_nodule_exec",
     "clay_guest_session",
     "clay_host",
     "clay_rt_wasmtime",
     "clay_surface",
     "day_node",
-    "intxt_core",
     "method_core",
-    "secrets_rs",
+    "micro_lab_manifest", # Tests only: the declared node access of the Lab a host bundles.
+    "micros_nodule",
+    "secret_utils_rs",
     "service_client_core_rs",
-    "service_client_native_rs",
     "service_core_rs",
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",
+    "wasm_rt_wasmtime",
 ]
 allow_external_api_types = false
 
@@ -35,3 +37,5 @@ features = []
 
 [builds.native]
 features = ["test-support"]
+
+[builds.wasm32-unknown-unknown]
