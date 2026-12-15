@@ -386,7 +386,7 @@ impl Factory<CapabilityPublication> for ContextWorld {
         self.activations.set(self.activations.get() + 1);
         Box::pin(async move {
             let bank = CapabilitySession::new(host, instance, CapabilityLimits::default());
-            let view = bank.publish_presentation("view").unwrap();
+            let view = bank.publish_presentation("view", None).unwrap();
             let echo = bank
                 .publish_call("echo", Nsid::literal(ECHO_CONTRACT), Arc::new(Echoes))
                 .unwrap();

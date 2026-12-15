@@ -97,6 +97,7 @@ impl Context {
         };
         self.0.backend.publish_component(
             V::NAME,
+            V::PROPS_SCHEMA,
             Rc::new(move || {
                 let current = setup();
                 use_context_provider(|| current);

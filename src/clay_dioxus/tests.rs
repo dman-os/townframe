@@ -110,6 +110,57 @@ async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {
 }
 
 #[tokio::test]
+async fn view_props_delivery_recovers_on_the_next_snapshot() {
+    use clay_surface::PropsFeed;
+    use clay_surface::PropsSnapshot;
+    let host = Host::new();
+    let components = NativeComponents::new(&host);
+    let owner = host.start("provider");
+    let viewer = host.start("viewer");
+    let (feed, tx) = PropsFeed::new(PropsSnapshot::new(0u32));
+    let (component, _guard) = components
+        .publish_surface(&owner, "card", &[], move |_, writer, initial| {
+            if *initial.unwrap().payload::<u32>() == 0 {
+                return Err(PresentationError::InputUnavailable);
+            }
+            writer.apply(&counter_initial_batch())?;
+            let calls = Cell::new(0);
+            Ok(
+                SurfaceSession::new(|_| EventResponse::default()).with_props(move |snapshot| {
+                    calls.set(calls.get() + 1);
+                    if *snapshot.payload::<u32>() == 0 {
+                        return Err(PresentationError::InputUnavailable);
+                    }
+                    writer.apply(&counter_text_update_batch(&calls.get().to_string()))?;
+                    Ok(())
+                }),
+            )
+        })
+        .unwrap();
+    let target = Target {
+        component,
+        props: Some(feed),
+    };
+    let mut dom = VirtualDom::new_with_props(
+        move |()| {
+            use_context_provider(|| components.clone());
+            rsx! { ComponentMount { owner: viewer.clone(), reference: target.clone() } }
+        },
+        (),
+    );
+    let mut tree = SurfaceTree::new();
+    dom.rebuild(&mut tree);
+    assert!(tree.text_content().contains("unavailable"));
+    for (revision, value) in [(1, 1u32), (2, 0), (3, 1)] {
+        tx.send_replace((revision, PropsSnapshot::new(value)));
+        dom.render_immediate(&mut tree);
+    }
+    assert_eq!(tree.text_content(), "2");
+    drop(dom);
+    host.close();
+}
+
+#[tokio::test]
 async fn wire_slots_mount_through_context_preserve_identity_and_revoke_nested_surfaces() {
     let host = Host::new();
     let components = NativeComponents::new(&host);

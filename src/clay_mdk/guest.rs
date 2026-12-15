@@ -623,6 +623,7 @@ impl Runtime {
     pub(crate) fn publish_component(
         &self,
         name: &str,
+        schema: Option<&str>,
         render: Rc<dyn Fn() -> Element>,
     ) -> Result<(), Error> {
         let tick: Rc<Cell<Option<Signal<u64>>>> = Rc::default();
@@ -640,7 +641,7 @@ impl Runtime {
             },
             render,
         );
-        let published = capability_bank::publish_presentation(name)?;
+        let published = capability_bank::publish_presentation(name, schema)?;
         assert!(
             self.presentations
                 .borrow_mut()

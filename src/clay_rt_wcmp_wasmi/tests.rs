@@ -1335,7 +1335,7 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
     let component = host.publish_component(&provider_instance).unwrap();
     let provider =
         CapabilitySession::new(host.clone(), provider_instance, CapabilityLimits::default());
-    let lease = provider.publish_component("view", component).unwrap();
+    let lease = provider.publish_component("view", component, None).unwrap();
     let registrations = bytes_registrations(NonZeroUsize::new(8).unwrap(), [41, 42]);
     let (mut writer_state, _writer_incoming) = WcmpStoreState::detached(
         host.clone(),
@@ -1521,7 +1521,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
         provider_instance.clone(),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_component("view", component).unwrap();
+    let lease = provider.publish_component("view", component, None).unwrap();
     let registrations = bytes_registrations(NonZeroUsize::new(8).unwrap(), [43, 44]);
     let (mut writer_state, _writer_incoming) = WcmpStoreState::detached(
         host.clone(),
@@ -1627,7 +1627,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
     drop(reader.table.delete(reference).unwrap());
     assert_eq!(reader.capabilities.reference_count(), 0);
 
-    let lease = provider.publish_component("view", component).unwrap();
+    let lease = provider.publish_component("view", component, None).unwrap();
     let minted = reader.capabilities.mint(&lease.publication()).unwrap();
     let reference = reader.table.push(minted).unwrap();
     let redeemed = reader
@@ -1678,7 +1678,7 @@ async fn writer_rejects_fabricated_attachment_indices_and_accepts_only_attached_
     let provider_instance = host.start("provider");
     let provider =
         CapabilitySession::new(host.clone(), provider_instance, CapabilityLimits::default());
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let registrations = bytes_registrations(NonZeroUsize::new(8).unwrap(), [45, 46]);
     let (mut state, _incoming) = WcmpStoreState::detached(
         host.clone(),
@@ -1790,10 +1790,13 @@ async fn capability_table_resources_release_session_limits_on_drop() {
         },
     );
 
-    let published = state.capabilities.publish_presentation("view").unwrap();
+    let published = state
+        .capabilities
+        .publish_presentation("view", None)
+        .unwrap();
     let lease = state.table.push(published).unwrap();
     assert_eq!(
-        state.capabilities.publish_presentation("view").err(),
+        state.capabilities.publish_presentation("view", None).err(),
         Some(CapabilityFailure::LimitExceeded)
     );
     let minted = state.table.get(&lease).unwrap().reference().unwrap();
@@ -1848,7 +1851,10 @@ async fn capability_table_resources_release_session_limits_on_drop() {
     assert_eq!(state.capabilities.publication_count(), 0);
     assert!(state.table.is_empty());
 
-    let lease = state.capabilities.publish_presentation("view").unwrap();
+    let lease = state
+        .capabilities
+        .publish_presentation("view", None)
+        .unwrap();
     assert_eq!(state.capabilities.publication_count(), 1);
     drop(lease);
     assert_eq!(state.capabilities.publication_count(), 0);

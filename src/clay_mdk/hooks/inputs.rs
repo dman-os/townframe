@@ -57,7 +57,9 @@ pub(super) async fn follow_provider(
             && initial != accepted
         {
             // Revalidate even the fallback on restart: a retained action may have retired.
-            initial = accepted.take();
+            // Availability can fail independently of the bad edit. Keep the last good
+            // snapshot until redemption succeeds, including across a disabled interval.
+            initial = accepted.clone();
             result = reference.redeem_presentation(initial.as_ref()).await;
         }
         let proxy = match result {

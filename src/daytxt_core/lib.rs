@@ -347,6 +347,7 @@ pub struct CompositionRuntime {
     host: Host,
     supervisor: Rc<Supervisor<CapabilityPublication>>,
     components: NativeComponents,
+    inputs: Arc<clay_guest_session::capabilities::InputContracts>,
     documents: DocumentService,
     collections: CollectionRegistry<BytesRegistrations>,
     micros: Vec<MicroId>,
@@ -670,9 +671,15 @@ impl CompositionRuntime {
         }
         let supervisor = Rc::new(Supervisor::new(host.clone(), configured));
         let shell = host.start("shell");
-        let (roots, feed) =
-            Collection::observe(&host, &shell, supervisor.activator(), &roots_collection)
-                .expect("the shell instance is live");
+        let inputs = resources.inputs;
+        let (roots, feed) = Collection::observe(
+            &host,
+            &shell,
+            supervisor.activator(),
+            &inputs,
+            &roots_collection,
+        )
+        .expect("the shell instance is live");
         let installs = watch_installs(&documents, &host, &shell);
         let (lifecycle_failure, _) = watch::channel(None);
         let reconcile_installs = reconcile_installs(
@@ -686,6 +693,7 @@ impl CompositionRuntime {
             host,
             supervisor,
             components,
+            inputs,
             documents,
             collections,
             micros,
@@ -769,6 +777,11 @@ impl CompositionRuntime {
 
     pub fn supervisor(&self) -> &Rc<Supervisor<CapabilityPublication>> {
         &self.supervisor
+    }
+
+    /// Non-micro observers must check the same declarations before redeeming row links.
+    pub fn inputs(&self) -> &Arc<clay_guest_session::capabilities::InputContracts> {
+        &self.inputs
     }
 
     pub fn host(&self) -> &Host {
