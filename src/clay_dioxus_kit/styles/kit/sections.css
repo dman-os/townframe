@@ -72,7 +72,9 @@
 }
 
 .ct-sections [part~="sections-handle"]:hover [part~="sections-grip"],
-.ct-sections [part~="sections-handle"][data-state="dragging"] [part~="sections-grip"] {
+.ct-sections
+  [part~="sections-handle"][data-state="dragging"]
+  [part~="sections-grip"] {
   width: var(--ct-dimension-border-width-thick);
   background: var(--ct-color-primary);
 }

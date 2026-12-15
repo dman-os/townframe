@@ -36,7 +36,12 @@ import { buildOptions } from "./s12a_file_diff.mjs";
 
 export const METRICS = {
   default: undefined,
-  upstreamTest: { hunkLineCount: 2, lineHeight: 10, diffHeaderHeight: 30, spacing: 4 },
+  upstreamTest: {
+    hunkLineCount: 2,
+    lineHeight: 10,
+    diffHeaderHeight: 30,
+    spacing: 4,
+  },
   fractional: {
     hunkLineCount: 7,
     lineHeight: 18.5,
@@ -46,8 +51,18 @@ export const METRICS = {
     paddingTop: 3.5,
     paddingBottom: 9,
   },
-  zeroHunk: { hunkLineCount: 0, lineHeight: 12, diffHeaderHeight: 20, spacing: 2 },
-  codeView: { hunkLineCount: 1, lineHeight: 22, diffHeaderHeight: 36, spacing: 10 },
+  zeroHunk: {
+    hunkLineCount: 0,
+    lineHeight: 12,
+    diffHeaderHeight: 20,
+    spacing: 2,
+  },
+  codeView: {
+    hunkLineCount: 1,
+    lineHeight: 22,
+    diffHeaderHeight: 36,
+    spacing: 10,
+  },
 };
 
 export function numbered(count, edits, newline = true) {
@@ -63,8 +78,12 @@ export function file(name, contents) {
 
 /** Every named diff, as JSON data. */
 export async function buildDiffPool(oracle, random, corpusMocks) {
-  const { parseDiffFromFile } = await import(oracle.pierre("utils/parseDiffFromFile.js"));
-  const { parsePatchFiles } = await import(oracle.pierre("utils/parsePatchFiles.js"));
+  const { parseDiffFromFile } = await import(
+    oracle.pierre("utils/parseDiffFromFile.js")
+  );
+  const { parsePatchFiles } = await import(
+    oracle.pierre("utils/parsePatchFiles.js")
+  );
   const jsdiff = await import(oracle.jsdiff);
   const json = (value) => JSON.parse(JSON.stringify(value));
   const diffs = {};
@@ -76,14 +95,31 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
   for (const diff of Object.values(corpusMocks.mockDiffs)) {
     parse(`mock${index++}`, diff.oldFile, diff.newFile);
   }
-  parse(`mock${index++}`, corpusMocks.mockFiles.file1, { ...corpusMocks.mockFiles.file2, name: corpusMocks.mockFiles.file1.name });
+  parse(`mock${index++}`, corpusMocks.mockFiles.file1, {
+    ...corpusMocks.mockFiles.file2,
+    name: corpusMocks.mockFiles.file1.name,
+  });
 
   for (const context of [0, 1, 3, 8]) {
-    parse(`multi${context}`, file("m.txt", numbered(60, [])), file("m.txt", numbered(60, [5, 20, 21, 44, 58])), { context });
-    parse(`gaps${context}`, file("g.txt", numbered(40, [])), file("g.txt", numbered(40, [3, 9, 30])), { context });
+    parse(
+      `multi${context}`,
+      file("m.txt", numbered(60, [])),
+      file("m.txt", numbered(60, [5, 20, 21, 44, 58])),
+      { context },
+    );
+    parse(
+      `gaps${context}`,
+      file("g.txt", numbered(40, [])),
+      file("g.txt", numbered(40, [3, 9, 30])),
+      { context },
+    );
   }
   // Leading and trailing gaps of exactly the collapsed context threshold.
-  parse("thresholds", file("t.txt", numbered(30, [])), file("t.txt", numbered(30, [7, 24])));
+  parse(
+    "thresholds",
+    file("t.txt", numbered(30, [])),
+    file("t.txt", numbered(30, [7, 24])),
+  );
   // Insertions and removals in the middle (unified and split row counts differ).
   {
     const old = numbered(50, []).split("\n");
@@ -91,29 +127,77 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
     changed.splice(10, 4);
     changed.splice(30, 0, "inserted a", "inserted b", "inserted c");
     changed[40] = "replaced";
-    parse("uneven", file("u.txt", old.join("\n")), file("u.txt", changed.join("\n")));
+    parse(
+      "uneven",
+      file("u.txt", old.join("\n")),
+      file("u.txt", changed.join("\n")),
+    );
   }
   for (let draw = 0; draw < 4; draw++) {
     const count = 20 + random.int(80);
-    const edits = Array.from({ length: 1 + random.int(5) }, () => 1 + random.int(count));
-    parse(`random${draw}`, file("r.txt", numbered(count, [])), file("r.txt", numbered(count, edits)), {
-      context: random.pick([0, 1, 2, 3]),
-    });
+    const edits = Array.from(
+      { length: 1 + random.int(5) },
+      () => 1 + random.int(count),
+    );
+    parse(
+      `random${draw}`,
+      file("r.txt", numbered(count, [])),
+      file("r.txt", numbered(count, edits)),
+      {
+        context: random.pick([0, 1, 2, 3]),
+      },
+    );
   }
 
   // No newline at end of file: the last row gets a metadata line.
   const base = numbered(12, []);
   const baseNoEof = numbered(12, [], false);
-  parse("noeofBoth", file("n.txt", baseNoEof), file("n.txt", numbered(12, [4], false)));
-  parse("noeofBothTail", file("n.txt", baseNoEof), file("n.txt", numbered(12, [12], false)));
-  parse("noeofAdditions", file("n.txt", base), file("n.txt", numbered(12, [12], false)));
-  parse("noeofDeletions", file("n.txt", baseNoEof), file("n.txt", numbered(12, [12])));
-  parse("noeofAdditionsMid", file("n.txt", base), file("n.txt", numbered(12, [5], false)));
-  parse("noeofDeletionsMid", file("n.txt", baseNoEof), file("n.txt", numbered(12, [5])));
-  parse("noeofAdd", file("n.txt", numbered(12, [])), file("n.txt", numbered(13, [], false)));
-  parse("noeofDel", file("n.txt", numbered(13, [], false)), file("n.txt", numbered(12, [])));
+  parse(
+    "noeofBoth",
+    file("n.txt", baseNoEof),
+    file("n.txt", numbered(12, [4], false)),
+  );
+  parse(
+    "noeofBothTail",
+    file("n.txt", baseNoEof),
+    file("n.txt", numbered(12, [12], false)),
+  );
+  parse(
+    "noeofAdditions",
+    file("n.txt", base),
+    file("n.txt", numbered(12, [12], false)),
+  );
+  parse(
+    "noeofDeletions",
+    file("n.txt", baseNoEof),
+    file("n.txt", numbered(12, [12])),
+  );
+  parse(
+    "noeofAdditionsMid",
+    file("n.txt", base),
+    file("n.txt", numbered(12, [5], false)),
+  );
+  parse(
+    "noeofDeletionsMid",
+    file("n.txt", baseNoEof),
+    file("n.txt", numbered(12, [5])),
+  );
+  parse(
+    "noeofAdd",
+    file("n.txt", numbered(12, [])),
+    file("n.txt", numbered(13, [], false)),
+  );
+  parse(
+    "noeofDel",
+    file("n.txt", numbered(13, [], false)),
+    file("n.txt", numbered(12, [])),
+  );
   parse("noeofFlip", file("n.txt", baseNoEof), file("n.txt", base));
-  parse("noeofSame", file("n.txt", baseNoEof), file("n.txt", baseNoEof.replace("line 6", "line six")));
+  parse(
+    "noeofSame",
+    file("n.txt", baseNoEof),
+    file("n.txt", baseNoEof.replace("line 6", "line six")),
+  );
 
   // Change types and degenerate sides.
   parse("new", file("a.txt", ""), file("a.txt", numbered(9, [])));
@@ -121,32 +205,88 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
   parse("empty", file("a.txt", ""), file("a.txt", ""));
   parse("oneLine", file("a.txt", "one\n"), file("a.txt", "two\n"));
   parse("oneLineNoEof", file("a.txt", "one"), file("a.txt", "two"));
-  parse("renamePure", file("old.txt", numbered(9, [])), file("new.txt", numbered(9, [])));
-  parse("renameChanged", file("old.txt", numbered(20, [])), file("new.txt", numbered(20, [8])));
+  parse(
+    "renamePure",
+    file("old.txt", numbered(9, [])),
+    file("new.txt", numbered(9, [])),
+  );
+  parse(
+    "renameChanged",
+    file("old.txt", numbered(20, [])),
+    file("new.txt", numbered(20, [8])),
+  );
 
   // Long enough for layout checkpoints (one every 3,000 rendered rows).
-  parse("long", file("l.txt", numbered(7_000, [])), file("l.txt", numbered(7_000, [1_200, 3_100, 6_500])), { context: 3 });
-  parse("longNoEof", file("l.txt", numbered(7_000, [])), file("l.txt", numbered(7_000, [10, 6_990], false)), { context: 2 });
-  parse("longTail", file("l.txt", numbered(6_100, [])), file("l.txt", numbered(6_100, [6_099])), { context: 5 });
-  parse("twoHunks", file("two.ts", numbered(140, [])), file("two.ts", numbered(140, [40, 100])));
+  parse(
+    "long",
+    file("l.txt", numbered(7_000, [])),
+    file("l.txt", numbered(7_000, [1_200, 3_100, 6_500])),
+    { context: 3 },
+  );
+  parse(
+    "longNoEof",
+    file("l.txt", numbered(7_000, [])),
+    file("l.txt", numbered(7_000, [10, 6_990], false)),
+    { context: 2 },
+  );
+  parse(
+    "longTail",
+    file("l.txt", numbered(6_100, [])),
+    file("l.txt", numbered(6_100, [6_099])),
+    { context: 5 },
+  );
+  parse(
+    "twoHunks",
+    file("two.ts", numbered(140, [])),
+    file("two.ts", numbered(140, [40, 100])),
+  );
   // Thousands of trailing (or leading) unchanged rows: a checkpoint falls inside them.
-  parse("longTrailing", file("l.txt", numbered(7_000, [])), file("l.txt", numbered(7_000, [10])), { context: 3 });
-  parse("longLeading", file("l.txt", numbered(7_000, [])), file("l.txt", numbered(7_000, [6_990])), { context: 3 });
+  parse(
+    "longTrailing",
+    file("l.txt", numbered(7_000, [])),
+    file("l.txt", numbered(7_000, [10])),
+    { context: 3 },
+  );
+  parse(
+    "longLeading",
+    file("l.txt", numbered(7_000, [])),
+    file("l.txt", numbered(7_000, [6_990])),
+    { context: 3 },
+  );
   // One hunk that rewrites every line: unified rows pass the checkpoint interval
   // inside the change block, so the no-newline metadata rows shift later rows.
   {
     const everyLine = Array.from({ length: 3_500 }, (_, line) => line + 1);
-    parse("bigChange", file("c.txt", numbered(3_500, [], false)), file("c.txt", numbered(3_500, everyLine, false)));
-    parse("bigChangeNew", file("c.txt", numbered(3_500, [])), file("c.txt", numbered(3_500, everyLine, false)));
+    parse(
+      "bigChange",
+      file("c.txt", numbered(3_500, [], false)),
+      file("c.txt", numbered(3_500, everyLine, false)),
+    );
+    parse(
+      "bigChangeNew",
+      file("c.txt", numbered(3_500, [])),
+      file("c.txt", numbered(3_500, everyLine, false)),
+    );
     // 2,500 unchanged rows first (no context lines), so that the checkpoint at row
     // 6,000 falls exactly on the row after the change block's deletion metadata row.
     parse(
       "bigChangeAligned",
       file("c.txt", numbered(6_000, [], false)),
-      file("c.txt", numbered(6_000, Array.from({ length: 3_500 }, (_, line) => 2_501 + line), false)),
+      file(
+        "c.txt",
+        numbered(
+          6_000,
+          Array.from({ length: 3_500 }, (_, line) => 2_501 + line),
+          false,
+        ),
+      ),
       { context: 0 },
     );
-    parse("bigChangeOld", file("c.txt", numbered(3_500, [], false)), file("c.txt", numbered(3_500, everyLine)));
+    parse(
+      "bigChangeOld",
+      file("c.txt", numbered(3_500, [], false)),
+      file("c.txt", numbered(3_500, everyLine)),
+    );
   }
 
   // Partial diffs: parsed from a patch, one line of context (and none).
@@ -157,11 +297,27 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
     [numbered(30, []), numbered(30, [2, 3, 4, 28]), 2],
     [numbered(15, [], false), numbered(15, [3], false), 1],
   ]) {
-    const patch = jsdiff.createTwoFilesPatch("p.txt", "p.txt", oldText, newText, undefined, undefined, { context });
+    const patch = jsdiff.createTwoFilesPatch(
+      "p.txt",
+      "p.txt",
+      oldText,
+      newText,
+      undefined,
+      undefined,
+      { context },
+    );
     diffs[`partial${index++}`] = json(parsePatchFiles(patch)[0].files[0]);
   }
   {
-    const patch = jsdiff.createTwoFilesPatch("old.txt", "new.txt", numbered(40, []), numbered(40, [5, 25]), undefined, undefined, { context: 1 });
+    const patch = jsdiff.createTwoFilesPatch(
+      "old.txt",
+      "new.txt",
+      numbered(40, []),
+      numbered(40, [5, 25]),
+      undefined,
+      undefined,
+      { context: 1 },
+    );
     diffs.partialRename = json(parsePatchFiles(patch)[0].files[0]);
   }
 
@@ -181,7 +337,14 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
           deletionCount: lineCount,
           deletionLines: 0,
           deletionLineIndex: 0,
-          hunkContent: [{ type: "context", lines: lineCount, additionLineIndex: 0, deletionLineIndex: 0 }],
+          hunkContent: [
+            {
+              type: "context",
+              lines: lineCount,
+              additionLineIndex: 0,
+              deletionLineIndex: 0,
+            },
+          ],
           splitLineStart: 0,
           splitLineCount: lineCount,
           unifiedLineStart: 0,
@@ -223,21 +386,35 @@ export async function buildDiffPool(oracle, random, corpusMocks) {
   // an edit): `getLayoutLineCount` takes the longer array. Partial diffs and equal
   // extra lines on both sides do not trip the trailing context check.
   diffs.extraAdd = clone(diffs.partial0);
-  diffs.extraAdd.additionLines = diffs.extraAdd.additionLines.concat(Array.from({ length: 30 }, (_, line) => `extra ${line}\n`));
+  diffs.extraAdd.additionLines = diffs.extraAdd.additionLines.concat(
+    Array.from({ length: 30 }, (_, line) => `extra ${line}\n`),
+  );
   diffs.extraDel = clone(diffs.partial0);
-  diffs.extraDel.deletionLines = diffs.extraDel.deletionLines.concat(Array.from({ length: 30 }, (_, line) => `extra ${line}\n`));
+  diffs.extraDel.deletionLines = diffs.extraDel.deletionLines.concat(
+    Array.from({ length: 30 }, (_, line) => `extra ${line}\n`),
+  );
   diffs.extraBoth = clone(diffs.multi1);
   for (const key of ["additionLines", "deletionLines"]) {
-    diffs.extraBoth[key] = diffs.extraBoth[key].concat(Array.from({ length: 20 }, (_, line) => `extra ${line}\n`));
+    diffs.extraBoth[key] = diffs.extraBoth[key].concat(
+      Array.from({ length: 20 }, (_, line) => `extra ${line}\n`),
+    );
   }
   diffs.mismatch = clone(diffs.multi1);
-  diffs.mismatch.additionLines = diffs.mismatch.additionLines.concat(["extra\n", "extra\n"]);
+  diffs.mismatch.additionLines = diffs.mismatch.additionLines.concat([
+    "extra\n",
+    "extra\n",
+  ]);
   return diffs;
 }
 
 // ---- running one scenario --------------------------------------------------------
 
-const RENDER_RANGE = { startingLine: 0, totalLines: 1, bufferBefore: 0, bufferAfter: 0 };
+const RENDER_RANGE = {
+  startingLine: 0,
+  totalLines: 1,
+  bufferBefore: 0,
+  bufferAfter: 0,
+};
 
 function snapshot(instance) {
   const { cache } = instance;
@@ -250,7 +427,13 @@ function snapshot(instance) {
     measuredHeightDeltaTotal: cache.measuredHeightDeltaTotal,
     estimatedSplitHeight: cache.estimatedSplitHeight ?? null,
     estimatedUnifiedHeight: cache.estimatedUnifiedHeight ?? null,
-    checkpoints: cache.checkpoints.map(({ renderedLineIndex, lineIndex, top }) => ({ renderedLineIndex, lineIndex, top })),
+    checkpoints: cache.checkpoints.map(
+      ({ renderedLineIndex, lineIndex, top }) => ({
+        renderedLineIndex,
+        lineIndex,
+        top,
+      }),
+    ),
     totalLines: cache.totalLines,
     fileAnnotationHeight: cache.fileAnnotationHeight,
   };
@@ -259,7 +442,11 @@ function snapshot(instance) {
 function checkpointOrNull(checkpoint) {
   return checkpoint == null
     ? null
-    : { renderedLineIndex: checkpoint.renderedLineIndex, lineIndex: checkpoint.lineIndex, top: checkpoint.top };
+    : {
+        renderedLineIndex: checkpoint.renderedLineIndex,
+        lineIndex: checkpoint.lineIndex,
+        top: checkpoint.top,
+      };
 }
 
 function applyStep(world, step) {
@@ -267,7 +454,10 @@ function applyStep(world, step) {
   const diff = (name) => (name == null ? undefined : diffs[name]);
   switch (step.op) {
     case "layoutDiff":
-      instance.pendingRender = step.diff == null ? undefined : { workingDiff: diffs[step.diff], diff: diffs[step.diff] };
+      instance.pendingRender =
+        step.diff == null
+          ? undefined
+          : { workingDiff: diffs[step.diff], diff: diffs[step.diff] };
       return null;
     case "options":
       instance.setOptions(buildOptions(step.spec, functions));
@@ -276,7 +466,11 @@ function applyStep(world, step) {
       instance.setMetrics(step.metrics ?? undefined, step.force);
       return null;
     case "expand":
-      instance.hunksRenderer.expandHunk(step.hunkIndex, step.direction, step.count ?? undefined);
+      instance.hunksRenderer.expandHunk(
+        step.hunkIndex,
+        step.direction,
+        step.count ?? undefined,
+      );
       instance.resetLayoutCache({ includeEstimatedHeights: true });
       instance.computeApproximateSize();
       return null;
@@ -294,7 +488,10 @@ function applyStep(world, step) {
       // What a render leaves in `lineAnnotations` (a getter over `renderedData`;
       // `setLineAnnotations` only queues them as `pendingData` once there is a diff
       // to pair them with). No rendered diff, so `getLayoutDiff()` is unchanged.
-      instance.renderedData = { fileDiff: undefined, lineAnnotations: step.list };
+      instance.renderedData = {
+        fileDiff: undefined,
+        lineAnnotations: step.list,
+      };
       return null;
     case "hasFileAnnotations":
       return instance.hasFileAnnotations(diffs[step.diff]);
@@ -322,16 +519,26 @@ function applyStep(world, step) {
       instance.resetLayoutCache(step.options);
       return null;
     case "invalidate":
-      instance.invalidateDerivedLayoutCache(step.includeEstimated, step.resetRenderRange);
+      instance.invalidateDerivedLayoutCache(
+        step.includeEstimated,
+        step.resetRenderRange,
+      );
       return null;
     case "lineHeight":
       return instance.getLineHeight(step.index, step.meta);
     case "estimatedLineHeight":
       return instance.getEstimatedLineHeight(step.meta);
     case "checkpointBeforeLine":
-      return checkpointOrNull(instance.getLayoutCheckpointBeforeLineIndex(step.index));
+      return checkpointOrNull(
+        instance.getLayoutCheckpointBeforeLineIndex(step.index),
+      );
     case "checkpointBeforeTop":
-      return checkpointOrNull(instance.getLayoutCheckpointBeforeTop(step.top, step.hunkLineCount ?? undefined));
+      return checkpointOrNull(
+        instance.getLayoutCheckpointBeforeTop(
+          step.top,
+          step.hunkLineCount ?? undefined,
+        ),
+      );
     case "expandedLineCount":
       return instance.getExpandedLineCount(diffs[step.diff], step.style);
     case "layoutLineCount":
@@ -348,7 +555,11 @@ function runScenario(VirtualizedFileDiff, diffs, scenario) {
     config: { resizeDebugging: scenario.resizeDebugging === true },
     instanceChanged() {},
   };
-  const instance = new VirtualizedFileDiff(buildOptions(scenario.options, functions), virtualizer, scenario.metrics ?? undefined);
+  const instance = new VirtualizedFileDiff(
+    buildOptions(scenario.options, functions),
+    virtualizer,
+    scenario.metrics ?? undefined,
+  );
   const world = { instance, diffs, virtualizer, functions };
   const trace = [snapshot(instance)];
   const results = [];
@@ -381,7 +592,15 @@ const LAYOUT_FIELDS = {
   themeType: ["system", "light", "dark"],
   disableBackground: [true, false],
 };
-const SEPARATORS = [undefined, "simple", "metadata", "line-info", "line-info-basic", { fn: "a" }, { fn: "b" }];
+const SEPARATORS = [
+  undefined,
+  "simple",
+  "metadata",
+  "line-info",
+  "line-info-basic",
+  { fn: "a" },
+  { fn: "b" },
+];
 
 export function randomSpec(random) {
   const spec = {};
@@ -390,7 +609,8 @@ export function randomSpec(random) {
     if (random.next() < chance) spec[field] = random.pick(values);
   }
   const separators = random.pick(SEPARATORS);
-  if (separators !== undefined && random.next() < chance) spec.hunkSeparators = separators;
+  if (separators !== undefined && random.next() < chance)
+    spec.hunkSeparators = separators;
   if (random.next() < chance * 0.4) spec.loadDiffFiles = true;
   return spec;
 }
@@ -410,13 +630,65 @@ export function mutateSpec(random, spec) {
 }
 
 export const QUERY_DIFFS_SMALL = [
-  "mock0", "mock1", "multi0", "multi1", "multi3", "multi8", "gaps0", "gaps1", "gaps3", "thresholds", "uneven",
-  "random0", "random1", "random2", "random3", "noeofBoth", "noeofBothTail", "noeofAdditions", "noeofDeletions",
-  "noeofAdditionsMid", "noeofDeletionsMid", "noeofAdd", "noeofDel", "noeofFlip", "noeofSame", "new",
-  "deleted", "empty", "oneLine", "oneLineNoEof", "renamePure", "renameChanged", "twoHunks", "partial0", "partial1",
-  "partial2", "partial3", "partialRename", "extraAdd", "extraDel", "extraBoth", "huge8", "huge8Renamed", "huge8New", "noHunks",
+  "mock0",
+  "mock1",
+  "multi0",
+  "multi1",
+  "multi3",
+  "multi8",
+  "gaps0",
+  "gaps1",
+  "gaps3",
+  "thresholds",
+  "uneven",
+  "random0",
+  "random1",
+  "random2",
+  "random3",
+  "noeofBoth",
+  "noeofBothTail",
+  "noeofAdditions",
+  "noeofDeletions",
+  "noeofAdditionsMid",
+  "noeofDeletionsMid",
+  "noeofAdd",
+  "noeofDel",
+  "noeofFlip",
+  "noeofSame",
+  "new",
+  "deleted",
+  "empty",
+  "oneLine",
+  "oneLineNoEof",
+  "renamePure",
+  "renameChanged",
+  "twoHunks",
+  "partial0",
+  "partial1",
+  "partial2",
+  "partial3",
+  "partialRename",
+  "extraAdd",
+  "extraDel",
+  "extraBoth",
+  "huge8",
+  "huge8Renamed",
+  "huge8New",
+  "noHunks",
 ];
-export const QUERY_DIFFS_LARGE = ["long", "longNoEof", "longTail", "longTrailing", "longLeading", "bigChange", "bigChangeNew", "bigChangeOld", "bigChangeAligned", "huge10k", "huge1m"];
+export const QUERY_DIFFS_LARGE = [
+  "long",
+  "longNoEof",
+  "longTail",
+  "longTrailing",
+  "longLeading",
+  "bigChange",
+  "bigChangeNew",
+  "bigChangeOld",
+  "bigChangeAligned",
+  "huge10k",
+  "huge1m",
+];
 
 function rowCountOf(diffs, name, style) {
   const diff = diffs[name];
@@ -438,7 +710,10 @@ function randomStep(random, diffs, state) {
     case 2:
       return {
         op: "metrics",
-        metrics: random.pick([null, ...Object.values(METRICS).filter((metrics) => metrics !== undefined)]),
+        metrics: random.pick([
+          null,
+          ...Object.values(METRICS).filter((metrics) => metrics !== undefined),
+        ]),
         force: random.next() < 0.3,
       };
     case 3:
@@ -452,13 +727,18 @@ function randomStep(random, diffs, state) {
     case 5:
     case 6: {
       const entries = Array.from({ length: 1 + random.int(4) }, () => [
-        random.next() < 0.7 ? random.int(Math.min(rows, 200)) : random.int(rows),
+        random.next() < 0.7
+          ? random.int(Math.min(rows, 200))
+          : random.int(rows),
         random.pick([-5, -2.5, 3, 7, 12.5, 0.25, -7]),
       ]);
       return { op: "deltas", entries };
     }
     case 7:
-      return { op: "fileAnnotationHeight", height: random.pick([0, 0, 24, 31.5, 12]) };
+      return {
+        op: "fileAnnotationHeight",
+        height: random.pick([0, 0, 24, 31.5, 12]),
+      };
     case 8: {
       const list = [];
       for (const _ of Array.from({ length: random.int(3) })) {
@@ -475,28 +755,59 @@ function randomStep(random, diffs, state) {
     case 10:
       return { op: "renderRange", set: random.next() < 0.6 };
     case 11:
-      return { op: "compute", force: random.next() < 0.4, diff: random.next() < 0.5 ? name : null };
+      return {
+        op: "compute",
+        force: random.next() < 0.4,
+        diff: random.next() < 0.5 ? name : null,
+      };
     case 12:
     case 13:
       return { op: "checkpoints", diff: name };
     case 14:
-      return { op: "activeEstimatedHeight", diff: random.next() < 0.4 ? name : null };
+      return {
+        op: "activeEstimatedHeight",
+        diff: random.next() < 0.4 ? name : null,
+      };
     case 15:
       return random.next() < 0.5
         ? { op: "ensureEstimated", diff: random.next() < 0.5 ? name : null }
         : { op: "reset", options: randomResetOptions(random) };
     case 16:
-      return { op: "invalidate", includeEstimated: random.next() < 0.5, resetRenderRange: random.next() < 0.6 };
+      return {
+        op: "invalidate",
+        includeEstimated: random.next() < 0.5,
+        resetRenderRange: random.next() < 0.6,
+      };
     case 17:
       return random.next() < 0.7
-        ? { op: "lineHeight", index: random.int(Math.min(rows, 50)), meta: random.next() < 0.3 }
+        ? {
+            op: "lineHeight",
+            index: random.int(Math.min(rows, 50)),
+            meta: random.next() < 0.3,
+          }
         : { op: "estimatedLineHeight", meta: random.next() < 0.5 };
     case 18:
-      return { op: "checkpointBeforeLine", index: random.pick([-1, 0, 1, rows, random.int(rows + 5), random.int(rows * 2)]) };
+      return {
+        op: "checkpointBeforeLine",
+        index: random.pick([
+          -1,
+          0,
+          1,
+          rows,
+          random.int(rows + 5),
+          random.int(rows * 2),
+        ]),
+      };
     case 19:
       return {
         op: "checkpointBeforeTop",
-        top: random.pick([-10, 0, 30, random.int(rows * 20), random.int(rows * 40) / 3]),
+        top: random.pick([
+          -10,
+          0,
+          30,
+          random.int(rows * 20),
+          random.int(rows * 40) / 3,
+        ]),
         hunkLineCount: random.pick([null, null, 1, 2, 7, 50, 3000]),
       };
     case 20:
@@ -504,7 +815,10 @@ function randomStep(random, diffs, state) {
     case 21:
       return { op: "layoutLineCount", diff: name, style };
     case 22:
-      return { op: "setTotalLines", totalLines: random.pick([0, 1, rows, rows + 10, rows * 2]) };
+      return {
+        op: "setTotalLines",
+        totalLines: random.pick([0, 1, rows, rows + 10, rows * 2]),
+      };
     default:
       return { op: "resizeDebugging", on: random.next() < 0.5 };
   }
@@ -513,7 +827,8 @@ function randomStep(random, diffs, state) {
 function randomResetOptions(random) {
   const options = {};
   if (random.next() < 0.5) options.forceSimpleRecompute = random.next() < 0.6;
-  if (random.next() < 0.5) options.includeEstimatedHeights = random.next() < 0.6;
+  if (random.next() < 0.5)
+    options.includeEstimatedHeights = random.next() < 0.6;
   if (random.next() < 0.5) options.resetRenderRange = random.next() < 0.6;
   return options;
 }
@@ -558,16 +873,25 @@ function handwritten(diffs) {
     { op: "options", spec: { expandUnchanged: true } },
     { op: "checkpoints", diff },
     { op: "layoutLineCount", diff, style: "split" },
-    { op: "options", spec: { hunkSeparators: "simple", disableFileHeader: true } },
+    {
+      op: "options",
+      spec: { hunkSeparators: "simple", disableFileHeader: true },
+    },
     { op: "checkpoints", diff },
-    { op: "options", spec: { hunkSeparators: { fn: "a" }, loadDiffFiles: true } },
+    {
+      op: "options",
+      spec: { hunkSeparators: { fn: "a" }, loadDiffFiles: true },
+    },
     { op: "compute", force: true, diff: null },
   ];
   for (const diff of Object.keys(diffs)) {
     if (diff === "huge1m" || diff === "mismatch") continue;
     scenarios.push({
       name: `edge:${diff}`,
-      metrics: diff.startsWith("huge") || diff.startsWith("long") ? METRICS.upstreamTest : null,
+      metrics:
+        diff.startsWith("huge") || diff.startsWith("long")
+          ? METRICS.upstreamTest
+          : null,
       options: {},
       steps: full(diff),
     });
@@ -616,7 +940,15 @@ function handwritten(diffs) {
       { op: "checkpointBeforeTop", top: 9_000_000, hunkLineCount: 3_000 },
       { op: "checkpointBeforeTop", top: 9_000_000, hunkLineCount: 7 },
       { op: "checkpointBeforeTop", top: 9_000_000, hunkLineCount: 0 },
-      { op: "deltas", entries: [[0, 7], [2_999, -2], [3_000, 4], [500_000, 1.5]] },
+      {
+        op: "deltas",
+        entries: [
+          [0, 7],
+          [2_999, -2],
+          [3_000, 4],
+          [500_000, 1.5],
+        ],
+      },
       { op: "checkpoints", diff: "huge1m" },
       { op: "compute", force: true, diff: null },
       { op: "layoutLineCount", diff: "huge1m", style: "split" },
@@ -633,7 +965,18 @@ function handwritten(diffs) {
       steps: [
         { op: "layoutDiff", diff },
         { op: "compute", force: true, diff: null },
-        { op: "deltas", entries: [[0, 7], [1, -2.5], [2_999, 3], [3_000, 12.5], [3_001, -7], [5_999, 0.25], [6_000, 3]] },
+        {
+          op: "deltas",
+          entries: [
+            [0, 7],
+            [1, -2.5],
+            [2_999, 3],
+            [3_000, 12.5],
+            [3_001, -7],
+            [5_999, 0.25],
+            [6_000, 3],
+          ],
+        },
         { op: "compute", force: false, diff: null },
         { op: "checkpoints", diff },
         { op: "fileAnnotationHeight", height: 31.5 },
@@ -675,15 +1018,33 @@ function handwritten(diffs) {
       { op: "expandedLineCount", diff: "long", style: "split" },
     ],
   });
-  for (const diff of ["longTrailing", "longLeading", "bigChange", "bigChangeNew", "bigChangeOld", "bigChangeAligned"]) {
-    for (const spec of [{ expandUnchanged: true }, { diffStyle: "unified" }, { diffStyle: "unified", expandUnchanged: true }]) {
+  for (const diff of [
+    "longTrailing",
+    "longLeading",
+    "bigChange",
+    "bigChangeNew",
+    "bigChangeOld",
+    "bigChangeAligned",
+  ]) {
+    for (const spec of [
+      { expandUnchanged: true },
+      { diffStyle: "unified" },
+      { diffStyle: "unified", expandUnchanged: true },
+    ]) {
       scenarios.push({
         name: `edge:checkpoints:${diff}:${spec.diffStyle ?? "split"}:${spec.expandUnchanged ?? false}`,
         metrics: METRICS.fractional,
         options: spec,
         steps: [
           { op: "layoutDiff", diff },
-          { op: "deltas", entries: [[5, 7], [2_990, -2.5], [3_100, 4]] },
+          {
+            op: "deltas",
+            entries: [
+              [5, 7],
+              [2_990, -2.5],
+              [3_100, 4],
+            ],
+          },
           { op: "checkpoints", diff },
           { op: "layoutLineCount", diff, style: "split" },
           { op: "layoutLineCount", diff, style: "unified" },
@@ -709,7 +1070,15 @@ function handwritten(diffs) {
     });
   }
   // The file annotation: sides must match for one-sided diffs.
-  for (const [diff, side] of [["new", "additions"], ["new", "deletions"], ["deleted", "additions"], ["deleted", "deletions"], ["multi1", "additions"], ["multi1", "deletions"], ["noHunks", "additions"]]) {
+  for (const [diff, side] of [
+    ["new", "additions"],
+    ["new", "deletions"],
+    ["deleted", "additions"],
+    ["deleted", "deletions"],
+    ["multi1", "additions"],
+    ["multi1", "deletions"],
+    ["noHunks", "additions"],
+  ]) {
     scenarios.push({
       name: `edge:fileAnnotation:${diff}:${side}`,
       metrics: null,
@@ -721,7 +1090,13 @@ function handwritten(diffs) {
         { op: "hasFileAnnotations", diff },
         { op: "annotations", list: [{ side, lineNumber: 2, metadata: 1 }] },
         { op: "hasFileAnnotations", diff },
-        { op: "annotations", list: [{ side, lineNumber: 2, metadata: 1 }, { side: "additions", lineNumber: 0, metadata: 2 }] },
+        {
+          op: "annotations",
+          list: [
+            { side, lineNumber: 2, metadata: 1 },
+            { side: "additions", lineNumber: 0, metadata: 2 },
+          ],
+        },
         { op: "hasFileAnnotations", diff },
         { op: "fileAnnotationHeight", height: 24 },
         { op: "fileAnnotationHeight", height: 24 },
@@ -759,30 +1134,50 @@ function handwritten(diffs) {
     {},
   ];
   for (const diff of ["twoHunks", "partial0", "noeofBoth"]) {
-    const steps = [{ op: "layoutDiff", diff }, { op: "compute", force: true, diff: null }];
+    const steps = [
+      { op: "layoutDiff", diff },
+      { op: "compute", force: true, diff: null },
+    ];
     for (const spec of flips) {
       steps.push({ op: "renderRange", set: true });
       steps.push({ op: "deltas", entries: [[0, 7]] });
       steps.push({ op: "checkpoints", diff });
       steps.push({ op: "options", spec });
     }
-    scenarios.push({ name: `edge:flips:${diff}`, metrics: METRICS.upstreamTest, options: {}, steps });
+    scenarios.push({
+      name: `edge:flips:${diff}`,
+      metrics: METRICS.upstreamTest,
+      options: {},
+      steps,
+    });
   }
   // Expansion of every hunk, including the trailing pseudo-hunk.
   for (const diff of ["twoHunks", "multi3", "gaps1", "thresholds", "long"]) {
     const count = diffsOf(diff, diffs).hunks.length;
-    const steps = [{ op: "layoutDiff", diff }, { op: "compute", force: true, diff: null }];
+    const steps = [
+      { op: "layoutDiff", diff },
+      { op: "compute", force: true, diff: null },
+    ];
     for (let hunkIndex = 0; hunkIndex <= count; hunkIndex++) {
       for (const direction of ["up", "down", "both"]) {
         steps.push({ op: "expand", hunkIndex, direction, count: 5 });
         steps.push({ op: "checkpoints", diff });
-        steps.push({ op: "layoutLineCount", diff, style: hunkIndex % 2 === 0 ? "split" : "unified" });
+        steps.push({
+          op: "layoutLineCount",
+          diff,
+          style: hunkIndex % 2 === 0 ? "split" : "unified",
+        });
       }
     }
     steps.push({ op: "expand", hunkIndex: 0, direction: "both", count: null });
     steps.push({ op: "expandedLineCount", diff, style: "split" });
     steps.push({ op: "expandedLineCount", diff, style: "unified" });
-    scenarios.push({ name: `edge:expand:${diff}`, metrics: METRICS.upstreamTest, options: {}, steps });
+    scenarios.push({
+      name: `edge:expand:${diff}`,
+      metrics: METRICS.upstreamTest,
+      options: {},
+      steps,
+    });
   }
   return scenarios;
 }
@@ -792,12 +1187,17 @@ function diffsOf(name, diffs) {
 }
 
 export async function buildS12bLayout(oracle, random, corpusMocks) {
-  const { VirtualizedFileDiff } = await import(oracle.pierre("components/VirtualizedFileDiff.js"));
+  const { VirtualizedFileDiff } = await import(
+    oracle.pierre("components/VirtualizedFileDiff.js")
+  );
   const diffs = await buildDiffPool(oracle, random, corpusMocks);
   const scenarios = [...handwritten(diffs)];
   for (let index = 0; index < 260; index++) {
     scenarios.push(randomScenario(random, diffs, index));
   }
-  const cases = scenarios.map((scenario) => ({ scenario, ...runScenario(VirtualizedFileDiff, diffs, scenario) }));
+  const cases = scenarios.map((scenario) => ({
+    scenario,
+    ...runScenario(VirtualizedFileDiff, diffs, scenario),
+  }));
   return { diffs, cases };
 }

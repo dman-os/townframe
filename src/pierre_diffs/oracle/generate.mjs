@@ -10,25 +10,25 @@
 //
 // Inputs never contain lone surrogates: Rust `String` cannot carry them.
 import { readFileSync, writeFileSync } from "node:fs";
-import { crc32, deflateRawSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crc32, deflateRawSync } from "node:zlib";
 import { ensureOracle, pins } from "./ensure.mjs";
-import { buildVirtualizer } from "./virtualizer_scenarios.mjs";
 import { buildS11aUtils } from "./s11a_cases.mjs";
 import { buildS11aManagers } from "./s11a_managers.mjs";
 import { buildS11bInteraction } from "./s11b_interaction.mjs";
 import { buildS12aOptions } from "./s12a_file_diff.mjs";
 import { buildS12aLifecycle } from "./s12a_lifecycle.mjs";
+import { buildS12bLayout } from "./s12b_layout.mjs";
 import { buildS12bRender } from "./s12b_render.mjs";
 import { buildS12bVirtualized } from "./s12b_virtualized.mjs";
-import { buildS12bLayout } from "./s12b_layout.mjs";
 import { buildS12bWindow } from "./s12b_window.mjs";
 import { buildS12cCodeView } from "./s12c_code_view.mjs";
 import { buildS12dCodeViewScroll } from "./s12d_code_view_scroll.mjs";
 import { buildS12eCodeViewShell } from "./s12e_code_view_shell.mjs";
 import { buildS12fCodeViewRender } from "./s12f_code_view_render.mjs";
 import { stubHighlighter } from "./stub_highlighter.mjs";
+import { buildVirtualizer } from "./virtualizer_scenarios.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const goldenDir = join(here, "golden");
@@ -2086,11 +2086,22 @@ const outputs = {
   "s12b_render.json": await buildS12bRender(oracle, makeRandom(0x5eed0f)),
   // After the render oracle and before any oracle that measures the scrollbar
   // gutter: the published module caches the measurement for the process.
-  "s12b_virtualized.json": await buildS12bVirtualized(oracle, makeRandom(0x5eed12)),
+  "s12b_virtualized.json": await buildS12bVirtualized(
+    oracle,
+    makeRandom(0x5eed12),
+  ),
   // Renders items through the published `FileDiff` too (its theme styles read
   // the shared highlighter's registry), so it runs before `buildHighlights`.
-  "s12e_code_view_shell.json": await buildS12eCodeViewShell(oracle, makeRandom(0x5eed15), corpusMocks),
-  "s12f_code_view_render.json": await buildS12fCodeViewRender(oracle, makeRandom(0x5eed16), corpusMocks),
+  "s12e_code_view_shell.json": await buildS12eCodeViewShell(
+    oracle,
+    makeRandom(0x5eed15),
+    corpusMocks,
+  ),
+  "s12f_code_view_render.json": await buildS12fCodeViewRender(
+    oracle,
+    makeRandom(0x5eed16),
+    corpusMocks,
+  ),
   "jsdiff.json": buildJsdiff(),
   "scanners.json": buildScanners(),
   "types.json": buildTypes(),
@@ -2105,13 +2116,33 @@ const outputs = {
     ...(await buildS11aUtils(oracle, makeRandom(0x5eed0a))),
     managers: await buildS11aManagers(oracle, makeRandom(0x5eed0b)),
   },
-  "s12a.json": await buildS12aOptions(oracle, makeRandom(0x5eed0d), sharedDiffs().slice(0, 6)),
+  "s12a.json": await buildS12aOptions(
+    oracle,
+    makeRandom(0x5eed0d),
+    sharedDiffs().slice(0, 6),
+  ),
   "s11b.json": await buildS11bInteraction(oracle, makeRandom(0x5eed0c)),
   "s12a_lifecycle.json": await buildS12aLifecycle(oracle, makeRandom(0x5eed0e)),
-  "s12b_layout.json": await buildS12bLayout(oracle, makeRandom(0x5eed10), corpusMocks),
-  "s12b_window.json": await buildS12bWindow(oracle, makeRandom(0x5eed11), corpusMocks),
-  "s12c_code_view.json": await buildS12cCodeView(oracle, makeRandom(0x5eed13), corpusMocks),
-  "s12d_code_view_scroll.json": await buildS12dCodeViewScroll(oracle, makeRandom(0x5eed14), corpusMocks),
+  "s12b_layout.json": await buildS12bLayout(
+    oracle,
+    makeRandom(0x5eed10),
+    corpusMocks,
+  ),
+  "s12b_window.json": await buildS12bWindow(
+    oracle,
+    makeRandom(0x5eed11),
+    corpusMocks,
+  ),
+  "s12c_code_view.json": await buildS12cCodeView(
+    oracle,
+    makeRandom(0x5eed13),
+    corpusMocks,
+  ),
+  "s12d_code_view_scroll.json": await buildS12dCodeViewScroll(
+    oracle,
+    makeRandom(0x5eed14),
+    corpusMocks,
+  ),
   "../../highlights/data/highlights_data.json": highlightsData(),
 };
 
@@ -2146,7 +2177,9 @@ for (const [name, value] of Object.entries(outputs)) {
     } catch {
       // missing golden counts as drift
     }
-    const same = compressed ? current !== null && Buffer.compare(current, content) === 0 : current === content;
+    const same = compressed
+      ? current !== null && Buffer.compare(current, content) === 0
+      : current === content;
     if (!same) {
       console.error(`golden drift: ${file}`);
       drift = true;

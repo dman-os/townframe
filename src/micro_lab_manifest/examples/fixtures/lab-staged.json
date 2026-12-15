@@ -1,9 +1,7 @@
 {
   "components": {
     "component": {
-      "heads": [
-        "zCGdi4E1pzXwwfvL1EvMCbU4JeNKbdedDFbLSXA6Qvo5P"
-      ],
+      "heads": ["zCGdi4E1pzXwwfvL1EvMCbU4JeNKbdedDFbLSXA6Qvo5P"],
       "ref": "dtxt:datum:zEZsvCK3n1kTnyYQH124D4NQShdHfCFN2HzV3bYPgcYXo/org.example.daybook.cartridge.component/1.0.0/component"
     }
   },

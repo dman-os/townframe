@@ -134,7 +134,8 @@ for (const [file, member, reason] of dropped) {
 const closure = readPsv("parity/closure.psv");
 markdown += `\n## FileDiff and CodeView closure (${closure.length} modules)\n\n`;
 markdown += readFileSync(join(crateDir, "parity/closure_notes.md"), "utf8");
-markdown += "\n| upstream file | LOC | class | slice | reason | first imported by |\n|---|---:|---|---|---|---|\n";
+markdown +=
+  "\n| upstream file | LOC | class | slice | reason | first imported by |\n|---|---:|---|---|---|---|\n";
 for (const [file, loc, cls, slice, reason, from] of closure) {
   markdown += `| \`${file}\` | ${loc} | ${cls} | ${slice} | ${reason.replaceAll("|", "\\|")} | \`${from}\` |\n`;
 }
