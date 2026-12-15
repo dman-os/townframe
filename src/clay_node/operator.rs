@@ -11,6 +11,7 @@ use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_blobs_core::PutBlob;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DocScope;
@@ -28,6 +29,7 @@ use big_cartridges_core::Digest;
 use big_cartridges_core::MicroContribution;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::RoutineUse;
+use big_cartridges_core::Version;
 use big_cartridges_core::WasmComponent;
 use big_cartridges_core::protocol::CartridgeGrantRecord;
 use big_cartridges_core::protocol::CartridgesError;
@@ -44,6 +46,7 @@ use big_cartridges_core::registry::version_key;
 use big_cartridges_core::registry::version_pin;
 use method_core::ByteBody;
 use method_core::Unary;
+use serde::Deserialize;
 use service_client_core_rs::Client;
 use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransport;
@@ -63,6 +66,30 @@ use utils_rs::prelude::ferr;
 
 /// The component key a package's wasm is published under, as `big_cartridges`' importer names it.
 const COMPONENT: &str = "component";
+/// The component key a service cartridge's wasm is published under.
+const SERVICE_COMPONENT: &str = "handler";
+
+/// The staged component placeholder the registry replaces with the pin it writes.
+fn staged_wasm(key: &str, digest: Digest, size: u64) -> Component {
+    Component::Wasm(WasmComponent {
+        // A provisional reference: the registry answers the stage with the pin it wrote the
+        // component under, and that is what gets published.
+        bytes: DatumPin::new(
+            Location::new(
+                DatumReference::new(
+                    ReferenceDocId::SelfDoc,
+                    DatumKey::new("staged", key.as_bytes().to_vec()).expect("a valid datum key"),
+                ),
+                None,
+            )
+            .expect("a location without a fragment is valid"),
+        ),
+        digest,
+        size,
+        media_type: "application/wasm".to_owned(),
+        extra: Default::default(),
+    })
+}
 
 /// The operator's port as the generic XRPC client takes it. That client, unlike the protocol
 /// clients the catalog holds, carries a byte body, which uploading a component needs.
@@ -140,47 +167,14 @@ impl Operator {
             Some(serde_json::Value::String(authority)) => Some(authority),
             Some(_) => return Err(ferr!("the package manifest's `authority` is not a string")),
         };
-        let publisher = self
-            .call(GetPublisher {})
-            .await
-            .wrap_err("reading the node's publisher")?
-            .publisher;
-        let id = CartridgeId::new(&publisher, &name)
-            .wrap_err("the package manifest's `id` is not a cartridge name")?;
-        let installs = self
-            .call(ListCartridgeInstalls {})
-            .await
-            .wrap_err("listing the node's installs")?
-            .installs;
-        if installs.iter().any(|record| record.cartridge_id == id) {
+        let (id, installed) = self.bundled_cartridge(&name).await?;
+        if installed {
             return Ok(id);
         }
-        let version: big_cartridges_core::Version = format!("{package_version}.0.0")
+        let version: Version = format!("{package_version}.0.0")
             .parse()
             .expect("an integer with two zeroes is a semver");
-
-        let put = self
-            .call(MintBlobsCapability {
-                capability: None,
-                scope: BlobsScope {
-                    put: true,
-                    ..BlobsScope::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            })
-            .await
-            .wrap_err("minting the component's upload handle")?
-            .capability_id;
-        let uploaded = self
-            .0
-            .call_with_metadata(
-                Envelope::new(RequestContext::root(), PutBlob { capability: put })
-                    .with_body(Body::Bytes(ByteBody::from_bytes(component))),
-            )
-            .await
-            .wrap_err("uploading the component")?
-            .output;
+        let (digest, size) = self.upload_component(component).await?;
         let staged = self
             .call(StageCartridgeVersion {
                 id: id.clone(),
@@ -189,25 +183,7 @@ impl Operator {
                 sidecars: BTreeMap::new(),
                 components: BTreeMap::from([(
                     COMPONENT.to_owned(),
-                    Component::Wasm(WasmComponent {
-                        // A provisional reference: the registry answers the stage with the pin
-                        // it wrote the component under, and that is what gets published.
-                        bytes: DatumPin::new(
-                            Location::new(
-                                DatumReference::new(
-                                    ReferenceDocId::SelfDoc,
-                                    DatumKey::new("staged", COMPONENT.as_bytes().to_vec())
-                                        .expect("a valid datum key"),
-                                ),
-                                None,
-                            )
-                            .expect("a location without a fragment is valid"),
-                        ),
-                        digest: Digest(uploaded.blob_id.to_bytes32()),
-                        size: uploaded.length_octets,
-                        media_type: "application/wasm".to_owned(),
-                        extra: Default::default(),
-                    }),
+                    staged_wasm(COMPONENT, digest, size),
                 )]),
             })
             .await;
@@ -232,13 +208,163 @@ impl Operator {
             Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
             Err(error) => return Err(error).wrap_err("staging the package"),
         }
+        self.install_published(&id, &version, big_cartridges_core::config::Component::Micro)
+            .await?;
+        Ok(id)
+    }
 
+    /// Installs a service cartridge the host bundles under the node's own publisher DID, with its
+    /// nodule enabled, and answers its id.
+    ///
+    /// `recipe_json` is the recipe a service's build emits: `name`, `version`, `authority`,
+    /// `lexicons`, `permbinds` and `nodule` (its `handler` artifact is recomputed from the
+    /// uploaded component). Nothing is granted: the service reaches only what the operator grants
+    /// it afterwards. Reinstalling an already-installed id leaves it exactly as it is, like
+    /// [`Self::install_package`].
+    pub async fn install_service(
+        &self,
+        recipe_json: &[u8],
+        component: Vec<u8>,
+    ) -> Res<CartridgeId> {
+        #[derive(Deserialize)]
+        struct Handler {
+            digest: Digest,
+            size: u64,
+        }
+        #[derive(Deserialize)]
+        struct ServiceRecipe {
+            handler: Handler,
+            name: String,
+            version: Version,
+            #[serde(default)]
+            authority: Option<String>,
+            #[serde(default)]
+            lexicons: BTreeMap<Nsid, serde_json::Value>,
+            #[serde(default)]
+            permbinds: BTreeMap<String, Permbind>,
+            nodule: big_cartridges_core::Nodule,
+        }
+        let recipe: ServiceRecipe =
+            serde_json::from_slice(recipe_json).wrap_err("the service recipe is not JSON")?;
+        if recipe.handler.size != component.len() as u64
+            || recipe.handler.digest != Digest::of(&component)
+        {
+            return Err(ferr!("the service handler does not match the recipe"));
+        }
+        let (id, installed) = self.bundled_cartridge(&recipe.name).await?;
+        if installed {
+            return Ok(id);
+        }
+        let lexicons = recipe
+            .lexicons
+            .into_iter()
+            .map(|(nsid, file)| {
+                Ok((
+                    nsid,
+                    serde_json::from_value(file).wrap_err("a service Lexicon is not an object")?,
+                ))
+            })
+            .collect::<Res<BTreeMap<_, _>>>()?;
+        let (digest, size) = self.upload_component(component).await?;
+        let staged = self
+            .call(StageCartridgeVersion {
+                id: id.clone(),
+                version: recipe.version.clone(),
+                lexicons,
+                sidecars: BTreeMap::new(),
+                components: BTreeMap::from([(
+                    SERVICE_COMPONENT.to_owned(),
+                    staged_wasm(SERVICE_COMPONENT, digest, size),
+                )]),
+            })
+            .await;
+        match staged {
+            Ok(mut envelope) => {
+                envelope.authority = recipe.authority;
+                envelope.permbinds = recipe.permbinds;
+                envelope.nodule = Some(recipe.nodule);
+                envelope
+                    .validate()
+                    .wrap_err("the service does not make a valid cartridge")?;
+                self.call(PublishCartridgeVersion { envelope })
+                    .await
+                    .wrap_err("publishing the service")?;
+            }
+            Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
+            Err(error) => return Err(error).wrap_err("staging the service"),
+        }
+        self.install_published(
+            &id,
+            &recipe.version,
+            big_cartridges_core::config::Component::Nodule,
+        )
+        .await?;
+        Ok(id)
+    }
+
+    /// The node's publisher id for `name`, and whether that cartridge is already installed.
+    async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, bool)> {
+        let publisher = self
+            .call(GetPublisher {})
+            .await
+            .wrap_err("reading the node's publisher")?
+            .publisher;
+        let id = CartridgeId::new(&publisher, name)
+            .wrap_err("the bundled cartridge's name is not a cartridge name")?;
+        let installs = self
+            .call(ListCartridgeInstalls {})
+            .await
+            .wrap_err("listing the node's installs")?
+            .installs;
+        let installed = installs.iter().any(|record| record.cartridge_id == id);
+        Ok((id, installed))
+    }
+
+    /// Uploads one component into the blob store and returns the digest and length the registry
+    /// stages it under.
+    async fn upload_component(&self, component: Vec<u8>) -> Res<(Digest, u64)> {
+        let put = self
+            .call(MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..BlobsScope::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            })
+            .await
+            .wrap_err("minting the component's upload handle")?
+            .capability_id;
+        let uploaded = self
+            .0
+            .call_with_metadata(
+                Envelope::new(RequestContext::root(), PutBlob { capability: put })
+                    .with_body(Body::Bytes(ByteBody::from_bytes(component))),
+            )
+            .await
+            .wrap_err("uploading the component")?
+            .output;
+        Ok((
+            Digest(uploaded.blob_id.to_bytes32()),
+            uploaded.length_octets,
+        ))
+    }
+
+    /// Pins the published version at the registry document's heads, installs it and enables
+    /// `component`. The version must already be published (or staged/published by the caller).
+    async fn install_published(
+        &self,
+        id: &CartridgeId,
+        version: &Version,
+        component: big_cartridges_core::config::Component,
+    ) -> Res<()> {
         let doc_id = self
             .call(GetCartridge { id: id.clone() })
             .await
             .wrap_err("reading the published cartridge")?
             .doc_id;
-        let key = version_key(&version);
+        let key = version_key(version);
         let reader = self
             .call(MintDocCapability {
                 capability: None,
@@ -265,23 +391,24 @@ impl Operator {
             .wrap_err("reading the published version's heads")?
             .heads;
         self.call(InstallCartridge {
-            cartridge: version_pin(doc_id, &version, heads),
+            cartridge: version_pin(doc_id, version, heads),
         })
         .await
         .wrap_err("installing the package")?;
         self.call(SetCartridgeEnabled {
             cartridge_id: id.clone(),
-            component: big_cartridges_core::config::Component::Micro,
+            component,
             enabled: true,
         })
         .await
-        .wrap_err("enabling the package's micro")?;
-        Ok(id)
+        .wrap_err("enabling the installed component")?;
+        Ok(())
     }
 
-    /// Every installed cartridge that contributes a micro, with what it declares and what it is
-    /// granted, for the host's consent surface. A cartridge with no micro (the node's own core
-    /// among them) is not a Clay host's to show.
+    /// Every installed cartridge that contributes a micro or a nodule service, with what it
+    /// declares and what it is granted, for the host's consent surface. The node's own core
+    /// cartridge is the node's fixed infrastructure and is not shown; other nodule-only services
+    /// (such as the forge reader) stay visible for their `#net` and other grants.
     pub async fn access(&self) -> Res<Vec<CartridgeAccess>> {
         let installs = self
             .call(ListCartridgeInstalls {})
@@ -301,7 +428,10 @@ impl Operator {
                 })
                 .await
                 .wrap_err("resolving an install's pin")?;
-            if resolved.cartridge.micro().is_none() {
+            let cartridge = &resolved.cartridge;
+            if cartridge.micro().is_none()
+                && !(cartridge.nodule().is_some() && cartridge.id.name != "core")
+            {
                 continue;
             }
             let (own, others) = grants
