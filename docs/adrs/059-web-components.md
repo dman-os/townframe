@@ -84,11 +84,16 @@ sets.
 - **Attributes (serialisable, selectable, present in SSR):** `slot`, `hidden`, the state of the mount (`data-state`,
   mirroring what a part carries, §2.3), and the sheet attribute `data-ct-sheet` (§2.5). The mount's *identity* is the
   tag, so there is no `micro=` or `presentation=` attribute: nothing needs to read one and SSR already emits the tag.
-- **Properties (typed, never serialised):** the props of a presentation, when it has any. Today a presentation takes none
-  (ADR 032 first slice: a details presentation asks the shell which row is open through a call), and ADR 050 §9 defers
-  props on views. Step 2 adds none. When props arrive they are a property per prop, set by the host, validated against
-  the manifest's declared type at the boundary, and the capability prop is checked by the host (micro embed contract).
-  A prop is never an attribute, so the wire carries no stringly-typed props and SSR output never has to render one.
+- **Presentation inputs (typed, never reflected in markup):** an internal supplier passes a complete CBOR value and
+  an ordered list of borrowed capabilities when redeeming a view. The optional `props` LexRef on the view names the
+  schema. The host validates values and link positions before activation and on every update. A tagged index selects
+  a handle; an ID, tag name or object shaped like a link grants nothing. A view with no input declaration takes no input.
+  Each redemption owns a separate stream. Its current value is available before first render. `set-props` accepts
+  a revision without entering the child store; a later renderer turn delivers the latest accepted snapshot to the
+  same surface. Equal values with the same links are silent. Rejected edits leave the previous view in place.
+  A bound action runs asynchronously on its owner's executor. Replacing the snapshot releases references, not
+  authority held by another recipient. Dropping the action guard or closing the owner revokes all its copies.
+  This is the micro-to-micro contract, not a JavaScript property API for outside callers (§2.8).
 - **Reflecting:** the element reflects nothing back from the guest. State flows host-to-element only, so the element is
   never a second source of truth for the micro's state.
 - **Lifecycle belongs to the host.** The native adapter creates and drops a mount session through `MountedComponent`
@@ -339,6 +344,8 @@ separately; a browser engine probe is not a desktop or mobile application test.
    theming a nested micro with `::part()` and nothing else.
 6. **Slots** (§2.4): the interpreter's light/shadow child rule, the shell's list and details frames and ADR 058's rack as
    the first slotted presentations, event and focus tests on Wry.
+   **6b — Micro contracts** (§2.2): discover a view through a collection row, mount it twice with independent inputs
+   and delegate a callback. The target still owns selection, configuration and ordering.
 7. **External hosting** (§2.8): the unregistered base class and `ct.define`, a plain-HTML page and a Solid page
    embedding one micro, the cross-framework test.
 
