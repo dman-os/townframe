@@ -351,6 +351,10 @@ pub use crate::portable::Migration;
 /// INSTR: process-wide SQLite counters: write leases, read leases, write-gate wait ns, worker jobs, worker busy ns.
 pub static INSTR_SQL: [std::sync::atomic::AtomicU64; 5] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 5]; // INSTR
+/// INSTR: how long write leases were held (permit acquired to lease dropped): [longest ns, total ns,
+/// count]. A test zeroes it before an operation and reads it after, to see the longest writer hold.
+pub static INSTR_WRITE_HOLD: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3]; // INSTR
 /// INSTR: every 16th lease's caller (first frames outside sqlite_rs, tokio, std and futures), counted by (write, frames).
 pub static INSTR_SQL_CALLERS: StdMutex<Option<std::collections::HashMap<String, u64>>> =
     StdMutex::new(None); // INSTR
@@ -537,6 +541,7 @@ pub(crate) struct Lease {
     _permit: Permit,
     db: Arc<DbInner>,
     write: bool,
+    held_since: std::time::Instant, // INSTR
 }
 
 impl Lease {
@@ -551,6 +556,13 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        if self.write {
+            // INSTR
+            let held = self.held_since.elapsed().as_nanos() as u64; // INSTR
+            INSTR_WRITE_HOLD[0].fetch_max(held, Ordering::Relaxed); // INSTR
+            INSTR_WRITE_HOLD[1].fetch_add(held, Ordering::Relaxed); // INSTR
+            INSTR_WRITE_HOLD[2].fetch_add(1, Ordering::Relaxed); // INSTR
+        } // INSTR
         if let Some(slot) = self.slot.take() {
             self.db.return_slot(self.write, slot);
         }
@@ -623,6 +635,7 @@ impl Database {
             _permit: permit,
             db: Arc::clone(&self.inner),
             write,
+            held_since: std::time::Instant::now(), // INSTR
         };
         let slot = if write {
             self.inner.writer.lock().expect(ERROR_MUTEX).take()

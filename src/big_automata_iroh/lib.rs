@@ -14,6 +14,11 @@
 //! The protocols' laws live in `big_automata::replay` and `big_automata::sync::rpc`; this crate
 //! adds no protocol semantics.
 
+// The e2e module spawns the driver loop, whose `Send` is decided there (ADR 062 section 7): proving
+// it is a cycle of opaque futures (`Driver::run` -> `update_routes` -> `Pool::drive`) deeper than the
+// default limit of 128 (rustc `recursion_depth_exceeding_limit`, future-incompatible).
+#![cfg_attr(test, recursion_limit = "256")]
+
 mod client;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod e2e;

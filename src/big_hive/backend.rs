@@ -82,7 +82,6 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata_sqlite::SqlitePartTx;
-use future_form::FutureForm;
 use future_form::Sendable;
 use futures::future::BoxFuture;
 use keyhive_codec::traits::Decode;
@@ -310,11 +309,6 @@ pub trait Backend {
     /// latest change, a tombstone for a deleted one.
     type Trees: RevSource<Key = SedimentreeId, Value = (), Selector = ()>;
 
-    /// The future form the hive runs in: `Sendable` when its futures are `Send` (so its loops can
-    /// be `tokio::spawn`ed), `Local` when they are not (the browser's). The Hub driver boxes the
-    /// Document loops in it, and asks the embedder's `Spawn` for it.
-    type Form: FutureForm;
-
     /// The change feed. A clone of the store's own, so every stream shares its commit watch.
     fn trees(&self) -> Self::Trees;
 
@@ -367,12 +361,12 @@ pub trait Backend {
 }
 
 /// The stores of a hive's database behind [`Backend`].
-pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
+pub struct SqliteBackend<D: SqliteDb, M, W, S, N> {
     db: D,
     executor: Executor<D, M, Ref, W>,
     trees: SedimentreeStore<D, M>,
     parts: HivePartStore<D>,
-    translator: Translator<K, S, N>,
+    translator: Translator<S, N>,
     trap: Trap,
     /// The Keyline of the same database, asked who may write a document and what its
     /// revocations retained. Nothing of it is cached: every verdict is a function of the
@@ -387,14 +381,14 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     pub(crate) ignore_watermark: std::sync::atomic::AtomicBool,
 }
 
-impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
+impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
     /// `trees` and `parts` are the stores `executor` writes through (clones of its own).
     pub fn new(
         db: D,
         executor: Executor<D, M, Ref, W>,
         trees: SedimentreeStore<D, M>,
         parts: HivePartStore<D>,
-        translator: Translator<K, S, N>,
+        translator: Translator<S, N>,
         trap: Trap,
     ) -> Self {
         Self {
@@ -613,13 +607,12 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
     }
 }
 
-impl<D, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K>
+impl<D, M, W, S, N> SqliteBackend<D, M, W, S, N>
 where
     D: SqliteDb,
     M: DepthMetric,
-    S: Signer<K>,
+    S: Signer<Sendable>,
     N: Directory,
-    K: FutureForm,
 {
     /// The heads of `doc`'s tree, or `None` for a tree never written: what two nodes that hold the
     /// same history agree on whatever its loose/fragment layout.
@@ -649,17 +642,15 @@ where
     }
 }
 
-impl<D, M, W, S, N, K> Backend for SqliteBackend<D, M, W, S, N, K>
+impl<D, M, W, S, N> Backend for SqliteBackend<D, M, W, S, N>
 where
     D: SqliteDb,
     M: DepthMetric + Send + Sync + 'static,
     W: Encode + Decode,
-    K: FutureForm,
-    S: Signer<K>,
+    S: Signer<Sendable>,
     N: Directory,
 {
     type Trees = SedimentreeStore<D, M>;
-    type Form = K;
 
     fn trees(&self) -> Self::Trees {
         self.trees.clone()
@@ -877,7 +868,7 @@ where
 /// The founding's own transaction writes a document's first history through the same translator
 /// and executor as every other write, so the rows of a founded document are the rows a write of
 /// the same changes makes, whichever way it came to be.
-impl<D, M, W, S, N> Founder<D> for SqliteBackend<D, M, W, S, N, Sendable>
+impl<D, M, W, S, N> Founder<D> for SqliteBackend<D, M, W, S, N>
 where
     D: SqliteDb,
     M: DepthMetric + Send + Sync + 'static,

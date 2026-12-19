@@ -195,7 +195,7 @@ impl<C> std::ops::Deref for Watched<C> {
     }
 }
 
-impl<C: Cipher> Cipher for Watched<C> {
+impl<C: Cipher + Sync> Cipher for Watched<C> {
     async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
         let asked = plains.clone();
         let prepared = self.inner.prepare_encrypt(doc, plains).await?;

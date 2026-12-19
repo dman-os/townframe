@@ -45,6 +45,8 @@ use sqlite_rs::QueryExecutor as _;
 use sqlite_rs::SqliteDb;
 use tokio::task::JoinHandle;
 
+mod costs;
+
 use super::*;
 use crate::declared::GroupPartPolicy;
 use crate::executor::suite::file_db;
@@ -103,12 +105,17 @@ struct World<D: SqliteDb> {
 
 impl<D: SqliteDb> World<D> {
     async fn open(db: D, scope: GroupScope) -> Self {
-        Self::over(db.clone(), db, scope).await
+        Self::open_with(db, scope, tiny()).await
+    }
+
+    /// [`open`](Self::open) with a worker tuned by `config`.
+    async fn open_with(db: D, scope: GroupScope, config: Config) -> Self {
+        Self::over(db.clone(), db, scope, config).await
     }
 
     /// The stores of the world over `db`, and a worker over `worker`'s handle of the same database
     /// (a test that breaks the worker's writes gives it a handle of its own).
-    async fn over(db: D, worker: D, scope: GroupScope) -> Self {
+    async fn over(db: D, worker: D, scope: GroupScope, config: Config) -> Self {
         let open = |db: D| async move {
             SqlitePartStore::open(
                 db,
@@ -124,7 +131,7 @@ impl<D: SqliteDb> World<D> {
             .publishing(parts.clone());
         let heads = ScopeCell::new(scope);
         let (handle, stop, worker) = start(
-            tiny(),
+            config,
             Arc::new(web_time::Instant::now),
             worker.clone(),
             open(worker).await,
@@ -550,7 +557,7 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
         let db = file_db(&dir.path().join("hive.sqlite")).await;
         let (harness, worker) = (Flaky::new(db.clone()), Flaky::new(db));
         worker.control.disarm();
-        let mut world = World::over(harness, worker.clone(), GroupScope::All).await;
+        let mut world = World::over(harness, worker.clone(), GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(!world.crashed);
         world.stop().await.expect("the worker ends cleanly");
@@ -565,7 +572,7 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
         let db = file_db(&dir.path().join("hive.sqlite")).await;
         let worker = Flaky::new(db.clone());
         worker.control.arm(at, Break::Fail);
-        let mut world = World::over(Flaky::new(db.clone()), worker, GroupScope::All).await;
+        let mut world = World::over(Flaky::new(db.clone()), worker, GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(world.crashed, "the fault at write {at} was not reached");
         // the crash was already reaped by `quiesce`: nothing is left to stop

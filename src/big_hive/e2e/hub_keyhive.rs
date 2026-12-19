@@ -36,7 +36,7 @@ use crate::keyhive_driver::tests::world::peer;
 
 const SEED: [u8; 32] = [9; 32];
 
-static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
+pub(super) static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
         workers: 2,
         ..RuntimeConfig::default()

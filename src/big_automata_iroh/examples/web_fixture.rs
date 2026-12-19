@@ -22,6 +22,12 @@
 //! over iroh, `?mode=serve`) until part 1 is fully synced into a local store, and answers
 //! `synced <objects>`, the part's member count there, or `err <why>`.
 
+// The driver loop's `Send` is decided where it is spawned (ADR 062 section 7). Proving it
+// walks `Driver::run` -> `update_routes` -> `Pool::drive`, whose future type is the opaque future of
+// the driver itself, so the proof is a cycle of opaque types deeper than the default limit of 128
+// (rustc `recursion_depth_exceeding_limit`, future-incompatible).
+#![recursion_limit = "256"]
+
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
