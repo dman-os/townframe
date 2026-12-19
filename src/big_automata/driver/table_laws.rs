@@ -26,7 +26,10 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
     let peer = PeerKey::new(&[1; 32]);
     let other_peer = PeerKey::new(&[2; 32]);
     let parts = [PartKey::new(&[1]), PartKey::new(&[2]), PartKey::new(&[3])];
-    let (old, new) = (Generation::mint(), Generation::mint());
+    let (old, new) = {
+        let rng = crate::kit::Rng::os();
+        (Generation::mint(&rng), Generation::mint(&rng))
+    };
     let at = |generation, rev| PeerCursor { generation, rev };
     let read = |peer: &PeerKey, backend: &str| {
         let parts = parts.clone();

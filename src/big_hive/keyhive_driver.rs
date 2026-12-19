@@ -424,6 +424,8 @@ pub struct Config {
     /// only, as the executor does when it publishes one. The membership of the tree object in
     /// the group parts, which is what peers are served, is not narrowed by it.
     pub heads: crate::scope::ScopeWatch,
+    /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
+    pub observer: crate::Observer,
 }
 
 impl Default for Config {
@@ -433,6 +435,7 @@ impl Default for Config {
             event_memory: 4096,
             idle: Duration::from_secs(300),
             heads: crate::scope::ScopeWatch::default(),
+            observer: crate::Observer::default(),
         }
     }
 }
@@ -603,13 +606,20 @@ impl Handle {
             config.event_memory,
             config.heads,
         );
-        Self::attach(config.boundary, config.idle, clock, Arc::new(hive))
+        Self::attach(
+            config.boundary,
+            config.idle,
+            config.observer,
+            clock,
+            Arc::new(hive),
+        )
     }
 
     /// [`start`](Self::start) over a hive that is already made.
     pub(crate) fn attach<D, S, R>(
         boundary: crate::keyhive_boundary::Config,
         idle: Duration,
+        observer: crate::Observer,
         clock: Clock,
         hive: Arc<Hive<D, S, R>>,
     ) -> (
@@ -627,6 +637,7 @@ impl Handle {
         let driver = Driver {
             boundary,
             idle,
+            observer,
             lanes: BTreeMap::new(),
             lock: Lock::default(),
             shared_out: 0,
@@ -1142,6 +1153,77 @@ struct Done {
     answer: Answer,
 }
 
+/// What the observer is told of an answer: whose call, and whether it succeeded, not the bytes
+/// or the keys it carries (the commands around it name the work).
+impl std::fmt::Debug for Done {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn ok<T>(result: &Result<T, Fail>) -> &'static str {
+            match result {
+                Ok(_) => "Ok",
+                Err(Fail::Refused) => "Refused",
+                Err(Fail::Store(_)) => "StoreFailed",
+            }
+        }
+        let answer = match &self.answer {
+            Answer::Hydrate(result) => format!("Hydrate {}", ok(result)),
+            Answer::Encrypt(result) => format!("Encrypt {}", ok(result)),
+            Answer::Decrypt(result) => format!("Decrypt {}", ok(result)),
+            Answer::EpochKey(result) => format!("EpochKey {}", ok(result)),
+            Answer::Serve(result) => format!("Serve {}", ok(result)),
+            Answer::Apply(result) => format!("Apply {}", ok(result)),
+            Answer::Prekeys(result) => format!("Prekeys {result:?}"),
+            Answer::Begin(result) => format!("Begin {}", ok(result)),
+            Answer::Run(result) => format!("Run {}", ok(result)),
+            Answer::Commit(result) => format!("Commit {}", ok(result)),
+            Answer::Rollback(result) => format!("Rollback {}", ok(result)),
+            Answer::Reopen(gone) => format!("Reopen {gone:?}"),
+            Answer::Eligible(result) => format!("Eligible {result:?}"),
+            Answer::Cancelled => "Cancelled".into(),
+        };
+        write!(
+            formatter,
+            "Done({:?}, call {}, {answer})",
+            self.who, self.call
+        )
+    }
+}
+
+/// What the observer is told of an input: its variant and the names it carries, not the payloads
+/// or the reply channels.
+impl std::fmt::Debug for Input {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Name {
+                doc,
+                keyhive_doc,
+                who,
+                ..
+            } => write!(formatter, "Name({doc}, {keyhive_doc:?}, {who:?})"),
+            Input::PrepareEncrypt { doc, plains, .. } => {
+                write!(formatter, "PrepareEncrypt({doc}, {} plains)", plains.len())
+            }
+            Input::Decrypt { doc, payload, .. } => {
+                write!(formatter, "Decrypt({doc}, {} bytes)", payload.len())
+            }
+            Input::EpochKey { doc, epoch, .. } => write!(formatter, "EpochKey({doc}, {epoch:?})"),
+            Input::Serve { by, request, .. } => write!(formatter, "Serve({by:?}, {request:?})"),
+            Input::Settle { token, applied } => write!(formatter, "Settle({token}, {applied})"),
+            Input::Locked { by, op, .. } => write!(formatter, "Locked({by:?}, {op:?})"),
+            Input::Evict(doc) => write!(formatter, "Evict({doc})"),
+            Input::SessionOpened {
+                session,
+                principal,
+                by,
+            } => write!(
+                formatter,
+                "SessionOpened({session:?}, {principal:?}, {by:?})"
+            ),
+            Input::SessionClosed(session) => write!(formatter, "SessionClosed({session:?})"),
+            Input::Barrier(_) => formatter.write_str("Barrier"),
+        }
+    }
+}
+
 async fn call_hive<D, S, R>(
     hive: Arc<Hive<D, S, R>>,
     who: IndividualId,
@@ -1322,6 +1404,7 @@ impl EpochKeys {
 struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     boundary: crate::keyhive_boundary::Config,
     idle: Duration,
+    observer: crate::Observer,
     /// One machine per individual that has asked for anything, made when first asked. Each
     /// numbers its calls from a range of its own, so a call id (which is also a preparation's
     /// token) is the loop's.
@@ -1582,6 +1665,7 @@ where
     }
 
     fn input(&mut self, input: Input) {
+        self.observer.record("keyhive.input", &input);
         match input {
             Input::Name {
                 doc,
@@ -1721,6 +1805,7 @@ where
 
     /// Report an outcome to the machine that issued the call, once.
     fn feed(&mut self, done: Done) {
+        self.observer.record("keyhive.done", &done);
         let Done { who, call, answer } = done;
         match answer {
             Answer::Hydrate(result) => {
@@ -2078,6 +2163,7 @@ where
         issued: &mut Vec<BoxFuture<'static, Done>>,
         evictions: &mut Vec<(IndividualId, DocumentId)>,
     ) -> Option<Step> {
+        self.observer.record("keyhive.command", &(who, &cmd));
         let (id, work, shared) = match cmd {
             Command::Hydrate { call, doc } => (
                 call,

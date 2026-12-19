@@ -39,10 +39,14 @@ pub(crate) fn clock() -> Clock {
     Arc::new(web_time::Instant::now)
 }
 
+pub(crate) fn rng() -> big_automata::kit::Rng {
+    big_automata::kit::Rng::os()
+}
+
 /// A new, empty store on its own ephemeral database file.
 pub(crate) async fn fresh() -> Res<Store> {
     let db = RUNTIME.ephemeral(MIGRATIONS)?;
-    Store::open(db, clock()).await
+    Store::open(db, clock(), rng()).await
 }
 
 #[derive(Clone)]

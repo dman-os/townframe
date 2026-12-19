@@ -96,7 +96,7 @@ fn start(
     peer.follow(&local.inner);
     let backend = MemoryBackend::new(local.inner.clone(), peer.store().clone());
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory"),
+        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
         clock(),
         Facts::new(),
         backend,

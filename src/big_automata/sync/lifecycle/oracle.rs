@@ -334,7 +334,7 @@ impl Oracle {
         self.issued += 1;
         let call = self.issued;
         self.open = Some(call);
-        let mut parts = Map::new();
+        let mut parts = Map::default();
         for part in due {
             let p = self.find_mut(&part).expect("due");
             p.phase = Phase::Deciding;

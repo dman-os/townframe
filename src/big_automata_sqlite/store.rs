@@ -3,6 +3,7 @@
 
 use big_automata::BuckLevel;
 use big_automata::kit::Clock;
+use big_automata::kit::Rng;
 use big_automata::long_poll::LongPollHub;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AuthorizedPage;
@@ -50,6 +51,8 @@ pub struct SqlitePartStore<D: SqliteDb> {
     /// The long-poll hub, told after each stamping commit is visible, with what the commit
     /// stamped.
     polls: LongPollHub<LogInterest>,
+    /// Where [`mint_generation`](PartStoreWrite::mint_generation) draws.
+    rng: Rng,
 }
 
 impl<D: SqliteDb> Clone for SqlitePartStore<D> {
@@ -58,6 +61,7 @@ impl<D: SqliteDb> Clone for SqlitePartStore<D> {
             db: self.db.clone(),
             wakeups: Arc::clone(&self.wakeups),
             polls: self.polls.clone(),
+            rng: self.rng.clone(),
         }
     }
 }
@@ -81,8 +85,8 @@ impl<D: SqliteDb> SqlitePartStore<D> {
     /// Attach to `db`, applying its migrations if it has not run them. `db` must have been
     /// registered with [`MIGRATIONS`](crate::MIGRATIONS) under
     /// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE). The long-poll hub reads `clock`, the
-    /// embedder's injected time.
-    pub async fn open(db: D, clock: Clock) -> Res<Self> {
+    /// embedder's injected time, and a minted generation draws on its injected `rng`.
+    pub async fn open(db: D, clock: Clock, rng: Rng) -> Res<Self> {
         let reader = db.begin_read().await?;
         let rev = queries::meta_rev(&reader).await?;
         D::end_read(reader).await?;
@@ -91,6 +95,7 @@ impl<D: SqliteDb> SqlitePartStore<D> {
             db,
             wakeups: Arc::new(wakeups),
             polls: LongPollHub::new(clock),
+            rng,
         })
     }
 
@@ -238,7 +243,7 @@ impl<D: SqliteDb> PartStoreWrite for SqlitePartStore<D> {
     /// for an open [`SqlitePartTx`] and must not be called while holding one. It sets the meta
     /// row's generation and nothing else, so no rev is consumed and the watch stays put.
     async fn mint_generation(&self) -> Res<Generation> {
-        let minted = Generation::mint();
+        let minted = Generation::mint(&self.rng);
         let tx = self.db.begin_write().await?;
         queries::set_meta_generation(&tx, sql::generation_to_sql(minted)).await?;
         D::commit(tx).await?;

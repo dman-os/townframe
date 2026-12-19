@@ -128,7 +128,7 @@ impl Serving {
     /// Open (or reopen) the node's file.
     async fn open(path: &Path, time: &Time) -> Res<Arc<Self>> {
         let db = RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE);
-        let store = Store::open(db.clone(), time.clock()).await?;
+        let store = Store::open(db.clone(), time.clock(), super::rng()).await?;
         Ok(Arc::new(Self {
             server: Arc::new(InProcessServer::new(store.clone(), time.clone())),
             cursors: SqlitePeerCursors::new(db),
@@ -517,7 +517,8 @@ impl Cluster {
         let backend = Arc::new(NodeBackend::new(serving.store.clone()).await?);
         let mut pulls = BTreeMap::new();
         for from in (0..self.plan.nodes).filter(|&from| from != at) {
-            let mut config = DriverConfig::new(node_key(from), BACKEND);
+            let mut config =
+                DriverConfig::new(node_key(from), BACKEND, big_automata::kit::Rng::os());
             config.min_backoff = Duration::from_millis(100);
             config.max_backoff = Duration::from_secs(2);
             let (driver, driver_loop) = PeerDriver::start(

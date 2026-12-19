@@ -104,7 +104,7 @@ async fn a_call_holding_what_the_cursor_write_needs_is_polled_while_the_loop_wai
     let writer = Writer::new(tokio::sync::Semaphore::new(1));
     let (asked_tx, asked_rx) = tokio::sync::watch::channel(false);
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory"),
+        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
         clock(),
         Facts::new(),
         HoldingBackend {

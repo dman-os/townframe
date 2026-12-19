@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+mod sim;
+
 use future_form::Sendable;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -40,8 +42,8 @@ use big_automata_sqlite::SqlitePartStore;
 use super::hub_keyhive::TestEmbedder;
 use crate::BigDocHandle;
 use crate::BigHive;
-use crate::Connection;
 use crate::Config;
+use crate::Connection;
 use crate::CreateError;
 use crate::DocLookup;
 use crate::Embedder as _;
@@ -69,7 +71,7 @@ impl Client {
         Self(InProcessClient::new(
             Arc::new(InProcessServer::new(served.part_store(), RuntimeTimer)),
             PeerKey::new(&reader.to_bytes()),
-            Arc::new(web_time::Instant::now),
+            served.clock(),
         ))
     }
 }
@@ -293,7 +295,12 @@ impl Node {
 
     /// [`open`](Self::open) with `config`, which the hive is opened with again after a restart.
     pub(super) async fn open_with(seed: u8, config: Config) -> Self {
-        let embedder = TestEmbedder::new().await;
+        Self::open_on(TestEmbedder::new().await, seed, config).await
+    }
+
+    /// [`open_with`](Self::open_with) on a given embedder: the environment the node runs in
+    /// (a simulated world's, say) is the embedder's.
+    pub(super) async fn open_on(embedder: Arc<TestEmbedder>, seed: u8, config: Config) -> Self {
         let (hive, node) = Self::boot(&embedder, seed, config.clone()).await;
         Self {
             embedder,
@@ -396,24 +403,35 @@ pub(super) async fn link(a: &Node, b: &Node) {
 
 /// [`link`] over transports the test holds on to (to cut them, say). Returns the connection each
 /// side made: `a`'s, which dialed, then `b`'s.
-pub(super) async fn link_over<T>(
+pub(super) async fn link_over<T>(a: &Node, b: &Node, ours: T, theirs: T) -> (Connection, Connection)
+where
+    T: Transport<Sendable> + Send + Sync + 'static,
+{
+    link_through(a, b, ours, theirs, |client| client).await
+}
+
+/// [`link_over`] with each side's content RPC passed through `wrap` (the simulated network
+/// carries it over the same link as the transport).
+pub(super) async fn link_through<T, R>(
     a: &Node,
     b: &Node,
     ours: T,
     theirs: T,
+    wrap: impl Fn(Client) -> R,
 ) -> (Connection, Connection)
 where
     T: Transport<Sendable> + Send + Sync + 'static,
+    R: PeerRpc,
 {
     introduce(a, b).await;
     let (dialed, accepted) = tokio::join!(
         a.node().connect(
             ours,
-            Client::to(b.node(), a.local_peer_id()),
+            wrap(Client::to(b.node(), a.local_peer_id())),
             b.local_peer_id()
         ),
         b.node()
-            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
+            .accept(theirs, wrap(Client::to(a.node(), b.local_peer_id())))
     );
     let (dialed, accepted) = (dialed.expect("a dials b"), accepted.expect("b accepts"));
     assert_eq!(dialed.peer, b.local_peer_id());

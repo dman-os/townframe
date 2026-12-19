@@ -164,9 +164,13 @@ impl<D: SqliteDb> Rig<D> {
     ) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
         let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), who, Kek::new(1, [7; 32]));
-        let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
-            .await
-            .unwrap();
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            Arc::new(web_time::Instant::now),
+            big_automata::kit::Rng::os(),
+        )
+        .await
+        .unwrap();
         Self {
             exec: Executor::new(
                 trees.clone(),

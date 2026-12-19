@@ -64,6 +64,7 @@ impl Real {
         let (handle, notices, keyhive_loop) = Handle::attach(
             quick(),
             crate::keyhive_driver::Config::default().idle,
+            crate::Observer::default(),
             Arc::new(web_time::Instant::now),
             Arc::clone(&keyhive.hive),
         );
