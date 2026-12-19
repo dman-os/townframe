@@ -173,14 +173,10 @@ impl Oracle {
                 );
                 self.dec.insert(*call, *doc);
             }
-            Command::Decrypt { call, doc, .. } => {
-                keyhive_call(self, "a decryption");
-                self.reloaded(*doc, "a decryption");
-                assert!(
-                    self.loaded.contains(doc),
-                    "a decryption on document {doc} that was not hydrated (law 5)"
-                );
-                self.dec.insert(*call, *doc);
+            // a decryption and an epoch-key read are the same kind of call
+            Command::Decrypt { call, doc, .. } | Command::EpochKey { call, doc, .. } => {
+                keyhive_call(self, "a read");
+                self.read_started(*call, *doc);
             }
             Command::Serve { call, .. } => {
                 keyhive_call(self, "a serve");
@@ -293,12 +289,26 @@ impl Oracle {
                     "the answer carries the epoch the encryption was made under (law 9)"
                 );
             }
-            Command::Cancel { .. } | Command::Encrypted { .. } | Command::Decrypted { .. } => {}
+            Command::Cancel { .. }
+            | Command::Encrypted { .. }
+            | Command::Decrypted { .. }
+            | Command::EpochKeyed { .. } => {}
         }
     }
 
     /// A call on `doc` starts only once the document was read again, if a dropped preparation of
     /// it carried CGKA operations (law 14).
+    /// A decryption or an epoch-key read of `doc` starts: on a document that is loaded (law 5) and
+    /// not owed a reload (law 14).
+    fn read_started(&mut self, call: u64, doc: DocId) {
+        self.reloaded(doc, "a read");
+        assert!(
+            self.loaded.contains(&doc),
+            "a read on document {doc} that was not hydrated (law 5)"
+        );
+        self.dec.insert(call, doc);
+    }
+
     fn reloaded(&self, doc: DocId, what: &str) {
         assert!(
             !self.reload_owed.contains(&doc),
@@ -389,6 +399,10 @@ impl Oracle {
     }
 
     pub fn decrypted(&mut self, call: u64, _ended: &Ended<Vec<u8>>) {
+        self.dec.remove(&call);
+    }
+
+    pub fn epoch_keyed(&mut self, call: u64, _ended: &Ended<Option<Vec<u8>>>) {
         self.dec.remove(&call);
     }
 

@@ -37,6 +37,8 @@ pub(in crate::keyhive_boundary) enum Op {
     Prekeys(u8),
     Evict(u8),
     Decrypt(u8),
+    /// A read of a document's ephemeral key: the current epoch's when the flag is even.
+    EpochKey(u8),
     Serve,
     /// The contact card of the slot's session.
     Card(u8),
@@ -80,6 +82,9 @@ impl Sim {
             Op::Decrypt(doc) => {
                 self.decrypt(u64::from(doc) % DOCS);
             }
+            Op::EpochKey(doc) => {
+                self.epoch_key(u64::from(doc >> 1) % DOCS, doc % 2 == 1);
+            }
             Op::Serve => {
                 self.serve();
             }
@@ -109,6 +114,7 @@ pub(in crate::keyhive_boundary) fn op() -> impl Strategy<Value = Op> {
         2 => any::<u8>().prop_map(Op::Prekeys),
         2 => any::<u8>().prop_map(Op::Evict),
         6 => any::<u8>().prop_map(Op::Decrypt),
+        3 => any::<u8>().prop_map(Op::EpochKey),
         6 => Just(Op::Serve),
         4 => any::<u8>().prop_map(Op::Card),
         4 => any::<u8>().prop_map(Op::Found),

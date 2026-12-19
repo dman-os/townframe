@@ -95,6 +95,26 @@ impl KeyhiveBoundary {
         self.pending.push(Command::Decrypted { call: ask, outcome });
     }
 
+    /// A [`Command::EpochKey`] ended. It reports `Done` (with `None` for a key keyhive does not hold),
+    /// `Refused` or `StoreFailed`.
+    pub fn epoch_keyed(&mut self, call: CallId, ended: Ended<Option<Vec<u8>>>) {
+        if self.trapped {
+            return;
+        }
+        let (ask, _) = self
+            .keying
+            .remove(&call)
+            .expect("an answer to an epoch-key read in flight");
+        let outcome = match ended {
+            Ended::Done(key) => Outcome::Done(key),
+            Ended::Refused => Outcome::Failed,
+            Ended::StoreFailed => return self.trap(Step::EpochKey),
+            Ended::Cancelled => panic!("an epoch-key read is not cancelled"),
+        };
+        self.pending
+            .push(Command::EpochKeyed { call: ask, outcome });
+    }
+
     /// A [`Command::ApplyEncrypt`] ended. It reports `Done`, `Refused` (a locked operation ran
     /// since the commit, so the preparation is stale) or `StoreFailed`.
     pub fn applied(&mut self, call: CallId, ended: Ended<()>) {

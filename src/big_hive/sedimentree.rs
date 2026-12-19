@@ -34,9 +34,11 @@
 //!    nothing; a verdict only ever goes from "does not cover" to "covers". A
 //!    non-covering fragment sharing a head with a covering one is not stored: a head holds one
 //!    payload, and the writer's wins; the same fragment arriving later from a writer upgrades
-//!    the stored one. The tree a reader gets still lists non-covering fragments (they are
-//!    rows), so only a consumer that minimizes in memory, as subduction does, hides commits
-//!    under one, and nothing it hides is deleted.
+//!    the stored one. A non-covering fragment is a row and nothing else: the tree the node
+//!    is handed (to summarize, to diff, to take the heads of) lists the covering fragments only.
+//!    A listed fragment is a claim on the range under it: in a reader's summary the writer's
+//!    diff skips the commits there, so a reader that held a fragment it was not entitled to
+//!    cover with, and not the commits under it, would never be sent them.
 //! 2. **A tree's `rev` moves exactly when its rows or its liveness do.** A `rev` is one [`Batch`]:
 //!    drawn from one sequence for the hive inside the changing transaction, shared by the trees
 //!    the batch changes, never repeating and never going down, deleted trees included. A save that changes nothing (a duplicate, a covered

@@ -826,3 +826,63 @@ fn law_13_a_refused_founding_leaves_the_document_to_be_hydrated() {
     assert_eq!(sim.kinds(), ["hydrate"]);
     sim.quiesce();
 }
+
+#[test]
+fn an_epoch_key_read_hydrates_first_and_answers_the_caller() {
+    let mut sim = Sim::new(1, None);
+    sim.epoch_key(1, false);
+    assert_eq!(sim.kinds(), ["hydrate"]);
+    sim.complete_all("hydrate");
+    assert_eq!(sim.kinds(), ["epoch_key"]);
+    sim.complete_all("epoch_key");
+    assert!(sim.log.iter().any(|c| c.starts_with("EpochKeyed")));
+    // loaded now: the next one, for a named epoch, goes straight out
+    sim.epoch_key(1, true);
+    assert_eq!(sim.kinds(), ["epoch_key"]);
+    sim.quiesce();
+}
+
+#[test]
+fn a_refused_epoch_key_read_is_answered_failed() {
+    let mut sim = Sim::new(1, None);
+    sim.epoch_key(0, false);
+    sim.complete_all("hydrate");
+    assert!(sim.complete_kind("epoch_key", 1));
+    assert!(
+        sim.log
+            .iter()
+            .any(|c| c.starts_with("EpochKeyed") && c.contains("Failed"))
+    );
+    sim.quiesce();
+}
+
+#[test]
+fn law_3_an_epoch_key_read_in_flight_holds_the_lock_off_and_a_locked_operation_holds_reads_back() {
+    let mut sim = Sim::new(1, None);
+    sim.epoch_key(0, false);
+    sim.complete_all("hydrate");
+    assert_eq!(sim.kinds(), ["epoch_key"]);
+    let ticket = sim.locked(None);
+    assert_eq!(sim.kinds(), ["epoch_key"], "the lock waits for the read");
+    sim.epoch_key(0, true);
+    assert_eq!(sim.kinds(), ["epoch_key"]);
+    sim.complete_all("epoch_key");
+    assert_eq!(sim.kinds(), ["lock"]);
+    sim.complete_all("lock");
+    sim.complete_all("begin");
+    sim.epoch_key(0, false);
+    assert_eq!(sim.kinds(), ["run"], "nothing starts during the operation");
+    sim.complete_all("run");
+    sim.complete_all("commit");
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    sim.quiesce();
+}
+
+#[test]
+fn law_7_a_store_failure_in_an_epoch_key_read_traps() {
+    let mut sim = Sim::new(1, None);
+    sim.epoch_key(0, false);
+    sim.complete_all("hydrate");
+    assert!(sim.complete_kind("epoch_key", 2));
+    assert!(sim.m.is_trapped());
+}

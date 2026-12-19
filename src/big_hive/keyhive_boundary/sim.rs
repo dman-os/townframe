@@ -48,6 +48,7 @@ enum Ask {
     Hydrate(DocId),
     Encrypt(DocId),
     Decrypt,
+    EpochKey,
     Serve,
     Apply(u64),
     Lock,
@@ -200,6 +201,7 @@ impl Sim {
             Command::Hydrate { call, doc } => self.fly(call, Ask::Hydrate(doc)),
             Command::Encrypt { call, doc, .. } => self.fly(call, Ask::Encrypt(doc)),
             Command::Decrypt { call, .. } => self.fly(call, Ask::Decrypt),
+            Command::EpochKey { call, .. } => self.fly(call, Ask::EpochKey),
             Command::Serve { call, .. } => self.fly(call, Ask::Serve),
             Command::ApplyEncrypt { call, token } => self.fly(call, Ask::Apply(token)),
             Command::AcquireLock { call } => self.fly(call, Ask::Lock),
@@ -241,6 +243,7 @@ impl Sim {
             }
             Command::DropEncrypt { .. }
             | Command::Decrypted { .. }
+            | Command::EpochKeyed { .. }
             | Command::Served { .. }
             | Command::Evict { .. }
             | Command::ReleaseLock
@@ -263,6 +266,15 @@ impl Sim {
     pub fn decrypt(&mut self, doc: u64) -> CallId {
         self.next_ask += 1;
         self.m.decrypt(self.next_ask, doc, vec![4, 5, 6]);
+        self.pump();
+        self.next_ask
+    }
+
+    /// An epoch-key read of document `doc`: the current epoch's, or a named one.
+    pub fn epoch_key(&mut self, doc: u64, named: bool) -> CallId {
+        self.next_ask += 1;
+        self.m
+            .epoch_key(self.next_ask, doc, named.then(|| vec![7, 8, 9]));
         self.pump();
         self.next_ask
     }
@@ -443,6 +455,15 @@ impl Sim {
                 };
                 self.o.decrypted(call, &ended);
                 self.m.decrypted(call, ended);
+            }
+            Ask::EpochKey => {
+                let ended = if refuse && !cancelled {
+                    Ended::Refused
+                } else {
+                    ended!(Ended::Done(Some(vec![7])))
+                };
+                self.o.epoch_keyed(call, &ended);
+                self.m.epoch_keyed(call, ended);
             }
             Ask::Serve => {
                 let ended = if refuse && !cancelled {
@@ -658,6 +679,7 @@ impl Sim {
                 Ask::Hydrate(_) => "hydrate",
                 Ask::Encrypt(_) => "encrypt",
                 Ask::Decrypt => "decrypt",
+                Ask::EpochKey => "epoch_key",
                 Ask::Serve => "serve",
                 Ask::Apply(_) => "apply",
                 Ask::Lock => "lock",
