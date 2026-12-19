@@ -87,12 +87,12 @@ fn gallery() -> FixtureCartridge {
 }
 
 fn operator(node: &BigNode) -> Authorization {
-    Authorization::identity(node.authority.root)
+    Authorization::identity(node.core.authority.root)
 }
 
 async fn install_gallery(node: &BigNode) {
-    let pin = node.publish_fixture(&gallery()).await;
-    node.nodules
+    let pin = node.core.publish_fixture(&gallery()).await;
+    node.core.nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -101,7 +101,7 @@ async fn install_gallery(node: &BigNode) {
         )
         .await
         .unwrap();
-    node.nodules
+    node.core.nodules
         .client
         .call_with(
             RequestContext::root(),
@@ -117,14 +117,14 @@ async fn install_gallery(node: &BigNode) {
 }
 
 async fn grant_drawer(node: &BigNode, access: Option<DrawerAccess>) {
-    node.nodules
+    node.core.nodules
         .client
         .call_with(
             RequestContext::root(),
             operator(node).metadata(),
             SetCartridgeGrant {
                 cartridge_id: GALLERY.parse().unwrap(),
-                grant: GrantKey::Drawer(node.drawers.local().present_id.clone()),
+                grant: GrantKey::Drawer(default_drawer(&node).await),
                 value: access.map(|access| GrantBody::access(access.into())),
             },
         )
@@ -155,7 +155,7 @@ fn cap(value: &Value) -> CapId {
 }
 
 async fn subject_of(node: &BigNode, capability: CapId) -> Option<big_cabinet_core::dmeta::Uuid7> {
-    node.authority
+    node.core.authority
         .client
         .call(RequestContext::root(), InspectCapability { capability })
         .await
@@ -181,7 +181,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
     assert_eq!(micro["micro"], format!("{GALLERY}/micro/main"));
     let actor = subject_of(&node, cap(&micro["actor"])).await.unwrap();
     let resolved = node
-        .authority
+        .core.authority
         .client
         .call(
             RequestContext::root(),
@@ -208,7 +208,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
     let bystander_actor = subject_of(&node, bystander.authority).await.unwrap();
     let nsids = [handles_nsid(), await_nsid()];
     let granted = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -227,7 +227,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
         .unwrap()
         .capability_id;
     let refused = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -247,7 +247,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
     assert!(format!("{refused:?}").contains("Denied"), "{refused:?}");
 
     // A handle presented under another actor is refused, which is what binds it to the micro.
-    let doc_id = DocId::from(node.drawers.local().present_id.clone());
+    let doc_id = default_drawer(&node).await;
     let read = |capability| ReadDatums {
         capability,
         doc_id: doc_id.clone(),
@@ -256,7 +256,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
         optimistic: false,
     };
     let under_other = node
-        .docs
+        .core.docs
         .client
         .call_with(RequestContext::root(), bystander.metadata(), read(docs))
         .await;
@@ -297,7 +297,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
     );
     for old in [docs, cap(&first["micros"][0]["handles"]["dispatch"])] {
         assert!(
-            node.authority
+            node.core.authority
                 .client
                 .call(
                     RequestContext::root(),

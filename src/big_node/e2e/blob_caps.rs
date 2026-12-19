@@ -11,7 +11,6 @@ use method_core::ByteBody;
 
 /// Puts `bytes` through the node's blobs service with a fresh put handle: the node's answer is the
 /// authoritative [`BlobInfo`].
-#[expect(dead_code, reason = "used by the parked blobs suites")]
 pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
     node.core.blobs
         .put(
@@ -25,7 +24,7 @@ pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
 
 /// A blobs handle the node operator mints over the wire, from its identity credential alone,
 /// bound to `subject` or, when `None`, to the operator.
-async fn blob_cap(
+pub(super) async fn blob_cap(
     node: &BigNode,
     scope: BlobsScope,
     subject: Option<big_cabinet_core::dmeta::Uuid7>,
@@ -86,4 +85,31 @@ pub(super) async fn read_cap_for(
         subject,
     )
     .await
+}
+
+/// Every datum of `doc`, read as the operator.
+pub(super) async fn all_datums(node: &BigNode, doc: &DocId) -> DatumsRead {
+    let capability = operator_capability(
+        node,
+        DocScope {
+            read: DocScope::read_all([doc.clone()]),
+            ..DocScope::default()
+        },
+    )
+    .await;
+    node.core.docs
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator(node).metadata(),
+            ReadDatums {
+                capability,
+                doc_id: doc.clone(),
+                at: At::Current,
+                datums: None,
+                optimistic: false,
+            },
+        )
+        .await
+        .unwrap()
 }

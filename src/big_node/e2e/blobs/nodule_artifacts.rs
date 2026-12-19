@@ -48,11 +48,19 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     ))
     .await
     .unwrap();
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
+    let config_doc: DocId = sql
+        .query("SELECT doc_id FROM nodule_config_doc", ())
+        .await
+        .unwrap()
+        .one::<(String,)>()
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
 
     let bytes = b"handler component bytes";
     let info = node
-        .blobs
+        .core.blobs
         .put(
             RequestContext::root(),
             put_cap(&node).await,
@@ -81,7 +89,7 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     cartridge.nodule = Some(nodule);
     cartridge.with_wasm("handler", bytes);
 
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     super::super::nodule_wasm::admit(&node, cartridge).await;
 
     // The config document also carries the core cartridge's own handler artifact, which the
@@ -128,7 +136,7 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     }
 
     // Uninstalling removes the reference, and with it the document's retention.
-    node.nodules
+    node.core.nodules
         .client
         .call_with(
             RequestContext::root(),

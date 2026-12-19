@@ -11,8 +11,6 @@ use super::id;
 use async_trait::async_trait;
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
-use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::At;
@@ -494,13 +492,13 @@ async fn a_config_change_reconciles_once_and_a_change_from_elsewhere_reconciles_
     // A write the actor did not make (here, a stray artifact reference in the config document,
     // as a synced edit would bring) moves the heads and reconciles once.
     let before = ensures();
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
+    let config_doc = node.config_doc().await;
     let write = node
         .docs
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
+            node.operator().metadata(),
             MintDocCapability {
                 capability: None,
                 scope: DocScope {
@@ -524,6 +522,7 @@ async fn a_config_change_reconciles_once_and_a_change_from_elsewhere_reconciles_
                 capability: write.capability_id,
                 command: None,
                 doc_id: config_doc,
+                drawer: node.placement.reference().drawer.clone(),
                 mode: WriteMode::AtCurrent,
                 set: BTreeMap::from([(
                     DatumKey::from_text(Blob::ID, "nodule.artifact/garbage").unwrap(),
@@ -555,13 +554,13 @@ async fn a_config_change_reconciles_once_and_a_change_from_elsewhere_reconciles_
 }
 
 async fn config_blobs(node: &Node) -> BTreeMap<DatumKey, DatumRead> {
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
+    let config_doc = node.config_doc().await;
     let capability = node
         .docs
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
+            node.operator().metadata(),
             MintDocCapability {
                 capability: None,
                 scope: DocScope {
@@ -609,13 +608,13 @@ async fn handler_artifacts_are_referenced_from_the_config_document_through_the_n
     let slot = artifact_key(&id(PHOTOS), "handler");
 
     // Another service's `Blob` and a malformed one under our prefix share the document.
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
+    let config_doc = node.config_doc().await;
     let write = node
         .docs
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
+            node.operator().metadata(),
             MintDocCapability {
                 capability: None,
                 scope: DocScope {
@@ -647,6 +646,7 @@ async fn handler_artifacts_are_referenced_from_the_config_document_through_the_n
                 capability: write.capability_id,
                 command: None,
                 doc_id: config_doc,
+                drawer: node.placement.reference().drawer.clone(),
                 mode: WriteMode::AtCurrent,
                 set: BTreeMap::from([
                     (foreign.clone(), neighbour.clone()),

@@ -911,10 +911,49 @@ impl Handler<ReadBlob> for BlobService {
                 )
             }
         };
-        let reader = self
-            .store
-            .blobs()
-            .reader(Hash::from(params.blob_id.to_bytes32()));
+        let hash = Hash::from(params.blob_id.to_bytes32());
+        use iroh_blobs::store::virtual_blob::Provider as _;
+        // A virtual blob (the ciphertext of a document's blob, computed from its plaintext on demand)
+        // has no bytes in the store: the store's async reader fails on it with an I/O error, so it is
+        // read through its provider's source, the same random-access view the store exports it from.
+        if self.store.blobs().sync_reader(hash).await.map_err(storage_error)?.is_none()
+            && let Some(source) = self.provider.reader_for(&hash)
+        {
+            use bao_tree::io::mixed::ReadBytesAt as _;
+            let chunks = futures::stream::try_unfold((source, start, length), |(source, offset, remaining)| async move {
+                if remaining == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                let size = remaining.min(READ_CHUNK_OCTETS as u64) as usize;
+                // The source reads synchronously (a pread on the filesystem store, or the virtual
+                // blob's computation), so native hands it to the blocking pool; a browser has none
+                // and its sources read without blocking (the same split as `documents.rs`).
+                #[cfg(not(target_arch = "wasm32"))]
+                let chunk = {
+                    let window = Arc::clone(&source);
+                    tokio::task::spawn_blocking(move || window.read_bytes_at(offset, size))
+                        .await
+                        .map_err(std::io::Error::other)??
+                };
+                #[cfg(target_arch = "wasm32")]
+                let chunk = source.read_bytes_at(offset, size)?;
+                let read = chunk.len() as u64;
+                if read == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(Some((chunk, (source, offset + read, remaining - read))))
+            });
+            // the browser's one thread makes the unsend source safe, as for the store's reader below
+            #[cfg(target_arch = "wasm32")]
+            let chunks = send_wrapper::SendWrapper::new(chunks);
+            let body = ByteBody::new(chunks).with_length(length);
+            return Ok(match span {
+                Some(span) => body.with_span(span),
+                None => body,
+            }
+            .into());
+        }
+        let reader = self.store.blobs().reader(hash);
         // The store's reader holds a stream that is not `Send` in a browser, where the one thread
         // makes that safe: `SendWrapper` panics on a use from any other instead. The reader, the
         // seek and the chunk stream below are wrapped, so the handler's future stays `Send`.
