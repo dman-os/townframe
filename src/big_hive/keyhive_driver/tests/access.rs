@@ -41,8 +41,8 @@ async fn a_peers_events_ingest_through_its_session_and_what_it_is_sent_is_served
     driven(&world, quick(), async |handle, _| {
         handle.name_doc(DOC, doc).await;
         let sessions = Sessions::default();
-        let access = Access::new(handle.clone(), sessions.clone());
-        sessions.open(&handle, &from);
+        let access = Access::new(handle.handle.clone(), sessions.clone(), handle.us);
+        sessions.open(&handle, &from, handle.us);
 
         let before = KeyhiveAccess::<Sendable>::total_ops(&access).await.unwrap();
         let not_ingested =
@@ -94,7 +94,7 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
     let from = KeyhivePeerId::from_identifier(&third.id().into());
     driven(&world, quick(), async |handle, _| {
         let sessions = Sessions::default();
-        let access = Access::new(handle.clone(), sessions.clone());
+        let access = Access::new(handle.handle.clone(), sessions.clone(), handle.us);
 
         let events =
             KeyhiveAccess::<Sendable>::ingest_events(&access, Some(&from), bytes(&intro)).await;
@@ -103,7 +103,7 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
         assert!(matches!(received, Err(AccessError::NoSession(_))));
 
         // once the session is open the card is taken, durably, and answers its prekey operation
-        sessions.open(&handle, &from);
+        sessions.open(&handle, &from, handle.us);
         let event = KeyhiveAccess::<Sendable>::receive_contact_card(&access, &card)
             .await
             .unwrap();
@@ -119,7 +119,7 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
             .close(&handle, &from)
             .expect("the session was open");
         assert!(sessions.of(from.verifying_key()).is_none());
-        assert_ne!(sessions.open(&handle, &from), first);
+        assert_ne!(sessions.open(&handle, &from, handle.us), first);
     })
     .await;
 }

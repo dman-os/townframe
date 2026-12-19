@@ -138,6 +138,7 @@ use future_form::Sendable;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::select_biased;
+use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyline::contract::Keyline;
 use nonempty::nonempty;
@@ -235,11 +236,18 @@ pub struct NoStanding {
 pub struct KeylineEphemeralPolicy<K, N> {
     keyline: K,
     docs: N,
+    /// The individual of ours the node serves as: a topic of a document is the members', and a
+    /// node whose individual is not one of them takes no part in it, whoever asks.
+    local: Identifier,
 }
 
 impl<K, N> KeylineEphemeralPolicy<K, N> {
-    pub fn new(keyline: K, docs: N) -> Self {
-        Self { keyline, docs }
+    pub fn new(keyline: K, docs: N, local: Identifier) -> Self {
+        Self {
+            keyline,
+            docs,
+            local,
+        }
     }
 }
 
@@ -256,25 +264,31 @@ where
     /// standing": a broken store must not look like a revocation.
     async fn admitted(&self, topic: Topic, peers: impl IntoIterator<Item = PeerId>) -> Vec<PeerId> {
         let peers = peers.into_iter();
-        let Some(doc) = self.docs.doc_of(SedimentreeId::from(topic)) else {
+        let Some(keyhive) = self.docs.document_of(SedimentreeId::from(topic)) else {
             return peers.collect();
         };
-        let subject = self.docs.names(doc).keyhive.into();
-        let mut admitted = Vec::with_capacity(peers.size_hint().0);
-        for peer in peers {
-            let Ok(audience) = peer_identifier(peer) else {
-                continue;
-            };
+        let subject = keyhive.into();
+        let standing = async |audience: Identifier| {
             let power = self
                 .keyline
                 .effective_power(subject, audience)
                 .await
                 .unwrap_or_else(|error| {
                     panic!(
-                        "a keyline query failed while authorizing {peer:?} on {topic}: {error:?}"
+                        "a keyline query failed while authorizing {audience:?} on {topic}: {error:?}"
                     )
                 });
-            if crate::sync::serves(power.value) {
+            crate::sync::serves(power.value)
+        };
+        if !standing(self.local).await {
+            return Vec::new();
+        }
+        let mut admitted = Vec::with_capacity(peers.size_hint().0);
+        for peer in peers {
+            let Ok(audience) = peer_identifier(peer) else {
+                continue;
+            };
+            if standing(audience).await {
                 admitted.push(peer);
             }
         }

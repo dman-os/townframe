@@ -213,7 +213,7 @@ fn sessions_dial_back_off_and_redial_only_while_wanted() {
     s.dialed(now + secs(1), call, false);
     assert_eq!(s.next_due(), Some(now + secs(3)), "the backoff doubles");
     // the peer leaves while the retry waits: no more dials
-    s.peer_disconnected(&1);
+    s.peer_disconnected(&1, &0);
     assert!(sflush(&mut s, now + secs(60)).is_empty());
     assert_eq!(s.sessions().count(), 0);
 }
@@ -415,4 +415,61 @@ fn instantiated_for_blob_hashes_and_public_keys() {
     let mut dials = vec![];
     sessions.flush(now, &mut dials);
     assert!(matches!(dials[..], [SC::Dial { .. }]));
+}
+
+/// P9: one peer connected as two of our principals holds two sessions that come and go
+/// independently, and the per-peer cap counts both.
+#[test]
+fn p9_a_peer_connected_as_two_principals_holds_two_independent_sessions() {
+    let now = Instant::now();
+    let mut s = Sessions::new(cfg());
+    s.peer_connected(1u8, 0u8);
+    s.peer_connected(1u8, 1u8);
+    let out = sflush(&mut s, now);
+    assert_eq!(out.len(), 2, "a default session per connection: {out:?}");
+    for command in out {
+        let SC::Dial { call, .. } = command else {
+            panic!()
+        };
+        s.dialed(now, call, true);
+    }
+    assert_eq!(s.phase(&1, &0), Some(Phase::Open));
+    assert_eq!(s.phase(&1, &1), Some(Phase::Open));
+
+    // the connection as principal 0 goes: its session closes, the other's stands untouched
+    s.peer_disconnected(&1, &0);
+    assert_eq!(
+        sflush(&mut s, now),
+        vec![SC::Close {
+            peer: 1,
+            principal: 0
+        }]
+    );
+    assert_eq!(s.phase(&1, &0), None);
+    assert_eq!(s.phase(&1, &1), Some(Phase::Open));
+
+    // the peer is still connected as principal 1, so a session needed as principal 0 may be
+    // dialed; when the peer connects as 0 again that session becomes the connection's default
+    s.need(1, 0);
+    s.peer_connected(1, 0);
+    let out = sflush(&mut s, now);
+    let [
+        SC::Dial {
+            call, principal: 0, ..
+        },
+    ] = out[..]
+    else {
+        panic!("{out:?}")
+    };
+    s.dialed(now, call, true);
+
+    // the peer's last connection takes every session of the peer with it (what is still needed
+    // waits for the peer to connect again, so release it first)
+    s.release(1, 0);
+    s.peer_disconnected(&1, &1);
+    s.peer_disconnected(&1, &0);
+    let closed = sflush(&mut s, now);
+    assert_eq!(closed.len(), 2, "{closed:?}");
+    assert!(closed.iter().all(|c| matches!(c, SC::Close { .. })));
+    assert_eq!(s.sessions().count(), 0);
 }

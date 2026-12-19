@@ -72,6 +72,15 @@ So the connection identity *is* the keyhive identity; the iroh endpoint is only 
   holds standing without joining a document's CGKA group, so a serving identity never receives content keys). **Not built:** identities that
   read and write (the secret tables have no identity column; the stack has one individual per hive).
 
+**Built (2026-11-28, `stack/automata-72-multi-identity`): one boundary machine per individual.** The hive's key-holding agent is called an
+**individual**, keyhive's own term (`IndividualId`); "identity" in this ADR means the same thing. The keyhive driver runs one Keyhive boundary machine and one
+lazily opened keyhive instance *per individual*, under one loop, rather than one machine whose state is keyed by individual. The reason is that every
+law of the boundary machine, its Quint model and its conformance graphs is about one keyhive instance, and each remains exactly true for an individual's own
+machine. Only what spans machines is the loop's: one exclusive lock over all of them (one database writer), every instance reopened when a locked
+operation fails (the instances are siblings that share the Keyline store's record of citations, which a rollback leaves wrong), and the views of other
+individuals of a document that a locked operation moved evicted. The machine gained one input, `instance_lost`, which the Quint model carries (`lost`).
+The alternative, a machine keyed by individual, would have changed every machine law and its model for no behaviour a loop cannot supply.
+
 ### 4. A connection carries one identity; a session is (connection, local identity)
 
 - No multi-principal connections. A session is the pair of the connection and the **local** identity it authenticates as; the remote peer

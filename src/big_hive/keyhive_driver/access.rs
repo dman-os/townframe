@@ -21,22 +21,18 @@
 //! protocol only calls them when it is configured with an archive threshold, which the hive does
 //! not set.
 //!
-//! # The hive's keyhive identity is the node's subduction principal
+//! # An individual's keyhive identity is its node's subduction principal
 //!
 //! A subduction [`Session`](subduction_core::peer::session::Session) is `(remote, local)` where
 //! `remote` is the peer's Ed25519 verifying key, and a [`KeyhivePeerId`] is that same key. The
-//! hive derives its keyhive individual *and* its subduction signer from the one
-//! [`Config::identity_seed`](crate::Config::identity_seed), so for any hive the key that
-//! signs a handshake and a sedimentree commit is the key keyhive knows it by. This access relies
-//! on it twice: a peer's [`KeyhivePeerId`] is the [`Identifier`] of the individual whose events
-//! it may be sent, and a contact card names the session it came from by its individual's id.
-//!
-//! That holds for the node serving as the hive's own identity ([`BigHive::serve`](crate::BigHive::serve)).
-//! A node serving another identity ([`BigHive::serve_as`](crate::BigHive::serve_as), how a relay is
-//! hosted) signs as a key that is no keyhive individual of this hive and holds no keyhive secret:
-//! its access ([`Access::serving_as`]) signs the protocol's frames with that key and introduces
-//! itself by a card of its own, and is the keyhive's for everything else, so it runs the same
-//! rounds. A relay is delegated `Relay` only, which keyhive does not make a CGKA member.
+//! hive derives an individual's keyhive signer *and* its subduction signer from the one seed the
+//! embedder holds for it ([`Embedder::seed`](crate::Embedder::seed)), so the key that signs a
+//! handshake and a sedimentree commit is the key keyhive knows the individual by. This access
+//! relies on it twice: a peer's [`KeyhivePeerId`] is the [`Identifier`] of the individual whose
+//! events it may be sent, and a contact card names the session it came from by its individual's
+//! id. Every node serves as a registered individual of the hive ([`BigHive::serve`](crate::BigHive::serve)),
+//! with the keyhive instance, prekeys and secrets of any other: a relay is an individual that
+//! holds only `Relay` standing, not a different kind of node.
 //!
 //! # Sessions
 //!
@@ -62,10 +58,8 @@ use keyhive_core::contact_card::ContactCard;
 use keyhive_core::contact_card::ContactCardError;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
-use keyhive_crypto::bytes::Bytes;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use keyhive_crypto::signer::memory::MemorySigner;
-use keyhive_crypto::verified::Verified;
 use subduction_keyhive::AgentEventIndex;
 use subduction_keyhive::ArchiveBytes;
 use subduction_keyhive::KeyhiveAccess;
@@ -140,7 +134,7 @@ impl Sessions {
     /// Open the session with the peer that signs as `peer`: a new [`SessionId`] (a reconnect gets
     /// another, which is how the machine keeps "once per connection"), told to the driver with
     /// the peer's principal. One session per peer at a time.
-    pub fn open(&self, handle: &Handle, peer: &KeyhivePeerId) -> SessionId {
+    pub fn open(&self, handle: &Handle, peer: &KeyhivePeerId, who: IndividualId) -> SessionId {
         let mut table = self.inner.lock().expect("never held across a panic");
         let session = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
         let key = *peer.verifying_key();
@@ -149,6 +143,7 @@ impl Sessions {
         handle.session_opened(
             session,
             Identifier::from_bytes(key).expect("a peer's identity is a valid key"),
+            who,
         );
         session
     }
@@ -197,59 +192,30 @@ impl Sessions {
     }
 }
 
-/// What an identity other than the keyhive's own speaks the protocol with: a signing key and a
-/// contact card, and no keyhive secret (see [`Access::serving_as`]).
-struct Serving {
-    signer: MemorySigner,
-    card: Vec<u8>,
-}
-
 /// The keyhive driver as a [`KeyhiveAccess`]. Clones share the driver and the session table
 /// (it is [`Dupe`], as the protocol requires).
 #[derive(Clone)]
 pub struct Access {
     handle: Handle,
     sessions: Sessions,
-    /// Who the protocol signs and introduces itself as, if not the keyhive the driver owns.
-    serving: Option<Arc<Serving>>,
+    /// The individual of ours whose keyhive instance this node's reads and operations are of.
+    who: IndividualId,
 }
 
 impl Dupe for Access {}
 
 impl Access {
-    /// The access of the node that serves as the keyhive's own individual.
-    pub fn new(handle: Handle, sessions: Sessions) -> Self {
+    /// The access of the node that serves as `who`, one of our individuals.
+    pub fn new(handle: Handle, sessions: Sessions, who: IndividualId) -> Self {
         Self {
             handle,
             sessions,
-            serving: None,
-        }
-    }
-
-    /// The access of a node that serves as another identity, `seed`'s, over the same keyhive: the
-    /// events it exchanges are the keyhive's, and the identity it signs its frames with and
-    /// introduces itself by ([`contact_card`](Self::contact_card)) is its own. The protocol asks
-    /// of the node's own identity exactly two things: a signature over each frame, and the card
-    /// it attaches to the first. A serving identity needs no more than that to run rounds: no
-    /// prekey secret (it joins no CGKA, so nothing is ever encrypted to it) and no individual in
-    /// the keyhive's active set. Its card is the one [`serving_card`] makes.
-    pub async fn serving_as(handle: Handle, sessions: Sessions, seed: &[u8; 32]) -> Self {
-        let card = serving_card(seed).await.to_bytes();
-        Self {
-            handle,
-            sessions,
-            serving: Some(Arc::new(Serving {
-                signer: MemorySigner(ed25519_dalek::SigningKey::from_bytes(seed)),
-                card,
-            })),
+            who,
         }
     }
 
     /// Our own contact card, as it is now (nothing is rotated).
     pub async fn contact_card(&self) -> Vec<u8> {
-        if let Some(serving) = &self.serving {
-            return serving.card.clone();
-        }
         let Served::ContactCard(card) = self
             .serve(ServeRequest::ContactCard)
             .await
@@ -261,7 +227,7 @@ impl Access {
     }
 
     async fn serve(&self, request: ServeRequest) -> Result<Served, AccessError> {
-        Ok(self.handle.serve(request).await?)
+        Ok(self.handle.serve(self.who, request).await?)
     }
 
     fn session_of(&self, peer: &KeyhivePeerId) -> Result<SessionId, AccessError> {
@@ -368,13 +334,6 @@ impl KeyhiveAccess<Sendable> for Access {
         payload: Vec<u8>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, AccessError>> {
         Box::pin(async move {
-            if let Some(serving) = &self.serving {
-                // the frame `Keyhive::sign_bytes` makes, under this identity's key
-                let signed = Verified::sign::<Sendable, _>(&Bytes::from(payload), &serving.signer)
-                    .await
-                    .map_err(|_| AccessError::Refused)?;
-                return Ok(signed.signed().as_ref().encode().into_bytes());
-            }
             Ok(answer!(
                 self.serve(ServeRequest::SignBytes(payload)).await?,
                 SignBytes
@@ -401,7 +360,7 @@ impl KeyhiveAccess<Sendable> for Access {
                     Err(_) => undecodable.push(bytes),
                 }
             }
-            self.handle.ingest(session, &decoded).await?;
+            self.handle.ingest(self.who, session, &decoded).await?;
             Ok(NotIngested {
                 pending: Vec::new(),
                 undecodable,
@@ -419,7 +378,9 @@ impl KeyhiveAccess<Sendable> for Access {
             let session = self.sessions.of(&card.id().to_bytes()).ok_or_else(|| {
                 AccessError::NoSession(KeyhivePeerId::from_bytes(card.id().to_bytes()))
             })?;
-            self.handle.receive_contact_card(session, &card).await?;
+            self.handle
+                .receive_contact_card(self.who, session, &card)
+                .await?;
             Ok(StaticEvent::from(Event::<Ref>::from(card.op().clone()))
                 .encode()
                 .into_bytes())
@@ -440,23 +401,4 @@ impl KeyhiveAccess<Sendable> for Access {
     ) -> futures::future::BoxFuture<'a, Result<Result<(), Undecodable>, AccessError>> {
         unimplemented!("an archive is not served (see the module docs)")
     }
-}
-
-/// A contact card for an identity that holds no keyhive secrets: the signed prekey operation that
-/// makes the identity a known agent to a keyhive that takes it, so that it can be delegated to
-/// and run rounds as. The prekey's secret is generated and dropped here, so the card carries a key
-/// nobody holds, and a delegation of `Read` to it would add a leaf to a CGKA group that nothing
-/// can decrypt for. Only delegate [`Relay`](keyline::power::Power::Relay) to it, which keyhive
-/// does not add to a CGKA group (it adds the readers, `Read` and above).
-pub(crate) async fn serving_card(seed: &[u8; 32]) -> ContactCard {
-    let signer = MemorySigner(ed25519_dalek::SigningKey::from_bytes(seed));
-    let share_key =
-        keyhive_crypto::share_key::ShareSecretKey::generate(&mut rand08::rngs::OsRng).share_key();
-    let op = Verified::sign::<Sendable, _>(
-        &keyhive_core::principal::individual::op::add_key::AddKeyOp { share_key },
-        &signer,
-    )
-    .await
-    .expect("a memory signer signs");
-    ContactCard::from(keyhive_core::principal::individual::op::KeyOp::Add(op))
 }

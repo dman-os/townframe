@@ -4,7 +4,8 @@
 //! checks compare the machines to that world after every step, then after a quiet drain.
 //!
 //! The world: [`OBJECTS`] objects, [`PEERS`] peers and [`PRINCIPALS`] local principals, of which
-//! principal 0 is our own (the default tier) and the others are shared (on demand). A session
+//! those below [`OURS`] are ours (the default tier; a peer connects as each independently, P9) and
+//! the others are shared (on demand). A session
 //! `(peer, principal)` may serve an object when the peer's standing on it and the principal's
 //! both hold. Remotes refuse objects on sessions, and a refusal lasts until the object's standing
 //! changes, the session closes or the object is released (the machine forgets a released object).
@@ -41,6 +42,8 @@ use proptest::prelude::*;
 const OBJECTS: u8 = 3;
 const PEERS: u8 = 3;
 const PRINCIPALS: u8 = 3;
+/// Principals below this are ours (default tier, one connection each); the rest are shared.
+const OURS: u8 = 2;
 const INTEREST_GRACE: Duration = Duration::from_secs(30);
 const CFG: Config = Config {
     grace: Duration::from_secs(20),
@@ -58,8 +61,8 @@ pub(super) enum Op {
     Drop(u8),
     PeerStanding(u8, u8, bool),
     LocalStanding(u8, u8, bool),
-    Connect(u8),
-    Disconnect(u8),
+    Connect(u8, u8),
+    Disconnect(u8, u8),
     Dial(usize, bool),
     Lose(usize),
     Refuse(u8, usize),
@@ -72,8 +75,8 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..OBJECTS).prop_map(Op::Drop),
         4 => (0..PEERS, 0..OBJECTS, any::<bool>()).prop_map(|(p, o, on)| Op::PeerStanding(p, o, on)),
         4 => (0..PRINCIPALS, 0..OBJECTS, any::<bool>()).prop_map(|(l, o, on)| Op::LocalStanding(l, o, on)),
-        2 => (0..PEERS).prop_map(Op::Connect),
-        2 => (0..PEERS).prop_map(Op::Disconnect),
+        2 => (0..PEERS, 0..OURS).prop_map(|(p, l)| Op::Connect(p, l)),
+        2 => (0..PEERS, 0..OURS).prop_map(|(p, l)| Op::Disconnect(p, l)),
         6 => (any::<usize>(), prop::bool::weighted(0.75)).prop_map(|(i, ok)| Op::Dial(i, ok)),
         2 => any::<usize>().prop_map(Op::Lose),
         3 => (0..OBJECTS, any::<usize>()).prop_map(|(o, i)| Op::Refuse(o, i)),
@@ -87,7 +90,8 @@ struct Sim {
     sessions: Sessions<u8, u8>,
     peer_standing: BTreeSet<(u8, u8)>,
     local_standing: BTreeSet<(u8, u8)>,
-    connected: BTreeSet<u8>,
+    /// The connections: `(peer, our principal)`.
+    connected: BTreeSet<(u8, u8)>,
     leases: BTreeMap<u8, usize>,
     dropped_at: BTreeMap<u8, Instant>,
     flights: BTreeMap<CallId, Session>,
@@ -133,7 +137,7 @@ impl Sim {
             for local in (0..PRINCIPALS).filter(|l| self.local_standing.contains(&(*l, object))) {
                 out.insert(
                     (peer, local),
-                    if local == 0 {
+                    if local < OURS {
                         Tier::Default
                     } else {
                         Tier::OnDemand
@@ -226,14 +230,14 @@ impl Sim {
                 };
                 self.restand();
             }
-            Op::Connect(p) => {
-                if self.connected.insert(p) {
-                    self.sessions.peer_connected(p, 0);
+            Op::Connect(p, l) => {
+                if self.connected.insert((p, l)) {
+                    self.sessions.peer_connected(p, l);
                 }
             }
-            Op::Disconnect(p) => {
-                if self.connected.remove(&p) {
-                    self.sessions.peer_disconnected(&p);
+            Op::Disconnect(p, l) => {
+                if self.connected.remove(&(p, l)) {
+                    self.sessions.peer_disconnected(&p, &l);
                 }
             }
             Op::Dial(pick, ok) => self.dial(pick, ok),
@@ -319,10 +323,7 @@ impl Sim {
                         peer,
                         principal,
                     } => {
-                        assert!(
-                            self.connected.contains(&peer),
-                            "dial to a peer that is not connected"
-                        );
+                        assert!(self.reachable(peer), "dial to a peer that is not connected");
                         assert!(
                             !self.flights.values().any(|s| *s == (peer, principal)),
                             "two dials for one session"
@@ -454,10 +455,10 @@ impl Sim {
                     );
                     open.insert((peer, principal));
                 }
-                Phase::Wanted { admitted: true } => assert!(self.connected.contains(&peer)),
+                Phase::Wanted { admitted: true } => assert!(self.reachable(peer)),
                 Phase::Wanted { admitted: false } => {}
             }
-            if principal != 0 && matches!(phase, Phase::Open | Phase::Wanted { .. }) {
+            if principal >= OURS && matches!(phase, Phase::Open | Phase::Wanted { .. }) {
                 assert!(
                     self.needed((peer, principal)),
                     "shared session {peer}/{principal} exists though no object needs it"
@@ -473,11 +474,11 @@ impl Sim {
             "the network's open sessions are not the machine's"
         );
         assert_eq!(calls, self.flights.keys().copied().collect::<BTreeSet<_>>());
-        for &peer in &self.connected {
-            let phase = self.sessions.phase(&peer, &0);
+        for &(peer, principal) in &self.connected {
+            let phase = self.sessions.phase(&peer, &principal);
             assert!(
                 phase.is_some() && !matches!(phase, Some(Phase::Idle(_))),
-                "no default session toward {peer}"
+                "no default session toward {peer} as {principal}"
             );
         }
     }
@@ -518,7 +519,7 @@ impl Sim {
             }
         }
         for (&peer, &principal, phase) in self.sessions.sessions() {
-            if phase == (Phase::Wanted { admitted: false }) && self.connected.contains(&peer) {
+            if phase == (Phase::Wanted { admitted: false }) && self.reachable(peer) {
                 assert!(
                     total >= CFG.total || per_peer.get(&peer).copied().unwrap_or(0) >= CFG.per_peer,
                     "wanted session {peer}/{principal} not admitted though the caps have room"
@@ -548,12 +549,17 @@ impl Sim {
         );
         for (&peer, &principal, phase) in self.sessions.sessions() {
             assert!(
-                principal == 0
-                    && self.connected.contains(&peer)
+                principal < OURS
+                    && self.connected.contains(&(peer, principal))
                     && !matches!(phase, Phase::Idle(_)),
                 "session {peer}/{principal} outlived its grace: {phase:?}"
             );
         }
+    }
+
+    /// Whether the peer is connected as any of our principals.
+    fn reachable(&self, peer: u8) -> bool {
+        self.connected.iter().any(|(p, _)| *p == peer)
     }
 
     fn slots(&self) -> usize {

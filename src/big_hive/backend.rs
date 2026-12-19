@@ -412,8 +412,19 @@ where
     }
 
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
+        // a plan is one individual's: the sealed keyhive rows it carries are written as it, and a
+        // handle (the only way to write) is of one
+        let mut individuals = writes
+            .iter()
+            .map(|write| self.translator.names(write.doc).individual);
+        let individual = individuals.next().expect("a commit has a write");
+        assert!(
+            individuals.all(|other| other == individual),
+            "the writes of a commit are of one individual"
+        );
         let (docs, keyhive) = self.translator.plan(writes).await;
         let plan = CommitPlan {
+            individual,
             docs,
             certificates: Vec::new(),
             keyhive,

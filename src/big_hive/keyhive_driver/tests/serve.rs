@@ -9,6 +9,7 @@ use keyhive_core::event::static_event::StaticEvent;
 use keyhive_crypto::identifier::Identifier;
 
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
@@ -19,7 +20,6 @@ use crate::executor::suite::fresh_db;
 use crate::keyhive_boundary::AgentEvents;
 use crate::keyhive_boundary::ServeRequest;
 use crate::keyhive_boundary::Served;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Ref;
 
 const SOURCE: u64 = 7;
@@ -29,7 +29,7 @@ fn hash(event: &StaticEvent<Ref>) -> [u8; 32] {
 }
 
 async fn events_for(
-    handle: &Handle,
+    handle: &Mine,
     agent: Identifier,
 ) -> std::collections::BTreeMap<[u8; 32], Vec<u8>> {
     let Served::EventsForAgent(events) = handle
@@ -218,7 +218,7 @@ async fn serving_loads_no_document() {
     .await;
     // a new instance, as after a restart, holds the document in the store and not in memory
     world.restart().await;
-    assert!(!world.hive.holds(doc).await);
+    assert!(!world.holds(world.us, doc).await);
     driven(&world, quick(), async |handle, _| {
         let us = world.identifier();
         events_for(&handle, us).await;
@@ -247,7 +247,7 @@ async fn serving_loads_no_document() {
     })
     .await;
     assert!(
-        !world.hive.holds(doc).await,
+        !world.holds(world.us, doc).await,
         "serving left the document unloaded, so the machine's loaded set is still keyhive's"
     );
 }

@@ -1,29 +1,34 @@
 //! The production [`Directory`]: how a hive names its documents.
 //!
-//! # Three names for one document
+//! # Names of a document, and of its views
 //!
 //! - **The keyhive document id** ([`DocumentId`]) is the document's name to the world: callers hold
 //!   it, peers agree on it, and keyhive keys its membership and key epoch by it.
 //! - **The sedimentree id** is the same 32 bytes. Two hives must agree on a tree's name without
 //!   exchanging a registry, so it cannot be local, and nothing else is shared by both.
-//! - **The [`DocId`]** (a `u64`) is this hive's small name for the machines inside it. It is
-//!   assigned in order of registration and persisted (`hive_document`), so a restart names every
-//!   document as before; another hive has other numbers, and nothing outside the database
-//!   carries one.
+//! - **The [`DocId`]** (a `u64`) is this hive's small name for the machines inside it, and it names
+//!   a *view*: a keyhive document as one of our individuals acts on it. A document that several
+//!   individuals of the hive hold is several views, with a Document machine each (an individual
+//!   decrypts with its own keys, writes under its own signature and actor, and is readable by its
+//!   own standing). Ids are assigned in order of registration and persisted (`hive_document`), so
+//!   a restart names every view as before; another hive has other numbers, and nothing outside
+//!   the database carries one.
 //!
-//! The part store's names are derived from the keyhive id, not stored: the document's own object
-//! is [`object_key`] (the object the keyhive driver publishes group-part membership of, whose
-//! payload the sedimentree store writes as the tree's heads: the same bytes as the tree's id, so
-//! the store needs no registry to name it), and its frontier object is the same bytes under a
-//! prefix. The frontier is local: it is a member of the frontier scope's parts only
-//! (`executor::frontier_part`).
+//! The part store's names are derived from the keyhive id, not stored, and are shared by every
+//! view of the document: its own object is [`object_key`] (the object the keyhive driver
+//! publishes group-part membership of, whose payload the sedimentree store writes as the tree's
+//! heads: the same bytes as the tree's id, so the store needs no registry to name it), and its
+//! frontier object is the same bytes under a prefix. The frontier is local: it is a member of the
+//! frontier scope's parts only (`executor::frontier_part`).
 //!
 //! # Registering
 //!
-//! A document is registered when the hive first has reason to hold it: founding one, and (when
-//! sync exists) the first tree a peer sends for one. [`DocDirectory::register`] persists the
-//! row and only then makes the name visible to the machines (persist-then-apply), and is
-//! idempotent, so two racing registrations of one document agree.
+//! A view is registered when the hive first has reason to hold it: an individual founding a
+//! document, an individual taking a handle on one the hive holds, and (when sync exists) the
+//! first tree a peer sends for one, which is a view of the individual the node serves as.
+//! [`DocDirectory::register`] persists the row and only then makes the name visible to the
+//! machines (persist-then-apply), and is idempotent, so two racing registrations of one view
+//! agree.
 //!
 //! A founding is registered differently, because it must not leave a name behind that no document
 //! stands behind. [`DocDirectory::reserve`] allocates the [`DocId`] in memory and makes the name
@@ -37,7 +42,7 @@
 //! the two paths cannot hand out one id twice, and a released id is not handed out again.
 //!
 //! The [`Directory`] trait is synchronous, so the registry is held in memory beside the table: one
-//! `u64` and 32 bytes of keyhive id per document, loaded once when the hive opens.
+//! `u64`, 32 bytes of keyhive id and 32 of individual per view, loaded once when the hive opens.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -46,6 +51,7 @@ use std::sync::RwLock;
 
 use big_automata::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
@@ -67,10 +73,12 @@ pub(crate) fn frontier_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&[FRONTIER_PREFIX, &doc.to_bytes()].concat())
 }
 
-/// Every name of a document, which are all functions of its keyhive id: the hive's own number
-/// for it ([`DocDirectory`]) is not one of them, so a document that is not registered has names.
-pub(crate) fn names_of(keyhive: DocumentId) -> DocNames {
+/// Every name of a view, which are all functions of its keyhive document and individual: the
+/// hive's own number for it ([`DocDirectory`]) is not one of them, so a view that is not
+/// registered has names.
+pub(crate) fn names_of(keyhive: DocumentId, individual: IndividualId) -> DocNames {
     DocNames {
+        individual,
         tree: SedimentreeId::new(keyhive.to_bytes()),
         keyhive,
         frontier: frontier_key(keyhive),
@@ -79,8 +87,10 @@ pub(crate) fn names_of(keyhive: DocumentId) -> DocNames {
 }
 
 struct Index {
-    keyhive: BTreeMap<DocId, DocumentId>,
-    docs: BTreeMap<DocumentId, DocId>,
+    views: BTreeMap<DocId, (DocumentId, IndividualId)>,
+    docs: BTreeMap<DocumentId, BTreeMap<IndividualId, DocId>>,
+    /// Each individual's views, so a node that serves it is told of its own and no scan finds them.
+    of: BTreeMap<IndividualId, BTreeSet<DocId>>,
     /// The next id to hand out: above every stored id and every id handed out since.
     next: DocId,
     /// The names reserved for a founding that has not committed (see the module docs).
@@ -94,13 +104,17 @@ impl Index {
         doc
     }
 
-    fn insert(&mut self, doc: DocId, keyhive: DocumentId) {
-        self.keyhive.insert(doc, keyhive);
-        self.docs.insert(keyhive, doc);
+    fn insert(&mut self, doc: DocId, keyhive: DocumentId, individual: IndividualId) {
+        self.views.insert(doc, (keyhive, individual));
+        self.docs
+            .entry(keyhive)
+            .or_default()
+            .insert(individual, doc);
+        self.of.entry(individual).or_default().insert(doc);
     }
 }
 
-/// The hive's registry of documents. Clones share it.
+/// The hive's registry of views. Clones share it.
 pub(crate) struct DocDirectory<D> {
     db: D,
     index: Arc<RwLock<Index>>,
@@ -122,14 +136,19 @@ impl<D: SqliteDb> DocDirectory<D> {
         let rows = queries::documents(&tx).await.expect("the documents read");
         D::end_read(tx).await.expect("a read ends");
         let mut index = Index {
-            keyhive: BTreeMap::new(),
+            views: BTreeMap::new(),
             docs: BTreeMap::new(),
+            of: BTreeMap::new(),
             next: 1,
             reserved: BTreeSet::new(),
         };
         for row in rows {
             let doc = DocId::try_from(row.doc_id).expect("a stored doc id is positive");
-            index.insert(doc, document_id(&row.keyhive_doc));
+            index.insert(
+                doc,
+                document_id(&row.keyhive_doc),
+                individual_id(&row.individual_id),
+            );
             index.next = index.next.max(doc + 1);
         }
         Self {
@@ -138,20 +157,24 @@ impl<D: SqliteDb> DocDirectory<D> {
         }
     }
 
-    /// The hive's name for `keyhive`, registering the document if it has none. The row is durable
-    /// before the name is visible. Sync registers a peer's document here when its tree arrives.
-    pub(crate) async fn register(&self, keyhive: DocumentId) -> DocId {
-        if let Some(doc) = self.lookup(keyhive) {
+    /// The hive's name for `keyhive` as `individual`, registering the view if it has none. The
+    /// row is durable before the name is visible. Sync registers a peer's document here when its
+    /// tree arrives, and a handle on a document the hive holds registers its individual's view.
+    pub(crate) async fn register(&self, keyhive: DocumentId, individual: IndividualId) -> DocId {
+        if let Some(doc) = self.lookup(keyhive, individual) {
             return doc;
         }
-        let bytes = keyhive.to_bytes().to_vec();
         let offered = self
             .index
             .write()
             .expect("never held across a panic")
             .allocate();
-        // a racing registration of the same document may have written its row first: the row
-        // answers with that id, and the one offered here goes unused
+        let (document, who) = (
+            keyhive.to_bytes().to_vec(),
+            Identifier::from(individual).to_bytes().to_vec(),
+        );
+        // a racing registration of the same view may have written its row first: the row answers
+        // with that id, and the one offered here goes unused
         let doc = self
             .db
             .write(|tx| {
@@ -159,7 +182,8 @@ impl<D: SqliteDb> DocDirectory<D> {
                     queries::register_document(
                         tx,
                         i64::try_from(offered).expect("an id fits a rowid"),
-                        bytes,
+                        document,
+                        who,
                     )
                     .await
                 })
@@ -170,21 +194,22 @@ impl<D: SqliteDb> DocDirectory<D> {
         self.index
             .write()
             .expect("never held across a panic")
-            .insert(doc, keyhive);
+            .insert(doc, keyhive, individual);
         doc
     }
 
-    /// The name a founding of `keyhive` will have, visible to the machines from now on, with no row
-    /// written: the keyhive driver writes it in the founding's transaction. The caller must end the
-    /// reservation with [`settle`](Self::settle) or [`release`](Self::release).
-    pub(crate) fn reserve(&self, keyhive: DocumentId) -> DocId {
+    /// The name a founding of `keyhive` by `individual` will have, visible to the machines from
+    /// now on, with no row written: the keyhive driver writes it in the founding's transaction.
+    /// The caller must end the reservation with [`settle`](Self::settle) or
+    /// [`release`](Self::release).
+    pub(crate) fn reserve(&self, keyhive: DocumentId, individual: IndividualId) -> DocId {
         let mut index = self.index.write().expect("never held across a panic");
         assert!(
             !index.docs.contains_key(&keyhive),
             "a founding's document is new"
         );
         let doc = index.allocate();
-        index.insert(doc, keyhive);
+        index.insert(doc, keyhive, individual);
         index.reserved.insert(doc);
         doc
     }
@@ -205,18 +230,56 @@ impl<D: SqliteDb> DocDirectory<D> {
     pub(crate) fn release(&self, doc: DocId) {
         let mut index = self.index.write().expect("never held across a panic");
         assert!(index.reserved.remove(&doc), "a released name was reserved");
-        let keyhive = index.keyhive.remove(&doc).expect("a reserved name is held");
+        let (keyhive, individual) = index.views.remove(&doc).expect("a reserved name is held");
         index.docs.remove(&keyhive);
+        index
+            .of
+            .get_mut(&individual)
+            .expect("a held name is its individual's")
+            .remove(&doc);
     }
 
-    /// The hive's name for `keyhive`, if it has registered it.
-    pub(crate) fn lookup(&self, keyhive: DocumentId) -> Option<DocId> {
+    /// The hive's name for `keyhive` as `individual`, if it has registered that view.
+    pub(crate) fn lookup(&self, keyhive: DocumentId, individual: IndividualId) -> Option<DocId> {
         self.index
             .read()
             .expect("never held across a panic")
             .docs
-            .get(&keyhive)
+            .get(&keyhive)?
+            .get(&individual)
             .copied()
+    }
+
+    /// Whether the hive holds `keyhive` in any view, a founding that has not committed aside.
+    pub(crate) fn holds(&self, keyhive: DocumentId) -> bool {
+        let index = self.index.read().expect("never held across a panic");
+        index
+            .docs
+            .get(&keyhive)
+            .is_some_and(|views| views.values().any(|doc| !index.reserved.contains(doc)))
+    }
+
+    /// Any registered view of `keyhive`, for what the views share (the tree and the frontier).
+    pub(crate) fn any_view(&self, keyhive: DocumentId) -> Option<DocId> {
+        self.index
+            .read()
+            .expect("never held across a panic")
+            .docs
+            .get(&keyhive)?
+            .values()
+            .next()
+            .copied()
+    }
+
+    /// The views registered of `individual`.
+    pub(crate) fn views_of_individual(&self, individual: IndividualId) -> Vec<DocId> {
+        self.index
+            .read()
+            .expect("never held across a panic")
+            .of
+            .get(&individual)
+            .map(|views| views.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Every registered document, except those whose founding has not committed.
@@ -225,17 +288,17 @@ impl<D: SqliteDb> DocDirectory<D> {
         index
             .docs
             .iter()
-            .filter(|(_, doc)| !index.reserved.contains(doc))
+            .filter(|(_, views)| views.values().any(|doc| !index.reserved.contains(doc)))
             .map(|(keyhive, _)| *keyhive)
             .collect()
     }
 
-    /// The keyhive document `doc` is, if it is registered.
-    pub(crate) fn keyhive_of(&self, doc: DocId) -> Option<DocumentId> {
+    /// The keyhive document and the individual the view `doc` is of, if it is registered.
+    pub(crate) fn view_of(&self, doc: DocId) -> Option<(DocumentId, IndividualId)> {
         self.index
             .read()
             .expect("never held across a panic")
-            .keyhive
+            .views
             .get(&doc)
             .copied()
     }
@@ -246,55 +309,84 @@ fn document_id(bytes: &[u8]) -> DocumentId {
     DocumentId::from(Identifier::from_bytes(bytes).expect("a stored id is a valid key"))
 }
 
+fn individual_id(bytes: &[u8]) -> IndividualId {
+    let bytes: [u8; 32] = bytes.try_into().expect("a stored id is 32 bytes");
+    IndividualId::from(Identifier::from_bytes(bytes).expect("a stored id is a valid key"))
+}
+
 impl<D: SqliteDb> Directory for DocDirectory<D> {
-    /// Panics for a document that is not registered: every machine learns of a document through
-    /// the directory, so one it asks about was registered.
+    /// Panics for a view that is not registered: every machine learns of a view through the
+    /// directory, so one it asks about was registered.
     fn names(&self, doc: DocId) -> DocNames {
-        let keyhive = self
-            .keyhive_of(doc)
+        let (keyhive, individual) = self
+            .view_of(doc)
             .unwrap_or_else(|| panic!("document {doc} is not registered"));
-        names_of(keyhive)
+        names_of(keyhive, individual)
     }
 
-    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId> {
+    fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId> {
         // a tree id comes off the wire, so one that is not a key names no document
-        let keyhive = Identifier::from_bytes(*tree.as_bytes()).ok()?;
-        self.lookup(DocumentId::from(keyhive))
+        let keyhive = DocumentId::from(Identifier::from_bytes(*tree.as_bytes()).ok()?);
+        self.holds(keyhive).then_some(keyhive)
+    }
+
+    fn views_of(&self, tree: SedimentreeId) -> Vec<DocId> {
+        let Ok(keyhive) = Identifier::from_bytes(*tree.as_bytes()) else {
+            return Vec::new();
+        };
+        self.index
+            .read()
+            .expect("never held across a panic")
+            .docs
+            .get(&DocumentId::from(keyhive))
+            .map(|views| views.values().copied().collect())
+            .unwrap_or_default()
     }
 }
 
-impl<D: SqliteDb> crate::sync::Documents for DocDirectory<D> {
-    /// The document a tree object belongs to, told from the key alone: a peer's notification
-    /// names a document before we have registered it, and what we do with the notification
-    /// (hold it, or want it) is decided by keyhive's membership, not by the registry. A key that
-    /// is not a document's id names none. (A frontier object, whose key has a prefix, is never in
-    /// a part, so it never reaches here.)
+/// The documents a node's sync backend knows by the object a peer names, as the node's individual
+/// sees them: a document a peer sends is a view of the individual the node serves as.
+pub(crate) struct NodeDocs<D> {
+    pub(crate) directory: DocDirectory<D>,
+    pub(crate) individual: IndividualId,
+}
+
+impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
+    /// The names of the document a tree object belongs to, told from the key alone: a peer's
+    /// notification names a document before we have registered it, and what we do with the
+    /// notification (hold it, or want it) is decided by keyhive's membership, not by the
+    /// registry. A key that is not a document's id names none. (A frontier object, whose key has
+    /// a prefix, is never in a part, so it never reaches here.)
     fn by_object(&self, object: &ObjKey) -> Option<DocNames> {
         let keyhive = Identifier::from_bytes(object.as_bytes().try_into().ok()?).ok()?;
-        Some(names_of(DocumentId::from(keyhive)))
+        Some(names_of(DocumentId::from(keyhive), self.individual))
     }
 
     async fn register(&self, names: &DocNames) {
-        DocDirectory::register(self, names.keyhive).await;
+        self.directory
+            .register(names.keyhive, names.individual)
+            .await;
     }
 
     async fn serving(&self, names: &DocNames, ends: &[big_automata::PeerKey]) -> bool {
-        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.db.clone());
+        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        for end in ends {
-            // a peer key is a handshake-verified key
-            let end =
-                Identifier::from_bytes(end.as_bytes().try_into().expect("a peer key is 32 bytes"))
-                    .expect("a peer key is a valid key");
-            let power = keyline
-                .effective_powers(end, &[subject])
-                .await
-                .expect("Keyline answers an effective power")
-                .remove(0);
-            if !crate::sync::serves(power) {
-                return false;
-            }
-        }
-        true
+        // a peer key is a handshake-verified key; every end is asked in one Keyline snapshot
+        let asks: Vec<_> = ends
+            .iter()
+            .map(|end| {
+                let end = Identifier::from_bytes(
+                    end.as_bytes().try_into().expect("a peer key is 32 bytes"),
+                )
+                .expect("a peer key is a valid key");
+                (end, subject)
+            })
+            .collect();
+        keyline
+            .effective_powers(&asks)
+            .await
+            .expect("Keyline answers an effective power")
+            .into_iter()
+            .all(crate::sync::serves)
     }
 }

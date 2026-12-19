@@ -982,6 +982,7 @@ fn rejected(error: &Rejected<Out>) -> &'static str {
         Rejected::Denied => "denied",
         Rejected::Stale => "stale",
         Rejected::Unreadable => "unreadable",
+        Rejected::StaleHandle => "stale_handle",
         other => panic!("the model has no such refusal: {other:?}"),
     }
 }

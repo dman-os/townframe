@@ -1,5 +1,5 @@
 //! The [`Cipher`] contract, run against both implementations: the strict fake the machines' tests
-//! use ([`FakeCipher`]) and the real one (the keyhive driver's [`Handle`]). The same script goes
+//! use ([`FakeCipher`]) and the real one (the keyhive driver's `Handle`). The same script goes
 //! to each, and what each answers (refusals included) is compared. A fake that is laxer than
 //! the real thing is how two bugs once passed every machine test and failed only on keyhive (a
 //! burst of changes whose predecessor key was not stored yet, and bytes concatenated where one
@@ -27,6 +27,7 @@ use super::keys::executor;
 use super::keys::joined;
 use super::keys::plan;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
@@ -45,7 +46,6 @@ use crate::executor::Verdict;
 use crate::executor::suite::Doc;
 use crate::executor::suite::Rig;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 
 /// What a script can do to a [`Subject`].
@@ -134,8 +134,10 @@ impl Subject for Strict {
     }
 
     async fn commit(&self, prepared: &Prepared) -> Verdict {
-        let mut commit =
-            crate::executor::suite::plan(vec![Doc::new(DOC as u8).if_epoch(prepared.epoch)]).await;
+        let mut commit = self
+            .rig
+            .plan(vec![Doc::new(DOC as u8).if_epoch(prepared.epoch)])
+            .await;
         commit.keyhive = prepared.rows.clone();
         self.rig.exec.execute(commit).await.unwrap()
     }
@@ -150,7 +152,7 @@ impl Subject for Strict {
 /// The keyhive driver over a real SQLite hive that holds a document, with a third party to add
 /// to it and remove from it.
 struct Real<'a> {
-    handle: &'a Handle,
+    handle: &'a Mine,
     world: &'a World<Database>,
     scene: &'a Scene,
     third: keyhive_crypto::identifier::Identifier,
@@ -168,7 +170,7 @@ impl Subject for Real<'_> {
 
     async fn commit(&self, prepared: &Prepared) -> Verdict {
         executor(self.world)
-            .execute(plan(self.scene.doc, prepared))
+            .execute(plan(self.world.us, self.scene.doc, prepared))
             .await
             .unwrap()
     }

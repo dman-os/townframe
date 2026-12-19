@@ -24,7 +24,7 @@ use crate::keyhive_driver::Ref;
 
 /// How many secret keys the store holds.
 async fn stored_key_pairs(world: &World<Database>) -> usize {
-    let store = SqliteKeyhiveStore::<Ref, Database>::new(world.db.clone(), kek());
+    let store = SqliteKeyhiveStore::<Ref, Database>::new(world.db.clone(), world.us, kek());
     let reader = world.db.begin_read().await.unwrap();
     let held = store.session(&reader).load_key_pairs().await.unwrap().len();
     Database::end_read(reader).await.unwrap();
@@ -68,7 +68,7 @@ async fn a_locked_operation_writes_only_the_key_pairs_keyhive_made_during_it() {
     assert!(added <= world.hive.key_pairs_put.load(Ordering::SeqCst));
     world.restart().await;
     assert_eq!(
-        world.hive.prekeys().await,
+        world.hive.prekeys(world.us).await.unwrap(),
         stored_key_pairs(&world).await,
         "a published prekey has a stored secret, and the store holds no other secret"
     );

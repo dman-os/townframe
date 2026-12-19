@@ -140,7 +140,8 @@ fn every_statement_is_served_by_an_index() {
             db: fresh_db(),
             log: Arc::clone(&log),
         };
-        let store = SqliteKeyhiveStore::<Ref, _>::new(recording.clone(), kek());
+        let store =
+            SqliteKeyhiveStore::<Ref, _>::new(recording.clone(), super::individual(0), kek());
         let pool = &*POOL;
         let (who, doc) = (pool.individuals[0], pool.docs[0]);
         let ops: Vec<_> = pool
@@ -218,6 +219,7 @@ fn every_statement_is_served_by_an_index() {
         // A KEK rotation's statements.
         let rotated = SqliteKeyhiveStore::<Ref, _>::new(
             recording.clone(),
+            super::individual(0),
             Keks(vec![kek(), Kek::new(2, [9; 32])]),
         );
         let tx = recording.begin_write().await.unwrap();
@@ -231,21 +233,16 @@ fn every_statement_is_served_by_an_index() {
             statements.len()
         );
         let db = fresh_db();
-        let whole_table = [
-            queries::KEY_PAIRS_ALL_SQL,
-            queries::PENDING_EVENTS_ALL_SQL,
-            queries::DEKS_STALE_SQL,
-        ];
         let mut scans = Vec::new();
         let mut plans = BTreeMap::new();
         for (sql, params) in &statements {
             let lines = plan(&db, sql, params).await;
-            let whole = whole_table.contains(&sql.as_str());
             for line in &lines {
                 let scan = line.starts_with("SCAN kh_");
                 // A search bounded by a key's prefix is the point; a table that has no such prefix
-                // to bound by would say `SCAN`.
-                if scan && !whole {
+                // to bound by would say `SCAN`. The secret tables lead their key with the
+                // individual, so even the whole of one individual's key pairs is a bounded search.
+                if scan {
                     scans.push(format!(
                         "{line}\n    in {}",
                         sql.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -287,11 +284,17 @@ fn every_statement_is_served_by_an_index() {
         );
         has(
             queries::CONTENT_KEY_GET_SQL,
-            "PRIMARY KEY (doc_id=? AND content_ref=?)",
+            "PRIMARY KEY (individual_id=? AND doc_id=? AND content_ref=?)",
         );
         has(
             queries::DEK_GET_SQL,
-            "PRIMARY KEY (dek_id=? AND dek_version=?)",
+            "PRIMARY KEY (individual_id=? AND dek_id=? AND dek_version=?)",
+        );
+        // An individual's whole set of a secret table is its prefix of the key, not a scan.
+        has(queries::KEY_PAIRS_ALL_SQL, "PRIMARY KEY (individual_id=?)");
+        has(
+            queries::PENDING_EVENTS_ALL_SQL,
+            "PRIMARY KEY (individual_id=?)",
         );
         // The dependency index lists operations and edges without reading an operation's bytes:
         // the operations side is the covering unique index.
@@ -308,7 +311,8 @@ fn every_statement_is_served_by_an_index() {
             .iter()
             .filter(|(sql, _)| sql.contains(" AND digest IN "))
             .collect();
-        assert_eq!(by_digest.len(), 2, "{by_digest:?}");
+        // The two operation reads and the drop of waiting events (now within an individual).
+        assert_eq!(by_digest.len(), 3, "{by_digest:?}");
         for (sql, lines) in by_digest {
             let lines = lines.join("\n");
             assert!(

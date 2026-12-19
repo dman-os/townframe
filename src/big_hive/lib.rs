@@ -53,7 +53,9 @@ pub use facade::Embedder;
 pub use facade::NodeEphemeral;
 pub use facade::NodeSubscription;
 pub use facade::PeerRpc;
+pub use facade::Seed;
 pub use facade::ServingNode;
+pub use keyhive_driver::KeyUnavailable;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
 

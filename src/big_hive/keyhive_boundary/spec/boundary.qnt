@@ -303,6 +303,7 @@ module boundary {
       .union(ANSWERS.map(x => { ...event("commit"), res: x }))
       .union(Set("done", "fail").map(x => { ...event("rollback"), res: x }))
       .union(Set("done", "fail").map(x => { ...event("reopen"), res: x }))
+      .union(Set(event("lost")))
       .union(SLOTS.map(r => { ...event("land"), slot: r }))
       .union(SLOTS.map(r => Set(true, false).map(x => { ...event("settle"), slot: r, ok: x })).flatten())
       .union(DOCS.map(d => { ...event("evict"), doc: d }))
@@ -334,6 +335,10 @@ module boundary {
     else if (e.kind == "commit") { m.act == "committing" }
     else if (e.kind == "rollback") { m.act == "rollingBack" }
     else if (e.kind == "reopen") { m.act == "reopening" }
+    // `instance_lost`: the instance was replaced by another machine's failed locked operation, or
+    // closed because it was idle. The driver does that only when no keyhive call of this machine is
+    // out, and a locked operation of this machine may be waiting for the lock but has not begun.
+    else if (e.kind == "lost") { (m.act == "none" or m.act == "locking") and shared(m) == 0 }
     else if (e.kind == "land") {
       // The commit executor: refused when the epoch moved, and no plan lands while a locked
       // operation holds the write transaction (a commit waits for it).
@@ -494,6 +499,25 @@ module boundary {
                  rot: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.rot.get(r)) },
           cmds: a._2.union(Set(cmd("ReleaseLock"), { ...cmd("Reply"), arg: "refused" })) }
       }
+    } else if (k == "lost") {
+      // What a reopen does to the machine's memory of the instance, with no operation ending:
+      // the preparations made on the old instance are lost, settled ones waiting to be applied
+      // are dropped (their events are durable), and no document is loaded.
+      val applyWanted = SLOTS.filter(r => m.enc.get(r).phase == "applyWanted")
+      val enc1 = SLOTS.mapBy(r => {
+        val t = m.enc.get(r)
+        if (t.phase == "prepared") { ...t, lost: true }
+        else if (t.phase == "applyWanted") FREE_TOK
+        else t
+      })
+      val a = advance({ ...m, enc: enc1, docs: DOCS.mapBy(_ => "none"), evictWanted: Set() })
+      { m: a._1,
+        env: { ...env,
+               ep: SLOTS.mapBy(r => if (applyWanted.contains(r)) 0 else env.ep.get(r)),
+               landed: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.landed.get(r)),
+               stale: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.stale.get(r)),
+               rot: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.rot.get(r)) },
+        cmds: a._2 }
     } else if (k == "land") {
       val t = m.enc.get(e.slot)
       { m: m,
@@ -565,7 +589,7 @@ module boundary {
                lastStale: GHOSTS and e.kind == "settle" and not(e.ok) and not(mach.trapped)
                  and envr.epoch.get(mach.enc.get(e.slot).doc) != envr.ep.get(e.slot),
                dirty: r.env.dirty.filter(d =>
-        e.kind != "reopen" and r.m.docs.get(d) != "none" and not(r.cmds.exists(c => c.kind == "Evict" and c.doc == d))) },
+        e.kind != "reopen" and e.kind != "lost" and r.m.docs.get(d) != "none" and not(r.cmds.exists(c => c.kind == "Evict" and c.doc == d))) },
       lastEvent' = e,
       lastCmds' = r.cmds,
     }
@@ -697,11 +721,16 @@ module boundary {
   // fail with that lasso: README.md). A hub evicts only when another process moved the
   // document, so a finite number of times, which the replay model's budgets also assume.
   temporal hubSettles = eventually(always(lastEvent.kind != "evict"))
+  // The instance is lost finitely often: a closed idle instance is closed once it has been idle,
+  // and a sibling's failed operation is a failure, which the model's budget of locked operations
+  // bounds. Without this an instance lost after every hydration answers no request.
+  temporal lostSettles = eventually(always(lastEvent.kind != "lost"))
 
   temporal fairness = and {
     families.forall(es => weakFair(fireFrom(es), vars)),
     weakFair(clearStale, vars),
     hubSettles,
+    lostSettles,
   }
 
   // L1: every request is eventually answered, or the boundary is trapped. An encryption is

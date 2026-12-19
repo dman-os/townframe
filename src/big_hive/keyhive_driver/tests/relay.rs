@@ -1,5 +1,5 @@
-//! What `Relay` standing is, in keyhive: the floor a serving-only identity is delegated at.
-//! The claim the serving identities stand on is that a principal can hold `Relay` over a document
+//! What `Relay` standing is, in keyhive: the floor a relay individual is delegated at.
+//! The claim the relays stand on is that a principal can hold `Relay` over a document
 //! without joining its CGKA group, so it is never given a content key. Keyhive adds to a document's
 //! CGKA group the individuals that are *readers* of it (`Power::Read` and above: `Keyhive::readers`
 //! filters by `is_reader`), and a delegation below `Read` is not even reconciled
@@ -9,7 +9,6 @@ use keyline::power::Power;
 use nonempty::nonempty;
 
 use super::world::peer;
-use crate::keyhive_driver::serving_card;
 
 #[tokio::test]
 async fn a_relay_holds_standing_over_a_document_without_joining_its_cgka_group() {
@@ -19,8 +18,9 @@ async fn a_relay_holds_standing_over_a_document_without_joining_its_cgka_group()
         .await
         .expect("the founder founds a document");
 
-    // a serving-only identity: a signing key and a card, no keyhive secrets of its own
-    let relay = serving_card(&[7; 32]).await;
+    // a relay is an ordinary individual, with keyhive secrets of its own, that is delegated
+    // `Relay` only
+    let relay = peer().await.get_existing_contact_card().await;
     founder
         .receive_contact_card(&relay)
         .await
