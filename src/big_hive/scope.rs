@@ -61,10 +61,16 @@
 //!
 //! # The other two scopes of the old `Config`
 //!
-//! - **The causal checkpoint** lives in the Document (the causal decrypt lane): the Document takes
-//!   the scope as an input and a document out of the scope neither materializes nor checkpoints
-//!   its causal cover. The question to ask is the same ([`Catalog::heads`](crate::hub::driver::Catalog::heads)
-//!   answers it for the heads scope; the checkpoint's is another cell of the same type).
+//! - **The causal checkpoint** rides the heads scope; it has no cell of its own. The old runtime's
+//!   `causal_checkpoint_group_scope` bounded a worker that wrote checkpoints for every document it
+//!   could write, and the worker was the reason for a second knob. Here the Document machine
+//!   decides when a checkpoint is worth asking about ([`Document::heads_moved`](crate::document::Document::heads_moved)
+//!   is the scope input it already takes), so a document the node does not materialize heads for is
+//!   neither hydrated for them nor asked about a checkpoint: a relay that narrowed its scope
+//!   writes none for the rest, and a document that enters the scope is asked as for any new
+//!   revision. (Law 15 of the machine.) A separate checkpoint scope would be a second cell of this
+//!   type read through the same [`Catalog`](crate::hub::driver::Catalog) question and a second
+//!   flag on the machine; nothing asks for one.
 //! - **The group part** is not a scope here. In the old runtime a worker maintained the group
 //!   parts, so it could be told which to maintain. Here the keyhive driver writes the memberships
 //!   in the transaction of the keyhive operation that changes them, from the Keyline, and what

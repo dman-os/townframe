@@ -3,8 +3,17 @@
 use super::*;
 
 impl Sim {
-    /// The kinds of the calls in flight for `doc`, oldest first.
+    /// The kinds of the calls in flight for `doc`, oldest first, but for the checkpoint question
+    /// ([`Sim::in_flight_all`] has it): which the scripts of the other laws do not look at and
+    /// complete only when they need the machine evictable.
     pub(in crate::document) fn in_flight(&self, doc: usize) -> Vec<&'static str> {
+        let mut kinds = self.in_flight_all(doc);
+        kinds.retain(|kind| *kind != "cover");
+        kinds
+    }
+
+    /// Every call in flight for `doc`, oldest first.
+    pub(in crate::document) fn in_flight_all(&self, doc: usize) -> Vec<&'static str> {
         self.flights
             .iter()
             .filter(|flight| flight.doc == doc)

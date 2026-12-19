@@ -89,20 +89,20 @@ fn the_same_seed_replays_the_same_trace() {
     }
 }
 
-/// Runs the fixed cases with `plant` until one fails, and answers its message.
-fn first_failure(plant: Plant) -> Option<String> {
-    for seed in 0..16u8 {
-        for (at, ops) in cases(seed, 24, 200).into_iter().enumerate() {
-            let result = catch_unwind(AssertUnwindSafe(|| run(ops, u64::from(seed), Some(plant))));
-            if let Err(payload) = result {
-                return Some(format!(
-                    "seed {seed} case {at}: {}",
-                    panic_message(payload.as_ref())
-                ));
-            }
-        }
-    }
-    None
+/// Runs the fixed cases with `plant`, lazily, and yields the message of each one that fails.
+fn failures(plant: Plant) -> impl Iterator<Item = String> {
+    (0..16u8).flat_map(move |seed| {
+        cases(seed, 24, 200)
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(at, ops)| {
+                let result =
+                    catch_unwind(AssertUnwindSafe(|| run(ops, u64::from(seed), Some(plant))));
+                result.err().map(|payload| {
+                    format!("seed {seed} case {at}: {}", panic_message(payload.as_ref()))
+                })
+            })
+    })
 }
 
 /// The fixed cases pass on the real machine, so a failure below is the planted bug's.
@@ -125,12 +125,20 @@ fn the_fixed_cases_pass_without_a_planted_bug() {
     }
 }
 
+/// The plant is caught by `law` in some case. (A planted bug may break several laws, and which of
+/// them a case trips first follows the schedule, so a case that trips another is no evidence.)
 fn caught(plant: Plant, law: &str) {
-    let message = first_failure(plant).unwrap_or_else(|| panic!("{plant:?} was not caught"));
-    assert!(
-        message.contains(law),
-        "{plant:?} was caught, but not by {law}: {message}"
-    );
+    let mut first = None;
+    for message in failures(plant) {
+        if message.contains(law) {
+            return;
+        }
+        first.get_or_insert(message);
+    }
+    match first {
+        None => panic!("{plant:?} was not caught"),
+        Some(message) => panic!("{plant:?} was caught, but not by {law}: {message}"),
+    }
 }
 
 #[test]

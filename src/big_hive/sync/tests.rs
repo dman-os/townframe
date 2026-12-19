@@ -177,6 +177,10 @@ impl Documents for Docs {
 
     async fn register(&self, _: &DocNames) {}
 
+    type Lent = ();
+
+    fn lend(&self, _: &DocNames) {}
+
     async fn entitlement(&self, _: &DocNames, _: &PeerKey) -> Entitlement {
         self.2.fetch_add(1, Ordering::SeqCst);
         *self.1.lock().unwrap()

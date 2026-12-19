@@ -166,6 +166,8 @@ impl<O> Document<O> {
     /// and drops the live document once nothing is in flight.
     pub fn epoch_moved(&mut self, readable: bool) {
         self.readable = readable;
+        // a membership change alters the checkpoint rule's answer with no commit to show for it
+        self.covered = None;
         if !readable {
             self.cancel_reading();
             return;
@@ -206,6 +208,16 @@ impl<O> Document<O> {
             self.retry = Retry::default();
         }
         self.publishes = publishes;
+    }
+
+    /// The driver's audit after a keyhive move found that a change the live document applied is
+    /// no longer admissible (a revocation arrived whose watermark does not reach it). The
+    /// document is rebuilt from storage, which leaves the change out. A document that is not
+    /// live holds nothing applied: whatever it hydrates next is judged afresh.
+    pub fn retracted(&mut self) {
+        if let Phase::Live(live) = &mut self.phase {
+            live.rebuild = true;
+        }
     }
 
     fn cancel_reading(&mut self) {
@@ -309,24 +321,24 @@ impl<O> Document<O> {
             return;
         }
         match outcome {
-            Outcome::Done(found) if !found.blocked.is_empty() => {
-                self.retry.failures = 0;
-                // The tree moved on while this was read (`tree_changed` finds a hydration in
-                // flight and leaves it): the content that arrived may carry the keys it lacks,
-                // and nothing else would wake a parked document, so it reads again.
-                self.phase = if found.rev < self.known_rev {
-                    Phase::Cold
-                } else {
-                    Phase::Parked {
-                        missing: found.blocked,
-                    }
-                };
-            }
             Outcome::Done(found) => {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
                 let mut stuck = Stuck::default();
                 apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
+                if unservable(&doc, &found.blocked) {
+                    // The tree moved on while this was read (`tree_changed` finds a hydration
+                    // in flight and leaves it): the content that arrived may carry the keys it
+                    // lacks, and nothing else would wake a parked document, so it reads again.
+                    self.phase = if found.rev < self.known_rev {
+                        Phase::Cold
+                    } else {
+                        Phase::Parked {
+                            missing: found.blocked,
+                        }
+                    };
+                    return;
+                }
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
                 // (a publication still out settles itself when it reports)
@@ -341,8 +353,17 @@ impl<O> Document<O> {
                     doc,
                     stuck,
                     applied_rev: found.rev,
-                    remote: Remote::UpToDate,
+                    // what could not be read is blocked, as after a live read
+                    // ([`Document::decrypted`]); `settle` turns a tree that moved on into a read
+                    remote: if found.blocked.is_empty() {
+                        Remote::UpToDate
+                    } else {
+                        Remote::Blocked {
+                            refs: found.blocked,
+                        }
+                    },
                     withheld: found.withheld,
+                    rebuild: false,
                 };
                 settle(&mut live, self.known_rev);
                 // A hydration is a document appearing, or reappearing after a park, a failed
@@ -389,6 +410,20 @@ impl<O> Document<O> {
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
                 apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
+                // A write holds the live document (it may be a plan's, waiting on other documents,
+                // or a change that made nothing): it is not thrown away from under it.
+                if matches!(self.writes, Writes::Idle) && unservable(&live.doc, &found.blocked) {
+                    // the same rule as a hydration's: a document that has read nothing parks
+                    let park = found.rev >= self.known_rev;
+                    live.remote = Remote::Behind;
+                    self.go_cold();
+                    if park {
+                        self.phase = Phase::Parked {
+                            missing: found.blocked,
+                        };
+                    }
+                    return;
+                }
                 live.applied_rev = found.rev;
                 live.withheld = found.withheld;
                 self.known_rev = self.known_rev.max(found.rev);
@@ -564,6 +599,24 @@ impl<O> Document<O> {
         self.answer(ticket, ingest, result.map(|()| built.out));
     }
 
+    /// A [`Command::Cover`] ended: a checkpoint was written, none was due, or none could be
+    /// written (a reader cannot). Which of them changes nothing here: the tree's revision moves
+    /// if one was written, and the question is not asked again for this revision. A failed
+    /// question is not retried on a ladder either; it is asked again when the tree or the epoch
+    /// moves. Only a cancelled one is asked again, as it never reached the cipher.
+    pub fn covered(&mut self, call: CallId, outcome: Outcome<()>) {
+        if self.covering != Some(call) {
+            return;
+        }
+        self.covering = None;
+        match outcome {
+            Outcome::Done(()) | Outcome::Failed => {}
+            Outcome::Cancelled => self.covered = None,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
+            Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
+        }
+    }
+
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {
         let Frontier::Publishing {
             call: c,
@@ -658,6 +711,13 @@ impl<O> Document<O> {
 /// A document that is up to date, or blocked on keys, and finds the tree ahead is behind: what
 /// is new may be readable, and nothing else would ask again. Nothing else moves here: `Behind`
 /// also means "ask again" (keys arrived for blocked content), which only a decryption ends.
+/// Whether a document that has applied what a read found has nothing to serve while content
+/// lacks a key: it parks rather than serve an empty document a write could fork. With anything
+/// readable it serves that and is blocked on the rest. A hydration and a live read share this.
+fn unservable(doc: &Automerge, blocked: &[ContentRef]) -> bool {
+    !blocked.is_empty() && doc.get_heads().is_empty()
+}
+
 fn settle(live: &mut Live, known_rev: Rev) {
     if matches!(live.remote, Remote::UpToDate | Remote::Blocked { .. })
         && known_rev > live.applied_rev
