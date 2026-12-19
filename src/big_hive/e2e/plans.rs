@@ -6,6 +6,7 @@ use super::*;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
 use crate::document::Work;
+use crate::executor::frontier_part;
 use crate::executor::suite::dump;
 
 fn put_in(key: &'static str, val: &'static str) -> Work<Out> {
@@ -50,7 +51,7 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
             let (heads, frontier_rev, parts) = world.frontier(doc).await.unwrap();
             assert_eq!(heads.len(), 1);
             assert_eq!(frontier_rev, rev0);
-            assert!(parts.is_empty(), "a frontier is local: it is in no part");
+            assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
         }
 
         // each document applied its change

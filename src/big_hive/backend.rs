@@ -7,6 +7,25 @@
 //!   revision its published frontier reflects, and the stored commits and fragments the caller
 //!   has not seen. It is the "reads committed commits" half of hydration; opening them is the
 //!   [`Cipher`](crate::cipher::Cipher)'s.
+//!   **Who may write what a Document shows.** Every item is stored, served and relayed as
+//!   committed (an author's standing is not checked on receive: that would make acceptance depend
+//!   on the order revocations arrive in, and replicas would diverge). The check is at
+//!   materialization: a read leaves out every commit and fragment whose author has never held
+//!   `Edit` or more over the document's keyhive document, by Keyline's monotone
+//!   `positive_power` (which a revocation never lowers, so the answer only grows as
+//!   certificates arrive, in any order), and reports how many in [`Read::withheld`]. The Document
+//!   applies what it was given; automerge queues the descendants of a change it never received
+//!   (their dependencies are missing), so a never-editor's change and everything built on it stay
+//!   out. Withheld items are not marked seen, so a later read finds them again: the Document
+//!   reads again whenever the keyhive epoch moves, which the keyhive driver reports for a grant,
+//!   including an upgrade of an existing reader (the powers of the readers are part of what it
+//!   diffs). Only "is an editor" is cached per (document, author): that answer never flips, while
+//!   "not yet" is asked again. Nothing is rechecked per change, only per distinct unseen author.
+//!   **What this does not do:** a write by an editor made *after* its revocation is still
+//!   applied. That needs a causal cut by the revocation's `retain` watermark (a revoked author's
+//!   changes not descending from the heads it retained are excluded), which is not enforced when
+//!   reading (known problem P2). The watermark itself is recorded
+//!   now: the heads each Document publishes are handed to keyhive before it signs a revocation.
 //! - **[`Backend::heads`]** is the tree's heads, which are the parents of a new commit.
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
 //!   them (see [`crate::translate`]) and hands the rows to the [executor](crate::executor).
@@ -24,6 +43,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
@@ -32,6 +52,9 @@ use big_automata_sqlite::SqlitePartStore;
 use future_form::FutureForm;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -104,8 +127,13 @@ pub struct Read {
     /// The revision the document's published frontier reflects. Read before the tree, so it can
     /// only be older than the tree, never ahead of it.
     pub frontier_rev: Rev,
-    /// The stored commits and fragments the caller had not seen.
+    /// The stored commits and fragments the caller had not seen, and may materialize: those
+    /// whose author has held `Edit` over the document.
     pub sealed: Vec<Sealed>,
+    /// How many unseen items were left out because their author has never held `Edit` over the
+    /// document. They are not in `sealed`, so the caller has not seen them and a later read
+    /// finds them again; the caller asks again when the Keyline moves.
+    pub withheld: usize,
 }
 
 /// The hive's storage, as the drivers use it. No `Send` bound on the futures, as for the other
@@ -136,7 +164,8 @@ pub trait Backend {
     /// Save the Hub's feed cursor. It never moves down.
     fn save_cursor(&self, rev: Rev) -> impl Future<Output = ()>;
 
-    /// The commits and fragments of `doc`'s tree that are not in `seen`.
+    /// The commits and fragments of `doc`'s tree that are not in `seen`, less those whose author
+    /// has never held `Edit` over the document ([`Read::withheld`]).
     fn read(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = Read>;
 
     /// Run the writes of one plan in one transaction.
@@ -151,6 +180,15 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     parts: SqlitePartStore<D>,
     translator: Translator<K, S, N>,
     trap: Trap,
+    /// The Keyline of the same database, asked who may write a document.
+    keyline: SqliteKeyline<(), D>,
+    /// The `(keyhive document, author)` pairs found to have held `Edit`. Only "is an editor" is
+    /// kept: positive power never goes down, so that answer never flips, while "is not yet" is
+    /// asked again (a grant may have arrived).
+    editors: Mutex<BTreeSet<([u8; 32], [u8; 32])>>,
+    /// A planted bug (see the laws in `e2e/authors.rs`): every author is an editor.
+    #[cfg(test)]
+    pub(crate) everyone_edits: std::sync::atomic::AtomicBool,
 }
 
 impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
@@ -164,6 +202,10 @@ impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
         trap: Trap,
     ) -> Self {
         Self {
+            keyline: SqliteKeyline::new(db.clone()),
+            editors: Mutex::default(),
+            #[cfg(test)]
+            everyone_edits: std::sync::atomic::AtomicBool::new(false),
             db,
             executor,
             trees,
@@ -171,6 +213,58 @@ impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
             translator,
             trap,
         }
+    }
+
+    /// The authors among `authors` that have ever held `Edit` or more over the keyhive document
+    /// `document`: Keyline's `positive_power`, which a revocation never lowers, so the answer
+    /// only grows as certificates arrive, in whatever order. A known editor is answered from
+    /// memory; the others are asked in one read snapshot.
+    async fn editors_among(
+        &self,
+        document: Identifier,
+        authors: BTreeSet<[u8; 32]>,
+    ) -> BTreeSet<[u8; 32]> {
+        #[cfg(test)]
+        if self
+            .everyone_edits
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return authors;
+        }
+        let key = document.to_bytes();
+        let (known, unknown): (Vec<_>, Vec<_>) = {
+            let known = self.editors.lock().expect("never held across a panic");
+            authors
+                .into_iter()
+                .partition(|author| known.contains(&(key, *author)))
+        };
+        let mut editors: BTreeSet<_> = known.into_iter().collect();
+        if unknown.is_empty() {
+            return editors;
+        }
+        let tx = self.db.begin_read().await.expect("a read begins");
+        let mut found = Vec::new();
+        for author in unknown {
+            // A key that is no identifier holds no standing over anything.
+            let Ok(identifier) = Identifier::from_bytes(author) else {
+                continue;
+            };
+            let power = self
+                .keyline
+                .positive_power_in(&tx, document, identifier)
+                .await
+                .expect("the keyline failed a read");
+            if power.is_some_and(Power::is_editor) {
+                found.push(author);
+            }
+        }
+        D::end_read(tx).await.expect("a read ends");
+        self.editors
+            .lock()
+            .expect("never held across a panic")
+            .extend(found.iter().map(|author| (key, *author)));
+        editors.extend(found);
+        editors
     }
 }
 
@@ -261,22 +355,44 @@ where
             .unseen(names.tree, &seen.commits, &seen.fragments)
             .await
             .expect("the sedimentree store failed a read");
-        let commits = unseen.commits.into_iter().map(|commit| Sealed {
-            kind: Kind::Commit,
-            head: commit.payload().head(),
-            parents: commit.payload().parents().clone(),
-            blob: commit.blob().as_slice().to_vec(),
+        let commits = unseen.commits.into_iter().map(|commit| {
+            let author = *commit.verified_author().verifying_key().as_bytes();
+            let sealed = Sealed {
+                kind: Kind::Commit,
+                head: commit.payload().head(),
+                parents: commit.payload().parents().clone(),
+                blob: commit.blob().as_slice().to_vec(),
+            };
+            (author, sealed)
         });
-        let fragments = unseen.fragments.into_iter().map(|fragment| Sealed {
-            kind: Kind::Fragment,
-            head: fragment.payload().head(),
-            parents: fragment.payload().boundary().clone(),
-            blob: fragment.blob().as_slice().to_vec(),
+        let fragments = unseen.fragments.into_iter().map(|fragment| {
+            let author = *fragment.verified_author().verifying_key().as_bytes();
+            let sealed = Sealed {
+                kind: Kind::Fragment,
+                head: fragment.payload().head(),
+                parents: fragment.payload().boundary().clone(),
+                blob: fragment.blob().as_slice().to_vec(),
+            };
+            (author, sealed)
         });
+        let items: Vec<_> = commits.chain(fragments).collect();
+        let editors = self
+            .editors_among(
+                names.keyhive.into(),
+                items.iter().map(|(author, _)| *author).collect(),
+            )
+            .await;
+        let total = items.len();
+        let sealed: Vec<_> = items
+            .into_iter()
+            .filter(|(author, _)| editors.contains(author))
+            .map(|(_, sealed)| sealed)
+            .collect();
         Read {
             rev: unseen.rev,
             frontier_rev,
-            sealed: commits.chain(fragments).collect(),
+            withheld: total - sealed.len(),
+            sealed,
         }
     }
 

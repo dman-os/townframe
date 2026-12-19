@@ -68,6 +68,7 @@ use keyline::certificate::Certificate;
 use keyline::certificate::CertificateId;
 use keyline::contract::Keyline;
 use keyline::delegation::Delegation;
+use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use sqlite_rs::SharedTx;
 use sqlite_rs::SqlError;
@@ -153,6 +154,11 @@ fn hydrate_fault(error: HydrateError) -> Fail {
 #[derive(Clone, Copy)]
 pub struct Partitions {
     pub object: fn(DocumentId) -> ObjKey,
+    /// The document's frontier object, which is a member of the local frontier-scope part
+    /// (`frontier_part`) of each part the document's object is in.
+    pub frontier: fn(DocumentId) -> ObjKey,
+    /// The frontier-scope part that stands for a group part: no peer is ever granted it.
+    pub frontier_part: fn(&PartKey) -> PartKey,
     pub part: fn(Identifier) -> PartKey,
     /// The part-store principal of a keyhive principal, which the access to its part is granted to.
     pub peer: fn(Identifier) -> PeerKey,
@@ -926,22 +932,20 @@ where
         // graph (which counts the document itself), and any new route to a document starts
         // with a new delegation whose subject already has that standing, so the subjects of what
         // the operation brings, and of the events waiting that it may release, are enough.
-        let mut subjects: BTreeSet<Identifier> = BTreeSet::new();
-        match &op {
-            Operation::Membership(
-                Membership::Add { resource, .. } | Membership::Revoke { resource, .. },
-            ) => {
-                subjects.insert((*resource).into());
-            }
-            Operation::Ingest { events, .. } => {
-                for event in events.iter().chain(&keyhive.pending_events().await) {
-                    subjects.extend(self.event_subject(event).await?);
-                }
-            }
-            Operation::Card { .. } | Operation::Found { .. } | Operation::None => {}
-        }
+        let subjects = self.operation_subjects(&keyhive, &op).await?;
         let mut affected = self.affected(named, subjects).await?;
-        let readers_before = self.readers(affected.iter().copied()).await?;
+        let standing_before = self.standing(affected.iter().copied()).await?;
+        let readers_before = Self::readers_of(&standing_before);
+
+        // A revocation records, for every document the revoked member may stand over, the content
+        // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
+        // follow content, so the heads each Document applied, which the executor persisted with
+        // the frontier that published them, are handed to it here, in the same run, for every
+        // document the hive names.
+        if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
+            self.set_content_heads(&keyhive, named.values().copied())
+                .await?;
+        }
 
         let Applied {
             source,
@@ -975,11 +979,12 @@ where
         let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
-        let readers_after = if version_after != version_before {
-            self.readers(affected.iter().copied()).await?
+        let standing_after = if version_after != version_before {
+            self.standing(affected.iter().copied()).await?
         } else {
-            readers_before.clone()
+            standing_before.clone()
         };
+        let readers_after = Self::readers_of(&standing_after);
         let hydrated: Vec<DocId> = {
             let mut loaded = Vec::new();
             for (doc, keyhive_doc) in named.iter() {
@@ -1038,7 +1043,7 @@ where
         let moved = ops::moved_docs(
             &named,
             [&epochs_before, &epochs_after],
-            [&readers_before, &readers_after],
+            [&standing_before, &standing_after],
         );
         Ok(Ran {
             report: Report {
@@ -1177,8 +1182,10 @@ where
     /// transaction. The principals that gained a document are added to its object's part, and the
     /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
     /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
-    /// part names, so the object is a member of the principals that may be served the tree and
-    /// the document's frontier (automerge heads, local) is a member of no part. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
+    /// part names. The document's frontier object (automerge heads, local) follows its object into
+    /// the frontier scope's part of each group part (when it has a payload: the executor joins one
+    /// that is published later to the parts the object is in then), and into none a peer is
+    /// granted. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
     /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
     /// part store serves a principal exactly the documents the sedimentree policy would.
     ///
@@ -1192,6 +1199,30 @@ where
         before: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
         after: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
     ) -> Result<(), Fail> {
+        // which of the documents that changed have a frontier payload: only those frontiers are
+        // members of parts
+        let changed: Vec<DocumentId> = after
+            .iter()
+            .filter(|(doc, readers)| before.get(*doc) != Some(*readers))
+            .map(|(doc, _)| *doc)
+            .collect();
+        let frontiers: Vec<ObjKey> = changed
+            .iter()
+            .map(|doc| (self.partitions.frontier)(*doc))
+            .collect();
+        let published: BTreeSet<DocumentId> = if frontiers.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.parts
+                .obj_states_in(tx, &frontiers)
+                .await
+                .map_err(fault)?
+                .into_iter()
+                .zip(&changed)
+                .filter_map(|(state, doc)| state.map(|_| *doc))
+                .collect()
+        };
+
         let mut rows = PartRows::default();
         let mut added: Vec<(DocumentId, PartKey)> = Vec::new();
         // the net change of each principal's part, in members, to know when it gains its first
@@ -1213,15 +1244,25 @@ where
                 }
             }
             let object = (self.partitions.object)(*doc);
+            let frontier = (self.partitions.frontier)(*doc);
             for gained in readers.difference(&was) {
                 let part = (self.partitions.part)(*gained);
                 rows.add.push((object.clone(), part.clone()));
+                if published.contains(doc) {
+                    rows.add
+                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
+                }
                 added.push((*doc, part));
+                // the principal's part counts the tree object; the frontier is in the local scope
                 *net.entry(*gained).or_default() += 1;
             }
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
-                rows.remove.push((object.clone(), part));
+                rows.remove.push((object.clone(), part.clone()));
+                if published.contains(doc) {
+                    rows.remove
+                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
+                }
                 *net.entry(*lost).or_default() -= 1;
             }
         }
@@ -1276,46 +1317,6 @@ where
         read(&self.state.lock().expect("never held across a panic"))
     }
 
-    /// The resource a delegation or revocation concerns, as keyline will see it: a delegation's
-    /// subject, and a revocation's target's subject (none if the target is not in the set, which
-    /// then has nothing to take away).
-    async fn event_subject(&self, event: &StaticEvent<Ref>) -> Result<Option<Identifier>, Fail> {
-        Ok(match event {
-            StaticEvent::Delegated(signed) => {
-                let delegation: Delegation = signed
-                    .encoded()
-                    .decode()
-                    .expect("a handed-in delegation decodes");
-                Some(delegation.subject)
-            }
-            StaticEvent::Revoked(signed) => {
-                let revocation: keyline::revocation::Revocation<ContentHeads<Ref>> = signed
-                    .encoded()
-                    .decode()
-                    .expect("a handed-in revocation decodes");
-                match Keyline::<Sendable>::get(
-                    &self.routed_keyline,
-                    CertificateId::Delegation(revocation.revoke),
-                )
-                .await
-                .map_err(fault)?
-                .value
-                {
-                    Some(Certificate::Delegation(delegation)) => {
-                        let (_, delegation): (Identifier, Delegation) =
-                            decode_stored::<_, std::convert::Infallible>(&delegation)
-                                .expect("the set holds delegations it can decode");
-                        Some(delegation.subject)
-                    }
-                    _ => None,
-                }
-            }
-            StaticEvent::PrekeysExpanded(_)
-            | StaticEvent::PrekeyRotated(_)
-            | StaticEvent::CgkaOperation(_) => None,
-        })
-    }
-
     /// The named documents whose readers an operation concerning `subjects` can change. A subject
     /// that is a named document affects it with no query, and every subject is probed against each
     /// other named document (a group may govern it, a document may be its coparent), which costs a
@@ -1365,11 +1366,123 @@ where
     }
 
     /// The principals that may read each document, as of the open transaction.
+    #[cfg(test)]
     pub(crate) async fn readers(
         &self,
         docs: impl Iterator<Item = DocumentId>,
     ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
-        let mut readers = BTreeMap::new();
+        Ok(Self::readers_of(&self.standing(docs).await?))
+    }
+
+    /// The resources `op` concerns, as keyline will see them: a membership change's resource, and
+    /// the subject of each delegation or revocation an ingest brings or releases from the
+    /// pending events. A revocation concerns its target's subject, and none if the target is not
+    /// in the set, which then has nothing to take away.
+    async fn operation_subjects(
+        &self,
+        keyhive: &Kh<D, S, R>,
+        op: &Operation,
+    ) -> Result<BTreeSet<Identifier>, Fail> {
+        let mut subjects = BTreeSet::new();
+        match op {
+            Operation::Membership(
+                Membership::Add { resource, .. } | Membership::Revoke { resource, .. },
+            ) => {
+                subjects.insert((*resource).into());
+            }
+            Operation::Ingest { events, .. } => {
+                for event in events.iter().chain(&keyhive.pending_events().await) {
+                    match event {
+                        StaticEvent::Delegated(signed) => {
+                            let delegation: Delegation = signed
+                                .encoded()
+                                .decode()
+                                .expect("a handed-in delegation decodes");
+                            subjects.insert(delegation.subject);
+                        }
+                        StaticEvent::Revoked(signed) => {
+                            let revocation: keyline::revocation::Revocation<ContentHeads<Ref>> =
+                                signed
+                                    .encoded()
+                                    .decode()
+                                    .expect("a handed-in revocation decodes");
+                            if let Some(Certificate::Delegation(delegation)) =
+                                Keyline::<Sendable>::get(
+                                    &self.routed_keyline,
+                                    CertificateId::Delegation(revocation.revoke),
+                                )
+                                .await
+                                .map_err(fault)?
+                                .value
+                            {
+                                let (_, delegation): (Identifier, Delegation) =
+                                    decode_stored::<_, std::convert::Infallible>(&delegation)
+                                        .expect("the set holds delegations it can decode");
+                                subjects.insert(delegation.subject);
+                            }
+                        }
+                        StaticEvent::PrekeysExpanded(_)
+                        | StaticEvent::PrekeyRotated(_)
+                        | StaticEvent::CgkaOperation(_) => {}
+                    }
+                }
+            }
+            Operation::Card { .. } | Operation::Found { .. } | Operation::None => {}
+        }
+        Ok(subjects)
+    }
+
+    /// Tell `keyhive` the content heads each of `docs` last published (the rows the executor
+    /// writes with a frontier), so a revocation it signs records them. These are the heads of the
+    /// *automerge* document the hive applied, which is the keyhive content reference: a
+    /// change's hash is its commit id and the reference it was encrypted under. A document
+    /// that never published a frontier has none, and a revocation leaves it out.
+    async fn set_content_heads(
+        &self,
+        keyhive: &Kh<D, S, R>,
+        docs: impl Iterator<Item = DocumentId>,
+    ) -> Result<(), Fail> {
+        let reader = self.db.begin_read().await.map_err(fault)?;
+        let mut published = Vec::new();
+        for doc in docs {
+            let heads = self
+                .store
+                .session(&reader)
+                .load_content_heads(doc)
+                .await
+                .map_err(fault)?;
+            published.extend(heads.map(|heads| (doc, heads)));
+        }
+        D::end_read(reader).await.map_err(fault)?;
+        for (doc, heads) in published {
+            keyhive
+                .set_content_heads(doc, heads)
+                .await
+                .expect("a document that published a frontier is one this replica joined");
+        }
+        Ok(())
+    }
+
+    /// The readers `standing` lists, without their powers.
+    fn readers_of(
+        standing: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+    ) -> BTreeMap<DocumentId, BTreeSet<Identifier>> {
+        standing
+            .iter()
+            .map(|(doc, members)| (*doc, members.keys().copied().collect()))
+            .collect()
+    }
+
+    /// The principals that may read each document, with the power each holds, as of the open
+    /// transaction. The power is part of the answer because a document moved for the hub when a
+    /// reader is *upgraded* too: a grant of `Edit` to a member who already read the document
+    /// changes neither its epoch nor its readers, but it can make the author of content the
+    /// document is holding back an editor (see `SqliteBackend::read`).
+    pub(crate) async fn standing(
+        &self,
+        docs: impl Iterator<Item = DocumentId>,
+    ) -> Result<BTreeMap<DocumentId, BTreeMap<Identifier, Power>>, Fail> {
+        let mut standing = BTreeMap::new();
         for doc in docs {
             #[cfg(test)]
             self.readers_computed.fetch_add(1, Ordering::SeqCst);
@@ -1377,16 +1490,15 @@ where
                 .await
                 .map_err(fault)?
                 .value;
-            readers.insert(
+            standing.insert(
                 doc,
                 members
                     .into_iter()
                     .filter(|(_, power)| crate::sync::serves(Some(*power)))
-                    .map(|(who, _)| who)
                     .collect(),
             );
         }
-        Ok(readers)
+        Ok(standing)
     }
 
     /// Give each durable event the name the machine knows it by. Prekey events have none: they

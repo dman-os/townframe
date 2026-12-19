@@ -467,6 +467,7 @@ async fn read<B: Backend, C: Cipher>(
         rev,
         frontier_rev,
         sealed,
+        withheld,
     } = backend.read(doc, seen).await;
     let ids: Vec<_> = sealed.iter().map(crate::cipher::Sealed::id).collect();
     let opened = if sealed.is_empty() {
@@ -483,7 +484,8 @@ async fn read<B: Backend, C: Cipher>(
             skipped: Vec::new(),
         },
         Ok(opened) => {
-            let found = translate::materialize(rev, frontier_rev, &ids, opened);
+            let mut found = translate::materialize(rev, frontier_rev, &ids, opened);
+            found.materialized.withheld = withheld > 0;
             Done::Read {
                 call,
                 hydrate,

@@ -25,7 +25,7 @@ const MASKED: [u8; 32] = [1; 32];
 
 /// The author of the tests' items: the fixture signer, which the rig makes a writer of every
 /// test document. `SIGNER_SEED` is `[WRITER; 32]`.
-const WRITER: u8 = 42;
+pub(super) const WRITER: u8 = 42;
 /// A principal that is a relay of document 0 in the tests that seat it.
 const RELAY: u8 = 9;
 
@@ -36,7 +36,7 @@ fn masked(plaintext: &[u8]) -> Blob {
     Blob::new(blob)
 }
 
-fn commit_id(head: automerge::ChangeHash) -> CommitId {
+pub(super) fn commit_id(head: automerge::ChangeHash) -> CommitId {
     CommitId::new(head.0)
 }
 
@@ -46,9 +46,20 @@ async fn sealed_commit(
     parents: BTreeSet<CommitId>,
     plaintext: &[u8],
 ) -> Save<LooseCommit> {
+    sealed_commit_by(WRITER, tree, head, parents, plaintext).await
+}
+
+/// A commit signed by the principal whose signing key is `[author; 32]`.
+pub(super) async fn sealed_commit_by(
+    author: u8,
+    tree: SedimentreeId,
+    head: CommitId,
+    parents: BTreeSet<CommitId>,
+    plaintext: &[u8],
+) -> Save<LooseCommit> {
     Save {
         verified: VerifiedMeta::seal::<future_form::Local, _>(
-            &MemorySigner::from_bytes(&SIGNER_SEED),
+            &MemorySigner::from_bytes(&[author; 32]),
             (tree, head, parents),
             VerifiedBlobMeta::new(masked(plaintext)),
         )
@@ -80,7 +91,7 @@ async fn sealed_fragment(
 }
 
 /// Store `commits` and `fragments` in document `doc`'s tree, the way remote data arrives.
-async fn arrive(
+pub(super) async fn arrive(
     rig: &Rig<Database>,
     doc: u8,
     commits: Vec<Save<LooseCommit>>,
@@ -381,25 +392,20 @@ pub(super) async fn remote_put(rig: &Rig<Database>, doc: u8, key: &'static str, 
     arrive(rig, doc, vec![commit], vec![]).await;
 }
 
-/// The loose commits the fragments of `source` span: the changes each names as its head or a
-/// checkpoint, as a peer holds them before a fragment of theirs exists.
-async fn spanned_commits(source: &Automerge) -> Vec<Save<LooseCommit>> {
+/// Every change of `source` as a loose commit signed by the fixture writer, as a peer holds the
+/// history before a fragment of theirs exists.
+async fn all_commits(source: &Automerge) -> Vec<Save<LooseCommit>> {
     let mut commits = Vec::new();
-    for fragment in source.fragments(1..) {
-        for hash in std::iter::once(fragment.head).chain(fragment.checkpoints.iter().copied()) {
-            let change = source
-                .get_change_by_hash(&hash)
-                .expect("a fragment names changes of its history");
-            commits.push(
-                sealed_commit(
-                    tree(0),
-                    commit_id(hash),
-                    change.deps().iter().copied().map(commit_id).collect(),
-                    change.raw_bytes(),
-                )
-                .await,
-            );
-        }
+    for change in source.get_changes(&[]) {
+        commits.push(
+            sealed_commit(
+                tree(0),
+                commit_id(change.hash()),
+                change.deps().iter().copied().map(commit_id).collect(),
+                change.raw_bytes(),
+            )
+            .await,
+        );
     }
     commits
 }
@@ -415,8 +421,9 @@ async fn loose_heads(world: &World) -> BTreeSet<CommitId> {
 
 /// A relay's fragment arrives through the driver, as a synced one does, signed by a principal
 /// whose standing over the document is `Relay`: it cannot decrypt, and subduction admits its put.
-/// The store keeps the history it covers, and the document reads in full; a writer's fragment
-/// over the same history prunes it, and the document still reads in full.
+/// The store keeps the history it covers, and the document reads in full from the writer's own
+/// commits (a relay's bundle is never applied); a writer's fragment over the same history prunes
+/// it, and the document still reads in full.
 #[test]
 fn a_relays_fragment_leaves_the_history_intact_and_a_writers_prunes_it() {
     local(async {
@@ -438,9 +445,9 @@ fn a_relays_fragment_leaves_the_history_intact_and_a_writers_prunes_it() {
         let writers = stage(&source, WRITER).await;
         let relayed = stage(&source, RELAY).await;
         let (total, last) = (writers.changes, writers.last);
-        let mut commits = writers.commits;
-        commits.extend(spanned_commits(&source).await);
-        arrive(&world.rig, 0, commits, vec![]).await;
+        // the whole history as the writer's loose commits: a relay's fragment bundle is not
+        // applied (its author may not write), so the history cannot depend on it
+        arrive(&world.rig, 0, all_commits(&source).await, vec![]).await;
         let before = loose_heads(&world).await;
 
         arrive(&world.rig, 0, vec![], relayed.fragments).await;

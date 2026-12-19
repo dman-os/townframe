@@ -15,7 +15,8 @@
 //! is [`object_key`] (the object the keyhive driver publishes group-part membership of, whose
 //! payload the sedimentree store writes as the tree's heads: the same bytes as the tree's id, so
 //! the store needs no registry to name it), and its frontier object is the same bytes under a
-//! prefix. The frontier is local: it is a member of no part.
+//! prefix. The frontier is local: it is a member of the frontier scope's parts only
+//! (`executor::frontier_part`).
 //!
 //! # Registering
 //!

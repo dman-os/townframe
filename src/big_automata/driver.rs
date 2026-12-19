@@ -62,9 +62,9 @@
 //! # Runtimes
 //!
 //! [`PeerDriver::start`] spawns nothing: it returns the handle and the loop future, and the
-//! embedder spawns that future on its runtime (`tokio::spawn` natively,
-//! `wasm_bindgen_futures::spawn_local` in the browser). The same holds for the calls inside the
-//! loop and the closes of replaced sessions: they are polled by the loop in sets whose future
+//! embedder spawns that future with `n0_future` (tokio natively, a local task in the browser).
+//! The same holds for the calls inside the loop and the closes of replaced sessions: they are
+//! polled by the loop in sets whose future
 //! types are inferred, never boxed as `dyn Future`.
 //!
 //! The traits the driver is generic over ([`SyncBackend`], [`PeerCursors`],
@@ -72,8 +72,9 @@
 //! futures, and the driver puts none on its type parameters. Whether the loop future is `Send`
 //! is then auto-trait leakage from the embedder's concrete types, as for
 //! `service_client_core_rs`'s `UnaryTransport`: natively the embedder's types are `Send` and
-//! its `tokio::spawn` compiles; a browser backend whose futures hold JS handles is not `Send`
-//! and is spawned locally. No trait signature depends on the target.
+//! its spawn compiles; in the browser the embedder's types are `Send` too (ADR 039:
+//! values that hold JS handles are made `Send`, with a panic on access from another thread),
+//! and the loop is spawned through `n0_future`. No trait signature depends on the target.
 //!
 //! # The layer above: full sync across peers
 //!

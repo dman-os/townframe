@@ -1,6 +1,6 @@
 # ADR 012: BigSync Reconciliation, Keys, Authorization, and Delivery
 
-**Status:** Proposed.
+**Status:** Superseded by [ADR 060](060-big-automata-membership-is-not-authorship.md) (2026-11-28). The decisions that still hold are restated there with their reasons; this file stays as the record of how the design was reached.
 
 **Updated:** 2026-11-19 (see [Revision 2026-11-19](#revision-2026-11-19-the-replay-session-protocol)): decision 9's
 delivery is now the replay session protocol.

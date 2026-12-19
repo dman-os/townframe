@@ -20,6 +20,7 @@ use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyline::delegation::Delegation;
+use keyline::power::Power;
 use sqlite_rs::SqliteDb;
 use subduction_keyhive::access::KeyhiveAccess;
 
@@ -281,20 +282,21 @@ pub(super) fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTr
 }
 
 /// The named documents a run moved: the ones whose epoch differs after the operations were
-/// inserted, and the ones whose readers changed (that moves what this node may read of a
-/// document whether or not an operation came with it; the diff is the one the group-part rows
-/// are written from). A document keyhive learns of before it is named has no hub identity
-/// yet, is not listed, and the hub reads where it stands when it starts it.
+/// inserted, and the ones whose readers or the powers of their readers changed (that moves what
+/// this node may read of a document whether or not an operation came with it, and a reader
+/// upgraded to an editor makes what it wrote materialize; the readers' diff is the one the
+/// group-part rows are written from). A document keyhive learns of before it is named has no hub
+/// identity yet, is not listed, and the hub reads where it stands when it starts it.
 pub(super) fn moved_docs(
     named: &BTreeMap<DocId, DocumentId>,
     [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
-    [readers_before, readers_after]: [&BTreeMap<DocumentId, BTreeSet<Identifier>>; 2],
+    [standing_before, standing_after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
 ) -> Vec<DocId> {
     named
         .iter()
         .filter(|(_, doc)| {
             epochs_before.get(*doc) != epochs_after.get(*doc)
-                || readers_before.get(*doc) != readers_after.get(*doc)
+                || standing_before.get(*doc) != standing_after.get(*doc)
         })
         .map(|(doc, _)| *doc)
         .collect()

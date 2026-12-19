@@ -87,6 +87,71 @@ async fn assert_unreadable(node: &Node, doc: DocumentId) {
     );
 }
 
+/// The `retain` watermark of every revocation `node`'s Keyline holds about `doc`: the content
+/// heads each revocation recorded for `doc`, sorted.
+async fn retained_heads(node: &Node, doc: DocumentId) -> Vec<Option<Vec<[u8; 32]>>> {
+    use future_form::Sendable;
+    use keyhive_core::content::heads::ContentHeads;
+    use keyline::certificate::Certificate;
+    use keyline::contract::Keyline;
+    use keyline::revocation::Revocation;
+
+    let keyline =
+        keyline_sqlite::SqliteKeyline::<ContentHeads<crate::cipher::Ref>, _>::new(node.db());
+    Keyline::<Sendable>::closure(&keyline, Identifier::from(doc))
+        .await
+        .expect("the keyline reads")
+        .value
+        .into_iter()
+        .filter_map(|certificate| match certificate {
+            Certificate::Revocation(signed) => Some(signed),
+            Certificate::Delegation(_) => None,
+        })
+        .map(|signed| {
+            let revocation: Revocation<ContentHeads<crate::cipher::Ref>> = signed
+                .encoded()
+                .decode()
+                .expect("a stored revocation decodes");
+            revocation
+                .retain
+                .get(&Identifier::from(doc))
+                .map(|heads| heads.as_slice().to_vec())
+        })
+        .collect()
+}
+
+/// A revocation records, for the document it is about, the content heads its signer holds of it:
+/// keyhive's `retain` watermark, which a later reader of the content uses to tell what the
+/// revoked member wrote after it. The heads are the hive's own applied heads, as published with
+/// its last write, so a revocation after more writes carries the newer ones. (A hive that never
+/// told keyhive its heads signed every revocation with an empty watermark, and nothing in
+/// evaluation reads one, so nothing failed.)
+#[tokio::test]
+async fn a_revocation_records_the_heads_its_signer_holds_of_the_document() {
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    let doc = shared(&a, &b, Power::Read).await;
+    write(&a, doc, "later", "write").await;
+    let mut current: Vec<[u8; 32]> = super::heads(&a, doc)
+        .await
+        .iter()
+        .map(|head| head.0)
+        .collect();
+    current.sort();
+
+    a.revoke_doc_access(doc, b.local_peer_id())
+        .await
+        .expect("a revokes b");
+    let retained = retained_heads(&a, doc).await;
+    assert_eq!(retained.len(), 1, "one revocation about the document");
+    let mut recorded = retained[0]
+        .clone()
+        .expect("the revocation records the document's heads");
+    recorded.sort();
+    assert_eq!(recorded, current);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// The owner writes after revoking a reader, and what it writes never reaches the reader's tree,
 /// while the hive keeps delivering what the reader may read (a second document, granted after the
 /// revocation, is the control that nothing was merely stalled).

@@ -30,8 +30,11 @@
 //! - **The names** come from the [`Directory`]: the machine's [`DocId`] is the hub's, and the
 //!   store needs the sedimentree id (the tree), the keyhive document id (whose key epoch is
 //!   checked) and the frontier object's key.
-//! - **The frontier row** keeps its `if_prior_rev` and names the frontier object. It is local: it
-//!   joins no part (executor law 6).
+//! - **The frontier row** keeps its `if_prior_rev` and names the document's own object, whose
+//!   parts the frontier joins, in the local frontier scope (`executor::frontier_part`: executor
+//!   law 6). The parts themselves are resolved by the executor *inside* its transaction (after
+//!   the plan's own membership rows), so a membership change that lands between translating a
+//!   plan and running it is followed, not raced.
 //! - **The epoch** the content was encrypted under is carried as [`DocCommit::if_epoch`].
 //! - **The fragment** of a boundary change (the Document machine's [`Draft::fragment`]) is
 //!   encrypted with it ([`encrypt`] hands the bundle to the cipher in the same call) and sealed
@@ -117,10 +120,11 @@ pub struct DocNames {
     pub tree: SedimentreeId,
     /// The keyhive document whose key epoch a commit is validated against.
     pub keyhive: DocumentId,
-    /// The frontier object in the part store: local, a member of no part.
+    /// The frontier object in the part store: a member of the frontier scope's parts only.
     pub frontier: ObjKey,
     /// The document's own (tree) object in the part store: a member of the parts of the
-    /// principals served the document, with the sedimentree heads as its payload.
+    /// principals served the document, with the sedimentree heads as its payload. Its frontier
+    /// joins the frontier-scope parts of the parts it is in.
     pub object: ObjKey,
 }
 
@@ -265,8 +269,18 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                 }
                 absorb(&mut keyhive, rows);
             }
+            // The heads the document has applied are the content heads keyhive records in a
+            // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
+            // the frontier that publishes them, in the same transaction, and a change's hash is
+            // its content reference.
+            if let Some(row) = &write.frontier {
+                keyhive
+                    .content_heads
+                    .push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
+            }
             let frontier = write.frontier.map(|row| FrontierWrite {
                 obj: names.frontier,
+                like: names.object,
                 heads: row.heads,
                 if_prior_rev: row.if_prior_rev,
             });
@@ -489,6 +503,8 @@ pub(crate) fn materialize(
             rev,
             frontier_rev,
             blocked,
+            // the backend left items out before they were opened: the driver says so
+            withheld: false,
         },
         delivered,
         skipped,

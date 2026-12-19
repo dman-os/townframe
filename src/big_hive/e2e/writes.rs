@@ -9,6 +9,7 @@ use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
 use crate::e2e::author_chain;
+use crate::executor::frontier_part;
 use crate::hub::Notice;
 use crate::translate;
 
@@ -79,11 +80,11 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .expect("the blob holds a change");
         assert_eq!(commit.payload().head(), CommitId::new(change.hash().0));
 
-        // its frontier is published at the tree's revision, in no part (it is local)
+        // its frontier is published at the tree's revision, in the frontier scope of the group
         let (heads, rev, parts) = world.frontier(0).await.expect("the frontier is published");
         assert_eq!(heads, vec![change.hash()]);
         assert_eq!(rev, world.tree_rev(0).await);
-        assert!(parts.is_empty(), "a frontier is in no part");
+        assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
 
         // the encryption was settled as applied, and the writer reads its own write
         let settled: Vec<_> = world
@@ -408,7 +409,7 @@ fn a_stale_epoch_encrypts_again_and_commits_once() {
 }
 
 #[test]
-fn a_frontier_joins_no_part_whatever_parts_its_document_is_in_when_the_commit_runs() {
+fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
     use crate::document::FrontierRow;
     use crate::executor::CommitPlan;
     use crate::executor::PartRows;
@@ -474,9 +475,10 @@ fn a_frontier_joins_no_part_whatever_parts_its_document_is_in_when_the_commit_ru
         world.cipher.settle(encrypted.token, true);
 
         let (_, _, parts) = world.frontier(0).await.expect("the frontier is published");
-        assert!(
-            parts.is_empty(),
-            "a frontier is local: it follows no part of the document's, as of any transaction"
+        assert_eq!(
+            parts,
+            BTreeSet::from([frontier_part(&extra_part())]),
+            "the frontier follows the document's parts as of its own transaction, in the frontier scope"
         );
         world.finish().await;
     });
