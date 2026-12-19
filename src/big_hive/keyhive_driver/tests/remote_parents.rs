@@ -31,6 +31,7 @@ fn child_of(parents: &[CommitId], head: u8) -> Plain {
         head: CommitId::new([head; 32]),
         parents: parents.iter().copied().collect(),
         bytes: vec![head; 8],
+        fragment: None,
     }
 }
 
@@ -85,14 +86,14 @@ async fn a_write_on_a_remote_commit_encrypts_now_and_after_a_restart() {
         // B depends on A, a commit we did not write.
         let b = child_of(&[a.head], 2);
         let prepared = handle
-            .prepare_encrypt(DOC, b.clone())
+            .prepare_encrypt(DOC, vec![b.clone()])
             .await
             .expect("a write on a remote commit we decrypted encrypts");
         handle.settle(prepared.token, false);
 
         // A commit we never decrypted cannot be named as a predecessor.
         let never_read = handle
-            .prepare_encrypt(DOC, child_of(&[CommitId::new([9; 32])], 3))
+            .prepare_encrypt(DOC, vec![child_of(&[CommitId::new([9; 32])], 3)])
             .await;
         (b, never_read)
     })
@@ -110,7 +111,7 @@ async fn a_write_on_a_remote_commit_encrypts_now_and_after_a_restart() {
     driven(&world, quick(), async |handle, _| {
         handle.name_doc(DOC, scene.doc).await;
         let prepared = handle
-            .prepare_encrypt(DOC, child_of(&[a.head], 4))
+            .prepare_encrypt(DOC, vec![child_of(&[a.head], 4)])
             .await
             .expect("the key derived by the earlier decryption is durable");
         handle.settle(prepared.token, false);

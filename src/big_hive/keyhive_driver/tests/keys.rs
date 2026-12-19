@@ -87,7 +87,7 @@ async fn an_encryption_carries_the_epoch_the_store_holds() {
         joined(&handle, &scene).await;
         handle.ingest(SOURCE, &intro).await.unwrap();
         let first = handle
-            .prepare_encrypt(DOC, Author::new().change("a"))
+            .prepare_encrypt(DOC, vec![Author::new().change("a")])
             .await
             .unwrap();
         assert_eq!(first.epoch, epoch(&world, scene.doc).await);
@@ -104,7 +104,7 @@ async fn an_encryption_carries_the_epoch_the_store_holds() {
             .await
             .unwrap();
         let second = handle
-            .prepare_encrypt(DOC, Author::new().change("b"))
+            .prepare_encrypt(DOC, vec![Author::new().change("b")])
             .await
             .unwrap();
         assert!(second.epoch > first.epoch);
@@ -136,7 +136,7 @@ async fn a_removal_between_encrypt_and_commit_makes_the_executor_answer_stale() 
             .unwrap();
 
         let prepared = handle
-            .prepare_encrypt(DOC, author.change("a"))
+            .prepare_encrypt(DOC, vec![author.change("a")])
             .await
             .unwrap();
         handle
@@ -153,7 +153,7 @@ async fn a_removal_between_encrypt_and_commit_makes_the_executor_answer_stale() 
 
         // encrypted again under the epoch it is now, the same plan commits, and then it applies
         let again = handle
-            .prepare_encrypt(DOC, author.change("a"))
+            .prepare_encrypt(DOC, vec![author.change("a")])
             .await
             .unwrap();
         assert!(again.epoch > prepared.epoch);
@@ -186,7 +186,7 @@ fn sealed(plain: &Plain, prepared: &Prepared) -> Sealed {
         kind: Kind::Commit,
         head: plain.head,
         parents: plain.parents.clone(),
-        blob: prepared.ciphertext.clone(),
+        blob: prepared.ciphertexts[0].clone(),
     }
 }
 
@@ -198,7 +198,10 @@ async fn an_encryption_names_the_callers_head_and_carries_its_rows() {
     assert_eq!(first.parents, BTreeSet::new());
     driven(&world, quick(), async |handle, _| {
         joined(&handle, &scene).await;
-        let prepared = handle.prepare_encrypt(DOC, first.clone()).await.unwrap();
+        let prepared = handle
+            .prepare_encrypt(DOC, vec![first.clone()])
+            .await
+            .unwrap();
         let [(doc, content_ref, _)] = &prepared.rows.content_keys[..] else {
             panic!("one content key: the content this encryption made");
         };
@@ -208,7 +211,7 @@ async fn an_encryption_names_the_callers_head_and_carries_its_rows() {
             first.head.as_bytes(),
             "the key is stored under the caller's head"
         );
-        assert_ne!(prepared.pcs_update_hash, [0; 32]);
+        assert_ne!(prepared.pcs_update_hashes[0], [0; 32]);
         handle.settle(prepared.token, false);
     })
     .await;
@@ -225,7 +228,10 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
         joined(&handle, &scene).await;
         let mut stored = Vec::new();
         for plain in [&first, &second] {
-            let prepared = handle.prepare_encrypt(DOC, plain.clone()).await.unwrap();
+            let prepared = handle
+                .prepare_encrypt(DOC, vec![plain.clone()])
+                .await
+                .unwrap();
             let verdict = exec.execute(plan(scene.doc, &prepared)).await.unwrap();
             assert!(matches!(verdict, Verdict::Committed(_)));
             handle.settle(prepared.token, true);

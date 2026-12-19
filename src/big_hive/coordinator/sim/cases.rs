@@ -57,7 +57,8 @@ impl Sim {
                 let parts: Vec<Part> = (0..count)
                     .map(|at| match (kinds >> (3 * at)) & 7 {
                         0..=3 => Part::Write,
-                        4 | 5 => Part::Ingest,
+                        4 => Part::Ingest(1),
+                        5 => Part::Ingest(3),
                         6 => Part::Noop,
                         _ => Part::Bad,
                     })

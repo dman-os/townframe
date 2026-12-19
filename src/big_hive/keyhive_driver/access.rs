@@ -154,6 +154,17 @@ impl Sessions {
             .find_map(|(key, open)| (*open == session).then_some(*key))
     }
 
+    /// The keys of the peers a session is open with.
+    pub fn peers(&self) -> Vec<[u8; 32]> {
+        self.inner
+            .lock()
+            .expect("never held across a panic")
+            .by_peer
+            .keys()
+            .copied()
+            .collect()
+    }
+
     /// The session open with the peer that signs as `key`.
     pub fn of(&self, key: &[u8; 32]) -> Option<SessionId> {
         self.inner

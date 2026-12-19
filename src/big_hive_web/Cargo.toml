@@ -17,8 +17,8 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }
 sqlite_rs.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "984f9c64f609f2f46e5166b28c4bfd92586159f4" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "984f9c64f609f2f46e5166b28c4bfd92586159f4", default-features = false, features = ["std"] }
 automerge = "0.12.0"
 getrandom.workspace = true
 futures.workspace = true

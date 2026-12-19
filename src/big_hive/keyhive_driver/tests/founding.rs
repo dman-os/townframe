@@ -72,7 +72,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
 
         // named, so usable with no further step
         let change = handle
-            .prepare_encrypt(DOC, Author::new().change("a"))
+            .prepare_encrypt(DOC, vec![Author::new().change("a")])
             .await
             .unwrap();
         assert_eq!(change.epoch, epoch(&world, id).await);
@@ -115,7 +115,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
             .unwrap();
         assert_eq!(again, Founded::Document { id, created: false });
         let change = handle
-            .prepare_encrypt(DOC, Author::new().change("b"))
+            .prepare_encrypt(DOC, vec![Author::new().change("b")])
             .await
             .unwrap();
         handle.settle(change.token, false);
@@ -171,6 +171,13 @@ async fn a_store_failure_in_a_founding_traps_and_the_document_does_not_exist() {
     let reserved = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
     let id = DocumentId::from(keyhive_crypto::identifier::Identifier::from(&reserved));
     let (result, exit) = started(&world, async |handle, _| {
+        // a locked operation of ours first: the machine's start-up prekey refill is queued before
+        // it, so what follows compares against a settled store (without it the refill could land
+        // between the dump and the armed failure, and the dumps differ by its rows)
+        handle
+            .receive_contact_card(1, &peer().await.get_existing_contact_card().await)
+            .await
+            .unwrap();
         let before = dump(&db.inner).await;
         control.arm(2, Break::Fail);
         let result = handle

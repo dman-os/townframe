@@ -258,6 +258,7 @@ pub(super) fn plain_of(change: &automerge::Change) -> Plain {
             .map(|dep| CommitId::new(dep.0))
             .collect(),
         bytes: change.bytes().into_owned(),
+        fragment: None,
     }
 }
 
@@ -291,7 +292,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                 let change = change % pool.changes.len();
                 match subject
                     .cipher()
-                    .prepare_encrypt(DOC, pool.changes[change].clone())
+                    .prepare_encrypt(DOC, vec![pool.changes[change].clone()])
                     .await
                 {
                     Ok(prepared) => {
@@ -351,7 +352,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                             kind: Kind::Commit,
                             head: plain.head,
                             parents: plain.parents.clone(),
-                            blob: made.prepared.ciphertext.clone(),
+                            blob: made.prepared.ciphertexts[0].clone(),
                         };
                         Some((plain, sealed))
                     })
@@ -492,7 +493,11 @@ async fn concatenated_changes_are_not_one_change() {
     let strict = Strict::new().await;
     let mut both = a.clone();
     both.bytes.extend(&b.bytes);
-    strict.cipher().prepare_encrypt(DOC, both).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![both])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -501,7 +506,11 @@ async fn a_head_that_is_not_the_changes_hash_is_refused_by_the_fake() {
     let strict = Strict::new().await;
     let mut plain = first_change();
     plain.head = CommitId::new([9; 32]);
-    strict.cipher().prepare_encrypt(DOC, plain).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![plain])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -514,7 +523,11 @@ async fn a_large_change_in_its_uncompressed_form_is_refused_by_the_fake() {
     let mut plain = pool.changes.remove(0);
     plain.bytes = change.raw_bytes().to_vec();
     assert!(plain.bytes.len() > change.bytes().len(), "compressible");
-    strict.cipher().prepare_encrypt(DOC, plain).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![plain])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -523,7 +536,7 @@ async fn an_apply_before_the_commit_landed_is_caught_by_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, first_change())
+        .prepare_encrypt(DOC, vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, true);
@@ -538,7 +551,7 @@ async fn a_double_settle_panics_in_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, first_change())
+        .prepare_encrypt(DOC, vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, false);
@@ -551,7 +564,7 @@ async fn a_double_settle_panics_in_the_real_cipher() {
     on_real(async |real| {
         let prepared = real
             .cipher()
-            .prepare_encrypt(DOC, first_change())
+            .prepare_encrypt(DOC, vec![first_change()])
             .await
             .unwrap();
         real.cipher().settle(prepared.token, false);
@@ -651,4 +664,91 @@ async fn a_write_is_not_openable_until_its_rotation_is_applied() {
     let seen = agree(&ops).await;
     assert_eq!(seen[3].0, Seen::Opened(vec![None]));
     assert_eq!(seen[5].0, Seen::Opened(vec![Some(true)]));
+}
+
+/// Two changes of one author, the second depending on the first.
+fn chain() -> (Plain, Plain) {
+    let mut pool = Pool::new();
+    pool.make(0, 1);
+    pool.make(0, 1);
+    let (a, b) = (pool.changes[0].clone(), pool.changes[1].clone());
+    assert!(
+        b.parents.contains(&a.head),
+        "the second depends on the first"
+    );
+    (a, b)
+}
+
+/// What both ciphers promise of a batch: one preparation, a ciphertext and a PCS update hash per
+/// change, a content key per change, and a change may name an earlier one of its batch as a
+/// predecessor though nothing of it is stored.
+async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C) {
+    let (a, b) = chain();
+    let prepared = cipher
+        .prepare_encrypt(DOC, vec![a.clone(), b.clone()])
+        .await
+        .expect("the second names the first, which is in its batch");
+    assert_eq!(prepared.ciphertexts.len(), 2);
+    assert_eq!(prepared.pcs_update_hashes.len(), 2);
+    let keyed: Vec<_> = prepared
+        .rows
+        .content_keys
+        .iter()
+        .map(|(_, content_ref, _)| *content_ref)
+        .collect();
+    assert_eq!(keyed, [*a.head.as_bytes(), *b.head.as_bytes()]);
+    cipher.settle(prepared.token, false);
+}
+
+/// The same two changes in the other order name a parent that is neither stored nor earlier in the
+/// batch.
+async fn a_batch_names_only_earlier_items<C: Cipher>(cipher: &C) {
+    let (a, b) = chain();
+    assert!(
+        cipher.prepare_encrypt(DOC, vec![b, a]).await.is_err(),
+        "a parent that comes later in the batch is not held"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_chains_in_the_fake() {
+    let strict = Strict::new().await;
+    a_batch_chains_through_its_own_items(strict.cipher()).await;
+    a_batch_names_only_earlier_items(strict.cipher()).await;
+}
+
+#[tokio::test]
+async fn a_batch_chains_in_the_real_cipher() {
+    on_real(async |real| {
+        a_batch_chains_through_its_own_items(real.cipher()).await;
+        a_batch_names_only_earlier_items(real.cipher()).await;
+    })
+    .await;
+}
+
+/// Content of a write whose commit landed but whose preparation was settled as **not** applied is
+/// never openable by keyhive: the rotation it carries is a CGKA operation this instance never took
+/// in, so it cannot derive the root secret. The strict fake now answers the same (found by a proptest
+/// run: `Make, Prepare, Commit, Settle { applied: false }, Decrypt`, which the two once disagreed on).
+///
+/// The consequence is a hole in the Document machine, not in the fake: a commit that landed and
+/// was reported failed is settled as dropped, and the rehydration that finds it in the tree then
+/// asks keyhive to open it, which parks the document for a key that never comes. The e2e test
+/// `a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration` passes only because
+/// the fake is lax; the fix is to apply the preparation when the landing is discovered, and it
+/// is the Document machine's to make.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landed_write_whose_preparation_was_dropped_is_never_openable_by_keyhive() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: false,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let real = on_real(async |real| run(&real, &ops).await).await;
+    assert_eq!(real[4].0, Seen::Opened(vec![None]));
 }

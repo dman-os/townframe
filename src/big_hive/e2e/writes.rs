@@ -4,6 +4,7 @@
 use automerge::Change;
 
 use super::*;
+use crate::document::Draft;
 use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
@@ -19,8 +20,15 @@ fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
 /// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
 async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
     let doc = DocId::from(doc);
-    let Outcome::Done((encrypted, extras)) =
-        translate::encrypt(&*world.cipher, doc, change.raw_bytes().to_vec()).await
+    let Outcome::Done((encrypted, extras)) = translate::encrypt(
+        &*world.cipher,
+        doc,
+        vec![Draft {
+            bytes: change.raw_bytes().to_vec(),
+            fragment: None,
+        }],
+    )
+    .await
     else {
         panic!("the fake cipher encrypts");
     };
@@ -28,7 +36,7 @@ async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
         .backend
         .commit(vec![Write {
             doc,
-            change: Some((encrypted.ciphertext, extras)),
+            changes: Some((encrypted.clone(), extras)),
             frontier: None,
             if_epoch: Some(encrypted.epoch),
         }])
@@ -322,12 +330,19 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
         let doc = world.start(0).await;
         let handle = doc.open().await;
 
+        // The first write rotates the member's leaf, a CGKA operation keyhive holds in memory only
+        // once the preparation is applied. A commit that landed but was reported failed is dropped
+        // unapplied, so its content opens only if it carried no rotation: this write is not the
+        // first. (The first one landing and failing leaves its content without a key in memory:
+        // the real cipher answers no key for it, as the strict fake does.)
+        doc.write(handle, put("k0", "v0")).await.unwrap();
+
         world.backend.fail_next(Fail::After);
         assert_eq!(
             doc.write(handle, put("k", "v")).await,
             Err(Rejected::Failed)
         );
-        assert_eq!(world.commits(0).await.len(), 1, "it landed all the same");
+        assert_eq!(world.commits(0).await.len(), 2, "it landed all the same");
 
         // the machine learns what landed by reading the tree again
         assert_eq!(
@@ -336,7 +351,7 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
         );
         // under a fresh actor, so the next change cannot collide with the undecided one
         doc.write(handle, put("k2", "w")).await.unwrap();
-        assert_eq!(world.commits(0).await.len(), 2);
+        assert_eq!(world.commits(0).await.len(), 3);
         assert_eq!(
             value(doc.read(handle, get("k")).await).as_deref(),
             Some("v")
@@ -411,8 +426,15 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         // a plan is translated while the document is in the group...
         let change = made_change("k", "v");
         let did = DocId::from(0_u8);
-        let Outcome::Done((encrypted, extras)) =
-            translate::encrypt(&*world.cipher, did, change.raw_bytes().to_vec()).await
+        let Outcome::Done((encrypted, extras)) = translate::encrypt(
+            &*world.cipher,
+            did,
+            vec![Draft {
+                bytes: change.raw_bytes().to_vec(),
+                fragment: None,
+            }],
+        )
+        .await
         else {
             panic!("the fake cipher encrypts");
         };
@@ -423,7 +445,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let (docs, keyhive) = translator
             .plan(vec![Write {
                 doc: did,
-                change: Some((encrypted.ciphertext, extras)),
+                changes: Some((encrypted.clone(), extras)),
                 frontier: Some(FrontierRow {
                     heads: vec![change.hash()],
                     if_prior_rev: 0,
@@ -464,7 +486,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
 }
 
 #[test]
-fn several_changes_ingested_together_land_as_one_commit_each_one_after_another() {
+fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
     local(async {
         let mut world = World::new().await;
         let doc = world.start(0).await;
@@ -473,11 +495,12 @@ fn several_changes_ingested_together_land_as_one_commit_each_one_after_another()
             .await
             .expect("the author's changes commit");
 
-        // the commits are the change DAG: one each, named by the change, parented by its deps
-        world.assert_commits_are_the_dag(0, &chain).await;
-        // each change was its own transaction: the burst took three revisions of the tree
-        assert_eq!(world.tree_rev(0).await, 3);
-        // each encryption was its own preparation, and each was settled as applied
+        // the tree is the change DAG, less what a fragment of a boundary change covers
+        world.assert_tree_is_the_minimized_dag(0, &chain).await;
+        // the burst is one transaction: it took one revision of the tree
+        assert_eq!(world.tree_rev(0).await, 1);
+        // and one preparation of the whole batch, settled once as applied
+        assert_eq!(world.cipher.encryptions_of(0), 1);
         let settled: Vec<_> = world
             .cipher
             .settled
@@ -486,7 +509,7 @@ fn several_changes_ingested_together_land_as_one_commit_each_one_after_another()
             .iter()
             .map(|(_, applied)| *applied)
             .collect();
-        assert_eq!(settled, [true, true, true]);
+        assert_eq!(settled, [true]);
 
         // a machine that starts afterwards hydrates all of it
         world.stop(0, doc).await;

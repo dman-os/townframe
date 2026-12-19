@@ -498,34 +498,125 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     );
 }
 
+/// A base actor of the shape big_cabinet uses: a 32-byte node key, then a 16-byte tag of the document.
+fn cabinet_base(doc: DocId) -> automerge::ActorId {
+    let mut bytes = vec![0x4e; 32];
+    bytes.extend([doc as u8; crate::hub::ACTOR_TAG]);
+    automerge::ActorId::from(bytes)
+}
+
+fn assigned(commands: Vec<Command<u8, u8>>) -> Vec<automerge::ActorId> {
+    commands
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::ToDocument {
+                input: ToDoc::ActorAssigned { actor, .. },
+                ..
+            } => Some(actor),
+            _ => None,
+        })
+        .collect()
+}
+
+fn started(commands: &[Command<u8, u8>]) -> Vec<automerge::ActorId> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::StartDocument { actor, .. } => Some(actor.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Document `doc`, demanded once, is idle and unwanted, and has consumed `consumed` messages: stop it.
+fn evict(h: &mut H, doc: DocId, generation: u64, consumed: u64, now: Instant) {
+    h.undemand(doc);
+    h.reported(doc, generation, settled(consumed, false, false, true));
+    h.reported(doc, generation, Report::Evictable);
+    assert!(flush(h, now).contains(&Command::StopDocument { doc, generation }));
+    h.reported(doc, generation, Report::Stopped);
+    flush(h, now);
+}
+
 #[test]
-fn law_12_every_machine_and_every_request_gets_a_fresh_actor() {
+fn law_12_a_machine_starts_under_the_embedders_base_actor_every_time() {
+    let now = Instant::now();
+    let mut h = hub_with(Config {
+        actor_base: Some(crate::hub::ActorBase::new(cabinet_base)),
+        ..Config::default()
+    });
+    h.demand(1).unwrap();
+    h.demand(2).unwrap();
+    let first = started(&flush(&mut h, now));
+    assert_eq!(first, vec![cabinet_base(1), cabinet_base(2)]);
+
+    // document 1 stops and is demanded again: the same actor, not a new one
+    let g1 = h.doc(1).generation.unwrap();
+    evict(&mut h, 1, g1, 0, now);
+    h.demand(1).unwrap();
+    assert_eq!(started(&flush(&mut h, now)), vec![cabinet_base(1)]);
+}
+
+#[test]
+fn law_12_an_undecided_commit_derives_a_new_actor_that_keeps_the_claim_and_later_machines_keep_it()
+{
+    let now = Instant::now();
+    let mut h = hub_with(Config {
+        actor_base: Some(crate::hub::ActorBase::new(cabinet_base)),
+        ..Config::default()
+    });
+    h.demand(1).unwrap();
+    flush(&mut h, now);
+    let g1 = h.doc(1).generation.unwrap();
+    let mut derived = vec![];
+    for call in [9, 10] {
+        h.reported(1, g1, Report::NeedsActor { call });
+        derived.extend(assigned(flush(&mut h, now)));
+    }
+    assert_eq!(derived.len(), 2);
+    let base = cabinet_base(1);
+    for actor in &derived {
+        assert_ne!(actor, &base);
+        let (actor, base) = (actor.to_bytes(), base.to_bytes());
+        assert_eq!(actor.len(), base.len());
+        let claim = base.len() - crate::hub::ACTOR_TAG;
+        assert_eq!(actor[..claim], base[..claim], "the node key survives");
+    }
+    assert_ne!(derived[0], derived[1], "every request is another actor");
+
+    // the undecided commit may still land under the base: the next machine does not use it
+    evict(&mut h, 1, g1, 2, now);
+    h.demand(1).unwrap();
+    assert_eq!(started(&flush(&mut h, now)), vec![derived[1].clone()]);
+
+    // another document is untouched, and a restarted Hub (another nonce) derives other actors
+    h.demand(2).unwrap();
+    assert_eq!(started(&flush(&mut h, now)), vec![cabinet_base(2)]);
+    let mut other = Hub::<u8, u8>::new(
+        Config {
+            actor_base: Some(crate::hub::ActorBase::new(cabinet_base)),
+            ..Config::default()
+        },
+        Boot {
+            cursor: 0,
+            nonce: [8; 16],
+        },
+    );
+    other.demand(1).unwrap();
+    assert_eq!(started(&flush(&mut other, now)), vec![cabinet_base(1)]);
+    let g = other.doc(1).generation.unwrap();
+    other.reported(1, g, Report::NeedsActor { call: 9 });
+    assert!(!derived.contains(&assigned(flush(&mut other, now))[0]));
+}
+
+#[test]
+fn law_12_without_a_base_every_document_has_an_actor_of_this_process() {
     let now = Instant::now();
     let mut h = hub();
     h.demand(1).unwrap();
     h.demand(2).unwrap();
-    let g1 = h.doc(1).generation.unwrap();
-    let mut actors = vec![];
-    for command in flush(&mut h, now) {
-        if let Command::StartDocument { actor, .. } = command {
-            actors.push(actor);
-        }
-    }
-    h.reported(1, g1, Report::NeedsActor { call: 9 });
-    for command in flush(&mut h, now) {
-        if let Command::ToDocument {
-            input: ToDoc::ActorAssigned { call: 9, actor },
-            ..
-        } = command
-        {
-            actors.push(actor);
-        }
-    }
-    assert_eq!(actors.len(), 3);
-    let distinct: std::collections::BTreeSet<_> =
-        actors.iter().map(|a| a.to_bytes().to_vec()).collect();
-    assert_eq!(distinct.len(), 3);
-    // a restarted Hub (another nonce) mints other actors
+    let here = started(&flush(&mut h, now));
+    assert_ne!(here[0], here[1]);
     let mut other = Hub::<u8, u8>::new(
         Config::default(),
         Boot {
@@ -534,45 +625,10 @@ fn law_12_every_machine_and_every_request_gets_a_fresh_actor() {
         },
     );
     other.demand(1).unwrap();
-    let again = flush(&mut other, now);
-    let Command::StartDocument { actor, .. } = &again[0] else {
-        panic!()
-    };
-    assert!(!distinct.contains(actor.to_bytes()));
-}
-
-#[test]
-fn law_12_every_actor_starts_with_the_embedders_prefix_and_the_suffix_keeps_them_apart() {
-    let now = Instant::now();
-    let mut h = hub_with(Config {
-        actor_prefix: vec![0xca, 0xb1],
-        ..Config::default()
-    });
-    h.demand(1).unwrap();
-    h.demand(2).unwrap();
-    let g1 = h.doc(1).generation.unwrap();
-    h.reported(1, g1, Report::NeedsActor { call: 9 });
-    let mut actors = vec![];
-    for command in flush(&mut h, now) {
-        match command {
-            Command::StartDocument { actor, .. }
-            | Command::ToDocument {
-                input: ToDoc::ActorAssigned { actor, .. },
-                ..
-            } => actors.push(actor.to_bytes().to_vec()),
-            _ => {}
-        }
-    }
-    assert_eq!(actors.len(), 3);
-    for actor in &actors {
-        assert_eq!(&actor[..2], [0xca, 0xb1]);
-        assert_eq!(actor.len(), 2 + crate::hub::ACTOR_SUFFIX);
-    }
-    let distinct: std::collections::BTreeSet<_> = actors.iter().collect();
-    assert_eq!(
-        distinct.len(),
-        3,
-        "the prefix is shared, the actors are not"
+    let there = started(&flush(&mut other, now));
+    assert_ne!(
+        there[0], here[0],
+        "a restarted Hub writes under another actor"
     );
 }
 

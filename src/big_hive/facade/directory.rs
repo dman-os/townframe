@@ -59,8 +59,21 @@ pub(crate) fn object_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&doc.to_bytes())
 }
 
-fn frontier_key(doc: DocumentId) -> ObjKey {
-    ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat())
+const FRONTIER_PREFIX: &[u8] = b"frontier/";
+
+pub(crate) fn frontier_key(doc: DocumentId) -> ObjKey {
+    ObjKey::new(&[FRONTIER_PREFIX, &doc.to_bytes()].concat())
+}
+
+/// Every name of a document, which are all functions of its keyhive id: the hive's own number
+/// for it ([`DocDirectory`]) is not one of them, so a document that is not registered has names.
+pub(crate) fn names_of(keyhive: DocumentId) -> DocNames {
+    DocNames {
+        tree: SedimentreeId::new(keyhive.to_bytes()),
+        keyhive,
+        frontier: frontier_key(keyhive),
+        object: object_key(keyhive),
+    }
 }
 
 struct Index {
@@ -124,14 +137,7 @@ impl<D: SqliteDb> DocDirectory<D> {
     }
 
     /// The hive's name for `keyhive`, registering the document if it has none. The row is durable
-    /// before the name is visible.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the registration of a peer's document, for when sync exists; only the test stand-in registers until then"
-        )
-    )]
+    /// before the name is visible. Sync registers a peer's document here when its tree arrives.
     pub(crate) async fn register(&self, keyhive: DocumentId) -> DocId {
         if let Some(doc) = self.lookup(keyhive) {
             return doc;
@@ -245,17 +251,28 @@ impl<D: SqliteDb> Directory for DocDirectory<D> {
         let keyhive = self
             .keyhive_of(doc)
             .unwrap_or_else(|| panic!("document {doc} is not registered"));
-        DocNames {
-            tree: SedimentreeId::new(keyhive.to_bytes()),
-            keyhive,
-            frontier: frontier_key(keyhive),
-            object: object_key(keyhive),
-        }
+        names_of(keyhive)
     }
 
     fn doc_of(&self, tree: SedimentreeId) -> Option<DocId> {
         // a tree id comes off the wire, so one that is not a key names no document
         let keyhive = Identifier::from_bytes(*tree.as_bytes()).ok()?;
         self.lookup(DocumentId::from(keyhive))
+    }
+}
+
+impl<D: SqliteDb> crate::sync::Documents for DocDirectory<D> {
+    /// The document a frontier object belongs to, told from the key alone: a peer's notification
+    /// names a document before we have registered it, and what we do with the notification
+    /// (hold it, or want it) is decided by keyhive's membership, not by the registry. A key that
+    /// is not a frontier's names none.
+    fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames> {
+        let id = frontier.as_bytes().strip_prefix(FRONTIER_PREFIX)?;
+        let keyhive = Identifier::from_bytes(id.try_into().ok()?).ok()?;
+        Some(names_of(DocumentId::from(keyhive)))
+    }
+
+    async fn register(&self, names: &DocNames) {
+        DocDirectory::register(self, names.keyhive).await;
     }
 }

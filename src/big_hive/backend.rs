@@ -174,6 +174,28 @@ impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
     }
 }
 
+impl<D, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K>
+where
+    D: SqliteDb,
+    M: DepthMetric,
+    S: Signer<K>,
+    N: Directory,
+    K: FutureForm,
+{
+    /// How many loose commits and how many fragments `doc`'s tree holds now (`(0, 0)` for a tree
+    /// never written): the size of what a sync of the document sends, since the rows are the
+    /// minimal form.
+    pub async fn tree_shape(&self, doc: DocId) -> (usize, usize) {
+        self.trees
+            .tree(self.translator.names(doc).tree)
+            .await
+            .expect("the sedimentree store failed a read")
+            .map_or((0, 0), |tree| {
+                (tree.loose_commits().count(), tree.fragments().count())
+            })
+    }
+}
+
 impl<D, M, W, S, N, K> Backend for SqliteBackend<D, M, W, S, N, K>
 where
     D: SqliteDb,

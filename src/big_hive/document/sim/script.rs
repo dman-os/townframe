@@ -12,6 +12,19 @@ impl Sim {
             .collect()
     }
 
+    /// The drafts (each change with the fragment it heads, if any) of the encryption in flight
+    /// for `doc`.
+    pub(in crate::document) fn encrypting(&self, doc: usize) -> Vec<Draft> {
+        self.flights
+            .iter()
+            .filter(|flight| flight.doc == doc)
+            .find_map(|flight| match &flight.ask {
+                Ask::Encrypt(drafts) => Some(drafts.clone()),
+                _ => None,
+            })
+            .expect("an encryption is in flight")
+    }
+
     /// Finish the oldest call of `kind` for `doc`, failing it if `fail`. Answers whether there
     /// was one.
     pub(in crate::document) fn complete_kind(
