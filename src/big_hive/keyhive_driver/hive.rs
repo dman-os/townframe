@@ -192,7 +192,6 @@ async fn report_closed<D, S, R>(
         .map(|op| *op.digest().raw.as_bytes())
         .collect();
     tracing::info!(
-        ?doc,
         items = items.len(),
         closed_after_cgka,
         start,
@@ -1376,8 +1375,6 @@ where
             );
         let stored = self.store_keys(&inst, doc, &keys, &learned_out).await;
         tracing::info!(
-            ?doc,
-            who = ?who,
             items = items.len(),
             opened = plains.iter().filter(|plain| plain.is_some()).count(),
             kept_keys = keys.len(),

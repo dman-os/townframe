@@ -248,3 +248,30 @@ fn a_parts_generation_and_its_remints_survive_reopening() -> Res<()> {
         Ok(())
     })
 }
+
+/// Making a part the store holds is a no-op on the part: `ensure_parts` mints a generation for
+/// every part it is given, and the one minted for a held part is dropped with the ignored row. A
+/// different generation here would invalidate every cursor peers hold for the part.
+#[test]
+fn ensuring_a_held_part_keeps_its_generation() -> Res<()> {
+    block_on(async {
+        let store = super::fresh().await?;
+        commit(
+            &store,
+            vec![set(&[(0, 1)]), add(&[(0, 0)]), grant(&[(0, 0)])],
+        )
+        .await?;
+        let generation = async |store: &Store| -> Res<Generation> {
+            let summaries = store.part_summaries(&principal(0), &[(part(0), 0)]).await?;
+            Ok(summaries[0].expect("the part is readable").generation)
+        };
+        let created = generation(&store).await?;
+        let mut tx = store.begin().await?;
+        store
+            .ensure_parts(&mut tx, std::slice::from_ref(&part(0)))
+            .await?;
+        tx.commit().await?;
+        assert_eq!(generation(&store).await?, created);
+        Ok(())
+    })
+}

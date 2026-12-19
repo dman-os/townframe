@@ -52,8 +52,9 @@
 //! 1. **Caps hold.** At most `per_peer` sessions to one peer and `total` overall are past
 //!    admission (`Dialing`, `Open`, `Idle`, or `Wanted` and admitted), **defaults not counted**:
 //!    a default is the connection a peer made to one of our principals. Inbound connections are
-//!    bounded at the embedder's accept, which does not exist yet (C69 in
-//!    `docs/scratch/big-hive-remaining-work.md`), and the caps bound only the sessions dialed on need. A peer connected
+//!    bounded where the node accepts them (`big_hive::AcceptLimits`: a total per serving node,
+//!    refused before the handshake, and a limit per remote node, refused once the handshake names it),
+//!    and the caps bound only the sessions dialed on need. A peer connected
 //!    as three principals has three defaults whatever the caps are, and a cap that counted them
 //!    would leave the third principal with no session, and its routes with none to ride.
 //! 2. **Only what is wanted.** A session exists only if it is needed, is a connected peer's
@@ -121,9 +122,8 @@ struct Entry {
     retry_at: Option<Instant>,
     opened_at: Option<Instant>,
     /// Admitted as a default: the connection it is the session of was made by the peer, so it takes
-    /// no slot of the caps, which bound only sessions dialed on need. Inbound connections are to be
-    /// bounded at the embedder's accept, which does not exist yet (C69 in
-    /// `docs/scratch/big-hive-remaining-work.md`).
+    /// no slot of the caps, which bound only sessions dialed on need. Inbound connections are
+    /// bounded where the node accepts them (`big_hive::AcceptLimits`).
     exempt: bool,
 }
 
@@ -464,9 +464,9 @@ where
         let mut admitted = vec![];
         for (_, key) in candidates {
             // A default is the connection itself, made by the peer: the caps bound only the sessions
-            // dialed on need, and inbound connections are bounded at the embedder's accept (which
-            // does not exist yet, C69 in docs/scratch/big-hive-remaining-work.md), so a cap must not starve it (a peer connected as three
-            // of our principals has three).
+            // dialed on need, and inbound connections are bounded where the node accepts them
+            // (`big_hive::AcceptLimits`), so a cap must not starve it (a peer connected as three of our
+            // principals has three).
             if self.entries[&key].default {
                 admitted.push((key, true));
                 continue;

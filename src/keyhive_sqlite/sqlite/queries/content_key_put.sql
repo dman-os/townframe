@@ -6,7 +6,7 @@
 -- param: nonce Vec<u8>
 -- param: dek_id String
 -- param: dek_version i64
-INSERT OR IGNORE INTO kh_content_key
+INSERT INTO kh_content_key
      ( individual_id
      , doc_id
      , content_ref
@@ -16,3 +16,4 @@ INSERT OR IGNORE INTO kh_content_key
      , dek_version
      )
 VALUES (:individual_id, :doc_id, :content_ref, :sealed, :nonce, :dek_id, :dek_version)
+ON CONFLICT DO NOTHING

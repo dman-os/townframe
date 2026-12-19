@@ -69,6 +69,19 @@ pub(super) fn executor(world: &World<Database>) -> Exec {
     )
 }
 
+/// An executor for a world of several individuals: each commits under its own store.
+pub(super) fn executor_of_all(world: &World<Database>) -> Exec {
+    Executor::new(
+        SedimentreeStore::new(world.db.clone(), CountLeadingZeroBytes, |_| None),
+        SqliteKeyline::new(world.db.clone()),
+        {
+            let db = world.db.clone();
+            Arc::new(move |who| keyhive_sqlite::SqliteKeyhiveStore::new(db.clone(), who, kek()))
+        },
+        HivePartStore::clone(&world.parts),
+    )
+}
+
 /// The plan that commits `change` of `doc`, carrying the rows the encryption made.
 pub(super) fn plan(
     who: IndividualId,

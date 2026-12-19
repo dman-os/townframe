@@ -1526,7 +1526,7 @@ where
             }
             if self.draining {
                 if wait.reply.draining().is_err() {
-                    tracing::debug!(wait.doc, "the caller stopped waiting for a draining hub");
+                    tracing::debug!("the caller stopped waiting for a draining hub");
                 }
                 continue;
             }
@@ -1544,7 +1544,7 @@ where
             match settled {
                 Some(settled) if wait.reply.wants(&settled) => {
                     if wait.reply.answer(settled).is_err() {
-                        tracing::debug!(wait.doc, "the caller stopped waiting for a document");
+                        tracing::debug!("the caller stopped waiting for a document");
                     }
                 }
                 _ => self.ready.push(wait),
@@ -1819,16 +1819,13 @@ where
                 }
                 Command::RoundSlow {
                     call,
-                    peer,
-                    principal,
                     age,
                     admitted,
                     waiting,
+                    ..
                 } => {
                     tracing::warn!(
                         call,
-                        ?peer,
-                        ?principal,
                         age_secs = age.as_secs(),
                         admitted_waiters = admitted,
                         queued_waiters = waiting,
