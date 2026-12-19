@@ -17,13 +17,6 @@ pub enum MigrationState {
 }
 
 /// Migration versions are the contiguous run 1, 2, 3, ...: a gap or a repeat is an authoring bug.
-#[cfg_attr(
-    all(target_arch = "wasm32", target_os = "wasi"),
-    expect(
-        dead_code,
-        reason = "the wasip3 host applies migrations, not the guest"
-    )
-)]
 pub(crate) fn validate_migrations(migrations: &[Migration<'_>]) -> SqlResult<()> {
     for (index, migration) in migrations.iter().enumerate() {
         let expected = i64::try_from(index).expect("migration count fits i64") + 1;
@@ -40,13 +33,6 @@ pub(crate) fn validate_migrations(migrations: &[Migration<'_>]) -> SqlResult<()>
 /// Judge a database's recorded `(version, checksum)` history, ordered by version, against the
 /// migrations this build carries: it must be a prefix of them with unchanged checksums. What is
 /// left of the list is pending.
-#[cfg_attr(
-    all(target_arch = "wasm32", target_os = "wasi"),
-    expect(
-        dead_code,
-        reason = "the wasip3 host applies migrations, not the guest"
-    )
-)]
 pub(crate) fn judge_history<'sql>(
     applied: &[(i64, String)],
     migrations: &[Migration<'sql>],
@@ -85,13 +71,6 @@ pub(crate) fn judge_history<'sql>(
         .collect())
 }
 
-#[cfg_attr(
-    all(target_arch = "wasm32", target_os = "wasi"),
-    expect(
-        dead_code,
-        reason = "the wasip3 host applies migrations, not the guest"
-    )
-)]
 pub(crate) fn checksum(sql: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in sql.as_bytes() {
@@ -315,13 +294,6 @@ pub type SqlResult<T> = Result<T, SqlError>;
 /// The statements over a history table, by the builder because the table is named at runtime
 /// (every unit has its own). Native and the browser's `WebDb` run the same text, so the history
 /// they leave is the same.
-#[cfg_attr(
-    all(target_arch = "wasm32", target_os = "wasi"),
-    expect(
-        dead_code,
-        reason = "the wasip3 host applies migrations, not the guest"
-    )
-)]
 pub(crate) mod history_table {
     use crate::Sql;
 
@@ -350,12 +322,5 @@ pub(crate) mod history_table {
 /// Whether the history table named `:table_name` exists: one row, one boolean column. Its text is
 /// the checked file of the crate's own query unit, since only the history table's name varies
 /// and that is a bound value here.
-#[cfg_attr(
-    all(target_arch = "wasm32", target_os = "wasi"),
-    expect(
-        dead_code,
-        reason = "the wasip3 host applies migrations, not the guest"
-    )
-)]
 pub(crate) const MIGRATION_TABLE_EXISTS_SQL: &str =
     include_str!("sqlite/queries/migration_table_exists.sql");

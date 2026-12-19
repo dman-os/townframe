@@ -904,7 +904,7 @@ impl<D: SqliteDb> Connections<D> {
                 part: PartKey::new(&part),
                 wanted,
             },
-            Subject::Doc(doc) => {
+            Subject::Doc { doc, .. } => {
                 let Some(content) = self.0.content(principal) else {
                     return;
                 };
@@ -957,7 +957,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
         let part = match subject {
             Subject::Part { part, .. } => PartKey::new(part),
             Subject::Group { .. } => content.ours().clone(),
-            Subject::Doc(_) | Subject::Absent { .. } => {
+            Subject::Doc { .. } | Subject::Absent { .. } => {
                 unreachable!("the Hub asks of a document, whose readiness is its own")
             }
         };
@@ -971,7 +971,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
         let part = match subject {
             Subject::Part { part, .. } => PartKey::new(part),
             Subject::Group { .. } => content.ours().clone(),
-            Subject::Doc(_) | Subject::Absent { .. } => {
+            Subject::Doc { .. } | Subject::Absent { .. } => {
                 unreachable!("the Hub verifies a part, not a document")
             }
         };
@@ -1374,7 +1374,10 @@ impl<D: SqliteDb> Peers<D> {
             .iter()
             .map(|doc| {
                 (
-                    Subject::Doc(*doc),
+                    Subject::Doc {
+                        by: Identifier::from(self.me).to_bytes(),
+                        doc: *doc,
+                    },
                     self.directory.names(*doc).keyhive.into(),
                 )
             })
@@ -1394,7 +1397,7 @@ impl<D: SqliteDb> Peers<D> {
             .into_iter()
             .filter_map(|subject| {
                 let named = match subject {
-                    Subject::Doc(_) => return None,
+                    Subject::Doc { .. } => return None,
                     Subject::Absent { doc, .. } => doc,
                     Subject::Group { group, .. } => group,
                     Subject::Part { part, .. } => part,

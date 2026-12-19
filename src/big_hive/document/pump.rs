@@ -40,7 +40,7 @@ impl<O> Document<O> {
             && self.reads.is_empty()
             && self.stopping.is_empty()
             && self.awaiting_actor.is_none()
-            && !self.retire_actor
+            && self.retire_actor.is_empty()
             && self.covering.is_none()
             && !self.cover_due()
             && self.auditing.is_none()
@@ -143,13 +143,14 @@ impl<O> Document<O> {
             self.refuse_waiting();
             self.drop_live_when_idle();
         }
-        // a live document that does not hold a change of its actor is thrown away once no write
-        // holds it, and hydrated again under another actor
-        if self.retire_actor && matches!(self.writes, Writes::Idle) {
-            self.go_cold();
-            self.ask_actor();
-        }
         loop {
+            // a live document that does not hold a change of a writer's actor is thrown away once
+            // no write holds it, and hydrated again under another actor for that writer (one
+            // writer at a time: the answer to the call is awaited before the next is asked)
+            if !self.retire_actor.is_empty() && matches!(self.writes, Writes::Idle) {
+                self.go_cold();
+                self.ask_actor();
+            }
             match &self.phase {
                 Phase::Cold => {
                     if self.wanted() && !self.backing_off() && self.awaiting_actor.is_none() {
@@ -187,7 +188,7 @@ impl<O> Document<O> {
         }
         for queued in std::mem::take(&mut self.queue) {
             match queued {
-                Queued::Write { ticket, work } => self.answer(
+                Queued::Write { ticket, work, .. } => self.answer(
                     ticket,
                     matches!(work, Work::Changes(_)),
                     Err(Rejected::Unreadable),
@@ -233,25 +234,29 @@ impl<O> Document<O> {
     /// A write ended without a commit: forget its change by throwing the live document away.
     /// Remote changes applied during the write were not announced, so the hydration that
     /// replaces the document tells the listeners (law 9).
-    pub(super) fn forget_write(&mut self, undecided: bool) {
+    /// The commit of `by`'s change may have landed (`undecided`), so `by` takes another actor.
+    pub(super) fn forget_write(&mut self, undecided: bool, by: IndividualId) {
         self.go_cold();
         #[cfg(test)]
         let ask = undecided && self.plant != Some(Plant::ReuseActor);
         #[cfg(not(test))]
         let ask = undecided;
         if ask {
+            self.retire_actor.insert(by);
             self.ask_actor();
         }
     }
 
-    /// Ask the Hub for another actor to write under (law 12), unless a call for one is out.
+    /// Ask the Hub for another actor for a writer whose actor is to be replaced (law 12), unless
+    /// a call for one is out (the others wait their turn in `retire_actor`).
     pub(super) fn ask_actor(&mut self) {
-        if self.awaiting_actor.is_none() {
+        if self.awaiting_actor.is_none()
+            && let Some(by) = self.retire_actor.pop_first()
+        {
             let call = self.fresh_call();
-            self.awaiting_actor = Some(call);
-            self.pending.push(Command::NewActor { call });
+            self.awaiting_actor = Some((call, by));
+            self.pending.push(Command::NewActor { call, by });
         }
-        self.retire_actor = false;
     }
 
     /// Throw the live document away. It is hydrated again when somebody wants it, from
@@ -475,17 +480,29 @@ impl<O> Document<O> {
     /// plan). Answers `true` if the pipeline is free again: the write failed or changed nothing.
     fn start_write(&mut self) -> bool {
         #[cfg(test)]
-        let next = if self.plant == Some(Plant::LifoQueue) {
-            self.queue.pop_back()
-        } else {
-            self.queue.pop_front()
-        };
+        let lifo = self.plant == Some(Plant::LifoQueue);
         #[cfg(not(test))]
-        let next = self.queue.pop_front();
+        let lifo = false;
+        let at = if lifo { self.queue.len() - 1 } else { 0 };
+        let (Queued::Write { by, .. } | Queued::Plan { by, .. }) = &self.queue[at];
+        let by = *by;
+        // A writer whose own change the live document was given and does not hold (it waits behind
+        // a withheld one) takes another actor before it writes, as a read that finds this out
+        // makes it ([`Document::retire_held_back`]), and the write waits for the hydration under
+        // it. A writer is told so on its first write: its actor is not known before.
+        let actor = self.actor_for(by);
+        let Phase::Live(live) = &self.phase else {
+            unreachable!("a write is made on a live document");
+        };
+        if live.held_back.contains(&actor) {
+            self.retire_actor.insert(by);
+            return true;
+        }
+        let next = self.queue.remove(at);
         match next.expect("a write is due") {
-            Queued::Write { ticket, work } => {
+            Queued::Write { ticket, by, work } => {
                 let ingest = matches!(work, Work::Changes(_));
-                match self.build(work) {
+                match self.build(by, work) {
                     Err(error) => {
                         self.answer(ticket, ingest, Err(error));
                         true
@@ -502,12 +519,12 @@ impl<O> Document<O> {
                         out,
                         heads,
                     }) => {
-                        self.start_encrypt(ticket, drafts, frontier, out, heads);
+                        self.start_encrypt(ticket, by, drafts, frontier, out, heads);
                         false
                     }
                 }
             }
-            Queued::Plan { plan, work } => match self.build(work) {
+            Queued::Plan { plan, by, work } => match self.build(by, work) {
                 Err(error) => {
                     self.pending.push(Command::Prepared {
                         plan,
@@ -533,6 +550,7 @@ impl<O> Document<O> {
                     });
                     self.writes = Writes::HeldForPlan {
                         plan,
+                        by,
                         frontier,
                         changed,
                     };
@@ -547,6 +565,7 @@ impl<O> Document<O> {
     fn start_encrypt(
         &mut self,
         ticket: Ticket,
+        by: IndividualId,
         drafts: Vec<Draft>,
         frontier: Option<FrontierRow>,
         out: Option<O>,
@@ -555,12 +574,14 @@ impl<O> Document<O> {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
+            by,
             changes: drafts.clone(),
         });
         self.writes = Writes::Encrypting {
             call,
             ticket,
             built: Built {
+                by,
                 drafts,
                 frontier,
                 out,
@@ -573,7 +594,8 @@ impl<O> Document<O> {
     /// Make the work on the live document: run the closure in a transaction and commit it, or
     /// apply the author's changes, and take the bytes of what changed. The change is in the live
     /// document from here until the write ends, which is why nothing may look at it.
-    fn build(&mut self, work: Work<O>) -> Result<Drafted<O>, Rejected<O>> {
+    fn build(&mut self, by: IndividualId, work: Work<O>) -> Result<Drafted<O>, Rejected<O>> {
+        let actor = self.actor_for(by);
         // A boundary change's fragment is taken from the live document right after the change is
         // applied, before the commit: the bundle goes through encryption with the change and
         // lands in the same transaction.
@@ -597,6 +619,8 @@ impl<O> Document<O> {
                 if let Some(expected) = if_heads {
                     expect_heads(&live.doc, &expected)?;
                 }
+                // one live document serves every writer: the change is made under `by`'s actor
+                live.doc.set_actor(actor);
                 let mut tx = match at {
                     None => live.doc.transaction(),
                     Some(heads) => {

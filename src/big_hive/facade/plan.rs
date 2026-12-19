@@ -114,6 +114,7 @@ use crate::cipher::Foundation;
 use crate::cipher::PlanOp;
 use crate::cipher::ReservedKey;
 use crate::coordinator::DocId;
+use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::document::Work;
 use crate::document::Written;
@@ -699,7 +700,7 @@ impl<D: SqliteDb> BigHive<D> {
         }
         // before anything is locked or prepared: a document not held is refused, not waited for
         let mut resolved = Vec::with_capacity(writes.len());
-        for (target, work) in writes {
+        for ((target, work), by) in writes.into_iter().zip(writers) {
             let doc = match target {
                 Target::Bound(doc) => doc,
                 Target::Unbound(document, individual) => self
@@ -707,10 +708,10 @@ impl<D: SqliteDb> BigHive<D> {
                     .await
                     .ok_or(PlanError::Absent(document))?,
             };
-            resolved.push((doc, work));
+            resolved.push(Entry { doc, by, work });
         }
         let writes = resolved;
-        let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
+        let docs: Vec<DocId> = writes.iter().map(|entry| entry.doc).collect();
         // The keyhive operation the plan carries, if any: a founding, a membership batch, or
         // several foundings (with or without a batch).
         let groups = memberships.as_ref().map(|batch| Arc::clone(&batch.groups));

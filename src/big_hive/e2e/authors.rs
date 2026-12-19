@@ -415,7 +415,9 @@ fn a_write_after_a_late_revocation_withheld_the_documents_own_change_repeats_no_
         let handle = doc.open().await;
         assert_eq!(shown(&doc, handle).await, [true, true]);
         // the Document's own change, on top of the author's
-        doc.write(handle, put("mine", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("mine", "1"))
+            .await
+            .unwrap();
 
         // the author is revoked, retaining only `a`: `b` is withheld and `mine` waits with it
         revoke_retaining(&world, &[chain[0].hash()]).await;
@@ -423,7 +425,9 @@ fn a_write_after_a_late_revocation_withheld_the_documents_own_change_repeats_no_
         assert_eq!(doc.read(handle, get("mine")).await.unwrap(), None);
 
         // writing again must not reuse the sequence number `mine` has
-        doc.write(handle, put("again", "2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("again", "2"))
+            .await
+            .unwrap();
         doc.close(handle);
         world.stop(0, doc).await;
         let doc = world.start(0).await;

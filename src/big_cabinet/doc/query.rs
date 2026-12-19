@@ -65,7 +65,9 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: QueryDatumRefs,
     ) -> Result<Vec<QueriedDatumRef>, DocsError> {
-        let caller = self.invocation(context, metadata, params.capability).await?;
+        let caller = self
+            .invocation(context, metadata, params.capability)
+            .await?;
         use big_cabinet_core::drawer::DrawerAccess;
         if let Some(drawer_id) = &params.drawer_id {
             DocsError::ensure_doc_id(drawer_id)?;

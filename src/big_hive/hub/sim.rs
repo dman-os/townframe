@@ -70,6 +70,7 @@ use crate::document::Landed;
 use crate::document::Outcome;
 use crate::document::Work;
 use crate::document::tests::oracle::World;
+use crate::document::tests::writer;
 
 mod cases;
 mod checks;
@@ -94,6 +95,24 @@ pub(super) const ACTOR_CLAIM: [u8; 3] = [0xca, 0xb1, 0x7e];
 pub(super) const DOCS: usize = 3;
 pub(super) const PEERS: u8 = 2;
 pub(super) const PRINCIPALS: u8 = 3;
+/// The individuals that write the simulated documents: every document is written by both, each
+/// under an actor of its own (law 12).
+pub(super) const WRITERS: u8 = 2;
+
+/// What the simulated individual wants when it wants document `d`.
+pub(super) fn doc_subject(d: usize) -> Subject {
+    Subject::Doc {
+        by: [0; 32],
+        doc: d as u64,
+    }
+}
+
+/// Which of the simulation's writers `by` is.
+pub(super) fn writer_index(by: IndividualId) -> u8 {
+    (0..WRITERS)
+        .find(|n| writer(*n) == by)
+        .expect("the simulation's writers are the only ones that write")
+}
 
 pub(super) fn config() -> Config {
     Config {
@@ -101,7 +120,7 @@ pub(super) fn config() -> Config {
         window: 2,
         interest_grace: Duration::from_secs(30),
         slow_round: Duration::from_secs(100),
-        actor_base: Some(ActorBase::new(base_actor)),
+        actor_base: Some(ActorBase::new(|doc, by| base_actor(doc, writer_index(by)))),
         sessions: session::Config {
             grace: Duration::from_secs(20),
             per_peer: 2,
@@ -182,10 +201,12 @@ pub(super) struct Sim {
     /// startup query, and stay unsettled without passing the cursor.
     restart_cursor: Rev,
     last_generation: BTreeMap<usize, u64>,
-    /// Every actor a document was given, and the one it must start under now (law 12): the
-    /// latest it was given since the Hub started.
+    /// Every actor a document was given, and the one each of its writers must start under now
+    /// (law 12): the latest it was given since the Hub started.
     actors: BTreeMap<usize, BTreeSet<Vec<u8>>>,
-    start_actor: BTreeMap<usize, Vec<u8>>,
+    start_actor: BTreeMap<(usize, u8), Vec<u8>>,
+    /// The writer each request for an actor is for, by document and call.
+    actor_calls: BTreeMap<(usize, document::CallId), IndividualId>,
     // the network and Keyline
     peer_standing: BTreeSet<(u8, usize)>,
     local_standing: BTreeSet<(u8, usize)>,
@@ -252,6 +273,7 @@ impl Sim {
             last_generation: BTreeMap::new(),
             actors: BTreeMap::new(),
             start_actor: BTreeMap::new(),
+            actor_calls: BTreeMap::new(),
             peer_standing: BTreeSet::new(),
             local_standing: BTreeSet::new(),
             connected: BTreeSet::new(),
@@ -310,8 +332,8 @@ impl Sim {
             Command::StartDocument {
                 doc,
                 generation,
-                actor,
-            } => self.start(doc as usize, generation, actor),
+                actors,
+            } => self.start(doc as usize, generation, actors),
             Command::StopDocument { doc, generation } => self.stop(doc as usize, generation),
             Command::ToDocument {
                 doc,
@@ -322,8 +344,12 @@ impl Sim {
                     self.machines.contains_key(&(doc as usize)),
                     "a message for no machine"
                 );
-                if let ToDoc::ActorAssigned { actor, .. } = &input {
-                    self.derived(doc as usize, actor);
+                if let ToDoc::ActorAssigned { call, actor } = &input {
+                    let by = self
+                        .actor_calls
+                        .remove(&(doc as usize, *call))
+                        .expect("an actor is assigned to a request for one");
+                    self.derived(doc as usize, by, actor);
                 }
                 self.mailbox
                     .entry(doc as usize)
@@ -362,7 +388,7 @@ impl Sim {
                 peer,
                 principal,
             } => {
-                let Subject::Doc(doc) = subject else {
+                let Subject::Doc { doc, .. } = subject else {
                     panic!("the simulation leases documents only, not {subject:?}");
                 };
                 let session = (peer, principal);
@@ -381,7 +407,7 @@ impl Sim {
                 peer,
                 principal,
             } => {
-                let Subject::Doc(doc) = subject else {
+                let Subject::Doc { doc, .. } = subject else {
                     panic!("the simulation leases documents only, not {subject:?}");
                 };
                 self.routes.remove(&(doc as usize, (peer, principal)));
@@ -484,22 +510,24 @@ impl Sim {
         );
     }
 
-    fn start(&mut self, doc: usize, generation: u64, actor: ActorId) {
+    fn start(&mut self, doc: usize, generation: u64, actors: WriterActors) {
         assert!(!self.machines.contains_key(&doc), "doc {doc}: two machines");
         let last = self.last_generation.insert(doc, generation).unwrap_or(0);
         assert!(generation > last, "doc {doc}: a generation was reused");
-        // law 12: the base, until an undecided commit gave the document another
-        let expected = self
-            .start_actor
-            .get(&doc)
-            .cloned()
-            .unwrap_or_else(|| base_actor(doc as u64).to_bytes().to_vec());
-        assert_eq!(
-            actor.to_bytes(),
-            expected,
-            "doc {doc}: started under the wrong actor (law 12)"
-        );
-        self.actors.entry(doc).or_default().insert(expected);
+        // law 12, per writer: its base, until an undecided commit by it gave it another
+        for n in 0..WRITERS {
+            let expected = self
+                .start_actor
+                .get(&(doc, n))
+                .cloned()
+                .unwrap_or_else(|| base_actor(doc as u64, n).to_bytes().to_vec());
+            assert_eq!(
+                actors.of(writer(n)).to_bytes(),
+                expected,
+                "doc {doc}: writer {n} started under the wrong actor (law 12)"
+            );
+            self.actors.entry(doc).or_default().insert(expected);
+        }
         assert!(
             self.wants(doc) || self.hub.doc(doc as u64).catch == Some(Catch::Running),
             "doc {doc}: started for nothing (law 5)"
@@ -509,7 +537,7 @@ impl Sim {
             document::Config::default(),
             document::Start {
                 generation,
-                actor,
+                actors: document::ActorOf::new(move |by| actors.of(by)),
                 readable: model.readable,
                 heads: true,
                 known_rev: model.tree_rev,
@@ -651,9 +679,10 @@ impl Sim {
             } => {
                 self.fly(doc, call, Ask::Publish { heads, rev, epoch });
             }
-            C::NewActor { call } => {
+            C::NewActor { call, by } => {
+                self.actor_calls.insert((doc, call), by);
                 self.reports
-                    .push_back((doc, generation, Report::NeedsActor { call }));
+                    .push_back((doc, generation, Report::NeedsActor { call, by }));
             }
             // no keyhive here, so no checkpoint is ever due: the question ends at once
             C::Cover { call } => self
@@ -727,7 +756,12 @@ impl Sim {
     fn coordinate(&mut self, command: coordinator::Command<Out>) {
         use coordinator::Command as C;
         match command {
-            C::Prepare { doc, plan, work } => {
+            C::Prepare {
+                doc,
+                by,
+                plan,
+                work,
+            } => {
                 let doc = doc as usize;
                 assert!(
                     self.machines.contains_key(&doc) && !self.stopping.contains(&doc),
@@ -737,7 +771,7 @@ impl Sim {
                     .get_mut(&doc)
                     .expect("a plan's document is running")
                     .doc
-                    .prepare_work(plan, work);
+                    .prepare_work(plan, by, work);
                 self.flush_doc(doc);
             }
             C::PrepareEncrypt {
@@ -912,10 +946,12 @@ impl Sim {
         }
     }
 
-    /// Law 12: an actor the Hub gave a document after an undecided commit is not one the document
-    /// had, and keeps the base's length and claim, so a reader of the claim still finds it.
-    fn derived(&mut self, doc: usize, actor: &ActorId) {
-        let base = base_actor(doc as u64);
+    /// Law 12: an actor the Hub gave a writer of a document after an undecided commit by it is not
+    /// one the document had (for any writer), and keeps the base's length and claim, so a reader
+    /// of the claim still finds it.
+    fn derived(&mut self, doc: usize, by: IndividualId, actor: &ActorId) {
+        let n = writer_index(by);
+        let base = base_actor(doc as u64, n);
         let (derived, base) = (actor.to_bytes(), base.to_bytes());
         assert_eq!(derived.len(), base.len(), "a derived actor changed length");
         let claim = base.len() - ACTOR_TAG;
@@ -928,7 +964,7 @@ impl Sim {
             self.actors.entry(doc).or_default().insert(derived.to_vec()),
             "doc {doc}: an actor was reused (law 12)"
         );
-        self.start_actor.insert(doc, derived.to_vec());
+        self.start_actor.insert((doc, n), derived.to_vec());
     }
 
     // ── restart ─────────────────────────────────────────────────────────────────────────────
@@ -1013,10 +1049,12 @@ fn boot(cursor: Rev, boots: u8) -> Boot {
     Boot { cursor, nonce }
 }
 
-/// The base actor the simulated embedder gives a document: a claim, the document, and a tag.
-fn base_actor(doc: u64) -> ActorId {
+/// The base actor the simulated embedder gives a writer of a document: a claim, the document and
+/// the writer, and a tag.
+fn base_actor(doc: u64, writer: u8) -> ActorId {
     let mut bytes = ACTOR_CLAIM.to_vec();
     bytes.push(doc as u8);
-    bytes.extend([doc as u8 ^ 0x77; ACTOR_TAG]);
+    bytes.push(writer);
+    bytes.extend([doc as u8 ^ 0x77 ^ writer; ACTOR_TAG]);
     ActorId::from(bytes)
 }

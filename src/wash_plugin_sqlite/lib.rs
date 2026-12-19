@@ -51,7 +51,10 @@ pub struct SqliteConnectionToken {
 /// A transaction or snapshot a guest holds. The resource table cannot be borrowed across an
 /// await, so a handler clones this out of the table first. The inner `Option` is emptied when
 /// the guest commits, rolls back or ends it; later calls on the resource find it finished.
-struct Held<T>(Arc<tokio::sync::Mutex<Option<T>>>);
+/// No lock is held across a statement: a call clones the inner `Arc` out under a short std lock
+/// (statements on one transaction already serialise on its leased connection), and finishing
+/// takes the value back out, which needs every in-flight statement to have returned.
+struct Held<T>(Arc<std::sync::Mutex<Option<Arc<T>>>>);
 
 impl<T> Clone for Held<T> {
     fn clone(&self) -> Self {
@@ -61,22 +64,28 @@ impl<T> Clone for Held<T> {
 
 impl<T> Held<T> {
     fn new(value: T) -> Self {
-        Self(Arc::new(tokio::sync::Mutex::new(Some(value))))
+        Self(Arc::new(std::sync::Mutex::new(Some(Arc::new(value)))))
     }
 
-    /// Take the value out to finish it. Finishing twice is a guest bug and traps it.
-    async fn take(&self) -> wasmtime::Result<T> {
-        self.0
+    /// The live value for one statement, or the "finished" error once it was taken.
+    fn live(&self) -> Result<Arc<T>, sql_types::QueryError> {
+        self.0.lock().expect(ERROR_MUTEX).clone().ok_or_else(|| {
+            sql_types::QueryError::Unexpected("transaction already finalized".into())
+        })
+    }
+
+    /// Take the value out to finish it. Finishing twice is a guest bug and traps it, and so is
+    /// finishing while a statement on the same handle is still in flight.
+    fn take(&self) -> wasmtime::Result<T> {
+        let live = self
+            .0
             .lock()
-            .await
+            .expect(ERROR_MUTEX)
             .take()
-            .ok_or_else(|| wasmtime::Error::msg("transaction already finalized"))
+            .ok_or_else(|| wasmtime::Error::msg("transaction already finalized"))?;
+        Arc::try_unwrap(live)
+            .map_err(|_| wasmtime::Error::msg("transaction finished with a statement in flight"))
     }
-}
-
-fn finished<T>(held: &Option<T>) -> Result<&T, sql_types::QueryError> {
-    held.as_ref()
-        .ok_or_else(|| sql_types::QueryError::Unexpected("transaction already finalized".into()))
 }
 
 /// The write transaction behind a guest's `transaction` resource. Dropping an unfinished `Tx`
@@ -125,10 +134,9 @@ impl Held<Tx> {
         sql: &str,
         params: Vec<sql_types::SqlValue>,
     ) -> Result<sql_types::ResultSet, sql_types::QueryError> {
-        let guard = self.0.lock().await;
+        let live = self.live()?;
         let params = host_params(params);
-        finished(&guard)?
-            .query(sql, &params)
+        live.query(sql, &params)
             .await
             .map(to_wit_set)
             .map_err(to_wit_error)
@@ -143,10 +151,9 @@ impl Held<Tx> {
         sql: &str,
         params: Vec<sql_types::SqlValue>,
     ) -> Result<sql_types::ExecuteResult, sql_types::QueryError> {
-        let guard = self.0.lock().await;
+        let live = self.live()?;
         let params = host_params(params);
-        finished(&guard)?
-            .execute(sql, &params)
+        live.execute(sql, &params)
             .await
             .map(to_wit_exec)
             .map_err(to_wit_error)
@@ -160,9 +167,8 @@ impl Held<Tx> {
         &self,
         sql: &str,
     ) -> Result<sql_types::ExecuteResult, sql_types::QueryError> {
-        let guard = self.0.lock().await;
-        finished(&guard)?
-            .execute_batch(sql)
+        let live = self.live()?;
+        live.execute_batch(sql)
             .await
             .map(to_wit_exec)
             .map_err(to_wit_error)
@@ -179,10 +185,9 @@ impl Held<ReadTx> {
         sql: &str,
         params: Vec<sql_types::SqlValue>,
     ) -> Result<sql_types::ResultSet, sql_types::QueryError> {
-        let guard = self.0.lock().await;
+        let live = self.live()?;
         let params = host_params(params);
-        finished(&guard)?
-            .query(sql, &params)
+        live.query(sql, &params)
             .await
             .map(to_wit_set)
             .map_err(to_wit_error)
@@ -403,7 +408,7 @@ impl<T: 'static + Send> sqlite_connection::HostTransactionWithStore<T> for HasSe
         accessor: &Accessor<T, Self>,
         handle: Resource<sqlite_connection::Transaction>,
     ) -> wasmtime::Result<Result<(), sql_types::QueryError>> {
-        let tx = transaction_handle(accessor, &handle)?.take().await?;
+        let tx = transaction_handle(accessor, &handle)?.take()?;
         Ok(tx.commit().await.map_err(to_wit_error))
     }
 
@@ -411,7 +416,7 @@ impl<T: 'static + Send> sqlite_connection::HostTransactionWithStore<T> for HasSe
         accessor: &Accessor<T, Self>,
         handle: Resource<sqlite_connection::Transaction>,
     ) -> wasmtime::Result<Result<(), sql_types::QueryError>> {
-        let tx = transaction_handle(accessor, &handle)?.take().await?;
+        let tx = transaction_handle(accessor, &handle)?.take()?;
         Ok(tx.rollback().await.map_err(to_wit_error))
     }
 }
@@ -434,7 +439,7 @@ impl<T: 'static + Send> sqlite_connection::HostReadTransactionWithStore<T>
         accessor: &Accessor<T, Self>,
         handle: Resource<sqlite_connection::ReadTransaction>,
     ) -> wasmtime::Result<Result<(), sql_types::QueryError>> {
-        let snapshot = read_transaction_handle(accessor, &handle)?.take().await?;
+        let snapshot = read_transaction_handle(accessor, &handle)?.take()?;
         Ok(snapshot.rollback().await.map_err(to_wit_error))
     }
 }
@@ -656,12 +661,12 @@ mod tests {
         }
 
         async fn commit(&self) -> Unit {
-            let tx = self.0.0.take().await.expect("finished once");
+            let tx = self.0.0.take().expect("finished once");
             tx.commit().await.map_err(to_wit_error)
         }
 
         async fn rollback(&self) -> Unit {
-            let tx = self.0.0.take().await.expect("finished once");
+            let tx = self.0.0.take().expect("finished once");
             tx.rollback().await.map_err(to_wit_error)
         }
     }
@@ -672,7 +677,7 @@ mod tests {
         }
 
         async fn end(&self) -> Unit {
-            let snapshot = self.0.0.take().await.expect("ended once");
+            let snapshot = self.0.0.take().expect("ended once");
             snapshot.rollback().await.map_err(to_wit_error)
         }
     }
@@ -790,7 +795,6 @@ mod tests {
         let handle = tx.handle();
         handle
             .take()
-            .await
             .expect("finishes once")
             .rollback()
             .await
@@ -803,9 +807,6 @@ mod tests {
             matches!(error, sql_types::QueryError::Unexpected(ref message) if message.contains("already finalized")),
             "{error:?}"
         );
-        assert!(
-            handle.take().await.is_err(),
-            "finishing twice traps the guest"
-        );
+        assert!(handle.take().is_err(), "finishing twice traps the guest");
     }
 }

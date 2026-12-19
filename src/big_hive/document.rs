@@ -46,6 +46,23 @@
 //! [`Document::prepare`] or [`Document::ingest`] on each document and one commit by the Write
 //! coordinator.
 //!
+//! # Writers
+//!
+//! A document is written by several individuals of one node, and every write names its writer
+//! (`by`): the individual whose actor the change is made under, who encrypts and signs it, and
+//! whose standing keyhive judges ([`Command::PrepareEncrypt`] carries it, so a writer without
+//! write access is [`Rejected::Denied`] and nobody else is). One live document serves them all.
+//! The machine keeps an automerge actor per writer ([`Start::actors`], filled the first time a
+//! writer writes) and sets the live document's actor to the writer's before each change it
+//! makes, so two writers' changes never share an (actor, sequence number). The rules that keep
+//! an actor from repeating a sequence number (Hub law 12) are therefore per writer: after a
+//! commit by one writer that failed or was left undecided the machine asks for another actor for
+//! that writer alone ([`Command::NewActor`]); and a read that gives the live document a change
+//! of a writer's actor that it does not apply (it waits behind a withheld change or a missing
+//! key) retires that writer's actor too, before the writer writes again (`retire_actor` and
+//! `Live::held_back`). A writer's first write learns this too: its actor is not known before
+//! it writes, so the actors of the changes held back are kept with the live document.
+//!
 //! # The state machines
 //!
 //! The machine is four small state machines whose transitions are each written in one place.
@@ -481,9 +498,11 @@ mod pump;
 mod read;
 #[cfg(test)]
 mod sim;
+mod start;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -494,6 +513,7 @@ use automerge::Change;
 use automerge::ChangeHash;
 use automerge::PatchLog;
 use big_automata_rpc_core::Rev;
+use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::Depth;
 use sedimentree_core::depth::DepthMetric;
@@ -512,6 +532,8 @@ pub use read::NotYet;
 pub use read::Read;
 pub use read::ReadAtOp;
 pub use read::ReadOp;
+pub use start::ActorOf;
+pub use start::Start;
 
 /// The id of a command that expects an answer, fresh per command, never reused.
 pub type CallId = u64;
@@ -563,37 +585,6 @@ impl Default for Config {
             plant: None,
         }
     }
-}
-
-/// What the Hub knows when it starts a machine.
-#[derive(Debug, Clone)]
-pub struct Start {
-    /// Distinguishes this machine from every earlier one of the document; handles carry it.
-    pub generation: u64,
-    /// The automerge actor this machine's changes are made under: the document's base actor,
-    /// the same one every machine of the document starts under. Reusing it is safe because a
-    /// change is persisted before it is applied, so the machine that hydrates holds the last
-    /// change made under it and continues its sequence, when it holds it: a read that gives it
-    /// a change of its actor that the document does not apply (it waits behind a withheld change
-    /// or one whose key is missing) makes it ask for another actor too. After a commit that
-    /// failed or was left undecided the machine asks for another ([`Command::NewActor`]): the
-    /// commit may have landed after all, and the next change must not repeat its sequence
-    /// number. (The machine
-    /// takes no randomness, so a simulation replays.)
-    pub actor: ActorId,
-    pub readable: bool,
-    /// Whether the document is in the node's heads scope ([`crate::scope`]): only then does the
-    /// machine owe a frontier, so only then does it hydrate for one and publish one.
-    pub heads: bool,
-    /// The tree's revision now.
-    pub known_rev: Rev,
-    /// The revision the document's published frontier reflects.
-    pub frontier_rev: Rev,
-    /// The document's key epoch now ([`Epoch`]).
-    pub epoch: Epoch,
-    /// The key epoch the document's published frontier was materialized at. Never ahead of
-    /// `epoch` (the Hub reads the frontier before the epoch, and the epoch only grows).
-    pub frontier_epoch: Epoch,
 }
 
 /// A handle to the machine that issued it.
@@ -798,6 +789,8 @@ pub enum Command<O> {
     /// earlier ones as its predecessors' keys, so a change may name another of the batch.
     PrepareEncrypt {
         call: CallId,
+        /// The individual that wrote the changes: the cipher encrypts and judges them as it.
+        by: IndividualId,
         changes: Vec<Draft>,
     },
     Commit {
@@ -843,11 +836,12 @@ pub enum Command<O> {
     Cancel {
         call: CallId,
     },
-    /// Ask the Hub for a fresh automerge actor, answered by [`Document::actor_assigned`]. The
-    /// machine asks after a commit that failed or was left undecided, and waits for the answer
-    /// before it hydrates again.
+    /// Ask the Hub for a fresh automerge actor for the writer `by`, answered by
+    /// [`Document::actor_assigned`]. The machine asks after a commit by `by` that failed or was
+    /// left undecided, and waits for the answer before it hydrates again.
     NewActor {
         call: CallId,
+        by: IndividualId,
     },
     /// Ask the cipher whether the tree is due a causal checkpoint (GAP4: see the module docs) and
     /// write it if so; answered by [`Document::covered`]. The machine decided that the question is
@@ -888,6 +882,9 @@ struct Live {
     /// live document is thrown away and hydrated again from storage, which leaves it out, as
     /// soon as no write holds the live document.
     rebuild: bool,
+    /// The actors of the changes a read gave this document that it does not hold
+    /// ([`apply_found`]): a writer under one of them must take another before its first write.
+    held_back: BTreeSet<ActorId>,
 }
 
 enum Phase {
@@ -934,6 +931,8 @@ impl<O> std::fmt::Debug for Work<O> {
 
 /// A change made on the live document, waiting for its commit.
 struct Built<O> {
+    /// The individual that wrote the changes.
+    by: IndividualId,
     /// The changes and their fragments, which an encryption that has to be repeated is made from
     /// again.
     drafts: Vec<Draft>,
@@ -973,6 +972,9 @@ enum Writes<O> {
     /// Prepared for `plan`. The change is already in the live document.
     HeldForPlan {
         plan: PlanId,
+        /// The writer of the held work: its actor is the one replaced if the plan is aborted
+        /// after its commit was sent.
+        by: IndividualId,
         frontier: Option<FrontierRow>,
         /// Whether the work changed anything: a plan that did not has nothing to apply, and
         /// aborting it costs nothing.
@@ -981,8 +983,16 @@ enum Writes<O> {
 }
 
 enum Queued<O> {
-    Write { ticket: Ticket, work: Work<O> },
-    Plan { plan: PlanId, work: Work<O> },
+    Write {
+        ticket: Ticket,
+        by: IndividualId,
+        work: Work<O>,
+    },
+    Plan {
+        plan: PlanId,
+        by: IndividualId,
+        work: Work<O>,
+    },
 }
 
 /// The idle deadline: armed while the machine is evictable.
@@ -1058,7 +1068,10 @@ pub(crate) enum Plant {
 pub struct Document<O> {
     config: Config,
     generation: u64,
-    actor: ActorId,
+    /// Where each writer's actor comes from, and the ones in use: filled from `actor_of` the
+    /// first time a writer writes, replaced by the Hub's answer to [`Command::NewActor`].
+    actor_of: ActorOf,
+    actors: BTreeMap<IndividualId, ActorId>,
     readable: bool,
     /// Whether the document is in the heads scope: out of it the machine hydrates for its
     /// handles and interests only, and publishes no frontier ([`Document::heads_moved`]).
@@ -1091,11 +1104,13 @@ pub struct Document<O> {
     /// Commands decided by an input, ahead of the next flush's.
     pending: Vec<Command<O>>,
     retry: Retry,
-    /// A call out for a fresh actor: nothing is hydrated until it is answered.
-    awaiting_actor: Option<CallId>,
-    /// A read gave the live document a change of its own actor that it does not hold: the actor
-    /// is replaced (law 12) as soon as no write holds the document.
-    retire_actor: bool,
+    /// A call out for a fresh actor of one writer: nothing is hydrated until it is answered. One
+    /// at a time for the whole document, since the wait blocks the hydration, which is
+    /// document-wide.
+    awaiting_actor: Option<(CallId, IndividualId)>,
+    /// The writers whose actor a read gave the live document a change of that it does not hold:
+    /// each actor is replaced (law 12) as soon as no write holds the document.
+    retire_actor: BTreeSet<IndividualId>,
     /// The checkpoint question in flight ([`Command::Cover`]), and the tree revision the last one
     /// was asked at. `covered` is `None` until the first is asked and after an epoch move (the
     /// rule reads keyhive's operation graph, which a membership change alters without any new
@@ -1128,7 +1143,8 @@ impl<O> Document<O> {
         Self {
             config,
             generation: start.generation,
-            actor: start.actor,
+            actor_of: start.actors,
+            actors: BTreeMap::new(),
             readable: start.readable,
             publishes: start.heads,
             handles: BTreeSet::new(),
@@ -1155,7 +1171,7 @@ impl<O> Document<O> {
             pending: Vec::new(),
             retry: Retry::default(),
             awaiting_actor: None,
-            retire_actor: false,
+            retire_actor: BTreeSet::new(),
             covering: None,
             covered: None,
             audit_due: false,

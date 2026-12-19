@@ -16,8 +16,8 @@ Files:
 
 * `document.qnt`: the model, its laws as invariants and temporal properties, and the configurations.
 * `document.py`: exports the configurations' reachable graphs (`regen`, `regen --check`).
-* `park.graph.json`, `write.graph.json`, `mixed.graph.json`, `cancel.graph.json`: the exported
-  graphs (checked in).
+* `park.graph.json`, `write.graph.json`, `writers.graph.json`, `mixed.graph.json`,
+  `cancel.graph.json`: the exported graphs (checked in).
 * `../tests/conformance.rs`: the Rust test.
 
 ## Running
@@ -50,18 +50,21 @@ so it is a shortest one for an invariant). `safety` is all of the laws below; `s
 ## Configurations
 
 `R` remote changes (committed by other nodes, their keys arrive on their own), `L` local changes
-(writes and the changes of ingested bursts) that may be asked for in all, `Q` the queue's capacity.
+(writes and the changes of ingested bursts) that may be asked for in all, `W` the individuals that
+write the document (one machine serves all of them), `Q` the queue's capacity.
 "Atomic" is two abstractions of the driver that shrink the graphs (below).
 
-| module                  | R | L | burst | Q | member | readable toggles | interest | atomic | for                                          |
-|-------------------------|---|---|-------|---|--------|------------------|----------|--------|----------------------------------------------|
-| `check`                 | 1 | 2 | 2     | 2 | 1      | yes              | yes      | no     | the safety run (with ghosts, undecided commits) |
-| `liveWrite`             | 0 | 2 | 2     | 2 | 1      | no               | no       | no     | the liveness runs of the write flow          |
-| `livePark`              | 1 | 1 | 1     | 1 | 1      | yes              | yes      | no     | the liveness runs of parking and waking      |
-| `graphPark`             | 1 | 0 | 1     | 1 | 1      | yes              | yes      | yes    | `park.graph.json`                            |
-| `graphWrite`            | 0 | 2 | 2     | 2 | 1      | no               | no       | yes    | `write.graph.json`                           |
-| `graphMixed`            | 1 | 1 | 1     | 1 | 0      | no               | no       | yes    | `mixed.graph.json`                           |
-| `graphCancel`           | 1 | 0 | 1     | 1 | 1      | no               | yes      | no     | `cancel.graph.json`                          |
+| module                  | R | L | burst | W | Q | member | readable toggles | interest | atomic | for                                          |
+|-------------------------|---|---|-------|---|---|--------|------------------|----------|--------|----------------------------------------------|
+| `check`                 | 1 | 2 | 2     | 1 | 2 | 1      | yes              | yes      | no     | the safety run (with ghosts, undecided commits) |
+| `checkWriters`          | 1 | 2 | 1     | 2 | 2 | 1      | yes              | no       | no     | the safety run with two writers              |
+| `liveWrite`             | 0 | 2 | 2     | 1 | 2 | 1      | no               | no       | no     | the liveness runs of the write flow          |
+| `livePark`              | 1 | 1 | 1     | 1 | 1 | 1      | yes              | yes      | no     | the liveness runs of parking and waking      |
+| `graphPark`             | 1 | 0 | 1     | 1 | 1 | 1      | yes              | yes      | yes    | `park.graph.json`                            |
+| `graphWrite`            | 0 | 2 | 2     | 1 | 2 | 1      | no               | no       | yes    | `write.graph.json`                           |
+| `graphWriters`          | 0 | 2 | 1     | 2 | 2 | 0      | no               | no       | yes    | `writers.graph.json`                         |
+| `graphMixed`            | 1 | 1 | 1     | 1 | 1 | 0      | no               | no       | yes    | `mixed.graph.json`                           |
+| `graphCancel`           | 1 | 0 | 1     | 1 | 1 | 1      | no               | yes      | no     | `cancel.graph.json`                          |
 | `mutant*`               |   |   |       |   |        |                  |          |        | see "Mutants"                                |
 
 The graphs have no ghost variables; `check`, `live*` and the safety mutants have them.
@@ -166,8 +169,24 @@ The graphs have no ghost variables; `check`, `live*` and the safety mutants have
   document and leaves it alone for an unreadable one.
 * **Handles.** One handle and one interest lease at most (a second changes no machine state but a
   count). Stale handles (`Rejected::StaleHandle`) are not modelled.
+* **Writers.** A write, an ingested burst and the commands that leave for the cipher
+  (`PrepareEncrypt`, the model's `Prepare`) and the Hub (`NewActor`) name the individual that wrote
+  them: `Item.by`, `Built.by`, the events `req_write` and `req_ingest` (field `w`) and the commands'
+  field `w`. The tree, the keys, the epoch and every law are the document's, so a writer is only a
+  label the machine carries from the request to the commands of that write, and `NewActor` names the
+  writer whose commit failed (law 12 is per document and individual). Every configuration but
+  `graphWriters` and `checkWriters` has one writer, which keeps their graphs the size they were;
+  `graphWriters` has two and only the write flow (no remote content, membership change, readability
+  toggle or interest), so what it adds is the order of writers in the queue and the actor request
+  of one writer's failed commit. A second `NewActor` cannot be out while one is (the call blocks
+  the hydration, so no write can be in flight to fail), which is why the model keeps `aw` a flag
+  and not a set; the Rust machine keeps a set of writers owed a replacement (`retire_actor`) for the
+  reads that find a writer's own change held back, which the model does not have (below).
 * **Actor ids** and the automerge bundles (`apply_found`'s stuck handling for an empty document) are
-  not modelled; the rig's changes are independent and always apply.
+  not modelled; the rig's changes are independent and always apply. The machine's second reason to
+  replace a writer's actor (a read gives the live document a change of that actor which it does not
+  apply, `retire_actor` and `Live::held_back`) has no edge here, as before it had for the single
+  actor.
 
 ## Properties
 
@@ -256,6 +275,13 @@ states generated, 30,340,417 distinct, TLC 34m35s (wall 35m34s, on a loaded mach
 (they are the numbers of the model before it); the four conformance graphs were regenerated.
 No law is violated by the machine as modelled.
 
+`checkWriters` (`safety`, two writers, ghosts on): NOT run to exhaustion. TLC was stopped by
+`timeout 1700` (on a machine loaded by other lanes) after 70,408,624 states generated, 11,987,086
+distinct, 3,479,247 on the queue, with no violation; `quint run --main=checkWriters
+--invariant=safety` (2,000 random traces of 40 steps) finds none either. The writer adds no
+state beyond a label on the queue and the write in flight, so the laws are the one-writer
+laws; what the run covers that `check` does not is a queue and a failed commit with two writers.
+
 **Liveness** (all hold):
 
 | property        | module      | states generated / distinct | wall    |
@@ -306,13 +332,20 @@ state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `docume
 
 | fixture              | module         | nodes | edges  | size    |
 |----------------------|----------------|-------|--------|---------|
-| `park.graph.json`    | `graphPark`    | 1,289 | 8,223  | 0.20 MB |
-| `write.graph.json`   | `graphWrite`   | 1,530 | 8,027  | 0.24 MB |
-| `mixed.graph.json`   | `graphMixed`   | 1,678 | 9,430  | 0.27 MB |
-| `cancel.graph.json`  | `graphCancel`  | 2,909 | 18,531 | 0.46 MB |
-| total                |                | 7,406 | 44,211 | 1.18 MB |
+| `park.graph.json`    | `graphPark`    | 2,863 | 18,329 | 0.47 MB |
+| `write.graph.json`   | `graphWrite`   | 2,593 | 13,826 | 0.43 MB |
+| `writers.graph.json` | `graphWriters` | 644   | 3,137  | 0.11 MB |
+| `mixed.graph.json`   | `graphMixed`   | 3,166 | 18,068 | 0.54 MB |
+| `cancel.graph.json`  | `graphCancel`  | 9,617 | 63,441 | 1.61 MB |
+| total                |                | 18,883 | 116,801 | 3.16 MB |
 
-Regenerate with `python3 document.py regen` (about 4 minutes). `quint compile` starts an Apalache
+(Counts of the regeneration that added the writers; the earlier table predated the checkpoint and
+audit variables. Nodes are the machine's whole projection, which now names each queued write's
+and the write in flight's writer, and TLC's distinct states are unchanged for the four
+one-writer graphs. `graphWriters` is TLC's 3,183 states generated, 666 distinct.)
+
+Regenerate with `python3 document.py regen` (about 10 minutes; `regen graphWriters` alone, or any
+other module by name, takes under two). `quint compile` starts an Apalache
 server on a fixed port, so the exporter retries while another `quint` holds it.
 
 `tests/conformance.rs` has one test per fixture that, for every node: reaches it by replaying a shortest

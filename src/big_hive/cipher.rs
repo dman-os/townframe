@@ -313,10 +313,13 @@ pub enum Opened {
 /// spawns the Document loops that await them, and a harness generic over the cipher has to prove
 /// that loop `Send` itself (ADR 062 section 7, rule 3).
 pub trait Cipher {
-    /// Encrypt `plains` for `doc` as one preparation, in order. Changes no keyhive memory.
+    /// Encrypt `plains` for `doc` as one preparation, in order, as the individual `by` that wrote
+    /// them: its leaf's keys seal them and its standing is what keyhive judges ([`Refused`] if it
+    /// may not write the document). Changes no keyhive memory.
     fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> impl Future<Output = Result<Prepared, Refused>> + Send;
 
@@ -331,14 +334,16 @@ pub trait Cipher {
         sealed: Vec<Sealed>,
     ) -> impl Future<Output = Result<Vec<Opened>, Refused>> + Send;
 
-    /// The checkpoint `doc` is due, if any (rule 13): `heads` are the heads of the document's
-    /// tree, each with its stored ciphertext (whose header names the CGKA operation it was
-    /// encrypted under). Changes nothing; the checkpoint is encrypted and committed like a write.
+    /// The checkpoint `doc` is due, if any (rule 13), with the individual that is to write it:
+    /// `heads` are the heads of the document's tree, each with its stored ciphertext (whose
+    /// header names the CGKA operation it was encrypted under). Changes nothing; the checkpoint is
+    /// encrypted ([`prepare_encrypt`](Self::prepare_encrypt) as that individual) and committed
+    /// like a write.
     fn checkpoint(
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> impl Future<Output = Result<Option<Plain>, Refused>> + Send;
+    ) -> impl Future<Output = Result<Option<(IndividualId, Plain)>, Refused>> + Send;
 
     /// Run `op` as a locked keyhive operation whose transaction also commits the plan's
     /// `entries`, so the operation and the plan are one commit or neither is. The operation takes

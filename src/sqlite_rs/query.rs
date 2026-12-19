@@ -128,6 +128,44 @@ impl Sql {
     }
 }
 
+/// Implement [`QueryExecutor`] and [`Executor`] for types whose inherent `query` and `execute`
+/// do the work, so a trait bound and a method call run the same code. Native and browser
+/// handles both use it: `query: [..]` get the read trait, `execute: [..]` the write one.
+macro_rules! delegate_executors {
+    (query: [$($query:ty),+ $(,)?], execute: [$($execute:ty),+ $(,)?] $(,)?) => {
+        $(
+            impl $crate::QueryExecutor for $query {
+                async fn query(
+                    &self,
+                    sql: &str,
+                    params: impl $crate::IntoParams,
+                ) -> $crate::SqlResult<$crate::ResultSet> {
+                    self.query(sql, params).await
+                }
+            }
+        )+
+        $(
+            impl $crate::Executor for $execute {
+                async fn execute(
+                    &self,
+                    sql: &str,
+                    params: impl $crate::IntoParams,
+                ) -> $crate::SqlResult<$crate::ExecuteResult> {
+                    self.execute(sql, params).await
+                }
+
+                async fn execute_batch(
+                    &self,
+                    sql: &str,
+                ) -> $crate::SqlResult<$crate::ExecuteResult> {
+                    self.execute_batch(sql).await
+                }
+            }
+        )+
+    };
+}
+pub(crate) use delegate_executors;
+
 pub(crate) fn valid_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
@@ -153,6 +191,9 @@ pub trait Executor: QueryExecutor {
         sql: &str,
         params: impl IntoParams,
     ) -> impl Future<Output = SqlResult<ExecuteResult>> + Send;
+
+    /// Run a batch of statements with no parameters (DDL, pragmas, a migration's body).
+    fn execute_batch(&self, sql: &str) -> impl Future<Output = SqlResult<ExecuteResult>> + Send;
 }
 
 /// Decode an owned result row into a domain type using named fields or positional tuple elements.
@@ -377,6 +418,13 @@ impl<B: SqliteBackend + ?Sized> Executor for BackendRef<'_, B> {
         params: impl IntoParams,
     ) -> impl std::future::Future<Output = SqlResult<ExecuteResult>> + Send {
         self.0.execute(sql.to_owned(), params.into_params())
+    }
+
+    fn execute_batch(
+        &self,
+        sql: &str,
+    ) -> impl std::future::Future<Output = SqlResult<ExecuteResult>> + Send {
+        self.0.execute_batch(sql.to_owned())
     }
 }
 

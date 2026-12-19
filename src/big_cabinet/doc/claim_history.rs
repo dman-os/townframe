@@ -183,7 +183,11 @@ pub fn reconstruct_current_claims(
                 ));
             }
             let claim = state.claim_for_entry(hash, entry.marker.clone())?;
-            if super::gate::instr(super::gate::READ_SIGNATURE, || state.read_signature(&entry, heads))? != claim.signature { // INSTR
+            if super::gate::instr(super::gate::READ_SIGNATURE, || {
+                state.read_signature(&entry, heads)
+            })? != claim.signature
+            {
+                // INSTR
                 return Err(ClaimHistoryError::MalformedWitness(
                     "signature entry changed after introduction",
                 ));
@@ -255,12 +259,15 @@ impl<'a> Reconstruction<'a> {
 
     fn verdict(&self, result: Result<ReconstructedClaim, ClaimHistoryError>) -> ClaimHistoryResult {
         let result = result.and_then(|claim| {
-            super::gate::instr(super::gate::SIG_VERIFY, || SignedDatumClaim { // INSTR
-                claim: claim.claim.clone(),
-                actor_public_key: claim.actor_public_key.clone(),
-                signature: claim.signature.signature.clone(),
-            }
-            .verify())
+            super::gate::instr(super::gate::SIG_VERIFY, || {
+                SignedDatumClaim {
+                    // INSTR
+                    claim: claim.claim.clone(),
+                    actor_public_key: claim.actor_public_key.clone(),
+                    signature: claim.signature.signature.clone(),
+                }
+                .verify()
+            })
             .map_err(|_| ClaimHistoryError::InvalidSignature)?;
             Ok(claim)
         });
@@ -355,8 +362,13 @@ impl Reconstruction<'_> {
                 "signature marker introduction",
             ));
         }
-        let signature = super::gate::instr(super::gate::READ_SIGNATURE, || self.read_signature(&entry, &resulting_heads))?; // INSTR
-        let (actor_public_key, actor_url, certificate) = super::gate::instr(super::gate::ACTOR_BINDING, || self.actor_binding(signature.actor_uuid, &resulting_heads))?; // INSTR
+        let signature = super::gate::instr(super::gate::READ_SIGNATURE, || {
+            self.read_signature(&entry, &resulting_heads)
+        })?; // INSTR
+        let (actor_public_key, actor_url, certificate) =
+            super::gate::instr(super::gate::ACTOR_BINDING, || {
+                self.actor_binding(signature.actor_uuid, &resulting_heads)
+            })?; // INSTR
         let aliases = super::gate::instr(super::gate::ALIASES, || self.aliases(&resulting_heads))?; // INSTR
         let (claim, native) = if let Some(witness) = &signature.inherited {
             if signature.message.is_some() {
@@ -376,8 +388,10 @@ impl Reconstruction<'_> {
             }
             (claim, None)
         } else {
-            let encoded = super::gate::instr(super::gate::DATUM_VALUE, || self.datum_value(&resulting_heads))? // INSTR
-                .map(|value| encode_native(&value));
+            let encoded = super::gate::instr(super::gate::DATUM_VALUE, || {
+                self.datum_value(&resulting_heads)
+            })? // INSTR
+            .map(|value| encode_native(&value));
             let claim = DatumClaim {
                 // A signature reaches other documents unchanged through branches and merges, so
                 // the document its claim names is read from the binding of its `docUuid` at the
@@ -394,7 +408,9 @@ impl Reconstruction<'_> {
                     ClaimOperation::Remove
                 },
                 value_cid: encoded.as_deref().map(cid_of),
-                predecessors: super::gate::instr(super::gate::PREDECESSORS, || self.predecessor_ids(&parents))?, // INSTR
+                predecessors: super::gate::instr(super::gate::PREDECESSORS, || {
+                    self.predecessor_ids(&parents)
+                })?, // INSTR
             };
             if let Some(message) = &signature.message
                 && claim
