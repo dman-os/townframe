@@ -33,14 +33,15 @@ fn session(index: u128) -> SessionId {
 
 fn update(
     session_id: SessionId,
-    generation: Generation,
+    seq: UpdateSeq,
     additions: &[(TargetId, Route)],
     removals: &[TargetId],
 ) -> UpdateSession {
     UpdateSession {
         session_id,
-        generation,
+        seq,
         additions: additions.to_vec(),
+        generations: vec![],
         removals: removals.to_vec(),
     }
 }
@@ -73,14 +74,14 @@ fn targets(server: &ReplayServer, session_id: SessionId) -> BTreeMap<TargetId, R
         .collect()
 }
 
-fn updated(generation: Generation, refused: &[TargetId]) -> Result<SessionUpdated, SessionError> {
+fn updated(seq: UpdateSeq, refused: &[TargetId]) -> Result<SessionUpdated, SessionError> {
     Ok(SessionUpdated {
-        generation,
+        seq,
         refused: refused.to_vec(),
     })
 }
 
-/// A server holding `session(1)` for `principal(0)` at generation 0 with ids 1 and 2 on parts
+/// A server holding `session(1)` for `principal(0)` at seq 0 with ids 1 and 2 on parts
 /// 1 and 2.
 fn opened() -> ReplayServer {
     let mut server = ReplayServer::default();
@@ -132,7 +133,7 @@ fn law_2_a_repeat_reads_the_held_outcome_and_applies_nothing() {
     );
     let held = targets(&server, session(1));
 
-    // The retry of a lost answer, and a stale copy of the opening: both read generation 1's
+    // The retry of a lost answer, and a stale copy of the opening: both read seq 1's
     // outcome, neither asks admission, neither changes the set.
     assert_eq!(
         server.update(&principal(0), &next, at(2), never_asked),
@@ -194,13 +195,7 @@ fn malformed_updates_are_refused_whole() {
         ));
     }
     assert_eq!(targets(&server, session(1)), held);
-    assert_eq!(
-        server
-            .session(&principal(0), &session(1))
-            .unwrap()
-            .generation,
-        0
-    );
+    assert_eq!(server.session(&principal(0), &session(1)).unwrap().seq, 0);
 }
 
 #[test]
@@ -399,13 +394,7 @@ fn law_14_target_and_session_caps_refuse_whole() {
         server.update(&principal(0), &one_more, at(0), never_asked),
         Err(SessionError::Limit)
     );
-    assert_eq!(
-        server
-            .session(&principal(0), &session(1))
-            .unwrap()
-            .generation,
-        0
-    );
+    assert_eq!(server.session(&principal(0), &session(1)).unwrap().seq, 0);
     // A removal in the same update makes room.
     let swap = update(session(1), 1, &[(u32::MAX, part_route(2))], &[0]);
     assert_eq!(

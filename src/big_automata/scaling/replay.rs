@@ -44,8 +44,9 @@ fn session() -> Uuid {
 fn open(routes: std::ops::Range<usize>) -> UpdateSession {
     UpdateSession {
         session_id: session(),
-        generation: 0,
+        seq: 0,
         additions: routes.map(route).collect(),
+        generations: vec![],
         removals: vec![],
     }
 }

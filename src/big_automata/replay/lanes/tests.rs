@@ -73,7 +73,7 @@ impl Rig {
         self.client.want(route.clone());
         let update = self.client.next_update().unwrap().clone();
         let answer = Ok(SessionUpdated {
-            generation: update.generation,
+            seq: update.seq,
             refused: vec![],
         });
         self.client

@@ -113,6 +113,22 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(epoch.is_some())
     }
 
+    /// The key epoch of each of `docs` ([`Session::doc_epoch`]), in the order asked, read in one
+    /// snapshot of its own. The epoch table is the replica's, not an individual's, so it needs no
+    /// handle and no opened individual: a host can read it before it has opened any.
+    pub async fn doc_epochs(db: &D, docs: &[DocumentId]) -> Result<Vec<u64>, Error> {
+        let tx = Reader::snapshot(db).await?;
+        let mut epochs = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let epoch = crate::sqlite::queries::doc_epoch(&tx, doc.to_bytes().to_vec()).await?;
+            epochs.push(epoch.map_or(0, |epoch| {
+                u64::try_from(epoch).expect("a stored epoch is not negative")
+            }));
+        }
+        tx.end().await?;
+        Ok(epochs)
+    }
+
     /// The individual whose secrets this handle reads and writes.
     pub fn individual(&self) -> IndividualId {
         self.individual

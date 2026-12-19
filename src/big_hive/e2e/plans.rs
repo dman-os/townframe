@@ -51,7 +51,13 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
             let (heads, frontier_rev, parts) = world.frontier(doc).await.unwrap();
             assert_eq!(heads.len(), 1);
             assert_eq!(frontier_rev, rev0);
-            assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
+            assert_eq!(
+                parts,
+                BTreeSet::from([
+                    frontier_part(&group()),
+                    crate::executor::frontier_all_part()
+                ])
+            );
         }
 
         // each document applied its change

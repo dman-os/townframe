@@ -241,12 +241,16 @@ impl Backend for LocalForm {
         }
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::backend::Published> {
         let turn = self.0.turn.lock().unwrap().clone();
         match turn {
-            Some((turn, _)) => turn.take(self.0.frontier_revs(docs)).await,
-            None => self.0.frontier_revs(docs).await,
+            Some((turn, _)) => turn.take(self.0.frontiers(docs)).await,
+            None => self.0.frontiers(docs).await,
         }
+    }
+
+    async fn epochs(&self, docs: &[DocId]) -> Vec<crate::document::Epoch> {
+        self.0.epochs(docs).await
     }
 
     async fn tree_rev(&self, doc: DocId) -> Rev {

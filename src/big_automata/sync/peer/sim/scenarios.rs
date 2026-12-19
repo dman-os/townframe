@@ -834,11 +834,11 @@ fn persistently_failing_objects_stall_admission_at_the_tracked_cap() {
     assert_eq!(sim.local_members(0), (0..8).map(obj).collect());
 }
 
-// # Store generations (`PartLifecycle` law 10)
+// # Part generations (`PartLifecycle` law 10)
 
 impl Sim {
     /// The peer's log as a client that synced it holds it: part 0 with objects 0 and 1, the
-    /// client synced and its cursor persisted (rev 2, under the peer's generation).
+    /// client synced and its cursor persisted (rev 2, under the part's generation).
     fn synced_with_two_members() -> Self {
         let mut sim = Sim::new(Shape::small(), 11);
         sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
@@ -849,7 +849,7 @@ impl Sim {
         assert_eq!(
             sim.local.persisted[&part(0)],
             PeerCursor {
-                generation: sim.remote.generation(),
+                generation: sim.remote.generation(&part(0)),
                 rev: 2
             }
         );
@@ -871,7 +871,7 @@ impl Sim {
     }
 }
 
-/// The peer loses its data: a new store and generation, with the same identity. The client
+/// The peer loses its data: a new store and generations, with the same identity. The client
 /// reconnects, finds another generation in the summary, restarts the part from 0 and takes
 /// what the new log holds, though the new head is above its old cursor and the row sits below
 /// it. The members of the old log stay: a pull-only client has nothing that removes them.
@@ -892,14 +892,14 @@ fn a_peer_that_lost_its_data_is_synced_again_from_zero() {
         [Restart {
             part: part(0),
             held: old,
-            peer_generation: sim.remote.generation(),
+            peer_generation: sim.remote.generation(&part(0)),
             peer_latest: 2,
         }]
     );
-    assert_ne!(old.generation, sim.remote.generation());
+    assert_ne!(old.generation, sim.remote.generation(&part(0)));
     assert_eq!(
         sim.local.persisted[&part(0)].generation,
-        sim.remote.generation(),
+        sim.remote.generation(&part(0)),
         "the cursor persisted after the restart carries the new generation"
     );
 }
@@ -912,7 +912,7 @@ fn a_restore_after_a_mint_is_synced_again_from_zero() {
     sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
     sim.member(0, 0);
     sim.step(Op::Snapshot);
-    let backup_generation = sim.remote.generation();
+    let backup_generation = sim.remote.generation(&part(0));
     sim.member(1, 0);
     sim.want(&[0]);
     sim.quiesce();
@@ -921,14 +921,17 @@ fn a_restore_after_a_mint_is_synced_again_from_zero() {
     assert_eq!(old.rev, 2);
 
     sim.step(Op::RestoreMinted);
-    assert_ne!(sim.remote.generation(), backup_generation, "minted");
+    assert_ne!(sim.remote.generation(&part(0)), backup_generation, "minted");
     // the restored log has its own rev 2
     sim.member(2, 0);
     sim.quiesce();
     assert!(sim.local_members(0).contains(&obj(2)));
     assert_eq!(sim.restarts.len(), 1, "{:?}", sim.restarts);
     assert_eq!(sim.restarts[0].held, old);
-    assert_eq!(sim.restarts[0].peer_generation, sim.remote.generation());
+    assert_eq!(
+        sim.restarts[0].peer_generation,
+        sim.remote.generation(&part(0))
+    );
 }
 
 /// A restore the operator forgot to mint: the generation is the old one, but the log ends
@@ -946,7 +949,11 @@ fn a_restore_without_a_mint_restarts_when_the_head_is_below_the_cursor() {
     assert_eq!(sim.remote.saved_head(), Some(1));
 
     sim.step(Op::RestoreUnminted);
-    assert_eq!(sim.remote.generation(), old.generation, "not minted");
+    assert_eq!(
+        sim.remote.generation(&part(0)),
+        old.generation,
+        "not minted"
+    );
     assert_eq!(sim.remote.head(), 1);
     assert_eq!(
         sim.restarts,
@@ -1029,5 +1036,136 @@ fn a_crash_right_after_an_unminted_restores_restart_does_not_resume_from_the_sta
     assert!(
         members.contains(&obj(2)) && members.contains(&obj(3)),
         "{members:?}"
+    );
+}
+
+/// The peer drops a part and makes it again while the client is connected and synced: the
+/// refusal of the dropped part's route sends the client back to the decision, which compares
+/// generations, so the part restarts from 0 and takes the new life's rows, though they all
+/// sit above the cursor it held. A client that read on from its session's cursor would have
+/// taken them as a continuation of the old life (and the sim's own checks, which compare the
+/// client's members with the peer's at every `Synced`, would catch the member only the old
+/// life had).
+#[test]
+fn a_part_dropped_and_made_again_restarts_from_zero() {
+    let mut sim = Sim::synced_with_two_members();
+    let old = sim.local.persisted[&part(0)];
+    sim.remote.drop_part(&part(0));
+    // the client learns that the route is refused, and asks again
+    for _ in 0..3 {
+        sim.cycle();
+    }
+    assert!(sim.restarts.is_empty(), "an unknown part restarts nothing");
+    // the part is made again, without object 1 and with object 2
+    sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
+    sim.member(0, 0);
+    sim.member(2, 0);
+    sim.quiesce();
+    let new = sim.remote.generation(&part(0));
+    assert_ne!(new, old.generation, "a part made again is a new life");
+    assert_eq!(
+        sim.restarts,
+        [Restart {
+            part: part(0),
+            held: old,
+            peer_generation: new,
+            peer_latest: sim.remote.head(),
+        }]
+    );
+    let members = sim.local_members(0);
+    assert!(
+        members.contains(&obj(0)) && members.contains(&obj(2)),
+        "the new life's members: {members:?}"
+    );
+    assert_eq!(
+        sim.local.persisted[&part(0)].generation,
+        new,
+        "the cursor persisted after the restart carries the new generation"
+    );
+}
+
+/// The peer drops a part and makes it again with no round between: the client never saw a
+/// refusal, so only the target's stated generation tells its round that the cursor it asks from
+/// is under a life that is gone (replay law 15). The round answers `GenerationChanged`, the part
+/// decides again and restarts from 0 under the new generation, and the client ends with the new
+/// life's members (the old life's are ghosts, kept as after a loss of data).
+#[test]
+fn a_part_dropped_and_made_again_between_two_rounds_restarts_from_zero() {
+    let mut sim = Sim::synced_with_two_members();
+    let old = sim.local.persisted[&part(0)];
+    sim.remote.drop_part(&part(0));
+    sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
+    sim.member(0, 0);
+    sim.member(2, 0);
+    sim.quiesce();
+    let new = sim.remote.generation(&part(0));
+    assert_ne!(new, old.generation);
+    assert_eq!(
+        sim.restarts,
+        [Restart {
+            part: part(0),
+            held: old,
+            peer_generation: new,
+            peer_latest: sim.remote.head(),
+        }]
+    );
+    let members = sim.local_members(0);
+    assert!(
+        members.contains(&obj(0)) && members.contains(&obj(2)),
+        "the new life's members: {members:?}"
+    );
+    assert_eq!(sim.local.persisted[&part(0)].generation, new);
+}
+
+/// A round answered while the peer still granted a part is delivered after the peer revoked it
+/// (the network reorders and delays): the client emits `Synced` for a part the peer no longer lets
+/// it read, which is no fault of the machine, since the next round is refused. Found by the
+/// random ops, which this sequence shrinks to; the check once asserted a grant at the delivery.
+#[test]
+fn a_round_served_before_a_revocation_can_be_delivered_after_it() {
+    use super::ops::run;
+    run(
+        vec![
+            Op::Routes {
+                add_parts: 2,
+                rem_parts: 0,
+                add_objs: 0,
+                rem_objs: 0,
+            },
+            Op::Routes {
+                add_parts: 1,
+                rem_parts: 0,
+                add_objs: 1,
+                rem_objs: 0,
+            },
+            Op::Crash {
+                committed: 0,
+                close: false,
+            },
+            Op::Deliver(29),
+            Op::Access(33),
+            Op::Duplicate(0),
+            Op::Deliver(67),
+            Op::Deliver(0),
+            Op::Deliver(73),
+            Op::Deliver(123),
+            Op::Deliver(187),
+            Op::Deliver(8),
+            Op::Routes {
+                add_parts: 0,
+                rem_parts: 0,
+                add_objs: 2,
+                rem_objs: 0,
+            },
+            Op::Deliver(42),
+            Op::Access(96),
+            Op::Routes {
+                add_parts: 0,
+                rem_parts: 0,
+                add_objs: 0,
+                rem_objs: 0,
+            },
+        ],
+        0,
     );
 }

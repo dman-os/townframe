@@ -68,6 +68,7 @@ fn a_cancelled_call_stops_and_still_reports() {
         // losing access cancels what is being read: the call's future is dropped...
         doc.send(Input::Notice(Notice {
             readable: Some(false),
+            epoch: Some(0),
             ..Notice::default()
         }));
         world.backend.cancelled.notified().await;
@@ -77,6 +78,7 @@ fn a_cancelled_call_stops_and_still_reports() {
         // hydrates again and serves a read
         doc.send(Input::Notice(Notice {
             readable: Some(true),
+            epoch: Some(0),
             ..Notice::default()
         }));
         assert_eq!(doc.read(handle, get("k")).await.unwrap(), None);
@@ -114,6 +116,7 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
             world.cipher.withheld.lock().unwrap().clear();
             doc.send(Input::Notice(Notice {
                 readable: Some(true),
+                epoch: Some(0),
                 ..Notice::default()
             }));
         };

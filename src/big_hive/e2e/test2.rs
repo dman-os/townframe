@@ -16,6 +16,7 @@ mod facade_errors;
 mod facade_lookups;
 mod founding;
 mod fragmentation;
+mod frontier_epoch;
 mod keyhive_rpc;
 mod keyline_source;
 mod ladder;

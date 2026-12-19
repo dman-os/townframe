@@ -39,6 +39,7 @@ pub(super) fn writes_over(any_obj: Objs) -> impl Strategy<Value = Vec<PartWrite>
         3 => vec((any_obj(), any_part()), 1..3).prop_map(PartWrite::AddMembers),
         2 => vec((any_obj(), any_part()), 1..3).prop_map(PartWrite::RemoveMembers),
         2 => vec(any_obj(), 1..3).prop_map(PartWrite::DropPayloads),
+        1 => any_part().prop_map(PartWrite::DropPart),
         2 => vec((any_part(), any_principal(), any_level()), 1..3).prop_map(PartWrite::GrantAccess),
         1 => vec((any_part(), any_principal()), 1..3).prop_map(PartWrite::RevokeAccess),
     ];
@@ -70,7 +71,7 @@ pub(super) fn ops_over(any_obj: Objs) -> impl Strategy<Value = Vec<PartOp>> {
     let op = prop_oneof![
         4 => writes_over(any_obj.clone()).prop_map(PartOp::Commit),
         1 => writes_over(any_obj.clone()).prop_map(PartOp::Rollback),
-        1 => Just(PartOp::MintGeneration),
+        1 => Just(PartOp::RemintGenerations),
         2 => (selector_over(any_obj.clone()), any::<u8>(), any::<u8>(), any_limits()).prop_map(
             |(selector, after, until, limits)| PartOp::Read { selector, after, until, limits }
         ),

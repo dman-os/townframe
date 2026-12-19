@@ -3,12 +3,12 @@
 use super::*;
 
 impl Sim {
-    /// The kinds of the calls in flight for `doc`, oldest first, but for the checkpoint question
+    /// The kinds of the calls in flight for `doc`, oldest first, but for the checkpoint and audit questions
     /// ([`Sim::in_flight_all`] has it): which the scripts of the other laws do not look at and
     /// complete only when they need the machine evictable.
     pub(in crate::document) fn in_flight(&self, doc: usize) -> Vec<&'static str> {
         let mut kinds = self.in_flight_all(doc);
-        kinds.retain(|kind| *kind != "cover");
+        kinds.retain(|kind| !matches!(*kind, "cover" | "audit"));
         kinds
     }
 
@@ -107,6 +107,9 @@ impl Sim {
     /// A membership change moves the document's key epoch.
     pub(in crate::document) fn move_epoch(&mut self, doc: usize) {
         self.world.docs[doc].epoch += 1;
+        let model = &self.world.docs[doc];
+        self.mail
+            .push(Mail::Epoch(doc, model.readable, model.epoch));
     }
 
     pub(in crate::document) fn deliver_all(&mut self) {

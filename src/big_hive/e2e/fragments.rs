@@ -288,10 +288,12 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
         let release = doc.clone();
         release.send(Input::Notice(crate::hub::Notice {
             readable: Some(false),
+            epoch: Some(0),
             ..Default::default()
         }));
         release.send(Input::Notice(crate::hub::Notice {
             readable: Some(true),
+            epoch: Some(0),
             ..Default::default()
         }));
         assert_eq!(

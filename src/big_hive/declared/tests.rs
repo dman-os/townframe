@@ -191,6 +191,12 @@ async fn verdicts_follow_the_declaration_and_the_effective_standing() {
         "a frontier part is local: nobody is granted it, whoever holds the principal's"
     );
     assert_eq!(
+        rig.verdict(&crate::executor::frontier_all_part(), peer)
+            .await,
+        Verdict::UnknownPart,
+        "nor the hive-wide frontier part"
+    );
+    assert_eq!(
         rig.verdict(&PartKey::new(b"not an identifier"), peer).await,
         Verdict::UnknownPart
     );
@@ -267,6 +273,55 @@ async fn a_peer_refused_on_an_undeclared_part_reads_the_backlog_once_it_is_decla
         "the backlog from the kept cursor"
     );
     assert_eq!(served.payloads.len(), 1);
+}
+
+/// A declared part exists in the part store from the declaration, with a generation, and one
+/// declared again while it is still retiring is dropped by the declaration: the member the old
+/// life held is gone with no tombstone for a reader to be told of, and the part is a new
+/// generation (the drop by the worker, once the retirement runs, is what `group_parts` tests).
+#[tokio::test]
+async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_generation() {
+    let rig = Rig::open().await;
+    let (principal, peer) = (id(60), id(61));
+    let part = group_part(principal);
+    rig.delegate(principal, peer, Power::Relay).await;
+    let generation = |rig: &Rig| {
+        let parts = rig.parts.clone();
+        let (part, peer) = (part.clone(), PeerKey::new(&peer.to_bytes()));
+        async move {
+            let [summary] = parts
+                .part_summaries(&peer, &[(part, 0)])
+                .await
+                .unwrap()
+                .try_into()
+                .unwrap();
+            summary.expect("the part is served").generation
+        }
+    };
+
+    rig.declare(principal).await;
+    let first = generation(&rig).await;
+    assert_ne!(
+        first,
+        big_automata::part_store::Generation::default(),
+        "declaring makes the part exist, with no member yet"
+    );
+    rig.publish(&part).await;
+    assert_eq!(generation(&rig).await, first, "a member does not change it");
+    assert_eq!(rig.read(&part, peer, 0).await.rows.entries.len(), 1);
+
+    write(&rig.parts, &[principal], None).await;
+    assert_eq!(rig.verdict(&part, peer).await, Verdict::UnknownPart);
+    // declared again before the worker dropped anything
+    rig.declare(principal).await;
+    assert_ne!(generation(&rig).await, first, "a new life");
+    let served = rig.read(&part, peer, 0).await;
+    assert_eq!(served.parts, [ReadVerdict::Permitted]);
+    assert!(
+        served.rows.entries.is_empty(),
+        "nothing of the old life, tombstones included: {:?}",
+        served.rows.entries
+    );
 }
 
 /// An object route is judged on the object: a peer standing at Relay or above over the document

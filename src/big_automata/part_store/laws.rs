@@ -19,7 +19,7 @@
 //! | a `since` past every row (`Rev::MAX` included) reads as one at the head: nothing changed, never a panic | [`a_since_past_every_row_reads_nothing_changed`], every check |
 //! | an authorized read of the empty window decides every verdict and reads no row | [`an_empty_window_reads_verdicts_only`], every check, [`differential`] |
 //! | an authorized read carries, from its snapshot, one payload per object with a live row in it, and no other | [`authorized_reads_carry_their_payloads`], every check, [`differential`] |
-//! | a store has a generation from its creation, stable across writes and reads, new after a mint, and carried by every summary | [`generations_identify_the_log`], every check, [`differential`] |
+//! | a re-mint gives every part a new generation and changes nothing else; the oracle follows each part's generation through every check | [`a_remint_gives_every_part_a_new_generation`], every check, [`differential`] |
 //! | the responder's rev and watch follow commits like the log's | every commit and rollback |
 //! | the long-poll hub is told, per commit, the interests of the rows it stamped with their counts, and nothing for a commit that stamped none | every commit ([`feed`]) |
 //! | every serving path asks the policy, and only it; verdicts are per principal; an unknown part is not a denial | [`a_policy_decides_every_serving_path`] |
@@ -36,6 +36,10 @@
 //! | dropping the payload of a live member is a caller bug and panics; remove-then-drop in one transaction is valid | [`dropping_the_payload_of_a_member_is_a_caller_bug`], [`removing_then_dropping_in_one_transaction_is_valid`] |
 //! | a part-less object is listed, in key order, until its payload is dropped | [`a_partless_object_is_listed_until_its_payload_is_dropped`], every check |
 //! | dropping is a batch of its transaction | [`dropping_is_atomic_with_its_transaction`], [`differential`] |
+//! | a dropped part is gone with its tombstones and pending memberships, stamps nothing, and leaves its objects and other parts | [`a_dropped_part_is_gone`], [`differential`] |
+//! | a part has one generation for its life; a drop ends it and a part made again has a new one, with none of the old rows | [`a_part_made_again_is_a_new_generation`], every check |
+//! | an authorized read names, from its own snapshot, the generation of each permitted part route | [`a_read_names_the_generation_of_each_part_it_reads`], every authorized read in [`differential`] |
+//! | a client of the old generation ends with exactly the new membership | [`a_client_of_the_old_generation_ends_with_the_new_membership`] |
 //! | a transaction is atomic: nothing before commit, everything after, nothing on rollback | [`writes_are_atomic`] |
 //! | a write that changes nothing stamps nothing | [`unchanged_writes_stamp_nothing`] |
 //! | many keys sharing deep buckets: every level counts every member under it and its leaves list them in order, whole or paged | [`crowded_buckets_count_and_list_every_member`] |
@@ -57,7 +61,6 @@ use crate::okv::laws::Bytes;
 use crate::okv::oracle::Oracle;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Generation;
 use crate::part_store::LeafEntry;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
@@ -109,6 +112,12 @@ pub use policy::an_object_grant_serves_its_route_outside_every_granted_part;
 pub use policy::grants_stamp_no_row_and_wake_polls_when_they_commit;
 pub use policy::policy_changed_wakes_a_parked_session_that_rejudges;
 
+mod parts;
+pub use parts::a_client_of_the_old_generation_ends_with_the_new_membership;
+pub use parts::a_dropped_part_is_gone;
+pub use parts::a_part_made_again_is_a_new_generation;
+pub use parts::a_read_names_the_generation_of_each_part_it_reads;
+
 mod payloads;
 pub use payloads::a_dropped_payload_is_gone;
 pub use payloads::a_partless_object_is_listed_until_its_payload_is_dropped;
@@ -144,6 +153,7 @@ use universe::OBJS;
 use universe::PARTS;
 use universe::PRINCIPALS;
 pub use universe::add;
+pub use universe::drop_part;
 pub use universe::drop_payloads;
 pub use universe::grant;
 pub use universe::obj;
@@ -185,33 +195,25 @@ impl<B: Backend> Harness<B> {
             "a fresh store has stamped nothing"
         );
         assert_eq!(PartStoreServe::latest_rev(&store).await?, 0);
-        let generation = store.generation().await?;
-        assert_ne!(
-            generation,
-            Generation::default(),
-            "a new store mints its generation"
-        );
         Ok(Self {
             backend: backend.clone(),
             store,
             watch,
             serve_watch,
-            oracle: PartOracle::with_generation(generation),
+            oracle: PartOracle::default(),
             objs,
         })
     }
 
-    /// Mint a new generation, which must differ from the last and change nothing else.
-    pub async fn mint_generation(&mut self) -> Res<Generation> {
-        let before = self.oracle.generation();
-        let minted = self.store.mint_generation().await?;
-        assert_ne!(minted, before, "a mint gives the generation it replaced");
-        assert_ne!(minted, Generation::default());
-        self.oracle.set_generation(minted);
-        // The log is untouched: no rev, no wake-up, no row (`check` compares all of them).
+    /// Re-mint every part's generation, which changes nothing else.
+    pub async fn remint_generations(&mut self) -> Res<()> {
+        self.store.remint_generations().await?;
+        self.oracle.remint();
+        // The log is untouched: no rev, no wake-up, no row (`check` compares all of them), and
+        // the oracle learns the new generations (a repeat of an ended one fails there).
         self.check_revs().await?;
         self.check().await?;
-        Ok(minted)
+        Ok(())
     }
 
     /// Commit `writes` in one transaction, mirror it into the oracle, and check everything.
@@ -262,8 +264,10 @@ impl<B: Backend> Harness<B> {
         Ok(())
     }
 
-    /// Compare the store's whole observable state over the universe with the oracle.
-    pub async fn check(&self) -> Res<()> {
+    /// Compare the store's whole observable state over the universe with the oracle, after
+    /// teaching the oracle the generations the store answers with.
+    pub async fn check(&mut self) -> Res<()> {
+        self.oracle.learn_generations(&self.store).await?;
         let store = &self.store;
         let oracle = &self.oracle;
         let objs = &self.objs;
@@ -271,7 +275,6 @@ impl<B: Backend> Harness<B> {
         let principals = (0..PRINCIPALS).map(principal).collect::<Vec<_>>();
         let latest = oracle.latest_rev();
 
-        assert_eq!(store.generation().await?, oracle.generation(), "generation");
         assert_eq!(
             store.obj_states(objs).await?,
             objs.iter()
@@ -1242,7 +1245,10 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
         .commit(vec![remove(&[(1, 0)]), revoke(&[(0, 1)])])
         .await?;
     harness.commit(vec![grant(&[(0, 2)])]).await?;
-    let generation = harness.oracle.generation();
+    let generation = harness
+        .oracle
+        .generation(&part(0))
+        .expect("the harness saw the part's generation");
     let summaries = |principal_index| {
         let store = harness.store.clone();
         async move {
@@ -1269,54 +1275,50 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
     Ok(())
 }
 
-/// A store has a generation from its creation, and no two stores share one. It is stable across
-/// writes, rollbacks and reads; [`mint_generation`](PartStoreWrite::mint_generation) replaces
-/// it with another and changes nothing else (the log, the revs and the watches stay put); and
-/// every part summary carries the current one, a mint included.
-pub async fn generations_identify_the_log<B: Backend>(backend: &B) -> Res<()> {
+/// A re-mint ([`remint_generations`](PartStoreWrite::remint_generations)) gives every part a new
+/// generation and changes nothing else (the log, the revs and the watches stay put); the part
+/// keeps its new one through writes, rollbacks and reads, no part's new one repeats an old one
+/// or another part's, and a store that never re-minted is not moved by another's.
+pub async fn a_remint_gives_every_part_a_new_generation<B: Backend>(backend: &B) -> Res<()> {
     let mut harness = Harness::open(backend).await?;
     let other = Harness::open(backend).await?;
-    let first = harness.oracle.generation();
-    assert_ne!(
-        first,
-        other.oracle.generation(),
-        "two stores, one generation"
-    );
-
-    let summarize = |harness: &Harness<B>| {
-        let store = harness.store.clone();
-        async move {
-            store
-                .part_summaries(&principal(0), &[(part(0), 0)])
-                .await
-                .map(|mut summaries| summaries.remove(0).expect("the part is readable"))
-        }
-    };
     harness
-        .commit(vec![set(&[(0, 1)]), add(&[(0, 0)]), grant(&[(0, 0)])])
+        .commit(vec![
+            set(&[(0, 1)]),
+            add(&[(0, 0), (0, 1)]),
+            grant(&[(0, 0), (1, 0)]),
+        ])
         .await?;
     harness
         .rollback(vec![set(&[(1, 1)]), add(&[(1, 0)])])
         .await?;
-    harness.commit(vec![remove(&[(0, 0)])]).await?;
-    assert_eq!(harness.store.generation().await?, first, "writes keep it");
-    assert_eq!(summarize(&harness).await?.generation, first);
+    let before = [part(0), part(1)].map(|part| {
+        harness
+            .oracle
+            .generation(&part)
+            .expect("the harness saw it")
+    });
+    assert_ne!(before[0], before[1], "two parts, one generation");
 
-    let second = harness.mint_generation().await?;
-    assert_ne!(second, first);
-    assert_eq!(harness.store.generation().await?, second);
-    assert_eq!(summarize(&harness).await?.generation, second);
-    // The log carries on from where it was, under the new generation.
-    harness.commit(vec![set(&[(0, 2)]), add(&[(0, 0)])]).await?;
-    assert_eq!(harness.store.generation().await?, second);
-    assert_eq!(summarize(&harness).await?.generation, second);
-    let third = harness.mint_generation().await?;
+    harness.remint_generations().await?;
+    let after = [part(0), part(1)].map(|part| {
+        harness
+            .oracle
+            .generation(&part)
+            .expect("the harness saw it")
+    });
     assert!(
-        third != second && third != first,
-        "a mint repeated an old generation"
+        after[0] != after[1] && before.iter().all(|old| !after.contains(old)),
+        "a re-mint repeated a generation: {before:?} then {after:?}"
     );
+    // The log carries on from where it was, under the new generations.
+    harness.commit(vec![set(&[(0, 2)]), add(&[(0, 0)])]).await?;
+    assert_eq!(harness.oracle.generation(&part(0)), Some(after[0]));
+    harness.remint_generations().await?;
+    let third = harness.oracle.generation(&part(0)).expect("seen");
+    assert!(third != after[0] && third != before[0]);
     // The other store never moved.
-    assert_eq!(other.store.generation().await?, other.oracle.generation());
+    assert_eq!(other.oracle.generation(&part(0)), None);
     Ok(())
 }
 
@@ -1465,8 +1467,8 @@ strike! {
     pub enum PartOp {
         Commit(Vec<PartWrite>),
         Rollback(Vec<PartWrite>),
-        /// An admin mint of a new generation.
-        MintGeneration,
+        /// An admin re-mint of every part's generation.
+        RemintGenerations,
         /// A log read; `after` and `until` are fractions (of 256) of the stamped revs.
         Read {
             selector: LogSelector,
@@ -1519,8 +1521,8 @@ async fn differential_over<B: Backend>(
                 let writes = harness.oracle.without_member_drops(writes);
                 harness.rollback(writes).await?
             }
-            PartOp::MintGeneration => {
-                harness.mint_generation().await?;
+            PartOp::RemintGenerations => {
+                harness.remint_generations().await?;
             }
             PartOp::Read {
                 selector,

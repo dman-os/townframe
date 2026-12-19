@@ -378,6 +378,8 @@ pub(crate) struct Doc {
     pub commits: Vec<u8>,
     /// Heads to publish, and the revision they are conditional on.
     pub frontier: Option<(Vec<u8>, Rev)>,
+    /// The key epoch the frontier row states.
+    pub frontier_epoch: u64,
     pub if_epoch: Option<u64>,
 }
 
@@ -396,6 +398,11 @@ impl Doc {
 
     pub(crate) fn frontier(mut self, heads: &[u8], if_prior_rev: Rev) -> Self {
         self.frontier = Some((heads.to_vec(), if_prior_rev));
+        self
+    }
+
+    pub(crate) fn frontier_epoch(mut self, epoch: u64) -> Self {
+        self.frontier_epoch = epoch;
         self
     }
 
@@ -423,6 +430,7 @@ impl Doc {
                     like: doc_obj(self.id),
                     heads: heads.iter().copied().map(head).collect(),
                     if_prior_rev: *if_prior_rev,
+                    epoch: self.frontier_epoch,
                 }),
             keyhive_doc: doc_key(self.id),
             if_epoch: self.if_epoch,

@@ -54,22 +54,66 @@
 //!
 //! # Generation laws
 //!
-//! A store has a [`Generation`], the identity of its log, which a client's cursor is a position
-//! in: a peer that kept its identity but not its data (a recreated store, a restore from an older
-//! backup) would otherwise have its clients resume from cursors that mean nothing on the new
-//! log, silently missing the rows stamped below them.
+//! A part has a [`Generation`], the identity of one life of the part: minted when the part
+//! comes into existence, ended when it is dropped ([`PartStoreWrite::drop_part`]). A client's
+//! cursor is a position among the rows of one life of the part. Revs are store-wide, so a part
+//! that was dropped and declared again has new rows at revs above every cursor a client holds,
+//! and nothing in a cursor alone tells that the removals it never saw (a drop leaves no
+//! tombstone) happened.
 //!
-//! 1. **A store has a generation from its creation**, minted then, so plain data loss needs no
-//!    operator action: no two stores share one, and it is never [`Generation::default`].
-//! 2. **It is stable.** Writes, rollbacks and reads do not change it, and neither does a
-//!    restart of the store over the same files.
-//! 3. **Minting changes it and nothing else.** [`PartStoreWrite::mint_generation`] gives a
-//!    generation the store never had, and stamps no rev, wakes no watch and changes no row. A
-//!    restore from a backup brings back the backup's files, generation included, so the
-//!    operator mints after one: the store cannot tell a restored file from a live one.
-//! 4. **Every part summary carries the current generation**, a mint included from the next
-//!    answer on ([`PartSummary::generation`]); a client compares it with the one its cursor was
-//!    stored under (`PartLifecycle` law 10).
+//! There is no identity of the store's whole log: data loss is covered per part. A recreated
+//! store creates its parts, each with a fresh generation, so no cursor of the old store matches
+//! one; and a store restored from a backup keeps the generations of the files, so the operator
+//! runs [`PartStoreWrite::remint_generations`] after a restore, which gives every part a new
+//! one in a single operation.
+//!
+//! 1. **A part has a generation from the moment it exists**, minted then: by
+//!    [`ensure_parts`](PartStoreWrite::ensure_parts), by a first membership (live or pending) or
+//!    by a grant of the stock policy. No two lives of a part share one, and it is never
+//!    [`Generation::default`].
+//! 2. **It is stable for the life.** Writes, rollbacks, reads and restarts of the store do not
+//!    change it (only a re-mint does: [`PartStoreWrite::remint_generations`], which changes every
+//!    part's, stamps no rev, wakes no watch and changes no row), and nor does removing every member: a part
+//!    with no members is still the same part.
+//! 3. **A drop ends it and a recreation mints a new one.** Between the end of a drop and the
+//!    next `ensure_parts`, the part has no summary at all (it is unknown to the stock policy).
+//! 4. **Every part summary carries it** ([`PartSummary::generation`]). A client compares it
+//!    with the one its cursor was stored under, and a different one restarts the part
+//!    (`PartLifecycle` law 10).
+//! 5. **A read names the generation of each part it reads.** [`AuthorizedPage::generations`]
+//!    holds, from the snapshot of the rows, the generation of each permitted part route's part
+//!    ([`Generation::default`] for a route not permitted, or a part with no row). A replay target
+//!    that stated the generation its cursor is under is answered `GenerationChanged` by the very read
+//!    whose rows it would have taken, so a drop and a recreation with no refusal between are seen
+//!    (replay law 15).
+//! 6. **A client keeps what it has while the part is unknown.** A dropped part answers
+//!    `UnknownPart` (to a route, `Refused` on the wire; to a summary, nothing), which says
+//!    nothing of whether the part will return, or as which life. The client therefore keeps the
+//!    cursor and the generation it stored and forgets nothing it holds. The part that returns is
+//!    compared by generation: by the decision that gets a summary, or by the round of its route,
+//!    which is answered `GenerationChanged`; either restarts it from 0 (`PartLifecycle` law 10). A
+//!    refusal does not tell a dropped part from one not served yet or not granted, so nothing is
+//!    forgotten on it, and a part that returns as it was resumes, not replays.
+//!
+//! # Drop laws
+//!
+//! [`PartStoreWrite::drop_part`] hard-deletes a part: every row the store keeps for it, with no
+//! tombstone and no rev.
+//!
+//! 1. **A dropped part is gone.** Its member rows (live and removed), its pending memberships and
+//!    its bucket summaries are deleted; its objects stay (a payload is dropped separately), and an
+//!    object left with no live membership is [part-less](PartStoreRead::partless_objects). Other
+//!    parts are untouched. Grants are the policy's, not the part's, and a drop deletes none:
+//!    the stock rows are kept by the embedder's own `revoke`, in the same transaction, or they
+//!    apply to the next life of the part.
+//! 2. **A drop stamps nothing and tells no poll**: no rev is consumed, the watch stays put, and
+//!    a parked poll over the part learns that it is unknown at its next re-judge, as for any
+//!    change from served to not served. An embedder that wants it sooner tells
+//!    [`policy_changed`](PartStoreServe::policy_changed) over the part.
+//! 3. **It is one transaction's batch**, invisible before commit and gone with a rollback. It is
+//!    a set-based delete over the part's rows with the writer held, so its cost is the part's
+//!    size: an embedder keeps the part unserved while it is dropping it, as the group-part
+//!    declarations do while retiring.
 //!
 //! Three traits, one per audience: [`PartStoreWrite`] for the embedder that owns the data,
 //! [`PartStoreRead`] for the sync client, [`PartStoreServe`] for the responder (which assembles
@@ -271,15 +315,11 @@ pub struct ObjState {
     pub parts: BTreeSet<PartKey>,
 }
 
-/// The identity of a store's log: minted when the store is created and again by
-/// [`PartStoreWrite::mint_generation`]. A cursor is a position in one generation's log; a
-/// client holding a cursor of another generation knows nothing about where it stands in this
-/// one.
-///
-/// Generations cover data loss, a peer that keeps its identity but not its data (a lost or
-/// recreated store, a restore from an older backup). A new store gets a new generation by being
-/// created. A restore brings back the files of the old one, with the old generation, so only
-/// the operator can tell the store: [`PartStoreWrite::mint_generation`] after a restore.
+/// The identity of one life of a part: minted when the part comes into existence and ended by
+/// [`PartStoreWrite::drop_part`], and given anew to every part by
+/// [`PartStoreWrite::remint_generations`]. A cursor is a position among the rows of one life of a
+/// part; a client holding a cursor of another generation has consumed rows of a part that no longer exists, and never saw the
+/// removals the drop made (a drop leaves no tombstones).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -303,9 +343,9 @@ impl std::fmt::Display for Generation {
 /// also the wire answer of the summary call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartSummary {
-    /// The generation of the store that answers: the log that `latest_cursor` and the dirt
-    /// counts are positions in. A client compares it with the generation of the cursor it
-    /// holds.
+    /// The life of the part that the rows and counts below belong to. A client compares it with
+    /// the generation of the cursor it holds: another life means the part was dropped and
+    /// declared again, and the cursor is a position among rows that are gone.
     pub generation: Generation,
     /// The rev of the part's latest member row. The cursor strat resumes from it, and a bucket
     /// walk hands over to the cursor strat at it: the walk reads state no older than this
@@ -354,6 +394,12 @@ pub enum ReadVerdict {
 pub struct AuthorizedPage {
     /// Each part route's verdict, in the routes' key order.
     pub parts: Vec<ReadVerdict>,
+    /// The generation each part route's part has in this snapshot, in the routes' key order:
+    /// [`Generation::default`] for a route that is not `Permitted`, and for a part the store
+    /// holds no row of. It is what lets a responder tell a target whose cursor is under another
+    /// life of the part from one that is current, atomically with the rows it reads (replay law
+    /// 15).
+    pub generations: Vec<Generation>,
     /// Each object route's verdict, in the routes' key order.
     pub objects: Vec<ReadVerdict>,
     pub rows: Page<LogKey, LogEntry>,
@@ -545,11 +591,18 @@ pub trait PartStoreWrite {
         tx: &mut Self::Tx,
         objs: &[ObjKey],
     ) -> impl Future<Output = Res<()>> + Send;
-    /// Mint a new [generation](Generation) for the store and return it. An admin operation, not
-    /// part of a transaction: it takes effect at once and durably, and changes no log row, so
-    /// it stamps nothing. Run it after restoring the store from a backup, whose files carry the
-    /// generation they had; a store cannot tell a restored file from a live one by itself.
-    fn mint_generation(&self) -> impl Future<Output = Res<Generation>> + Send;
+    /// Hard-delete `part`: every row the store keeps for it, with no tombstone and no rev (see
+    /// the drop laws in the module docs), ending its [generation](Generation). Dropping a part
+    /// the store does not know changes nothing.
+    fn drop_part(&self, tx: &mut Self::Tx, part: &PartKey) -> impl Future<Output = Res<()>> + Send;
+    /// Mint a new [generation](Generation) for every part the store holds, in one operation, and
+    /// change nothing else. An admin operation, not part of a transaction: it takes effect at once
+    /// and durably, and changes no log row, so it stamps nothing. Run it after restoring the store
+    /// from a backup, whose files carry the generations they had; a store cannot tell a restored
+    /// file from a live one by itself, and every client's cursor for every part would otherwise
+    /// resume from a position in a log that went back. Clients then restart each part from 0
+    /// (`PartLifecycle` law 10).
+    fn remint_generations(&self) -> impl Future<Output = Res<()>> + Send;
 }
 
 /// The sync client's reads, batched, and its cursor writes.
@@ -620,8 +673,6 @@ pub trait PartStoreServe {
     fn policy_changed(&self, change: PolicyChange) {
         self.long_poll().poked(change.interests());
     }
-    /// The store's current [generation](Generation): the one every [`PartSummary`] carries.
-    fn generation(&self) -> impl Future<Output = Res<Generation>> + Send;
     /// The log rows `principal` may read on `routes` in `(after, until]`, with each route's
     /// verdict and the payloads of the rows' objects, into `page`.
     ///

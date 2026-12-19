@@ -73,8 +73,14 @@ one thing it must not do.
 ### 4. The frontier row will carry the keyhive epoch
 
 - The old frontier event carried a `causal_epoch` beside the heads. big_cabinet's datum-set index re-indexes when
-  either changes, because content that was blocked may now decrypt. The new row has no epoch, so downstream
-  consumers lost the signal ("gap 6"). Restoring it is decided; it lands with the cabinet's walker work. **Not built.**
+  either changes, because content that was blocked may now decrypt. The new row had no epoch, so downstream
+  consumers lost the signal ("gap 6"). **Built** (lane 119): the payload carries `epoch`, keyhive's per-document
+  key epoch (`kh_doc_epoch`, bumped by every CGKA operation), as the Document machine last knew it when it built the
+  row. An epoch move with unchanged heads marks the frontier stale and publishes a frontier-only row whose payload
+  differs, so the part store stamps it a new revision and a walker over the frontier scope sees it; the Hub starts a
+  machine for a move past the row's epoch and, at startup, for a row the feed finds behind. The mechanism and its
+  limits are in the `big_hive::document` module docs ("The frontier's epoch"); the law is
+  `a_grant_with_unchanged_heads_gives_a_walker_a_frontier_of_the_new_epoch` (a `Walk` over a real hive).
 
 ### 5. Consumers follow the frontier with a small walker, ported when one is needed
 

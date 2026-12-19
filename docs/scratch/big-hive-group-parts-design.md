@@ -230,9 +230,28 @@ way to estimate the delta.
 
 ## 4. Undeclare
 
-Remove the part's members and access in chunked deletes, then the row. Or drop the part outright.
-This is an open question: chunked deletes leave tombstones for a client that returns, and a drop
-needs support in `big_automata` that I have not checked.
+Decided (operator, 2026-11-29): undeclaring **drops** the part, with no tombstones.
+
+- `undeclare` marks the row `Retiring`, which the policy answers `UnknownPart` at once. The worker
+  then, in **one transaction**, drops the group part and its frontier family
+  (`PartStoreWrite::drop_part`: member rows live and removed, pending memberships and bucket
+  summaries, set-based, then the part row) and deletes the declaration row last. Chunked
+  `remove_members` is gone: it left a tombstone per member for a client that returns, and a drop
+  needs none.
+- A part is a *life*: `big_automata` gives it an `Generation` when it comes into existence
+  (`declare` ensures the part) and ends it at the drop. Revs are store-wide, so a part declared
+  again has rows above every cursor a client holds, and without the generation nothing would
+  tell the client that the members it held from the old life are gone. A client compares the
+  generation in the summary with the one its cursor was stored under and restarts the part from
+  0 when it differs (`PartLifecycle` law 10). A connected client is told by replay itself: its part
+  route states the generation it was added under, and a round answers `GenerationChanged` once the part
+  is another (replay law 15), which sends the client back to that decision (`PartLifecycle` law 11),
+  whether or not a refusal fell between the drop and the recreation.
+- A `declare` of a part that is still `Retiring` drops it in its own transaction, before it
+  starts again from position 0: the old life's members must not carry into the new one.
+- The cost is the drop's: the writer is held for the length of one set-based delete over the part's
+  rows (the part is unserved meanwhile). A part too large for that would need the drop to be
+  chunked; none is, and no measurement says one must be.
 
 ## 5. Remote pulls
 
@@ -300,7 +319,7 @@ declaring asks nothing of peers. The higher layer declares P on both nodes, then
 ## Open questions
 
 1. **Row cost, `T`, `b`, `max_declared`.** Set by the relay-first bench in section 3.
-2. **Undeclare.** Chunked deletes, or a part drop (needs `big_automata` support)?
+2. **Undeclare.** Decided: a part drop with generations, no tombstones (section 4).
 3. **Attenuation under revocations and disputes.** A build check (section 7).
 4. **Object routes do nothing today.** `content.rs` says per-document routes are accepted and
    ignored, and the part pull is the only content path. "No per-individual parts" relies on

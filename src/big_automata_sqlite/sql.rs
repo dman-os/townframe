@@ -81,7 +81,7 @@ pub fn rev_from_sql(rev: i64) -> Rev {
 }
 
 /// A generation is stored as the 16 bytes of its UUID: fixed width and compact, with no case or
-/// hyphenation to normalize, and what `randomblob(16)` in the migration produces.
+/// hyphenation to normalize, and what `randomblob(16)` in a migration produces.
 pub fn generation_to_sql(generation: Generation) -> Vec<u8> {
     generation.0.as_bytes().to_vec()
 }

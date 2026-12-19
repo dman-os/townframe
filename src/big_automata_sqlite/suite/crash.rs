@@ -201,10 +201,10 @@ fn a_transaction_reads_its_own_writes_and_readers_wait() -> Res<()> {
     })
 }
 
-/// The generation is in the file: a reopen (a restart over the same files) keeps it, a mint
-/// is durable across the next reopen, and neither moves the rev.
+/// A part's generation is in the file: a reopen (a restart over the same files) keeps it, a
+/// re-mint is durable across the next reopen, and neither moves the rev.
 #[test]
-fn the_generation_and_its_mints_survive_reopening() -> Res<()> {
+fn a_parts_generation_and_its_remints_survive_reopening() -> Res<()> {
     block_on(async {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("parts.sqlite");
@@ -212,49 +212,39 @@ fn the_generation_and_its_mints_survive_reopening() -> Res<()> {
             let summaries = store.part_summaries(&principal(0), &[(part(0), 0)]).await?;
             Ok(summaries[0].expect("the part is readable").generation)
         };
-        let store = Store::open(
-            open_file(&path),
-            super::clock(),
-            super::rng(),
-            SqliteAccessRows,
-        )
-        .await?;
+        let open = async || {
+            Store::open(
+                open_file(&path),
+                super::clock(),
+                super::rng(),
+                SqliteAccessRows,
+            )
+            .await
+        };
+        let store = open().await?;
         commit(
             &store,
             vec![set(&[(0, 1)]), add(&[(0, 0)]), grant(&[(0, 0)])],
         )
         .await?;
-        let created = store.generation().await?;
+        let created = summarized(&store).await?;
         assert_ne!(created, Generation::default());
         drop(store);
 
-        let store = Store::open(
-            open_file(&path),
-            super::clock(),
-            super::rng(),
-            SqliteAccessRows,
-        )
-        .await?;
-        assert_eq!(store.generation().await?, created, "a reopen keeps it");
-        assert_eq!(summarized(&store).await?, created);
-        let minted = store.mint_generation().await?;
+        let store = open().await?;
+        assert_eq!(summarized(&store).await?, created, "a reopen keeps it");
+        store.remint_generations().await?;
+        let minted = summarized(&store).await?;
         assert_ne!(minted, created);
         assert_eq!(
             RevSource::latest_rev(&store).await?,
             1,
-            "a mint stamps no rev"
+            "a re-mint stamps no rev"
         );
         drop(store);
 
-        let store = Store::open(
-            open_file(&path),
-            super::clock(),
-            super::rng(),
-            SqliteAccessRows,
-        )
-        .await?;
-        assert_eq!(store.generation().await?, minted, "a mint is durable");
-        assert_eq!(summarized(&store).await?, minted);
+        let store = open().await?;
+        assert_eq!(summarized(&store).await?, minted, "a re-mint is durable");
         Ok(())
     })
 }

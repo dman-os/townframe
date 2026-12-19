@@ -252,6 +252,7 @@ use big_automata::sessions::session::Sessions;
 use crate::coordinator::DocId;
 use crate::document::CallId;
 use crate::document::ContentRef;
+use crate::document::Epoch;
 
 /// A caller waiting for a keyhive round, named by the caller.
 pub type Waiter = u64;
@@ -394,6 +395,10 @@ pub struct FeedRow {
     /// Whether the document is in the node's heads scope ([`crate::scope`]), read with the row.
     /// A document out of it owes the node no frontier, so it is never caught up.
     pub heads: bool,
+    /// Whether the published frontier was materialized at an older key epoch than the
+    /// document's now, read with the row: a move the node missed (it was down when the epoch
+    /// moved) is caught up by a frontier row of the new epoch, as a live move is.
+    pub epoch_behind: bool,
 }
 
 /// The keyhive epoch for a document moved. The keyhive driver reports which documents moved
@@ -408,6 +413,10 @@ pub struct EpochMove {
     pub heads: bool,
     pub tree_rev: Rev,
     pub frontier_rev: Rev,
+    /// The document's key epoch now, which the Document is told, and the epoch the published
+    /// frontier was materialized at.
+    pub epoch: Epoch,
+    pub frontier_epoch: Epoch,
 }
 
 /// What a Document says about itself after a flush.
@@ -457,6 +466,8 @@ pub struct Notice {
     pub tree: Option<Rev>,
     /// The latest readability ([`Document::epoch_moved`](crate::document::Document::epoch_moved)).
     pub readable: Option<bool>,
+    /// The key epoch of the move that set `readable`.
+    pub epoch: Option<Epoch>,
     /// Whether the document is in the heads scope now ([`Document::heads_moved`](crate::document::Document::heads_moved)).
     pub heads: Option<bool>,
     /// Interest leases acquired and released (acquired first).
@@ -933,7 +944,7 @@ where
         } else {
             self.docs.entry(row.doc).or_insert_with(Doc::new);
         }
-        let stale = row.readable && row.heads && row.frontier_rev < row.rev;
+        let stale = row.readable && row.heads && (row.frontier_rev < row.rev || row.epoch_behind);
         if stale
             && !(self.planted(Plant::DropStale)
                 && self
@@ -957,6 +968,11 @@ where
         // Hub could count a catch-up done that the Document does not know it owes.
         self.notice(moved.doc, |notice| {
             notice.readable = Some(moved.readable);
+            notice.epoch = Some(
+                notice
+                    .epoch
+                    .map_or(moved.epoch, |epoch| epoch.max(moved.epoch)),
+            );
             notice.heads = Some(moved.heads);
             notice.tree = Some(
                 notice
@@ -972,7 +988,10 @@ where
             self.leave_catch_up(moved.doc);
             self.settle_job(moved.doc);
         } else if self.life == Life::Open {
-            let stale = moved.heads && moved.frontier_rev < moved.tree_rev;
+            // (a tree never written has no heads: an epoch move owes it no frontier)
+            let stale = moved.heads
+                && (moved.frontier_rev < moved.tree_rev
+                    || (moved.tree_rev > 0 && moved.frontier_epoch < moved.epoch));
             let parked = self
                 .docs
                 .get(&moved.doc)

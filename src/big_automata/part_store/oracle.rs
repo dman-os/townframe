@@ -44,6 +44,8 @@ strike! {
         AddMembers(Vec<(ObjKey, PartKey)>),
         RemoveMembers(Vec<(ObjKey, PartKey)>),
         DropPayloads(Vec<ObjKey>),
+        /// Hard-delete a part ([`PartStoreWrite::drop_part`](crate::part_store::PartStoreWrite)).
+        DropPart(PartKey),
         GrantAccess(Vec<(PartKey, PeerKey, AccessLevel)>),
         RevokeAccess(Vec<(PartKey, PeerKey)>),
     }
@@ -51,11 +53,13 @@ strike! {
 
 #[derive(Debug, Clone, Default)]
 pub struct PartOracle {
-    /// What the store under test minted: the oracle cannot predict a random id, only follow it
-    /// ([`Self::set_generation`]) and answer that every summary carries it.
-    generation: Generation,
     rev: Rev,
     parts: BTreeSet<PartKey>,
+    /// The generation of each part the oracle has seen the store answer for, learned by
+    /// [`Self::observe_generation`]: the oracle cannot predict a random id, only follow it.
+    generations: BTreeMap<PartKey, Generation>,
+    /// Every generation a drop or a re-mint ended: a part recreated never takes one back.
+    ended: BTreeSet<Generation>,
     payloads: BTreeMap<ObjKey, ObjPayload>,
     /// Memberships asked for and not removed, live or pending.
     intended: BTreeSet<(ObjKey, PartKey)>,
@@ -65,24 +69,82 @@ pub struct PartOracle {
 }
 
 impl PartOracle {
-    /// An empty oracle for a store that minted `generation` at its creation.
-    pub fn with_generation(generation: Generation) -> Self {
-        Self {
-            generation,
-            ..default()
-        }
-    }
-
-    pub fn generation(&self) -> Generation {
-        self.generation
-    }
-
-    pub fn set_generation(&mut self, generation: Generation) {
-        self.generation = generation;
+    /// The store re-minted the generation of every part ([`PartStoreWrite::remint_generations`]).
+    pub fn remint(&mut self) {
+        // every part has a new generation now, which the store reveals in its summaries
+        self.ended
+            .extend(std::mem::take(&mut self.generations).into_values());
     }
 
     pub fn latest_rev(&self) -> Rev {
         self.rev
+    }
+
+    /// Whether the oracle holds the part: a membership or a grant made it, and no drop has
+    /// ended it since.
+    pub fn knows_part(&self, part: &PartKey) -> bool {
+        self.parts.contains(part)
+    }
+
+    /// Whether the policy grants `principal` the part now: a summary is answered only then.
+    pub fn may_read(&self, principal: &PeerKey, part: &PartKey) -> bool {
+        self.permits(principal, part)
+    }
+
+    /// The store answered that `part` is on `generation`: it must be the one it was on, or a
+    /// new one that no earlier life of any part had (generation laws 1 to 3).
+    pub fn observe_generation(&mut self, part: &PartKey, generation: Generation) {
+        assert_ne!(
+            generation,
+            Generation::default(),
+            "{part} has no generation"
+        );
+        match self.generations.get(part) {
+            Some(known) => assert_eq!(
+                *known, generation,
+                "{part} changed its generation within one life"
+            ),
+            None => {
+                assert!(
+                    !self.ended.contains(&generation),
+                    "{part} took a generation a drop ended"
+                );
+                assert!(
+                    !self.generations.values().any(|held| *held == generation),
+                    "{part} shares its generation with another part"
+                );
+                self.generations.insert(part.clone(), generation);
+            }
+        }
+    }
+
+    /// Teach the oracle the generation of every part it holds that some principal may read (the
+    /// store reveals it only in a summary), which checks generation laws 1 to 3 as it goes: one
+    /// life keeps its generation, and a new life never repeats an ended one. A mirror calls it
+    /// after each commit it mirrors, before it compares summaries.
+    pub async fn learn_generations<S: crate::part_store::PartStoreServe>(
+        &mut self,
+        store: &S,
+    ) -> Res<()> {
+        for part in self.parts.clone() {
+            let Some((_, principal)) = self.access.keys().find(|(held, _)| *held == part) else {
+                continue;
+            };
+            let principal = principal.clone();
+            let [summary] = store
+                .part_summaries(&principal, &[(part.clone(), 0)])
+                .await?
+                .try_into()
+                .expect("one summary per part asked");
+            let summary = summary.expect("the oracle grants the part, so the store answers for it");
+            self.observe_generation(&part, summary.generation);
+        }
+        Ok(())
+    }
+
+    /// The part's generation, if the store has been seen answering for it in this life.
+    pub fn generation(&self, part: &PartKey) -> Option<Generation> {
+        self.generations.get(part).copied()
     }
 
     /// The live rows the asked-for state implies, with the membership values the log holds
@@ -195,6 +257,18 @@ impl PartOracle {
                         });
                     }
                 }
+                PartWrite::DropPart(part) => {
+                    // No tombstone and no rev: every row of the part is forgotten, and the
+                    // objects stay. Grants are the policy's and stay too.
+                    self.intended
+                        .retain(|(_, member_part)| *member_part != part);
+                    self.log
+                        .retain(|LogKey::Member { part: row_part, .. }, _| *row_part != part);
+                    self.parts.remove(&part);
+                    if let Some(ended) = self.generations.remove(&part) {
+                        self.ended.insert(ended);
+                    }
+                }
                 // The policy's writes stamp no row: the log is membership only.
                 PartWrite::GrantAccess(grants) => {
                     for (part, principal, level) in grants {
@@ -209,6 +283,8 @@ impl PartOracle {
                 }
             }
         }
+        // A transaction that dropped a part after stamping rows of it stamped nothing of them.
+        let stamped = stamped && self.log.values().any(|(row_rev, _)| *row_rev == rev);
         if stamped {
             self.rev = rev;
         }
@@ -445,8 +521,10 @@ impl PartOracle {
             .collect()
     }
 
+    /// Whether the stock policy grants the part: a grant on a part the store holds. Grants
+    /// outlive a drop (they are the policy's, not the part's) but a dropped part is unknown.
     fn permits(&self, principal: &PeerKey, part: &PartKey) -> bool {
-        self.access.contains_key(&(part.clone(), principal.clone()))
+        self.parts.contains(part) && self.access.contains_key(&(part.clone(), principal.clone()))
     }
 
     fn read_verdict(&self, principal: &PeerKey, part: &PartKey) -> ReadVerdict {
@@ -473,8 +551,8 @@ impl PartOracle {
         part: &PartKey,
         since: Rev,
     ) -> Option<PartSummary> {
-        self.permits(principal, part).then(|| PartSummary {
-            generation: self.generation,
+        self.may_read(principal, part).then(|| PartSummary {
+            generation: self.generation(part).unwrap_or_default(),
             latest_cursor: self
                 .member_rows(part)
                 .map(|(_, rev, _)| rev)
@@ -564,6 +642,14 @@ impl PartOracle {
                 .parts
                 .keys()
                 .map(|part| self.read_verdict(principal, part))
+                .collect(),
+            generations: routes
+                .parts
+                .keys()
+                .map(|part| match self.read_verdict(principal, part) {
+                    ReadVerdict::Permitted => self.generation(part).unwrap_or_default(),
+                    _ => Generation::default(),
+                })
                 .collect(),
             objects: routes
                 .objects

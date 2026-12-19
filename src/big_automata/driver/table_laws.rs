@@ -2,12 +2,12 @@
 //! with a fresh, empty table (the memory table here, the SQLite one in its crate).
 //!
 //! 1. A part never written reads `None`, and reads answer in the order asked.
-//! 2. A write is read back whole: the generation with the rev.
+//! 2. A write is read back whole: the part's generation with the rev.
 //! 3. **The last write wins**, whether its rev is higher, equal or lower, and whether its
 //!    generation is the stored one or another. The table does not compare revs: the driver
 //!    issues a part's writes in order and the machine never lowers a cursor, except by
 //!    restarting a part (`PartLifecycle` law 10), whose first persisted cursor is below the one
-//!    stored, in the same generation when a restore went unminted. A table that kept the
+//!    stored, in the same generation when a restore went unreminted. A table that kept the
 //!    higher rev would store the old cursor again and resume from it after the next
 //!    reconnect, skipping what the peer's new log stamped below it.
 //! 4. The entries of one write apply in order, so the last entry for a part is the one stored.
@@ -53,6 +53,8 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         (at(new, 2), "another generation"),
         (at(new, 1), "a lower rev of that generation"),
         (at(old, 8), "a lower rev, back in the first generation"),
+        (at(new, 9), "another generation, at a higher rev"),
+        (at(old, 4), "back in the first generation, at a lower rev"),
     ] {
         table
             .write(&peer, "b", &[(parts[1].clone(), written)])
