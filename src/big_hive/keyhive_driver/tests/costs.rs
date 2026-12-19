@@ -90,7 +90,7 @@ async fn a_membership_change_works_out_the_readers_of_the_document_it_touches_on
                 .generate_doc(vec![], nonempty::nonempty![[0; 32]])
                 .await
                 .expect("the founder founds a document");
-            handle.name_doc(DOC + 1 + named, other);
+            handle.name_doc(DOC + 1 + named, other).await;
         }
         let before = world.hive.readers_computed.load(Ordering::SeqCst);
         handle

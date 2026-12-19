@@ -116,7 +116,7 @@ async fn run(steps: Vec<Step>) {
 
     driven(&world, quick(), async |handle, _| {
         for (name, doc) in &named {
-            handle.name_doc(*name, *doc);
+            handle.name_doc(*name, *doc).await;
         }
         // the founder's events so far, and the principals' prekeys
         let mut known = BTreeSet::new();

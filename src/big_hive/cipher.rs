@@ -21,6 +21,91 @@
 //! A keyhive refusal (a writer without write access, say) is [`Refused`]. A storage failure is
 //! not an answer at all: the boundary traps it (see the boundary machine) and never replies, so
 //! the hive is torn down.
+//!
+//! # The contract
+//!
+//! What the real implementation ([`Handle`](crate::keyhive_driver::Handle), over keyhive) enforces
+//! or relies on its callers for, so that a stand-in can be held to the same. The strict fake the
+//! machines' tests use (`e2e::FakeCipher`) implements every line, and the conformance suite
+//! (`keyhive_driver::tests::conformance`) runs both against the same scripts, so a line that is
+//! missing from the fake shows up as a disagreement. Where a rule is refused it is [`Refused`];
+//! where the real implementation does not detect a violation (it relies on the caller), the fake
+//! panics.
+//!
+//! **Encrypting** ([`prepare_encrypt`](Cipher::prepare_encrypt)):
+//!
+//! 1. *The bytes are one change.* [`Plain::bytes`] is exactly one automerge change in chunk form
+//!    (`Change::bytes`, which DEFLATEs a change over 256 bytes: ciphertext cannot be compressed
+//!    afterwards, so the compression is done before). Concatenated changes are not a change and
+//!    crash a reader (`LeftoverData`). The cipher does not look inside the bytes; the fake does.
+//! 2. *`head` and `parents` are the change's own.* `head` is the change's hash and `parents` its
+//!    dependencies, because keyhive stores the content's key under `head`, and a later write finds
+//!    it by naming `head` among its predecessors.
+//! 3. *Every predecessor's key is held.* keyhive's `prepare_encrypt_content` takes each parent's
+//!    key from the keys it holds: those of content it applied, opened, or finds stored for the
+//!    document (`get_cached_content_key`, which a commit's [`KeyhiveRows::content_keys`] row
+//!    puts there). A parent whose key is not held is refused (`NoKeyForPredecessor`), which is
+//!    [`Refused`]. A key is held once the parent's commit landed (the row is stored) or it was
+//!    applied; a preparation that is only prepared holds nothing. So a change is prepared only
+//!    after its in-hive predecessors have landed: the Document machine keeps one change of a
+//!    document between preparation and settle, and the Keyhive boundary holds a document's next
+//!    preparation until the apply of the one before has ended (its law 10).
+//! 4. *Preparing changes no keyhive memory*, so it can be dropped without a trace; only the
+//!    keyhive's CGKA catch-up that a write needs (replayed operations, a refreshed prekey) is
+//!    reported in the rows (`rows.cgka_ops`, `rows.key_pairs`) for the commit to carry.
+//!
+//! **Epochs.** [`Prepared::epoch`] is the document's key epoch at the moment of preparation: how
+//! many CGKA operations the store holds for it, which only grows and moves with each operation
+//! the store takes in (a membership change's, an ingest's, and the rotation a preparation made
+//! when its commit lands, which is among its rows). The commit executor compares it with the
+//! store's at commit time and answers stale if it moved, so a preparation made before a membership
+//! change, or before another preparation's rotation landed, is never committed, and a stale one is
+//! settled as dropped and prepared again.
+//!
+//! *Rotation.* A write rotates the writer's leaf whenever keyhive cannot derive the document's
+//! current root secret: on the first write, and on the first after each membership change (which
+//! blanks the tree above the changed leaf). The rotation is a CGKA operation among the rows, so the
+//! epoch moves by one when that commit lands, and a preparation made while a landed rotation is
+//! not yet applied rotates again. A membership change, Add or Revoke, moves the epoch by one.
+//!
+//! **Settling** ([`settle`](Cipher::settle)):
+//!
+//! 5. *Exactly once.* Every preparation is settled once, after its answer. A token that was never
+//!    prepared, or was settled already, is a bug of the caller; the machine behind the real
+//!    implementation panics on it (`settling a preparation that is held`).
+//! 6. *Applied only after the commit landed.* `applied` is the caller's word that the commit that
+//!    carries the preparation's rows (its content key, its rotation) is durable; keyhive then
+//!    makes the preparation current in memory, and the content's key is held. Applying a
+//!    preparation whose commit did not land keeps a key and a rotation that no store has, which a
+//!    restart forgets. A commit whose outcome is undecided is neither: the caller reads the store
+//!    to learn which. This is the caller's obligation: the real
+//!    implementation does not check it (a read of the store on every settle would be IO on a hot
+//!    path to catch a caller bug), and the fake does (`FakeCipher::audit`). A preparation whose document's CGKA group moved since it was prepared is
+//!    refused by keyhive when applied; the real implementation then reloads the document from the
+//!    rows, which hold the key, so the key is held either way.
+//! 7. *Dropped leaves no trace.* `applied: false` forgets the preparation: no key, no rotation.
+//!    Settle never blocks and never answers; a loop that has gone ignores it.
+//!
+//! **Decrypting** ([`decrypt`](Cipher::decrypt)):
+//!
+//! 8. *Items are stored items.* [`Sealed::blob`] is what [`Prepared::ciphertext`] made (or what
+//!    another node's keyhive made for the same document), with `head` and `parents` of its
+//!    commit. A blob that is not keyhive's encoding is [`Refused`]; a store error is a trap.
+//!    **Known divergence:** fragments are not decryptable yet (the real implementation is
+//!    `unimplemented!`, an unfinished feature and not a contract); the fake opens them because the
+//!    remote-tree tests build them by hand, and the conformance suite never generates one.
+//! 9. *A missing key is an answer.* Content whose key keyhive cannot derive (the encryption was
+//!    made under a CGKA update this instance has not received) is [`Opened::NoKey`], in position,
+//!    which is how a Document parks; it is neither an error nor a refusal.
+//! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
+//!     a predecessor. Items are opened in order, one at a time, and a refusal ends the batch: the
+//!     items before it were opened and their keys kept.
+//! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
+//!     it as it is, and the caller parses it.
+//!
+//! **Failure.** A keyhive refusal is [`Refused`] (a predecessor without a key, a writer without
+//! access, ciphertext keyhive rejects). A storage failure is not an answer: the boundary traps and
+//! never replies. Contention never surfaces.
 
 use std::collections::BTreeSet;
 

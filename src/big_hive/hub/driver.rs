@@ -7,8 +7,8 @@
 //!
 //! # What reaches the loop
 //!
-//! - **Handle inputs**: demand, interest, an epoch move, the peering inputs, a reconcile, a
-//!   drain. One unbounded channel, as the other drivers have until the windows are measured.
+//! - **Handle inputs**: demand, interest, an epoch move, the peering inputs, a reconcile, a peer's
+//!   keyhive notification, a drain. One unbounded channel, as the other drivers have until the windows are measured.
 //! - **Document reports**: every Document loop reports its status to the Hub on a channel the
 //!   loop owns ([`Reports`](crate::document::driver::Reports)); it is the loop's `extra` arm.
 //! - **Call outcomes**: a dial, a round, a step of the change feed.
@@ -88,6 +88,10 @@
 //! - **Sessions and rounds over a real network.** [`Network`] and [`Rounds`] are traits with fakes
 //!   in the tests; the peering inputs ([`Peering`]) are the Hub's, and the caller that knows the
 //!   peers (Keyline's standing, the connections) sends them.
+//! - **Keyhive notifications over a real network.** [`Notice::Notify`](crate::keyhive_driver::Notice)
+//!   leaves the keyhive driver and nothing sends it yet: the receiving side is
+//!   [`HubHandle::keyhive_changed`], which starts a waiter-less round. Which transport carries the
+//!   hint is undecided.
 //!
 //! # Laws
 //!
@@ -153,6 +157,7 @@ pub struct Config {
 
 /// What the node knows about its documents that the hive's storage does not: whether it can read
 /// one. Which document a feed row's tree is comes from the [`Directory`] it extends.
+/// [`KeylineCatalog`](super::catalog::KeylineCatalog) is the production one.
 pub trait Catalog: Directory {
     /// Whether this node can read each document now, in the order asked (the keyhive's answer).
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
@@ -293,6 +298,7 @@ enum Input<O, P, L> {
         peer: P,
         reply: oneshot::Sender<bool>,
     },
+    KeyhiveChanged(P),
     Drain(oneshot::Sender<()>),
 }
 
@@ -511,6 +517,13 @@ impl<O, P, L> HubHandle<O, P, L> {
 
     pub fn peering(&self, input: Peering<P, L>) {
         self.send(Input::Peering(input));
+    }
+
+    /// A peer told us its keyhive state changed (the receiving half of the Keyhive boundary's
+    /// notification): start a round with it, or fold the want into the one in flight. Nobody waits.
+    /// A peer that is not connected is ignored, since the notification is stale.
+    pub fn keyhive_changed(&self, peer: P) {
+        self.send(Input::KeyhiveChanged(peer));
     }
 
     /// Wait until the peer's keyhive state has been reconciled by a round (`true`), or the round
@@ -851,6 +864,7 @@ where
                 self.reconciling.insert(self.next_waiter, reply);
                 self.hub.keyhive_wanted(&peer, Some(self.next_waiter));
             }
+            Input::KeyhiveChanged(peer) => self.hub.keyhive_wanted(&peer, None),
             Input::Drain(reply) => {
                 self.draining = true;
                 self.hub.drain();

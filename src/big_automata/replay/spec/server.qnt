@@ -15,8 +15,10 @@
 // session holds and does not remove).
 //
 // Left out on purpose:
-// * `Limit` (law 14): the caps are 16384 targets and 8 sessions, unreachable in a graph this
-//   small, and scaling a `const` down would mean editing `server.rs`.
+// * `Limit` (law 14): it now covers only the cap of 16384 targets per session, unreachable in a
+//   graph this small, and scaling a `const` down would mean editing `server.rs`. The cap of 8
+//   sessions per client is not a refusal any more: an update that opens a session at it evicts
+//   the client's least recently touched one. Neither is modelled.
 // * `resolve_round`: its answers depend on a part store, not on this machine alone.
 // * TTL: `sweep` is the only way time matters, and it forgets everything (`now` is past the
 //   TTL of every session, which the conformance test arranges).

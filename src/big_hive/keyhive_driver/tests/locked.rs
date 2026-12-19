@@ -63,7 +63,7 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
     let intro = introduction(&third).await;
     let (epoch_before, epoch_after, readers) = driven(&world, quick(), async |handle, _| {
         // named before the events arrive, so that what they grant us is part membership too
-        handle.name_doc(DOC, doc);
+        handle.name_doc(DOC, doc).await;
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
         let before = epoch(&world, doc).await;
@@ -126,7 +126,7 @@ async fn a_refused_membership_change_leaves_nothing_and_the_instance_reopens() {
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro3).await.unwrap();
         handle.ingest(SOURCE, &intro4).await.unwrap();
-        handle.name_doc(DOC, doc);
+        handle.name_doc(DOC, doc).await;
         let before = dump(&world.db).await;
 
         // Keyhive inserts the certificate and issues the CGKA operation; then the run is refused,
@@ -182,7 +182,7 @@ async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing(
     let (result, exit) = driven(&world, quick(), async |handle, _| {
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
-        handle.name_doc(DOC, doc);
+        handle.name_doc(DOC, doc).await;
         let before = dump(&db.inner).await;
         // the third write statement of the next transaction fails: after the certificate went in
         control.arm(2, Break::Fail);
