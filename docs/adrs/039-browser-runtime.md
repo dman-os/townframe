@@ -93,6 +93,25 @@ Safari 16.4+. IndexedDB through an async VFS (Asyncify or JSPI) is the fallback:
 anywhere, but with a larger binary and slower I/O. `sqlite_rs` becomes `sqlite_utils_rs` and
 gains a wasm32-unknown-unknown backend, with its handle wrapped per decision 1.
 
+**Amended (operator, 2026-11-27): SQLite is compiled from Rust, not hosted from JS.** The
+backend is `sqlite-wasm-rs` (the SQLite C amalgamation built for wasm32-unknown-unknown and linked
+into the node's own wasm module), the browser's analogue of the native rusqlite backend. It
+replaces the earlier plan of a JS host implementing the `townframe:sqlite` operations over the
+official sqlite-wasm. Reasons: no JS boundary per statement, and the rest of the host side is
+Rust already. The design has N databases per node, so the backend opens any number of
+independent databases. The first cut uses the in-memory VFS; OPFS (the sahpool VFS, in the
+dedicated worker) is the next step, unchanged from the paragraph above.
+
+**Built (2026-11-27): the worker and the pool.** `sqlite_rs::install_opfs_pool` installs one
+sahpool VFS in the dedicated worker and `WebDb::open_opfs(name)` opens any number of databases in
+it (the pool's capacity counts each database and each rollback journal). The worker takes the
+Web Lock before installing the pool, which is the leader election of decision 4: a reloaded page
+starts a new worker while the old one is torn down, and the lock is granted only once its
+predecessor has gone (without it the new worker fails to open the pool's files). The page and the
+worker speak by `postMessage`; `big_hive_web` carries a small JSON request protocol for its smoke,
+the hive facade replaces it later. Not diverging from this ADR: the shared-memory WAL is not
+available under sahpool, so databases use the rollback journal.
+
 ### 6. Every crate states its browser build
 
 Every crate a browser node links declares `[builds.wasm32-unknown-unknown]` in its

@@ -1,0 +1,154 @@
+#!/usr/bin/env -S deno run --allow-all
+
+// Build and serve the `big_hive_web` browser host.
+//
+//   deno run --allow-all x/big-hive-web.ts            build and serve on HOST:PORT
+//   deno run --allow-all x/big-hive-web.ts --build    build only
+//
+// The page opens in-memory SQLite databases (SQLite compiled from Rust, linked into the wasm
+// module) and runs the hive's stores on them; it needs nothing but static files.
+
+import { $ } from "./utils.ts";
+
+const buildOnly = Deno.args.includes("--build");
+const root = $.relativeDir("../");
+
+// Web builds resolve features in isolation (see CONTRIBUTING.md on
+// `resolver.feature-unification`).
+const isolated = ["--config", 'resolver.feature-unification="selected"'];
+
+// SQLite's C amalgamation is compiled for wasm32 by `sqlite-wasm-rs`. A shell that exports
+// `CC=gcc` (ci-desktop) would hand it a host compiler, whose objects fail at link, so the
+// target-specific variable names a clang, which targets wasm32 itself (and the wrapper's
+// hardening flags, which wasm32 rejects, are switched off).
+await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`
+  .env({
+    CC_wasm32_unknown_unknown: "clang",
+    // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
+    NIX_HARDENING_ENABLE: "",
+  });
+const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
+  .json<{ target_directory: string }>();
+const target = $.path(metadata.target_directory);
+
+const lockedBindgen = (await root.join("Cargo.lock").readText())
+  .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
+const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
+if (lockedBindgen !== cliBindgen) {
+  throw new Error(
+    `wasm-bindgen CLI ${cliBindgen} does not match Cargo.lock's ${lockedBindgen}; use nix develop .#ci-desktop`,
+  );
+}
+
+const site = target.join("big_hive_web/site");
+await $`rm -rf ${site}`;
+await Deno.mkdir(site.toString(), { recursive: true });
+await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${
+  target.join("wasm32-unknown-unknown/wasm-release/big_hive_web.wasm")
+}`;
+await site.join("worker.js").writeText(
+  `// The node's dedicated worker: the same wasm module, which serves messages when it finds
+// itself without a window (OPFS's synchronous access handles exist only here).
+import init from "./big_hive_web.js";
+await init();
+`,
+);
+await site.join("index.html").writeText(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>big_hive web host</title>
+  </head>
+  <body>
+    <h1>big_hive web host</h1>
+    <section aria-labelledby="memory">
+      <h2 id="memory">In-memory databases</h2>
+      <p>status: <span id="status">running</span></p>
+      <ul id="steps"></ul>
+    </section>
+    <section aria-labelledby="persistent">
+      <h2 id="persistent">Persistent databases (OPFS, in a worker)</h2>
+      <p>worker: <span id="worker-status">starting</span></p>
+      <form id="kv">
+        <label>Database <input id="db" value="hive-a"></label>
+        <label>Key <input id="key"></label>
+        <label>Value <input id="value"></label>
+        <button type="button" id="write" disabled>Write</button>
+        <button type="button" id="read" disabled>Read</button>
+      </form>
+      <p>result: <output id="result"></output></p>
+    </section>
+    <script type="module">
+      import init from "./big_hive_web.js";
+      await init();
+    </script>
+    <script type="module">
+      const workerStatus = document.getElementById("worker-status");
+      const result = document.getElementById("result");
+      const buttons = [document.getElementById("write"), document.getElementById("read")];
+      const worker = new Worker("./worker.js", { type: "module" });
+      worker.onerror = (event) => {
+        workerStatus.textContent = "failed: " + event.message;
+        console.error("worker failed", event.message);
+      };
+      let next = 0;
+      const pending = new Map();
+      worker.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.ready) {
+          workerStatus.textContent = "ready";
+          for (const button of buttons) button.disabled = false;
+        } else {
+          pending.get(message.id)(message);
+          pending.delete(message.id);
+        }
+      };
+      const ask = (request) =>
+        new Promise((resolve) => {
+          const id = next++;
+          pending.set(id, resolve);
+          worker.postMessage(JSON.stringify({ id, ...request }));
+        });
+      const field = (id) => document.getElementById(id).value;
+      document.getElementById("write").onclick = async () => {
+        const reply = await ask({ op: "write", db: field("db"), key: field("key"), value: field("value") });
+        result.textContent = reply.error ?? "written";
+      };
+      document.getElementById("read").onclick = async () => {
+        const reply = await ask({ op: "read", db: field("db"), key: field("key") });
+        result.textContent = reply.error ?? (reply.value === null ? "not found" : "value: " + reply.value);
+      };
+    </script>
+  </body>
+</html>
+`);
+
+if (!buildOnly) {
+  const types: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+  };
+  const hostname = Deno.env.get("HOST") ?? "127.0.0.1";
+  const port = Number(Deno.env.get("PORT") ?? "0");
+  Deno.serve({ hostname, port }, async (request) => {
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    const name = path === "/" ? "index.html" : path.slice(1);
+    // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
+    if (name === "favicon.ico") {
+      return new Response(null, { status: 204 });
+    }
+    const file = site.resolve(name);
+    if (
+      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
+    ) {
+      return new Response("not found", { status: 404 });
+    }
+    const extension = name.slice(name.lastIndexOf("."));
+    return new Response((await Deno.open(file.toString())).readable, {
+      headers: {
+        "content-type": types[extension] ?? "application/octet-stream",
+      },
+    });
+  });
+}

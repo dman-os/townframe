@@ -168,8 +168,10 @@ interested.
 - `stack/automata-25-keyline-eval`: on-demand Keyline evaluation from SQL, plus the schema behind
   `KeyhiveStore` (`docs/scratch/hive-store-design.md`).
 - Later: the keyhive boundary machine (the two write paths above), the `sqlite_rs` executor
-  split and browser backend (the JS host implements the `townframe:sqlite` operations in the
-  node's dedicated worker), and multi-principal identities.
+  split and browser backend (SQLite compiled from Rust with `sqlite-wasm-rs`, linked into the node's
+  own wasm module, N databases per node; in-memory VFS first, OPFS sahpool in the dedicated worker
+  next; superseding the earlier JS-host plan: no JS boundary per statement, and ADR 039 section 5
+  records the decision), and multi-principal identities.
 
 ## Decisions, 2026-11-26 evening (operator)
 

@@ -92,6 +92,14 @@ pub struct SedimentreeStore<D: SqliteDb, M> {
     shared: Arc<Shared<M>>,
 }
 
+/// A handle: what is printed names the type, never the rows (subduction's error types need
+/// `Debug` of the store they are generic over).
+impl<D: SqliteDb, M> std::fmt::Debug for SedimentreeStore<D, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SedimentreeStore").finish_non_exhaustive()
+    }
+}
+
 impl<D: SqliteDb, M> Clone for SedimentreeStore<D, M> {
     fn clone(&self) -> Self {
         Self {
