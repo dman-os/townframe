@@ -504,7 +504,12 @@ module document {
       // The Hub reports the tree's newest revision when the machine does not know it yet (an older
       // or repeated one changes nothing: `tree_changed` returns).
       val remote1 = if (s.phase == "live" and (s.remote == "up" or s.remote == "blocked")) "behind" else s.remote
-      pump(upd(x0, { ...s, known: rev, remote: remote1, frontier: if (s.frontier == "cur") "stale" else s.frontier }))
+      // New content may carry the key of what a parked document lacks (a write's envelope lists the
+      // key of each predecessor it names), so a parked document reads again, as a blocked live one
+      // does. Parked had no wake but the epoch move, which that key does not make.
+      val parked = s.phase == "parked"
+      pump(upd(x0, { ...s, known: rev, remote: remote1, frontier: if (s.frontier == "cur") "stale" else s.frontier,
+                       phase: if (parked) "cold" else s.phase, missing: if (parked) Set() else s.missing }))
     }
     else if (k == "epoch") {
       val s1 = { ...s, hubKeys: s.keys, hubEpoch: s.epoch, readable: s.rd }

@@ -164,6 +164,7 @@ use crate::translate::Translator;
 mod content;
 mod directory;
 mod net;
+mod sync;
 
 use directory::DocDirectory;
 use net::Connections;
@@ -171,12 +172,16 @@ use net::SlotRounds;
 
 pub use content::Backoff;
 pub use content::PeerRpc;
+pub use net::Connection;
 pub use net::NetError;
 pub use net::NodeEphemeral;
 #[cfg(test)]
 pub(crate) use net::NodeSpawn;
 pub use net::NodeSubscription;
 pub use net::ServingNode;
+pub use sync::SyncDocError;
+pub use sync::SyncDocReceipt;
+pub use sync::SyncKeyhiveError;
 mod edit;
 
 pub use edit::DocEdit;
@@ -1193,6 +1198,12 @@ async fn pump<D: SqliteDb>(
                     slot.tell(net::Event::Standing(docs));
                 }
                 Notice::Notify { session, .. } => slot.tell(net::Event::Notified(session)),
+                // everything before it was handed on above, in order
+                Notice::Barrier(reply) => {
+                    reply
+                        .send(())
+                        .expect("the waiter of a barrier outlives the pump");
+                }
             },
             fault = faults.recv().fuse() => {
                 panic!("a storage fault was trapped, the hive is torn down: {fault:?}")

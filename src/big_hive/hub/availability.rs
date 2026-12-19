@@ -20,6 +20,23 @@ pub enum Availability {
     Ready,
 }
 
+/// What a sync's wait learns of a document once it has settled ([`HubHandle::settled`]): the
+/// receipt of `sync_doc_with_peer`. A readable document is always caught up whether or not a
+/// handle holds it, so `Applied` is stronger than the old `Ready` for a document nobody held.
+///
+/// [`HubHandle::settled`]: super::driver::HubHandle::settled
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    /// The Document applied the content and published its frontier: nothing is owed to it.
+    Applied,
+    /// The content is stored, and this replica cannot read the document (a relay, or a grant
+    /// that has not arrived: the Hub applies it when it flips readable).
+    Stored,
+    /// The content is stored, and the Document cannot apply all of it yet: it lacks keys for
+    /// these refs (the old `MaterializationBlocker`s). The epoch move that brings them wakes it.
+    Pending(Arc<[ContentRef]>),
+}
+
 impl<P, L> Hub<P, L>
 where
     P: Ord + Clone + Debug,
@@ -37,7 +54,7 @@ where
             return Availability::Ready;
         };
         match entry.pursuit {
-            Pursuit::Parked => return Availability::Parked,
+            Pursuit::Parked(_) => return Availability::Parked,
             Pursuit::Queued { .. } | Pursuit::Running { .. } => return Availability::Pending,
             Pursuit::None => {}
         }
@@ -45,10 +62,28 @@ where
             None => Availability::Ready,
             Some(running) => match running.settled() {
                 None => Availability::Pending,
-                Some(status) if status.parked => Availability::Parked,
+                Some(status) if status.parked() => Availability::Parked,
                 Some(status) if status.catching_up => Availability::Pending,
                 Some(_) => Availability::Ready,
             },
+        }
+    }
+
+    /// The content a document that is [`Availability::Parked`] lacks keys for: what its catch-up
+    /// found blocked, or what its running machine last said. Empty for a document that is not
+    /// parked.
+    pub fn blocked(&self, doc: DocId) -> Arc<[ContentRef]> {
+        let Some(entry) = self.docs.get(&doc) else {
+            return Arc::default();
+        };
+        match &entry.pursuit {
+            Pursuit::Parked(blocked) => Arc::clone(blocked),
+            _ => entry
+                .run
+                .machine()
+                .and_then(|running| running.settled())
+                .and_then(|status| status.blocked.clone())
+                .unwrap_or_default(),
         }
     }
 }

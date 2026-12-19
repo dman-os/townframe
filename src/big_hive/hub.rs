@@ -144,6 +144,12 @@
 //!    actor reply), and a coalesced notice loses nothing.
 //! 9. **One round per peer, resolved once.** A waiter is resolved exactly once, and a round
 //!    that completed ahead of the admitted head resolves nothing until the head catches up.
+//!    **9b. A cancelled waiter never starts or keeps a round nobody holds.** A waiter that
+//!    gave up ([`Hub::keyhive_cancelled`]) is never resolved afterwards, and the follow-up
+//!    round that coalesced wants ask for starts only if a waiter that still waits, or a
+//!    notification, asks for it. (The round already in flight keeps running.) Every
+//!    resolution is typed ([`RoundEnd`]): reconciled, failed with a [`RoundFailure`], the peer
+//!    was not connected, its connection was lost, or the Hub is draining.
 //! 10. **Draining ends exactly when nothing is in flight.**
 //! 11. **No route without standing.** A route exists only on an open session whose peer and
 //!     principal the caller named eligible for the document (the laws of `Interest`, through
@@ -172,6 +178,12 @@
 //!     first [`ACTOR_TAG`] bytes of `blake3(base ++ nonce ++ counter)`, so the embedder's claim
 //!     in the leading bytes (big_cabinet's node key, which its attribution gate reads back out of
 //!     a change) survives, and so does the actor's length.
+//! 14. **A stale connection's end changes nothing.** A peer that connects again as a principal it
+//!     is connected as, before the old connection's end is reported, **replaces** it: the
+//!     session and the round carry on, and the replaced connection's end (or an end reported
+//!     twice, or of a connection the Hub never heard of) changes nothing. The peer goes only
+//!     with its last connection, and when the current one ends the newest that remains is
+//!     current (the old Hub's `Arc::ptr_eq` gate and promotion of the survivor).
 //! 13. **A Document a coordinator plan holds or is owed a prepare by is never stopped.** Callers
 //!     are served only by a machine that runs and is not being asked to stop ([`Hub::serving`]),
 //!     and a plan keeps its documents demanded until its reply, so the Hub does not ask for a
@@ -190,10 +202,15 @@ mod availability;
 pub mod catalog;
 pub mod driver;
 pub use availability::Availability;
+pub use availability::Settled;
 #[cfg(test)]
 mod driver_faults;
 mod peers;
 mod rounds;
+pub use rounds::Connection;
+pub use rounds::RoundEnd;
+pub use rounds::RoundFailure;
+pub use rounds::RoundResult;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
@@ -217,6 +234,7 @@ use big_automata::sessions::session::Sessions;
 
 use crate::coordinator::DocId;
 use crate::document::CallId;
+use crate::document::ContentRef;
 
 /// A caller waiting for a keyhive round, named by the caller.
 pub type Waiter = u64;
@@ -229,6 +247,10 @@ pub struct Config {
     pub window: usize,
     /// How long a document stays routed after its last interest lease.
     pub interest_grace: Duration,
+    /// How long a keyhive round may be in flight before it is reported as slow, once
+    /// ([`Command::RoundSlow`]). The Hub has no deadline for a round (a slow network is not a
+    /// failure); this is only how a stuck one names itself.
+    pub slow_round: Duration,
     pub sessions: session::Config,
     /// The automerge actor each document is written under, which the embedder chooses (big_cabinet
     /// uses its node key and a tag of the document id, so its attribution gate can read the node
@@ -292,6 +314,7 @@ impl Default for Config {
             catch_up: 8,
             window: 4,
             interest_grace: Duration::from_secs(30),
+            slow_round: Duration::from_secs(300),
             actor_base: None,
             sessions: session::Config {
                 grace: Duration::from_secs(60),
@@ -337,20 +360,29 @@ pub struct EpochMove {
 }
 
 /// What a Document says about itself after a flush.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     /// How many notices (and actor replies) the machine has consumed.
     pub consumed: u64,
     /// A readable document with remote content or a frontier still to bring up to date.
     pub catching_up: bool,
-    /// Content with no key yet: nothing more to do until the epoch moves.
-    pub parked: bool,
+    /// The content that has no key yet, if any: nothing more to do until the epoch moves. (The
+    /// refs are what a sync's receipt names as blocked, as the old `MaterializationBlocker`s
+    /// did.)
+    pub blocked: Option<Arc<[ContentRef]>>,
     /// [`Document::evictable`](crate::document::Document::evictable).
     pub evictable: bool,
 }
 
+impl Status {
+    /// Content with no key yet.
+    pub fn parked(&self) -> bool {
+        self.blocked.is_some()
+    }
+}
+
 /// What a Document tells the Hub, besides its status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     Status(Status),
     /// [`Command::Evictable`](crate::document::Command::Evictable): idle for its TTL.
@@ -452,10 +484,21 @@ pub enum Command<P, L> {
     CancelRound {
         call: CallId,
     },
-    /// A caller's wait for a round ended: reconciled (`ok`) or not.
+    /// A caller's wait for a round ended, and how.
     RoundResolved {
         waiter: Waiter,
-        ok: bool,
+        end: RoundEnd,
+    },
+    /// A round has been in flight for [`Config::slow_round`]: to be reported, once per round.
+    /// The round is not aborted and nobody is resolved.
+    RoundSlow {
+        call: CallId,
+        peer: P,
+        principal: L,
+        age: Duration,
+        /// The waiters the round resolves, and those queued for the next one.
+        admitted: usize,
+        waiting: usize,
     },
     /// Nothing is in flight any more. Sent once.
     Drained,
@@ -549,8 +592,9 @@ impl Running {
     }
 
     /// The status describes the machine after everything sent to it.
-    fn settled(&self) -> Option<Status> {
+    fn settled(&self) -> Option<&Status> {
         self.status
+            .as_ref()
             .filter(|status| status.consumed == self.sent && self.held.is_empty())
     }
 }
@@ -560,7 +604,8 @@ enum Pursuit {
     None,
     Queued { seq: u64, rev: Rev },
     Running { task: TaskId, rev: Rev },
-    Parked,
+    /// The content it lacks keys for (what a sync's receipt names as blocked).
+    Parked(Arc<[ContentRef]>),
 }
 
 #[derive(Debug)]
@@ -607,6 +652,10 @@ pub(crate) enum Plant {
     WindowIgnored,
     /// A cancelled round's waiters are never resolved (law 9).
     LoseWaiters,
+    /// A waiter that gave up stays queued for the next round, which starts for it (law 9b).
+    CascadeCancelled,
+    /// The end of a connection that was replaced takes the peer down (law 14).
+    StaleLoss,
     /// The Hub says it is drained while a round is in flight (law 10).
     DrainEarly,
     /// A revoke of standing is not passed on (law 11).
@@ -767,10 +816,10 @@ where
                     "a status counts what was sent"
                 );
                 run.consumed = status.consumed;
-                run.status = Some(status);
                 if !status.evictable {
                     run.ttl_reported = false;
                 }
+                run.status = Some(status);
                 self.release_held(doc);
                 self.check_pursuit(doc);
             }
@@ -858,7 +907,7 @@ where
             let parked = self
                 .docs
                 .get(&moved.doc)
-                .is_some_and(|doc| matches!(doc.pursuit, Pursuit::Parked));
+                .is_some_and(|doc| matches!(doc.pursuit, Pursuit::Parked(_)));
             if stale && !(parked && self.planted(Plant::NoWake)) {
                 self.docs.entry(moved.doc).or_insert_with(Doc::new);
                 self.want_catch_up(moved.doc, moved.tree_rev);
@@ -923,8 +972,12 @@ where
     // ── time and commands ───────────────────────────────────────────────────────────────────
 
     pub fn next_due(&self) -> Option<Instant> {
-        [self.interest.next_due(), self.sessions.next_due()]
-            .into_iter()
+        [
+            self.interest.next_due(),
+            self.sessions.next_due(),
+            self.rounds_next_due(),
+        ]
+        .into_iter()
             .flatten()
             .min()
     }
@@ -933,6 +986,7 @@ where
     pub fn flush(&mut self, now: Instant, out: &mut Vec<Command<P, L>>) {
         self.start_catch_up(now);
         self.wire_sessions(now);
+        self.tick_rounds(now);
         if let Some(rev) = self.cursor_due.take()
             && rev > self.saved
         {
@@ -973,7 +1027,7 @@ where
                 Pursuit::None => None,
                 Pursuit::Queued { .. } => Some(Catch::Queued),
                 Pursuit::Running { .. } => Some(Catch::Running),
-                Pursuit::Parked => Some(Catch::Parked),
+                Pursuit::Parked(_) => Some(Catch::Parked),
             },
             in_flight: machine.map_or(0, Running::in_flight),
             // the revision of the document's unsettled mark on the feed cursor
@@ -1229,7 +1283,7 @@ where
             Pursuit::Queued { rev: queued, .. } | Pursuit::Running { rev: queued, .. } => {
                 *queued = (*queued).max(rev);
             }
-            Pursuit::Parked => {
+            Pursuit::Parked(_) => {
                 // new content, or the epoch that unblocks it: it queues like any start, so the
                 // limit holds
                 assert!(self.catch_up.cancel(&doc).is_none());
@@ -1254,7 +1308,7 @@ where
             Pursuit::Running { task, .. } => {
                 self.catch_up.complete(task).expect("a running task");
             }
-            Pursuit::Parked => {
+            Pursuit::Parked(_) => {
                 assert!(self.catch_up.cancel(&doc).is_none());
             }
         }
@@ -1304,10 +1358,11 @@ where
         if status.catching_up {
             return;
         }
+        let blocked = status.blocked.clone();
         self.catch_up.complete(task).expect("a running task");
-        if status.parked {
+        if let Some(blocked) = blocked {
             self.catch_up.park(doc, rev);
-            self.docs_mut(doc).pursuit = Pursuit::Parked;
+            self.docs_mut(doc).pursuit = Pursuit::Parked(blocked);
         } else {
             self.docs_mut(doc).pursuit = Pursuit::None;
         }

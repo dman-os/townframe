@@ -380,6 +380,6 @@ where
         b.node()
             .accept(theirs, Client::to(a.node(), b.local_peer_id()))
     );
-    assert_eq!(dialed.expect("a dials b"), b.local_peer_id());
-    assert_eq!(accepted.expect("b accepts"), a.local_peer_id());
+    assert_eq!(dialed.expect("a dials b").peer, b.local_peer_id());
+    assert_eq!(accepted.expect("b accepts").peer, a.local_peer_id());
 }

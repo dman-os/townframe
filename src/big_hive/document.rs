@@ -60,8 +60,24 @@
 //! - `Live`: the document is in memory, with `applied_rev`, the tree revision through which its
 //!   content has been applied or found blocked, and the remote materialization state below.
 //! - `Parked { missing }`: hydration found content with no key. Nothing is readable or
-//!   writable until the keyhive epoch for this document moves ([`Document::epoch_moved`]),
-//!   which sends the machine back to `Cold` to try again. Reads and writes wait while parked.
+//!   writable until the keyhive epoch for this document moves ([`Document::epoch_moved`]) or
+//!   the tree does ([`Document::tree_changed`]), either of which sends the machine back to
+//!   `Cold` to try again. Reads and writes wait while parked.
+//!
+//!   **Why a tree change wakes it.** Old big_repo re-walked a document that was
+//!   `PendingMaterialization` on every session it received (`doc_worker.rs`
+//!   `report_sync_outcome`: `walk = pending || ...`), and ran `retry_blocked_refs` on a live one,
+//!   because content that arrives can carry the key of what is blocked: a write's envelope lists
+//!   the key of each predecessor it names, which keyhive's causal decrypt follows (see the
+//!   [driver's](crate::keyhive_driver) "Decryption"), so no epoch moves when such a key
+//!   "arrives". big_hive first woke a live blocked document on a tree change but a parked one
+//!   only on an epoch move, and a document that parked on content written concurrently with its
+//!   grant stayed parked with every keyhive event delivered. The Hub already forwards every feed
+//!   row to the machine and re-queues a parked document's catch-up on one
+//!   (`Hub::want_catch_up`), so the decision is this machine's: it alone knows what it is
+//!   blocked on, and what crosses is the revision. A hydration still in flight when the tree
+//!   moves answers `blocked` for a revision older than the one the machine knows: it does not
+//!   park on that answer but reads again ([`Document::hydrated`]).
 //!
 //! **Writes** (`Writes`): the commit pipeline, at most one write at a time, which is what gives
 //! per-document order without any further mechanism. Later writes wait in a FIFO queue.
@@ -249,7 +265,9 @@
 //!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
 //!    A frontier is never ahead of what was applied.
 //! 6. **Parked means blocked.** A parked document lacks keys for some content, and leaves
-//!    `Parked` on `epoch_moved` by trying again. No
+//!    `Parked` on `epoch_moved` or `tree_changed` by trying again (a hydration that answers
+//!    `blocked` for a revision older than the tree it has since been told of does not park, it
+//!    tries again). No
 //!    key arrival is lost: an `epoch_moved` that finds a read in flight (a hydration or a
 //!    decryption, which began under the old keys and may answer `blocked` for what the move
 //!    unlocked) cancels it and asks again, so a document is never left parked or blocked with all

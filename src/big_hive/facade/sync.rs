@@ -1,0 +1,181 @@
+//! Caller-driven sync: [`BigHive::sync_doc_with_peer`] and [`BigHive::sync_keyhive_with_peer`], the
+//! old `BigRepo::sync_doc_with_peer_receipt` and `sync_keyhive_with_peer` (`big_repo/lib.rs:707-719`,
+//! `runtime2/handle.rs:399-507`), in the facade's service shape: the acting individual is an
+//! argument, as in every other method.
+//!
+//! Neither is how the hive keeps itself in sync: the connection's part driver fetches what a peer
+//! notifies, and the Hub runs a keyhive round on every connection and every notification. These
+//! are for a caller that must **know**: that a document it was told of is here and applied, or that
+//! the peer's keyhive events have landed. They are not a second pipeline: the doc pull is the one a
+//! fetch makes (`HiveSync::sync_doc`), and the wait after it is the Hub's own durable catch-up
+//! ([`HubHandle::settled`](crate::hub::driver::HubHandle::settled)).
+//!
+//! # `sync_doc_with_peer`
+//!
+//! Pulls the document's tree from the peer over the session of the acting individual, then waits
+//! until the Document has applied what the tree now holds or knows it cannot. What the pull
+//! stores and what it projects (the tree's heads into the part store, group membership) are in the
+//! same transaction, so there is nothing else to wait for. The receipt is the answer:
+//!
+//! - [`Applied`](SyncDocReceipt::Applied): the Document applied the content and published its
+//!   frontier. Stronger than the old `Ready`, which only said a live worker had merged it: a
+//!   readable document is always caught up here, held or not.
+//! - [`Stored`](SyncDocReceipt::Stored): the content is stored and this replica cannot read the
+//!   document (a relay, or a grant that has not arrived: the Hub applies it when it flips
+//!   readable).
+//! - [`Pending`](SyncDocReceipt::Pending): the content is stored and the Document cannot apply all
+//!   of it yet because keys are missing; `blocked` names the refs (the old
+//!   `MaterializationBlocker`s). The keyhive pull that brings the keys wakes it.
+//!
+//! The pull has no deadline of its own beyond subduction's call timeout, and the wait after it
+//! has none at all (a Document retries hydration on a backoff): a caller that gives up drops the
+//! future, which changes nothing in the hive, or wraps it in its own timeout.
+//!
+//! # `sync_keyhive_with_peer`
+//!
+//! Runs a keyhive round with the peer that **began after the call** and waits for it. It returns
+//! once the round's events are ingested durably (the peer's reply landed and was committed) and
+//! the Hub has been told which documents the commits moved ([`Handle::notices_handed_on`]): the
+//! old "applied and projected". The Hub's own catch-up that the moves queue is not waited for
+//! (that is what `sync_doc_with_peer` is for), as the old call did not wait for rematerialization.
+//! Wants that arrive during a round share the one round that follows it, and a caller that drops
+//! its future never starts one (Hub law 9b).
+//!
+//! [`Handle::notices_handed_on`]: crate::keyhive_driver::Handle::notices_handed_on
+
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use sqlite_rs::SqliteDb;
+use subduction_core::peer::id::PeerId;
+use utils_rs::prelude::eyre;
+
+use super::BigHive;
+use crate::document::ContentRef;
+use crate::hub::RoundEnd;
+use crate::hub::RoundFailure;
+use crate::hub::Settled;
+use crate::sync::SyncDocFailure;
+use crate::translate::Directory as _;
+
+/// What a sync of a document learned once the Document settled. See the [module docs](self).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncDocReceipt {
+    /// The Document applied the content and published its frontier.
+    Applied,
+    /// The content is stored, and this replica cannot read the document.
+    Stored,
+    /// The content is stored, and the Document lacks keys for `blocked`.
+    Pending { blocked: Vec<ContentRef> },
+}
+
+/// Why a sync of a document did not produce a receipt.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncDocError {
+    /// The peer does not hold the document's tree.
+    #[error("the peer does not hold the document")]
+    NotFound,
+    /// The peer refused the pull: by its Keyline we have no standing.
+    #[error("the peer refused the document request")]
+    Unauthorized,
+    /// Our own policy denied the pull before it disclosed anything: our Keyline does not give the
+    /// peer the standing it asks. `local_state` is what our Keyline holds.
+    #[error("our own policy denied the pull: {local_state}")]
+    Policy { local_state: String },
+    /// The transport failed or the call timed out.
+    #[error("the pull failed: {0}")]
+    TransportError(eyre::Report),
+    /// The acting individual has no connection to the peer: it runs no node, or the peer is not
+    /// connected to it.
+    #[error("not connected to the peer")]
+    Disconnected,
+    /// The hive is draining.
+    #[error("the hive is draining")]
+    Draining,
+}
+
+/// Why a keyhive sync with a peer did not complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SyncKeyhiveError {
+    /// The acting individual is not connected to the peer.
+    #[error("not connected to the peer")]
+    NotConnected,
+    /// The connection was lost while the round waited.
+    #[error("the connection to the peer was lost")]
+    Lost,
+    /// The round ran and did not complete.
+    #[error("the keyhive round failed: {0:?}")]
+    Failed(RoundFailure),
+    /// The hive is draining.
+    #[error("the hive is draining")]
+    Draining,
+}
+
+impl<D: SqliteDb> BigHive<D> {
+    /// Pull the document from `peer` as `by`, then wait until the Document has applied it or
+    /// knows it cannot ([`SyncDocReceipt`]). See the [module docs](self).
+    pub async fn sync_doc_with_peer(
+        &self,
+        by: IndividualId,
+        doc: DocumentId,
+        peer: Identifier,
+    ) -> Result<SyncDocReceipt, SyncDocError> {
+        let by = self.acting(by);
+        let principal = PeerId::new(Identifier::from(by).to_bytes());
+        let id = self.directory.register(doc, by).await;
+        let names = self.directory.names(id);
+        // (the content path is held for the pull only: the wait after it is long, and the node's
+        // stop expects to hold the only one)
+        {
+            let content = self
+                .slot
+                .content(principal)
+                .ok_or(SyncDocError::Disconnected)?;
+            content
+                .sync_doc(PeerId::new(peer.to_bytes()), &names)
+                .await
+                .map_err(|why| match why {
+                    SyncDocFailure::NotFound => SyncDocError::NotFound,
+                    SyncDocFailure::Unauthorized => SyncDocError::Unauthorized,
+                    SyncDocFailure::LocalPolicy { local_state } => {
+                        SyncDocError::Policy { local_state }
+                    }
+                    SyncDocFailure::NotConnected => SyncDocError::Disconnected,
+                    SyncDocFailure::Failed(error) => SyncDocError::TransportError(error),
+                })?;
+        }
+        match self.hub.settled(id).await {
+            Ok(Settled::Applied) => Ok(SyncDocReceipt::Applied),
+            Ok(Settled::Stored) => Ok(SyncDocReceipt::Stored),
+            Ok(Settled::Pending(blocked)) => Ok(SyncDocReceipt::Pending {
+                blocked: blocked.to_vec(),
+            }),
+            Err(crate::hub::Draining) => Err(SyncDocError::Draining),
+        }
+    }
+
+    /// Run a keyhive round with `peer` as `by` that began after this call, and wait until its
+    /// events are ingested durably and the Hub has been told which documents they moved. See the
+    /// [module docs](self).
+    pub async fn sync_keyhive_with_peer(
+        &self,
+        by: IndividualId,
+        peer: Identifier,
+    ) -> Result<(), SyncKeyhiveError> {
+        let by = self.acting(by);
+        let principal = PeerId::new(Identifier::from(by).to_bytes());
+        match self
+            .hub
+            .reconcile(PeerId::new(peer.to_bytes()), principal)
+            .await
+        {
+            RoundEnd::Reconciled => {}
+            RoundEnd::NotConnected => return Err(SyncKeyhiveError::NotConnected),
+            RoundEnd::PeerLost => return Err(SyncKeyhiveError::Lost),
+            RoundEnd::Failed(why) => return Err(SyncKeyhiveError::Failed(why)),
+            RoundEnd::Draining => return Err(SyncKeyhiveError::Draining),
+        }
+        self.keyhive.notices_handed_on().await;
+        Ok(())
+    }
+}

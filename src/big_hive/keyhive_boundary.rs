@@ -395,7 +395,9 @@ pub enum Command {
         changes: Vec<Vec<u8>>,
     },
     /// Decrypt a payload for a document. Holds the shared lock while out. Answer:
-    /// [`KeyhiveBoundary::decrypted`].
+    /// [`KeyhiveBoundary::decrypted`]. The payload is opaque to the machine: the driver's is a
+    /// whole batch of ciphertexts (one call, so that an item can open through another's
+    /// envelope), and the answer is one result per item.
     Decrypt {
         call: CallId,
         doc: DocId,

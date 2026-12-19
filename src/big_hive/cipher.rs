@@ -29,8 +29,10 @@
 //! What the real implementation ([`Handle`](crate::keyhive_driver::Handle), over keyhive) enforces
 //! or relies on its callers for, so that a stand-in can be held to the same. The strict fake the
 //! machines' tests use (`e2e::FakeCipher`) implements every line, and the conformance suite
-//! (`keyhive_driver::tests::conformance`) runs both against the same scripts, so a line that is
-//! missing from the fake shows up as a disagreement. Where a rule is refused it is [`Refused`];
+//! (`keyhive_driver::tests::conformance`: the node's own writes, and `conformance::foreign`: a
+//! peer's content, grants and revocations) runs both against the same scripts, so a line that is
+//! missing from the fake shows up as a disagreement. Tests that need no injected fault run on the
+//! real one (`e2e::real`); the fake stays for the faults keyhive cannot produce on demand. Where a rule is refused it is [`Refused`];
 //! where the real implementation does not detect a violation (it relies on the caller), the fake
 //! panics.
 //!
@@ -147,10 +149,34 @@
 //!     of two preparations of one change, only the one whose commit landed opens.
 //!
 //! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
-//!     a predecessor. Items are opened in order, one at a time, and a refusal ends the batch: the
-//!     items before it were opened and their keys kept.
+//!     a predecessor. A blob that is not keyhive's encoding refuses the batch before any item is
+//!     opened; any other refusal ends it, the items before it were opened and their keys kept.
+//!
+//! **10a.** *A batch opens causally.* An item whose key keyhive cannot derive from the CGKA group
+//!     opens if another item of the batch that opens lists it among its `parents` (a write's
+//!     envelope carries the key of each predecessor it names), or one that opened that way does:
+//!     content written concurrently with the reader's grant opens through a later write. The
+//!     order of the batch does not matter, and the key learned is kept as any other (rule 10).
+//!     What an item that opened lists for content that has no key yet (and is in no batch) is
+//!     remembered while the cipher lives, so the content opens when it arrives in a later batch
+//!     that holds nothing that names it. A key that opened content this way is kept (apart from
+//!     the keys of content the cipher wrote, which open nothing until their rotation is applied,
+//!     rule 9) and opens that content on its own from then on, a reload included. Old big_repo did this with keyhive's causal decrypt over
+//!     the whole stored ciphertext set; per-item opening lost it.
+//!
 //! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
 //!     it as it is, and the caller parses it.
+//!
+//! 12. *Standing decides what is refused and what has no key.* A document the instance holds no
+//!     definition of (it was never sent a membership that made the node a member, or was revoked
+//!     before it was sent one) is [`Refused`] for a decryption and for an encryption alike, which
+//!     is not the answer that a key has not arrived ([`Opened::NoKey`]). Once its membership
+//!     arrived, content written before the grant opens (the invitation carries what the group's
+//!     earlier key material needs); what stays closed is content under an epoch the instance has not
+//!     been sent the key material of (a write that rotated and whose update has not arrived, one
+//!     concurrent with the grant, one after the instance's revocation), and that is
+//!     [`Opened::NoKey`]. After a revocation the instance still opens what it was sent, and its
+//!     writes are [`Refused`], whatever predecessors they name.
 //!
 //! **Failure.** A keyhive refusal is [`Refused`] (a predecessor without a key, a writer without
 //! access, ciphertext keyhive rejects). A storage failure is not an answer: the boundary traps and

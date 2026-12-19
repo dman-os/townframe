@@ -6,6 +6,11 @@
 //! keyhive move (a grant ingested) makes a Document read again. What this does not cover: a
 //! write by an editor *after* its revocation is still applied (that needs the revocation's
 //! `retain` watermark enforced when reading, which is not built).
+//!
+//! These stay on the fake cipher: they arrive commits signed by arbitrary authors (`[7; 32]`)
+//! and hand-write the Keyline grants and revocations that author is judged by, neither of which
+//! real keyhive can be made to issue for a key that is not one of its members. What they check
+//! is the backend's reading of the Keyline, not decryption.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

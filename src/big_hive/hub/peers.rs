@@ -12,6 +12,7 @@ use big_automata::sessions::session::Command as Dialed;
 use super::Command;
 use super::Hub;
 use super::Plant;
+use super::rounds::Connection;
 use super::rounds::PeerRound;
 use crate::coordinator::DocId;
 use crate::document::CallId;
@@ -21,26 +22,46 @@ where
     P: Ord + Clone + Debug,
     L: Ord + Clone + Debug,
 {
-    /// A peer connected as our principal `principal` (an individual of the hive that is served):
-    /// the session `(peer, principal)` exists toward it whatever anyone needs. One peer may be
-    /// connected as several of our principals, each with a round and sessions of its own (P9).
-    pub fn peer_connected(&mut self, peer: P, principal: L) {
+    /// A peer connected as our principal `principal` (an individual of the hive that is served),
+    /// over connection `connection` (named by the node, unique across the hive): the session
+    /// `(peer, principal)` exists toward it whatever anyone needs. One peer may be connected as
+    /// several of our principals, each with a round and sessions of its own (P9).
+    ///
+    /// A peer that is already connected as `principal` and connects again, over another
+    /// connection (a reconnect that lands before the old one's end is reported), **replaces** it
+    /// as the current connection and nothing else changes: the session and the round carry on, and
+    /// the replaced connection stays until it ends, when its end changes nothing (old `hub.rs`
+    /// `handle_connection_established`, `:2614-2657`, which inserted the new registration without
+    /// a loss of the old). Before this the Hub panicked on a peer's second connection.
+    pub fn peer_connected(&mut self, peer: P, principal: L, connection: Connection) {
         if self.life != super::Life::Open {
             // draining: no session is dialed, and no round started
             return;
         }
-        self.sessions
-            .peer_connected(peer.clone(), principal.clone());
-        let previous = self.peers.insert((peer, principal), PeerRound::new());
-        assert!(
-            previous.is_none(),
-            "a peer connected twice as the same principal"
-        );
+        let key = (peer, principal);
+        if let Some(round) = self.peers.get_mut(&key) {
+            round.replace(connection);
+            return;
+        }
+        self.sessions.peer_connected(key.0.clone(), key.1.clone());
+        self.peers.insert(key, PeerRound::new(connection));
     }
 
-    /// A peer's connection as `principal` is gone, and its session and round with it; its other
-    /// connections stand.
-    pub fn peer_disconnected(&mut self, peer: &P, principal: &L) {
+    /// A connection of the peer as `principal` ended. Only the **current** connection's end takes
+    /// the peer down, and then only if no other connection stands: the newest of those is the
+    /// current one from then on (old `close_connection_async`'s promotion of the survivor,
+    /// `hub.rs:1700-1733`, and `deregister_connection`'s `Arc::ptr_eq` gate, `:2640`). The end of
+    /// a replaced connection, and of one the Hub never heard of, changes nothing.
+    pub fn peer_disconnected(&mut self, peer: &P, principal: &L, connection: Connection) {
+        let key = (peer.clone(), principal.clone());
+        let Some(round) = self.peers.get_mut(&key) else {
+            return;
+        };
+        let gone = round.end(connection);
+        // (planted: the end of a replaced connection takes the peer down too)
+        if !gone && !self.planted(Plant::StaleLoss) {
+            return;
+        }
         if self.life == super::Life::Open {
             self.sessions.peer_disconnected(peer, principal);
         }

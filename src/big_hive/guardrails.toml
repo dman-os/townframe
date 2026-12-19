@@ -60,3 +60,12 @@ ceiling = 2
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "a reconcile's answer and a drain's answer go through a caller's one-shot; a closed receiver means the caller dropped its future before the Hub resolved it, so there is nobody to tell and the Hub's own state does not depend on it"
 reference = "docs/scratch/big-hive-runtime.md"
+
+[[exemptions]]
+code = "ERROR_SHARED_ASYNC_STATE"
+path = "src/big_hive/facade/net.rs"
+symbol = "module"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "one node's connection lifecycle: a connection is made a session (`Peers::established`) or ended (`Peers::ended`) one at a time, because an end that its link reports while the connection is still being registered (keyhive session, node, content driver, Hub) must be applied after the registration and not into it, and both steps await. It guards no data, only the order of two async sequences of one node; message passing would need the connecting caller to hand its registration to the pump and wait for it"
+reference = "docs/scratch/big-hive-sync-waiters.md"
