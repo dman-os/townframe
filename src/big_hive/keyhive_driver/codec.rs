@@ -9,6 +9,10 @@
 //!   `1 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ power(1)` for an add, and
 //!   `2 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ retain(1)` for a revocation, where `kind` is `G` for
 //!   a group and `D` for a document.
+//! - **A founding** is a tag (`1` a document, `2` a group), for a document a flag and the 32 bytes
+//!   of the signing key its identity is reserved with, then the coparents and the initial members:
+//!   a count (4 bytes, little endian) and that many `who(32)` for the coparents, and a count and
+//!   that many `who(32) ‖ power(1)` for the members ([`Found::encode`]).
 //! - **An encryption's request** is the change's bytes, the parents, their count and the head
 //!   ([`encode_plain`]).
 //! - **A decryption's answer** is the plaintext and a tag, or the tag alone for a key that has not
@@ -44,6 +48,107 @@ pub enum Membership {
         resource: MemberedId,
         retain_others: bool,
     },
+}
+
+/// What founding a document or a group names beside the founder, who is always an admin: the
+/// `coparents` become admins with it by root edges signed at the founding, and `members` are
+/// added afterwards, each with the power given, in the same operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Founding {
+    pub coparents: Vec<Identifier>,
+    pub members: Vec<(Identifier, Power)>,
+}
+
+/// What a founding made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Founded {
+    /// `created` is false when the document's reserved identity was already held: the founding
+    /// found the one an earlier attempt committed and changed nothing (so its coparents and
+    /// members are those of the first attempt).
+    Document {
+        id: DocumentId,
+        created: bool,
+    },
+    Group {
+        id: GroupId,
+    },
+}
+
+/// What is founded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundKind {
+    /// A document whose identity is the verifying key of `reserved` if it is given, else a fresh
+    /// one.
+    Document {
+        reserved: Option<[u8; 32]>,
+    },
+    Group,
+}
+
+impl Founding {
+    pub(crate) fn encode(&self, kind: FoundKind) -> Vec<u8> {
+        let mut out = Vec::new();
+        match kind {
+            FoundKind::Document { reserved } => {
+                out.push(1);
+                out.push(u8::from(reserved.is_some()));
+                out.extend_from_slice(&reserved.unwrap_or_default());
+            }
+            FoundKind::Group => out.push(2),
+        }
+        let count = |len: usize| {
+            u32::try_from(len)
+                .expect("a founding names fewer than 2^32 principals")
+                .to_le_bytes()
+        };
+        out.extend_from_slice(&count(self.coparents.len()));
+        for who in &self.coparents {
+            out.extend_from_slice(&who.to_bytes());
+        }
+        out.extend_from_slice(&count(self.members.len()));
+        for (who, can) in &self.members {
+            out.extend_from_slice(&who.to_bytes());
+            out.push(*can as u8);
+        }
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> (FoundKind, Self) {
+        let mut at = 0;
+        let mut take = |len: usize| {
+            let part = bytes
+                .get(at..at + len)
+                .expect("a founding payload holds what it says");
+            at += len;
+            part
+        };
+        let kind = match take(1)[0] {
+            1 => {
+                let reserved = take(1)[0] != 0;
+                let key: [u8; 32] = take(32).try_into().expect("32 bytes");
+                FoundKind::Document {
+                    reserved: reserved.then_some(key),
+                }
+            }
+            2 => FoundKind::Group,
+            other => panic!("a founding payload has a kind, not {other}"),
+        };
+        let count = |part: &[u8]| u32::from_le_bytes(part.try_into().expect("4 bytes")) as usize;
+        let identifier = |part: &[u8]| {
+            let key: [u8; 32] = part.try_into().expect("32 bytes");
+            Identifier::from_bytes(key).expect("a founding payload names valid principals")
+        };
+        let coparents = (0..count(take(4))).map(|_| identifier(take(32))).collect();
+        let members = (0..count(take(4)))
+            .map(|_| {
+                let who = identifier(take(32));
+                let can = Power::try_from(take(1)[0]).expect("a founding payload has valid powers");
+                (who, can)
+            })
+            .collect();
+        assert_eq!(at, bytes.len(), "a founding payload has nothing after it");
+        (kind, Self { coparents, members })
+    }
 }
 
 const ADD: u8 = 1;
@@ -215,6 +320,31 @@ mod tests {
         ] {
             assert_eq!(Membership::decode(&change.encode()), change);
         }
+    }
+
+    #[test]
+    fn a_founding_survives_the_byte_form() {
+        let founding = Founding {
+            coparents: vec![id(1), id(2)],
+            members: vec![(id(3), Power::Read), (id(4), Power::Edit)],
+        };
+        for kind in [
+            FoundKind::Document { reserved: None },
+            FoundKind::Document {
+                reserved: Some([9; 32]),
+            },
+            FoundKind::Group,
+        ] {
+            assert_eq!(
+                Founding::decode(&founding.encode(kind)),
+                (kind, founding.clone())
+            );
+        }
+        let empty = Founding::default();
+        assert_eq!(
+            Founding::decode(&empty.encode(FoundKind::Group)),
+            (FoundKind::Group, empty)
+        );
     }
 
     #[test]

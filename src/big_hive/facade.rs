@@ -39,7 +39,12 @@
 //!
 //! A document is named to callers by its keyhive [`DocumentId`], as in `big_repo`; the machines'
 //! `u64` is private to the hive (see [`directory`]). [`BigHive::get_doc`] answers a handle on a
-//! document the hive holds. Founding a document is not here yet.
+//! document the hive holds. [`BigHive::create_doc`] founds one.
+//!
+//! The law of the registry: a number the hive has persisted for a document is one a founding
+//! committed or a peer sent. A founding writes its row in its own transaction, so it cannot
+//! leave one behind by failing or by a crash, and [`BigHive::doc_ids`] never lists a document
+//! whose founding has not committed.
 //!
 //! # What a write is now
 //!
@@ -94,6 +99,7 @@ use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use n0_future::task::JoinHandle;
 use n0_future::task::JoinSet;
+use rand08::RngCore as _;
 use rand08::rngs::OsRng;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::Migration;
@@ -117,11 +123,11 @@ use crate::executor::Fault;
 use crate::executor::Trap;
 use crate::hub::Draining;
 use crate::hub::driver::HubHandle;
-use crate::hub::driver::Network;
 use crate::hub::driver::Registry;
-use crate::hub::driver::Rounds;
 use crate::hub::driver::Spawn;
 use crate::keyhive_driver::Exit;
+use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
@@ -131,8 +137,13 @@ use crate::keyhive_driver::Ref;
 use crate::translate::Translator;
 
 mod directory;
+mod net;
 
 use directory::DocDirectory;
+use net::Connections;
+use net::Peers;
+
+pub use net::NetError;
 
 pub use crate::document::driver::Notified;
 
@@ -140,8 +151,9 @@ pub use crate::document::driver::Notified;
 /// the typed methods of [`BigDocHandle`] put their own in and take it back out.
 type Output = Box<dyn Any + Send>;
 
-/// The hive's peers and principals are not named until its transport exists.
-type Peer = ();
+/// The Hub's peers and principals are subduction peer ids: a peer is the key it signs handshakes
+/// with, and the principal of every session is the node's own.
+type Peer = subduction_core::peer::id::PeerId;
 
 /// What the embedder brings to [`BigHive::open`].
 pub trait Embedder {
@@ -216,33 +228,6 @@ impl<T> DocLookup<T> {
     }
 }
 
-/// Sessions are not opened until the transport exists, so the Hub never dials.
-struct Offline;
-
-impl Network<Peer, Peer> for Offline {
-    async fn dial(&self, _: Peer, _: Peer) -> bool {
-        unreachable!("no peer is connected: the hive has no transport yet")
-    }
-
-    fn close(&self, _: Peer, _: Peer) {
-        unreachable!("no session is open: the hive has no transport yet")
-    }
-
-    fn add_route(&self, _: DocId, _: Peer, _: Peer) {
-        unreachable!("no session is open: the hive has no transport yet")
-    }
-
-    fn remove_route(&self, _: DocId, _: Peer, _: Peer) {
-        unreachable!("no session is open: the hive has no transport yet")
-    }
-}
-
-impl Rounds<Peer> for Offline {
-    async fn round(&self, _: Peer) -> crate::document::Outcome<u64> {
-        unreachable!("no peer is connected: the hive has no transport yet")
-    }
-}
-
 /// Spawns the Document loops the Hub starts, and keeps them to be joined at shutdown, where one
 /// that panicked is reported.
 #[derive(Clone, Default)]
@@ -266,11 +251,20 @@ impl Spawn<Sendable> for Spawner {
 /// Every loop the hive runs, to be stopped in the reverse of the order they were started.
 struct Loops {
     stop_pump: oneshot::Sender<()>,
-    pump: JoinHandle<(async_channel::Receiver<Notice>, mpsc::Receiver<Fault>)>,
+    pump: JoinHandle<Pumped>,
     plans: JoinHandle<()>,
     hub: JoinHandle<()>,
     documents: Spawner,
+    node: net::NodeTasks,
     keyhive: JoinHandle<()>,
+}
+
+/// What the notice pump read from, handed back when it stops so nothing is dropped before the
+/// loops that send to them have ended.
+struct Pumped {
+    notices: async_channel::Receiver<Notice>,
+    faults: mpsc::Receiver<Fault>,
+    lost: async_channel::Receiver<subduction_core::peer::session::Session>,
 }
 
 type Backend<D> =
@@ -283,6 +277,7 @@ type Backend<D> =
 pub struct BigHive<D: SqliteDb> {
     hub: HubHandle<Output, Peer, Peer>,
     keyhive: Handle,
+    peers: Peers<D>,
     directory: DocDirectory<D>,
     us: Identifier,
     #[cfg(test)]
@@ -364,7 +359,7 @@ impl<D: SqliteDb> BigHive<D> {
         let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
             db.clone(),
             executor,
-            trees,
+            trees.clone(),
             parts,
             Translator::<Sendable, _, _>::new(
                 SubductionSigner::from_bytes(&config.node_identity_seed),
@@ -373,6 +368,15 @@ impl<D: SqliteDb> BigHive<D> {
             trap,
         ));
         let cipher = Arc::new(keyhive.clone());
+
+        let (peers, rounds, node_tasks, lost) = Peers::start(
+            SubductionSigner::from_bytes(&config.node_identity_seed),
+            trees.clone(),
+            SqliteKeyline::new(db.clone()),
+            directory.clone(),
+            keyhive.clone(),
+        )
+        .await;
 
         let registry = Arc::new(Registry::default());
         let (plans, plans_loop) = CoordinatorHandle::start(
@@ -395,8 +399,8 @@ impl<D: SqliteDb> BigHive<D> {
             Arc::clone(&backend),
             cipher,
             catalog,
-            Arc::new(Offline),
-            Arc::new(Offline),
+            Arc::new(Connections(peers.clone())),
+            Arc::new(rounds),
             documents.clone(),
             DocumentHandle::start,
             plans,
@@ -405,11 +409,19 @@ impl<D: SqliteDb> BigHive<D> {
         .await;
 
         let (stop_pump, stopped) = oneshot::channel();
-        let pump = n0_future::task::spawn(pump(hub.clone(), notices, faults, stopped));
+        let pump = n0_future::task::spawn(pump(
+            hub.clone(),
+            peers.clone(),
+            notices,
+            faults,
+            lost,
+            stopped,
+        ));
 
         Arc::new(Self {
             hub,
             keyhive,
+            peers,
             directory,
             us,
             #[cfg(test)]
@@ -420,6 +432,7 @@ impl<D: SqliteDb> BigHive<D> {
                 plans: n0_future::task::spawn(plans_loop),
                 hub: n0_future::task::spawn(hub_loop),
                 documents,
+                node: node_tasks,
                 keyhive: keyhive_loop,
             },
             backend,
@@ -439,6 +452,7 @@ impl<D: SqliteDb> BigHive<D> {
         let Self {
             hub,
             keyhive,
+            peers,
             directory,
             loops,
             ..
@@ -453,7 +467,11 @@ impl<D: SqliteDb> BigHive<D> {
             .stop_pump
             .send(())
             .expect("the pump outlives the hive");
-        let (notices, mut faults) = loops.pump.await.expect("the pump ended cleanly");
+        let Pumped {
+            notices,
+            mut faults,
+            lost,
+        } = loops.pump.await.expect("the pump ended cleanly");
         // draining stops every Document (nothing demands one now), which ends the loops
         hub.drain().await;
         drop(hub);
@@ -467,8 +485,11 @@ impl<D: SqliteDb> BigHive<D> {
         while let Some(ended) = std::future::poll_fn(|cx| documents.poll_join_next(cx)).await {
             ended.expect("a document loop ended cleanly");
         }
-        // every other holder of the keyhive driver's handle (the cipher, the catalog) went with
-        // the loops above, so this is the last, and the driver ends
+        // the node's connections go, which reports each session lost to `lost` (held until now)
+        peers.stop(loops.node).await;
+        drop(lost);
+        // every other holder of the keyhive driver's handle (the cipher, the catalog, the node's
+        // handlers) went with the loops above, so this is the last, and the driver ends
         drop(keyhive);
         drop(directory);
         loops.keyhive.await.expect("the keyhive loop ended cleanly");
@@ -482,6 +503,73 @@ impl<D: SqliteDb> BigHive<D> {
     /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
     pub fn local_peer_id(&self) -> Identifier {
         self.us
+    }
+
+    /// The hashes of the keyhive events this hive would send `agent` (what a round carries to it).
+    #[cfg(test)]
+    pub(crate) async fn keyhive_events_for(
+        &self,
+        agent: Identifier,
+    ) -> std::collections::BTreeSet<[u8; 32]> {
+        match self
+            .keyhive
+            .serve(crate::keyhive_boundary::ServeRequest::EventHashesForAgent(
+                agent.to_bytes(),
+            ))
+            .await
+            .expect("keyhive serves")
+        {
+            crate::keyhive_boundary::Served::EventHashesForAgent(hashes) => hashes,
+            other => panic!("EventHashesForAgent answers itself, not {other:?}"),
+        }
+    }
+
+    /// Found a document: a fresh keyhive document with this node as its only admin and no other
+    /// member, empty, and registered under the hive's own name for it. Returns its identity, which
+    /// [`get_doc`](Self::get_doc) takes.
+    ///
+    /// The document's signing key is generated here and reserved, so its identity is known before
+    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The hive's number for
+    /// the document is allocated here and its `hive_document` row is written by that same
+    /// transaction (see the directory's docs), so no registered number exists that no document
+    /// stands behind: a founding that fails, or a crash in the middle of one, leaves no row and
+    /// [`doc_ids`](Self::doc_ids) does not list it.
+    ///
+    /// The founding runs to its end even if this future is dropped, so a caller that gives up
+    /// cannot leave the directory out of step with a founding that committed anyway.
+    pub async fn create_doc(&self) -> Result<DocumentId, LockedError> {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let id = DocumentId::from(Identifier::from(&reserved));
+        let doc = self.directory.reserve(id);
+        let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
+        n0_future::task::spawn(async move {
+            match keyhive
+                .found_document(doc, Some(reserved), &Founding::default())
+                .await
+            {
+                Ok(Founded::Document { id: made, created }) => {
+                    assert!(created, "a fresh key's document is new");
+                    assert_eq!(made, id, "the document's identity is its reserved key's");
+                    directory.settle(doc);
+                    Ok(made)
+                }
+                Ok(Founded::Group { .. }) => panic!("a document founding makes a document"),
+                Err(error) => {
+                    directory.release(doc);
+                    Err(error)
+                }
+            }
+        })
+        .await
+        .expect("the founding task does not panic")
+    }
+
+    /// The documents this hive holds: every one registered, founded here or sent by a peer, in
+    /// no particular order.
+    pub fn doc_ids(&self) -> Vec<DocumentId> {
+        self.directory.documents()
     }
 
     /// A handle on the document `document_id`, running it (hydrating it from storage) while the
@@ -565,27 +653,30 @@ impl<D: SqliteDb> BigHive<D> {
 
 /// Forward what the keyhive driver tells the Hub, and turn a trapped storage fault into a panic.
 /// Ends when told to, handing back what it read from so nothing is dropped before the driver ends.
-async fn pump(
+async fn pump<D: SqliteDb>(
     hub: HubHandle<Output, Peer, Peer>,
+    peers: Peers<D>,
     notices: async_channel::Receiver<Notice>,
     mut faults: mpsc::Receiver<Fault>,
+    lost: async_channel::Receiver<subduction_core::peer::session::Session>,
     stopped: oneshot::Receiver<()>,
-) -> (async_channel::Receiver<Notice>, mpsc::Receiver<Fault>) {
+) -> Pumped {
     let mut stopped = stopped.fuse();
     loop {
         futures::select! {
             notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
                 Notice::EpochMoved { docs } => hub.epoch_moved(docs),
-                Notice::Notify { .. } => {
-                    unimplemented!("a session notice needs a session, and none opens before the transport exists")
-                }
+                Notice::Notify { session, .. } => peers.notified(&hub, session),
+            },
+            session = lost.recv().fuse() => {
+                peers.lost(&hub, session.expect("the node outlives the pump")).await
             },
             fault = faults.recv().fuse() => {
                 panic!("a storage fault was trapped, the hive is torn down: {fault:?}")
             },
             stopped = stopped => {
                 stopped.expect("the hive outlives the pump");
-                return (notices, faults);
+                return Pumped { notices, faults, lost };
             }
         }
     }

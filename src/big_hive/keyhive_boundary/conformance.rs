@@ -1,8 +1,9 @@
 //! Full-graph conformance of [`KeyhiveBoundary`] with the Quint model `spec/boundary.qnt`.
 //!
-//! TLC enumerates the whole reachable graph of two of the model's configurations (`graph`: two
-//! encryptions at once, `graphDecrypt`: an encryption beside a decryption) and `spec/boundary.py`
-//! exports them as `spec/boundary.graph.json` and `spec/decrypt.graph.json` (how to regenerate
+//! TLC enumerates the whole reachable graph of three of the model's configurations (`graph`: two
+//! encryptions at once, `graphDecrypt`: an encryption beside a decryption, `graphServe`: an
+//! encryption beside a serve) and `spec/boundary.py`
+//! exports them as `spec/boundary.graph.json` and `spec/decrypt.graph.json` and `spec/serve.graph.json` (how to regenerate
 //! them: `spec/README.md`). A node is the machine and its driver's state, an edge is one input of the
 //! machine (or one step of the environment that is no input) with its flush, and carries the
 //! commands the machine emits. [`Rig`] is the driver: it keeps the calls the machine has out
@@ -27,6 +28,11 @@ use super::*;
 
 const ENCRYPTIONS: &str = include_str!("spec/boundary.graph.json");
 const WITH_DECRYPT: &str = include_str!("spec/decrypt.graph.json");
+const WITH_SERVE: &str = include_str!("spec/serve.graph.json");
+const LOCKED_KINDS: &str = include_str!("spec/locked.graph.json");
+
+/// The one session of a configuration with contact cards, open from the start.
+const CARD_SESSION: SessionId = 1;
 
 /// The payload of every decryption, so a held request is told apart from an encryption's.
 const DECRYPT_PAYLOAD: u8 = 0xD0;
@@ -38,6 +44,9 @@ struct Shape {
     slots: usize,
     max_locked: u64,
     decrypt: bool,
+    serve: bool,
+    card: bool,
+    found: bool,
 }
 
 struct Graph {
@@ -61,6 +70,15 @@ impl Graph {
             slots: config["slots"].as_u64().unwrap() as usize,
             max_locked: config["max_locked"].as_u64().unwrap(),
             decrypt: config["decrypt"].as_bool().unwrap(),
+            serve: config
+                .get("serve")
+                .is_some_and(|serve| serve.as_bool().unwrap()),
+            card: config
+                .get("card")
+                .is_some_and(|card| card.as_bool().unwrap()),
+            found: config
+                .get("found")
+                .is_some_and(|found| found.as_bool().unwrap()),
         };
         let list = |key: &str| json[key].as_array().unwrap().clone();
         let edges: Vec<Vec<(usize, usize, usize)>> = list("edges")
@@ -153,6 +171,9 @@ struct Rig {
     hydrating: BTreeMap<usize, CallId>,
     encrypting: BTreeMap<usize, CallId>,
     decrypting: Option<CallId>,
+    serving: Option<CallId>,
+    /// The document the locked operation asked for founds, while it is out.
+    founding: Option<u64>,
     applying: BTreeMap<usize, CallId>,
     /// The locked operation's call out, and what it is: `lock`, `begin`, `run`, `commit`,
     /// `rollback` or `reopen`.
@@ -174,9 +195,13 @@ struct Rig {
 
 impl Rig {
     fn new(shape: Shape) -> Self {
+        let mut m = KeyhiveBoundary::new(Config::default());
+        if shape.card {
+            m.session_opened(CARD_SESSION);
+        }
         Self {
             shape,
-            m: KeyhiveBoundary::new(Config::default()),
+            m,
             now: Instant::now(),
             next_call: 1000,
             slot_of_call: BTreeMap::new(),
@@ -185,6 +210,8 @@ impl Rig {
             hydrating: BTreeMap::new(),
             encrypting: BTreeMap::new(),
             decrypting: None,
+            serving: None,
+            founding: None,
             applying: BTreeMap::new(),
             locked_call: None,
             epoch: vec![0; shape.docs],
@@ -265,6 +292,59 @@ impl Rig {
             (None, Some(doc)) => format!("out@{doc}"),
             (Some(_), Some(_)) => panic!("a decryption is held and out"),
         };
+        assert!(
+            self.m.serving_held.len() + self.m.serving.len() <= 1,
+            "one serve at a time"
+        );
+        let srv = match (self.m.serving_held.is_empty(), self.m.serving.is_empty()) {
+            _ if !self.shape.serve => String::new(),
+            (true, true) => " srv=free".to_string(),
+            (false, true) => " srv=held".to_string(),
+            (true, false) => " srv=out".to_string(),
+            (false, false) => panic!("a serve is held and out"),
+        };
+        let kinds = if self.shape.card {
+            format!(
+                " qc={} ac={} card={}",
+                u8::from(
+                    self.m
+                        .queue
+                        .iter()
+                        .any(|queued| { matches!(queued.op, Some(LockedOp::ContactCard { .. })) })
+                ),
+                u8::from(
+                    self.m
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.card.is_some())
+                ),
+                u8::from(self.m.has_card(CARD_SESSION)),
+            )
+        } else {
+            String::new()
+        };
+        let kinds = if self.shape.found {
+            let doc = |op: Option<&LockedOp>| match op {
+                Some(LockedOp::Found { doc: Some(doc), .. }) => *doc as i64,
+                _ => -1,
+            };
+            format!(
+                "{kinds} qf={} af={}",
+                self.m
+                    .queue
+                    .iter()
+                    .map(|q| doc(q.op.as_ref()))
+                    .max()
+                    .unwrap_or(-1),
+                self.m
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.founds)
+                    .map_or(-1, |d| d as i64),
+            )
+        } else {
+            kinds
+        };
         let act = match self.m.active.as_ref().map(|active| &active.phase) {
             None => "none",
             Some(Phase::Locking(_)) => "locking",
@@ -275,7 +355,7 @@ impl Rig {
             Some(Phase::Reopening(_)) => "reopening",
         };
         format!(
-            "docs={docs} ev={evict} enc={} dec={dec} q={} act={act} epoch={} und={} left={} bump={}",
+            "docs={docs} ev={evict} enc={} dec={dec}{srv}{kinds} q={} act={act} epoch={} und={} left={} bump={}",
             enc.join(","),
             self.m.queue.len(),
             digits(&mut self.epoch.iter().map(|epoch| epoch.to_string())),
@@ -306,7 +386,18 @@ impl Rig {
                     push(json!({"kind": "req_dec", "doc": doc}));
                 }
             }
+            if self.shape.serve {
+                push(json!({"kind": "req_srv"}));
+            }
             push(json!({"kind": "req_locked"}));
+            if self.shape.card {
+                push(json!({"kind": "req_card"}));
+            }
+            if self.shape.found {
+                for doc in 0..self.shape.docs {
+                    push(json!({"kind": "req_found", "doc": doc}));
+                }
+            }
             return events;
         }
         for slot in 0..self.shape.slots {
@@ -357,8 +448,26 @@ impl Rig {
                 }
             }
         }
+        if self.shape.serve {
+            if self.m.serving_held.is_empty() && self.serving.is_none() {
+                push(json!({"kind": "req_srv"}));
+            }
+            if self.serving.is_some() {
+                for res in results(&["done", "refused", "fail"]) {
+                    push(json!({"kind": "srv", "res": res}));
+                }
+            }
+        }
         if self.left > 0 && self.m.queue.is_empty() {
             push(json!({"kind": "req_locked"}));
+            if self.shape.card {
+                push(json!({"kind": "req_card"}));
+            }
+            if self.shape.found {
+                for doc in 0..self.shape.docs {
+                    push(json!({"kind": "req_found", "doc": doc}));
+                }
+            }
         }
         for doc in self.hydrating.keys() {
             for res in results(&["done", "fail"]) {
@@ -431,6 +540,39 @@ impl Rig {
             "req_dec" => {
                 let call = self.fresh_call();
                 self.m.decrypt(call, doc, vec![DECRYPT_PAYLOAD]);
+            }
+            "req_srv" => {
+                let call = self.fresh_call();
+                self.m.serve(call, ServeRequest::TotalOps);
+            }
+            "srv" => {
+                let call = self.serving.take().unwrap();
+                self.m.served(call, Self::ended(res, Served::TotalOps(0)));
+            }
+            "req_found" => {
+                if !self.m.is_trapped() {
+                    self.left -= 1;
+                }
+                self.founding = Some(doc);
+                self.m.locked(
+                    1,
+                    LockedOp::Found {
+                        doc: Some(doc),
+                        spec: vec![],
+                    },
+                );
+            }
+            "req_card" => {
+                if !self.m.is_trapped() {
+                    self.left -= 1;
+                }
+                self.m.locked(
+                    1,
+                    LockedOp::ContactCard {
+                        from: CARD_SESSION,
+                        card: vec![],
+                    },
+                );
             }
             "req_locked" => {
                 if !self.m.is_trapped() {
@@ -600,7 +742,11 @@ impl Rig {
             Command::ReleaseLock => json!({"kind": "ReleaseLock"}),
             Command::Reply { ticket, result } => {
                 assert_eq!(ticket, 1);
-                json!({"kind": "Reply", "arg": if result.is_ok() { "ok" } else { "refused" }})
+                match (result, self.founding.take()) {
+                    (Ok(()), Some(doc)) => json!({"kind": "Reply", "arg": "found", "doc": doc}),
+                    (Ok(()), None) => json!({"kind": "Reply", "arg": "ok"}),
+                    (Err(Refused), _) => json!({"kind": "Reply", "arg": "refused"}),
+                }
             }
             Command::Encrypted { call, outcome } => {
                 let slot = self.slot_of_call[&call];
@@ -617,6 +763,16 @@ impl Rig {
                 Outcome::Done(_) => json!({"kind": "Decrypted", "arg": "done"}),
                 Outcome::Failed => json!({"kind": "Decrypted", "arg": "failed"}),
                 other => panic!("a decryption never answers {other:?}"),
+            },
+            Command::Serve { call, request } => {
+                assert_eq!(request, ServeRequest::TotalOps);
+                self.serving = Some(call);
+                json!({"kind": "Serve"})
+            }
+            Command::Served { outcome, .. } => match outcome {
+                Outcome::Done(_) => json!({"kind": "Served", "arg": "done"}),
+                Outcome::Failed => json!({"kind": "Served", "arg": "failed"}),
+                other => panic!("a serve never answers {other:?}"),
             },
             Command::Trap { during } => json!({"kind": "Trap", "arg": format!("{during:?}")}),
             other
@@ -647,6 +803,11 @@ fn check_graph(fixture: &str) {
         graph.events.iter().any(|event| event["kind"] == "req_dec"),
         graph.shape.decrypt,
         "the graph has decryptions exactly when its configuration says so"
+    );
+    assert_eq!(
+        graph.events.iter().any(|event| event["kind"] == "req_srv"),
+        graph.shape.serve,
+        "the graph has serves exactly when its configuration says so"
     );
     assert_eq!(
         Rig::new(graph.shape).project(),
@@ -702,12 +863,25 @@ fn every_edge_matches_the_model_with_a_decryption() {
 }
 
 #[test]
+fn every_edge_matches_the_model_with_contact_cards() {
+    check_graph(LOCKED_KINDS);
+}
+
+#[test]
+fn every_edge_matches_the_model_with_a_serve() {
+    check_graph(WITH_SERVE);
+}
+
+#[test]
 fn a_trapped_machine_ignores_every_input() {
     let shape = Shape {
         docs: 2,
         slots: 1,
         max_locked: 1,
         decrypt: false,
+        serve: false,
+        card: false,
+        found: false,
     };
     let mut rig = Rig::new(shape);
     rig.apply(&json!({"kind": "req_enc", "slot": 0, "doc": 0}));
@@ -717,6 +891,7 @@ fn a_trapped_machine_ignores_every_input() {
     assert!(m.is_trapped());
     m.prepare_encrypt(1, 0, vec![]);
     m.decrypt(2, 0, vec![]);
+    m.serve(4, ServeRequest::TotalOps);
     m.locked(3, LockedOp::Membership(vec![]));
     m.evict(0);
     m.session_opened(7);
@@ -726,6 +901,7 @@ fn a_trapped_machine_ignores_every_input() {
     m.hydrated(0, Ended::Done(()));
     m.encrypted(0, Ended::StoreFailed);
     m.decrypted(0, Ended::StoreFailed);
+    m.served(0, Ended::StoreFailed);
     m.applied(0, Ended::StoreFailed);
     m.lock_acquired(0);
     m.began(0, Ended::StoreFailed);

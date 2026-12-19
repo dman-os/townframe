@@ -10,6 +10,7 @@ use std::sync::Arc;
 use automerge::transaction::Transactable;
 use big_automata::rev::Rev;
 use keyhive_codec::traits::Encode;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -20,7 +21,7 @@ use super::world::DOC;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
-use super::world::introduction;
+use super::world::found;
 use super::world::peer;
 use super::world::quick;
 use crate::backend::Backend;
@@ -50,12 +51,12 @@ const SOURCE: u64 = 7;
 
 /// The Document and coordinator loops over `db`, with `handle` their cipher and `scene`'s
 /// document their keyhive document.
-pub(super) async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hive<Handle> {
+pub(super) async fn hive_on(db: &Database, handle: &Handle, khdoc: DocumentId) -> Hive<Handle> {
     Hive::with(
         db.clone(),
         Arc::new(Rig::on(db.clone()).await),
         Arc::new(handle.clone()),
-        TestDirectory::of([(DOC as u8, scene.doc)]),
+        TestDirectory::of([(DOC as u8, khdoc)]),
     )
     .await
 }
@@ -64,11 +65,10 @@ pub(super) async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hi
 fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
     local(async {
         let world = World::on(fresh_db().await).await;
-        let scene = world.founded().await;
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
-            joined(&handle, &scene).await;
-            let mut hive = hive_on(&db, &handle, &scene).await;
+            let khdoc = found(&handle).await;
+            let mut hive = hive_on(&db, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let written = doc
@@ -110,11 +110,10 @@ fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
 fn two_writes_queued_together_each_find_the_previous_ones_key_stored() {
     local(async {
         let world = World::on(fresh_db().await).await;
-        let scene = world.founded().await;
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
-            joined(&handle, &scene).await;
-            let mut hive = hive_on(&db, &handle, &scene).await;
+            let khdoc = found(&handle).await;
+            let mut hive = hive_on(&db, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             // Both are queued before the first commits, so the second is made (on the first's
@@ -152,11 +151,10 @@ fn two_writes_queued_together_each_find_the_previous_ones_key_stored() {
 fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_machine() {
     local(async {
         let world = World::on(fresh_db().await).await;
-        let scene = world.founded().await;
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
-            joined(&handle, &scene).await;
-            let mut hive = hive_on(&db, &handle, &scene).await;
+            let khdoc = found(&handle).await;
+            let mut hive = hive_on(&db, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             // each change names the one before as a predecessor, so each is encrypted only
             // once the one before is committed and its key applied
@@ -187,19 +185,20 @@ fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_
 /// change prepared after it is encrypted under the rotated key, and the commits are the change DAG.
 async fn burst_beside_a_membership_change(together: bool) {
     let world = World::on(fresh_db().await).await;
-    let scene = world.founded().await;
     let db = world.db.clone();
     let third = peer().await;
-    let intro = introduction(&third).await;
-    let add = Membership::Add {
-        who: third.id().into(),
-        resource: MemberedId::DocumentId(scene.doc),
-        can: Power::Read,
-    };
     let (_, exit) = driven(&world, quick(), async |handle, _| {
-        joined(&handle, &scene).await;
-        handle.ingest(SOURCE, &intro).await.unwrap();
-        let mut hive = hive_on(&db, &handle, &scene).await;
+        let khdoc = found(&handle).await;
+        handle
+            .receive_contact_card(SOURCE, &third.get_existing_contact_card().await)
+            .await
+            .unwrap();
+        let add = Membership::Add {
+            who: third.id().into(),
+            resource: MemberedId::DocumentId(khdoc),
+            can: Power::Read,
+        };
+        let mut hive = hive_on(&db, &handle, khdoc).await;
         let doc = hive.start(DOC as u8).await;
         let chain = author_chain(&["a", "b", "c", "d"]);
         if together {
@@ -246,11 +245,7 @@ fn a_burst_with_a_membership_change_landing_among_its_changes_reads_back() {
 /// A change a founder made and encrypted on its own keyhive, as the write of document `doc` that
 /// commits it to our tree. The encryption is the founder's now: the keyhive events it leaves for
 /// us (a rotation, say) exist from here on, whenever the commit lands.
-pub(crate) async fn remote_write(
-    doc: DocId,
-    scene: &Scene,
-    change: &automerge::Change,
-) -> Write {
+pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::Change) -> Write {
     let encrypted = scene
         .founder
         .try_encrypt_content(scene.doc, &change.hash().0, &[], &change.clone().bytes())
@@ -314,7 +309,7 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
                 .unwrap()
                 .into_keys()
                 .collect();
-            let mut hive = hive_on(&db, &handle, &scene).await;
+            let mut hive = hive_on(&db, &handle, scene.doc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let mut heard = doc.subscribe();
@@ -325,13 +320,7 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
             // must hear of it whichever it is.
 
             // the founder writes, which leaves keyhive events we have not been sent
-            let rev = remote_commit(
-                &hive.backend,
-                DOC,
-                &scene,
-                &made_change("remote", "1"),
-            )
-            .await;
+            let rev = remote_commit(&hive.backend, DOC, &scene, &made_change("remote", "1")).await;
             doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
                 tree: Some(rev),
                 ..Default::default()
@@ -391,11 +380,10 @@ fn a_compressible_change_is_stored_compressed_and_reads_back_on_a_fresh_machine(
     );
     local(async {
         let world = World::on(fresh_db().await).await;
-        let scene = world.founded().await;
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
-            joined(&handle, &scene).await;
-            let mut hive = hive_on(&db, &handle, &scene).await;
+            let khdoc = found(&handle).await;
+            let mut hive = hive_on(&db, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let value = text.clone();

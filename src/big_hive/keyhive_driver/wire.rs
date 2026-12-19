@@ -52,10 +52,7 @@ service_core_rs::declare_service_protocol! {
 /// What the keyhive driver's forwarder calls on a peer.
 pub trait KeyhiveNotifyClient {
     /// Send the hint over `session`'s connection. `Err` is the transport's.
-    fn changed(
-        &self,
-        session: SessionId,
-    ) -> impl Future<Output = Result<(), KeyhiveNotifyError>>;
+    fn changed(&self, session: SessionId) -> impl Future<Output = Result<(), KeyhiveNotifyError>>;
 }
 
 /// A hint that did not reach the peer.

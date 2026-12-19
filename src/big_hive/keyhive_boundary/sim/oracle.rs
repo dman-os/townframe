@@ -11,6 +11,10 @@ use super::*;
 /// The operation whose transaction is open.
 struct Tx {
     ticket: Option<Ticket>,
+    /// The session whose contact card the operation takes.
+    card: Option<SessionId>,
+    /// The document the operation founds.
+    founds: Option<DocId>,
     events: Vec<(EventId, Option<SessionId>)>,
     prekeys: usize,
 }
@@ -35,6 +39,10 @@ pub(super) struct Oracle {
     /// Keyhive calls out (encrypt, decrypt, apply) with their document: they hold the shared
     /// lock while out, and nothing else does.
     dec: BTreeMap<u64, DocId>,
+    /// Serves out, which hold the shared lock like the calls above.
+    serving: BTreeSet<u64>,
+    /// The calls the sim asked a serve with, answered once each (law 11).
+    serve_asks: BTreeSet<u64>,
     /// Applies out, with their document (law 10).
     applying: BTreeMap<u64, DocId>,
     /// Preparations settled as applied, whose apply has not been issued.
@@ -49,6 +57,10 @@ pub(super) struct Oracle {
     /// Sessions that were connected when an event committed and still owe an answer for it.
     owed: BTreeSet<(SessionId, EventId)>,
     committed_tickets: BTreeSet<Ticket>,
+    /// Documents whose founding committed and that keyhive still holds loaded (law 13).
+    founded: BTreeSet<DocId>,
+    /// Sessions whose contact card committed while they were open (law 12).
+    cards: BTreeSet<SessionId>,
 }
 
 impl Oracle {
@@ -66,6 +78,8 @@ impl Oracle {
             hydrating: BTreeSet::new(),
             enc: BTreeMap::new(),
             dec: BTreeMap::new(),
+            serving: BTreeSet::new(),
+            serve_asks: BTreeSet::new(),
             applying: BTreeMap::new(),
             apply_pending: BTreeSet::new(),
             token_epoch: BTreeMap::new(),
@@ -77,7 +91,19 @@ impl Oracle {
             delivered: BTreeSet::new(),
             owed: BTreeSet::new(),
             committed_tickets: BTreeSet::new(),
+            founded: BTreeSet::new(),
+            cards: BTreeSet::new(),
         }
+    }
+
+    /// Whether the session's contact card committed while it was open.
+    pub fn has_card(&self, session: SessionId) -> bool {
+        self.cards.contains(&session)
+    }
+
+    /// Whether the machine issued a [`Command::Trap`].
+    pub fn trapped(&self) -> bool {
+        self.trapped
     }
 
     pub fn level(&self) -> usize {
@@ -98,6 +124,7 @@ impl Oracle {
 
     pub fn session_closed(&mut self, session: SessionId) {
         self.connected.remove(&session);
+        self.cards.remove(&session);
         self.owed.retain(|(s, _)| *s != session);
     }
 
@@ -121,6 +148,10 @@ impl Oracle {
         match command {
             Command::Hydrate { doc, .. } => {
                 keyhive_call(self, "a hydration");
+                assert!(
+                    !self.founded.contains(doc),
+                    "a founded document is hydrated though keyhive holds it loaded (law 13)"
+                );
                 assert!(!self.loaded.contains(doc), "a loaded document is hydrated");
                 assert!(self.hydrating.insert(*doc), "one hydration per document");
             }
@@ -144,6 +175,11 @@ impl Oracle {
                 );
                 self.dec.insert(*call, *doc);
             }
+            Command::Serve { call, .. } => {
+                keyhive_call(self, "a serve");
+                self.serving.insert(*call);
+            }
+            Command::Served { call, .. } => self.on_served(*call),
             Command::ApplyEncrypt { call, token } => {
                 keyhive_call(self, "an apply");
                 assert!(
@@ -175,11 +211,12 @@ impl Oracle {
                     "a document with a preparation is evicted"
                 );
                 self.loaded.remove(doc);
+                self.founded.remove(doc);
             }
             Command::AcquireLock { .. } => {
                 assert!(!self.exclusive, "a lock taken twice");
                 assert!(
-                    self.dec.is_empty() && self.hydrating.is_empty(),
+                    self.dec.is_empty() && self.serving.is_empty() && self.hydrating.is_empty(),
                     "the lock is taken exclusively with a keyhive call in flight (law 3)"
                 );
                 self.exclusive = true;
@@ -252,6 +289,14 @@ impl Oracle {
         }
     }
 
+    /// A serve's answer goes to the call that asked, once (law 11).
+    fn on_served(&mut self, call: u64) {
+        assert!(
+            self.serve_asks.remove(&call),
+            "a serve is answered to the call that asked it, once (law 11)"
+        );
+    }
+
     /// A notification: to a connected session, of events Keyline granted it, never its own, once.
     fn on_notify(&mut self, session: SessionId, events: &[EventId]) {
         assert!(
@@ -264,8 +309,11 @@ impl Oracle {
                 granted.contains(event),
                 "session {session} is told of event {event}, which Keyline did not grant it (law 4)"
             );
+            let source = self.source.get(event).unwrap_or_else(|| {
+                panic!("event {event} is told though no commit made it durable (law 1)")
+            });
             assert!(
-                self.source[event] != Some(session),
+                *source != Some(session),
                 "event {event} is sent back to its source, session {session} (law 4)"
             );
             assert!(
@@ -315,6 +363,14 @@ impl Oracle {
         self.dec.remove(&call);
     }
 
+    pub fn serve_asked(&mut self, call: u64) {
+        self.serve_asks.insert(call);
+    }
+
+    pub fn served(&mut self, call: u64, _ended: &Ended<Served>) {
+        self.serving.remove(&call);
+    }
+
     pub fn applied(&mut self, call: u64, token: u64, ended: &Ended<()>) {
         self.dec.remove(&call);
         self.applying.remove(&call);
@@ -327,19 +383,30 @@ impl Oracle {
     pub fn began(&mut self, _ended: &Ended<()>) {
         self.tx = Some(Tx {
             ticket: None,
+            card: None,
+            founds: None,
             events: vec![],
             prekeys: self.level,
         });
         self.ran_ok = false;
     }
 
-    pub fn ran(&mut self, ticket: Option<Ticket>, refill: bool, ended: &Ended<Report>) {
+    pub fn ran(
+        &mut self,
+        ticket: Option<Ticket>,
+        card: Option<SessionId>,
+        founds: Option<DocId>,
+        refill: bool,
+        ended: &Ended<Report>,
+    ) {
         match ended {
             Ended::Done(report) => {
                 // keyhive's memory holds the operation now, and the database does not yet
                 self.dirty = true;
                 self.ran_ok = true;
                 self.loaded.extend(report.hydrated.iter().copied());
+                // the founded document is in keyhive's memory once the run ends
+                self.loaded.extend(founds);
                 if refill {
                     assert!(
                         report.prekeys >= self.floor,
@@ -348,6 +415,8 @@ impl Oracle {
                 }
                 self.tx = Some(Tx {
                     ticket,
+                    card,
+                    founds,
                     events: report.events.clone(),
                     prekeys: report.prekeys,
                 });
@@ -368,6 +437,14 @@ impl Oracle {
             if let Some(ticket) = tx.ticket {
                 self.committed_tickets.insert(ticket);
             }
+            if let Some(session) = tx.card
+                && self.connected.contains(&session)
+            {
+                self.cards.insert(session);
+            }
+            if let Some(doc) = tx.founds {
+                self.founded.insert(doc);
+            }
             self.commit_events(tx.events);
         }
     }
@@ -382,6 +459,7 @@ impl Oracle {
     pub fn reopened(&mut self, ended: &Ended<()>) {
         if *ended == Ended::Done(()) {
             self.loaded.clear();
+            self.founded.clear();
             self.dirty = false;
             // the new instance holds none of the preparations: settled ones are not applied
             for token in std::mem::take(&mut self.apply_pending) {
@@ -438,6 +516,8 @@ impl Oracle {
         );
         assert!(
             self.enc.is_empty()
+                && self.serving.is_empty()
+                && self.serve_asks.is_empty()
                 && self.dec.is_empty()
                 && self.apply_pending.is_empty()
                 && self.hydrating.is_empty()

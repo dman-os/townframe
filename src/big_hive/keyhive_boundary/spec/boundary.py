@@ -4,6 +4,7 @@
 
     python3 boundary.py regen          # rewrite boundary.graph.json (run inside `nix develop`)
     python3 boundary.py regen --check  # fail if the checked-in fixture is stale
+    python3 boundary.py regen graphLocked  # rewrite only that module's fixture
 
 How: `quint compile --target=tlaplus` turns the model into TLA+; TLC (bundled in Apalache's jar,
 which ships with quint) enumerates it with `VIEW <<mach, envr>>`, so a node is the machine and
@@ -26,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 GRAPHS = [
     ("graph", "boundary.graph.json", {"docs": 2, "slots": 2, "max_locked": 1, "decrypt": False}),
     ("graphDecrypt", "decrypt.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": True}),
+    ("graphServe", "serve.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "serve": True}),
+    ("graphLocked", "locked.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "card": True, "found": True}),
 ]
 
 
@@ -63,11 +66,16 @@ def tlc_edges(main: str) -> tuple[list[str], str]:
         (tmp / f"{main}.tla").write_text(tla.replace(":=", "="))
         (tmp / "BoundaryEdges.tla").write_text(wrapper(main))
         (tmp / "BoundaryEdges.cfg").write_text(CFG)
-        out = subprocess.run(
+        run = subprocess.run(
             ["java", "-Xmx8G", "-Xss515m", "-XX:+UseParallelGC", "-cp", str(find_jar()), "tlc2.TLC",
              "-workers", "1", "-metadir", str(tmp / "meta"), "BoundaryEdges.tla"],
-            cwd=tmp, check=True, capture_output=True, text=True,
-        ).stdout
+            cwd=tmp, capture_output=True, text=True,
+        )
+        # TLC's own diagnosis (an invariant, a type error in the model) is on its stdout.
+        assert run.returncode == 0, f"TLC exited {run.returncode}:\n" + "\n".join(
+            line for line in run.stdout.splitlines() if not line.startswith("<<")
+        )[-3000:]
+        out = run.stdout
     assert '<< "EDGE",' in out, "TLC printed no edge:\n" + out[-3000:]
     # TLC pretty-prints each value over several lines; an edge starts at a line-initial `<<`.
     chunks = re.split(r'(?m)^(?=<< "EDGE",)', out)
@@ -158,7 +166,7 @@ def canon(x) -> str:
     return json.dumps(x, sort_keys=True, separators=(",", ":"))
 
 
-def node(m, env) -> str:
+def node(m, env, config) -> str:
     """The node of a (machine, environment) pair, as the text `conformance.rs` projects the Rust
     machine and its driver to. A trapped machine is one node, whatever else it held."""
     if m["trapped"]:
@@ -174,8 +182,14 @@ def node(m, env) -> str:
             slots.append(f"{t['phase']}@{t['doc']}{lost}[e{ep}{flags}]")
     dec = m["dec"]
     dec = "free" if dec["phase"] == "free" else f"{dec['phase']}@{dec['doc']}"
+    # the serve slot is part of the node only where the configuration has one
+    srv = f" srv={m['srv']}" if config.get("serve") else ""
+    # the kinds of the locked operations are part of the node only where the configuration has them
+    kinds = (f" qc={int(m['qcard'])} ac={int(m['acard'])} card={int(m['card'])}"
+             if config.get("card") else "")
+    kinds += f" qf={m['qf']} af={m['af']}" if config.get("found") else ""
     digits = lambda xs: "".join(str(x) for x in xs)
-    return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec} "
+    return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec}{srv}{kinds} "
             f"q={m['queued']} act={m['act']} epoch={digits(env['epoch'])} und={digits(env['underiv'])} "
             f"left={env['left']} "
             f"bump={digits(env['pendBump'])}")
@@ -184,14 +198,14 @@ def node(m, env) -> str:
 
 # The fields of an event and of a command that mean something for its kind.
 EVENT_FIELDS = {
-    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_locked": (),
-    "hydrate": ("doc", "res"), "encrypt": ("slot", "res"), "decrypt": ("res",),
+    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_srv": (), "req_card": (), "req_found": ("doc",), "req_locked": (),
+    "hydrate": ("doc", "res"), "encrypt": ("slot", "res"), "decrypt": ("res",), "srv": ("res",),
     "apply": ("slot", "res"), "lock": (), "begin": ("res",), "run": ("res",),
     "commit": ("res",), "rollback": ("res",), "reopen": ("res",), "land": ("slot",),
     "settle": ("slot", "ok"), "evict": ("doc",),
 }
 CMD_FIELDS = {
-    "Hydrate": ("doc",), "Encrypt": ("slot", "doc"), "Decrypt": ("doc",),
+    "Hydrate": ("doc",), "Encrypt": ("slot", "doc"), "Decrypt": ("doc",), "Serve": (), "Served": ("arg",),
     "ApplyEncrypt": ("slot",), "DropEncrypt": ("slot",), "Evict": ("doc",),
     "AcquireLock": (), "Begin": (), "Run": (), "Commit": (), "Rollback": (), "Reopen": (),
     "ReleaseLock": (), "Reply": ("arg",), "Encrypted": ("slot", "arg"), "Decrypted": ("arg",),
@@ -213,6 +227,8 @@ def cmds(cs):
         o = {"kind": c["kind"]} | {f: c[f] for f in CMD_FIELDS[c["kind"]]}
         if c["kind"] == "Encrypted" and c["arg"] == "done":
             o["epoch"] = c["epoch"]
+        if c["kind"] == "Reply" and c["arg"] == "found":
+            o["doc"] = c["doc"]
         out.append(o)
     return sorted(out, key=canon)
 
@@ -222,7 +238,7 @@ def build(main: str, config: dict) -> dict:
     raw = []
     for line in edge_lines:
         _, m, env, ev, cs, m2, env2 = plain(parse(line))
-        raw.append((node(m, env), event(ev), cmds(cs), node(m2, env2)))
+        raw.append((node(m, env, config), event(ev), cmds(cs), node(m2, env2, config)))
     init = raw[0][0]
     # TLC's first edge is from the initial state.
     nodes = sorted({r[0] for r in raw} | {r[3] for r in raw})
@@ -267,7 +283,11 @@ def main():
     args = sys.argv[1:]
     if not args or args[0] != "regen":
         sys.exit(__doc__)
+    # `regen graphLocked` rewrites only the named modules' fixtures, for a model under development
+    only = [a for a in args[1:] if not a.startswith("--")]
     for module, fixture, config in GRAPHS:
+        if only and module not in only:
+            continue
         graph = build(module, config)
         text = dump(graph)
         n_edges = sum(len(row) // 3 for row in graph["edges"])

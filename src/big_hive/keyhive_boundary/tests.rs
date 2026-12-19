@@ -677,3 +677,152 @@ fn law_2_a_preparation_made_before_a_reopen_is_not_applied_after_it() {
     assert!(!sim.log.iter().any(|c| c.starts_with("ApplyEncrypt")));
     sim.quiesce();
 }
+
+#[test]
+fn a_serve_needs_no_hydration_and_is_answered_to_its_asker() {
+    let mut sim = Sim::new(1, None);
+    let ask = sim.serve();
+    assert_eq!(sim.kinds(), ["serve"], "a serve names no document");
+    assert!(sim.complete_kind("serve", 0));
+    assert!(sim.m.docs.is_empty(), "serving loads nothing");
+    assert!(
+        sim.log
+            .iter()
+            .any(|c| c.starts_with(&format!("Served {{ call: {ask}, outcome: Done"))),
+        "{:?}",
+        sim.log
+    );
+    sim.quiesce();
+}
+
+#[test]
+fn a_refused_serve_is_answered_failed_and_a_store_failure_traps() {
+    let mut sim = Sim::new(1, None);
+    sim.serve();
+    assert!(sim.complete_kind("serve", 1));
+    assert!(
+        sim.log
+            .iter()
+            .any(|c| c.starts_with("Served") && c.contains("Failed"))
+    );
+    sim.serve();
+    assert!(sim.complete_kind("serve", 2));
+    assert!(sim.m.is_trapped());
+}
+
+#[test]
+fn law_3_a_serve_in_flight_holds_the_lock_off_and_a_locked_operation_holds_serves_back() {
+    let mut sim = Sim::new(1, None);
+    sim.serve();
+    let ticket = sim.locked(None);
+    assert_eq!(sim.kinds(), ["serve"], "the lock waits for the serve");
+    assert!(sim.complete_kind("serve", 0));
+    assert_eq!(sim.kinds(), ["lock"]);
+    // a serve asked for meanwhile waits for the operation
+    sim.serve();
+    assert_eq!(sim.kinds(), ["lock"]);
+    for kind in ["lock", "begin", "run", "commit"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert_eq!(
+        sim.kinds(),
+        ["serve"],
+        "the held serve goes out after the release"
+    );
+    sim.quiesce();
+}
+
+#[test]
+fn law_3_serves_run_beside_encryptions() {
+    let mut sim = Sim::new(1, None);
+    prepared(&mut sim, 0);
+    sim.serve();
+    sim.serve();
+    assert_eq!(sim.kinds(), ["serve", "serve"]);
+    sim.settle(0, 1);
+    sim.quiesce();
+}
+
+#[test]
+fn law_12_a_session_holds_a_card_only_once_its_card_operation_committed() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    assert!(!sim.m.has_card(a));
+    let ticket = sim.card(0).unwrap();
+    for kind in ["lock", "begin", "run"] {
+        assert!(sim.complete_kind(kind, 0));
+    }
+    assert!(!sim.m.has_card(a), "not before the commit");
+    assert!(sim.complete_kind("commit", 0));
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert!(sim.m.has_card(a));
+    // a closed session's card is forgotten, and a reconnect starts without one
+    sim.disconnect(0);
+    assert!(!sim.m.has_card(a));
+    let b = sim.connect(0).unwrap();
+    assert!(!sim.m.has_card(b));
+    sim.quiesce();
+}
+
+#[test]
+fn law_12_a_refused_card_operation_leaves_the_session_without_one() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    let ticket = sim.card(0).unwrap();
+    for kind in ["lock", "begin"] {
+        assert!(sim.complete_kind(kind, 0));
+    }
+    assert!(sim.complete_kind("run", 1));
+    sim.complete_all("rollback");
+    sim.complete_all("reopen");
+    assert_eq!(sim.reply(ticket), Some(&Err(Refused)));
+    assert!(!sim.m.has_card(a));
+    sim.quiesce();
+}
+
+#[test]
+fn a_card_whose_session_closed_while_it_waited_is_taken_but_not_held() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    sim.locked(None);
+    sim.card(0).unwrap();
+    sim.disconnect(0);
+    sim.quiesce();
+    assert!(!sim.m.has_card(a));
+}
+
+#[test]
+fn law_13_a_founded_document_is_held_loaded_once_its_founding_commits() {
+    let mut sim = Sim::new(1, None);
+    let ticket = sim.found(0);
+    for kind in ["lock", "begin", "run"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert!(sim.complete_kind("commit", 0));
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert_eq!(sim.m.docs.get(&0), Some(&Load::Loaded));
+    // the first encryption needs no hydration: keyhive holds the document it just founded
+    sim.encrypt(0);
+    assert_eq!(sim.kinds(), ["encrypt"]);
+    sim.complete_all("encrypt");
+    sim.settle(0, 1);
+    sim.quiesce();
+}
+
+#[test]
+fn law_13_a_refused_founding_leaves_the_document_to_be_hydrated() {
+    let mut sim = Sim::new(1, None);
+    let ticket = sim.found(0);
+    for kind in ["lock", "begin"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert!(sim.complete_kind("run", 1));
+    sim.complete_all("rollback");
+    sim.complete_all("reopen");
+    assert_eq!(sim.reply(ticket), Some(&Err(Refused)));
+    assert!(sim.m.docs.is_empty());
+    sim.encrypt(0);
+    assert_eq!(sim.kinds(), ["hydrate"]);
+    sim.quiesce();
+}
