@@ -25,6 +25,7 @@ use super::world::peer;
 use super::world::quick;
 use crate::backend::Backend;
 use crate::coordinator::DocId;
+use crate::document::Edit;
 use crate::document::Origin;
 use crate::e2e::Faulty;
 use crate::e2e::Out;
@@ -400,7 +401,7 @@ fn a_compressible_change_is_stored_compressed_and_reads_back_on_a_fresh_machine(
             let value = text.clone();
             doc.write(
                 open,
-                Box::new(move |tx| {
+                Edit::new(move |tx| {
                     tx.put(automerge::ROOT, KEY, value.as_str())?;
                     Ok(None)
                 }),

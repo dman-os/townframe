@@ -19,6 +19,7 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 beekem = { version = "0.9.0", default-features = false, features = ["std"] }
 keyhive_content = { version = "0.4.0", default-features = false, features = ["std"] }
 serde_json.workspace = true
+ed25519-dalek.workspace = true
 async-channel.workspace = true
 tracing.workspace = true
 
@@ -80,6 +81,5 @@ keyline = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09a
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5", features = ["arbitrary"] }
 beekem = { version = "0.9.0", features = ["arbitrary", "std"] }
 arbitrary = "1.4.1"
-ed25519-dalek.workspace = true
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
 keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }

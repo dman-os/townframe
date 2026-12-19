@@ -287,7 +287,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
     }
 
     /// Wait for the loop of the `n`th started Document to end: a stop.
-    async fn stopped(&self, n: usize) {
+    pub(super) async fn stopped(&self, n: usize) {
         let ended = std::mem::replace(
             &mut self.documents.loops.lock().unwrap()[n],
             tokio::task::spawn_local(async {}),

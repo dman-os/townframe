@@ -22,6 +22,7 @@ default_features = true
 [migrations]
 "src/big_hive/sqlite/migrations/001_init.sql" = "f5a701df42cb8029734dabc4c941fe78485042d014b0284f3908ea1ccb30ae22"
 "src/big_hive/sqlite/migrations/002_hub_feed_cursor.sql" = "446dc1d0330aaca854a0e65758b221fa64ebdaa5fa348dfd2d72cc47268b465f"
+"src/big_hive/sqlite/migrations/003_hive_document.sql" = "b3fb513c293e72d951147f6fd3b7571953606083d1d224dbefebdcb99ac4377f"
 
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"

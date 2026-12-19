@@ -113,6 +113,7 @@ use tokio::sync::broadcast;
 use super::CallId;
 use super::Command;
 use super::Document;
+use super::Edit;
 use super::EncryptedChange;
 use super::Handle;
 use super::Landed;
@@ -126,7 +127,6 @@ use super::Rejected;
 use super::Start;
 use super::Ticket;
 use super::Work;
-use super::WriteOp;
 use crate::backend::Backend;
 use crate::backend::Seen;
 use crate::cipher::Cipher;
@@ -143,7 +143,7 @@ use crate::translate::Extras;
 use crate::translate::Write;
 
 /// Where a read or a write's answer goes.
-pub type Reply<O> = oneshot::Sender<Result<O, Rejected>>;
+pub type Reply<O> = oneshot::Sender<Result<O, Rejected<O>>>;
 
 /// What reaches a Document's loop.
 pub enum Input<O> {
@@ -153,7 +153,7 @@ pub enum Input<O> {
     Close(Handle),
     Write {
         handle: Handle,
-        op: WriteOp<O>,
+        edit: Edit<O>,
         reply: Reply<O>,
     },
     Read {
@@ -164,7 +164,7 @@ pub enum Input<O> {
     /// Changes an external author built, to commit as a write of their own.
     Ingest {
         changes: Vec<Change>,
-        reply: oneshot::Sender<Result<(), Rejected>>,
+        reply: oneshot::Sender<Result<(), Rejected<O>>>,
     },
     /// What the Hub knows, as one message.
     Notice(Notice),
@@ -295,21 +295,25 @@ impl<O> DocumentHandle<O> {
 
     /// Run `op` in a transaction on the live document and commit it. Answered once the change is
     /// durable.
-    pub async fn write(&self, handle: Handle, op: WriteOp<O>) -> Result<O, Rejected> {
+    pub async fn write(&self, handle: Handle, edit: Edit<O>) -> Result<O, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Write { handle, op, reply });
+        self.send(Input::Write {
+            handle,
+            edit,
+            reply,
+        });
         answer.await.expect("the loop answers every request")
     }
 
     /// Read the live document, which only ever holds committed state.
-    pub async fn read(&self, handle: Handle, op: ReadOp<O>) -> Result<O, Rejected> {
+    pub async fn read(&self, handle: Handle, op: ReadOp<O>) -> Result<O, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Read { handle, op, reply });
         answer.await.expect("the loop answers every request")
     }
 
     /// Commit changes an external author built.
-    pub async fn ingest(&self, changes: Vec<Change>) -> Result<(), Rejected> {
+    pub async fn ingest(&self, changes: Vec<Change>) -> Result<(), Rejected<O>> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Ingest { changes, reply });
         answer.await.expect("the loop answers every request")
@@ -403,6 +407,7 @@ async fn run_call<B: Backend, C: Cipher>(
                     }
                     Outcome::Failed => Outcome::Failed,
                     Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Denied => Outcome::Denied,
                     Outcome::Stale { doc } => Outcome::Stale { doc },
                 },
                 head,
@@ -414,6 +419,7 @@ async fn run_call<B: Backend, C: Cipher>(
                 Outcome::Done(_) => Outcome::Done(()),
                 Outcome::Failed => Outcome::Failed,
                 Outcome::Cancelled => Outcome::Cancelled,
+                Outcome::Denied => unreachable!("only an encryption is denied"),
                 Outcome::Stale { .. } => unreachable!("a frontier-only commit checks no epoch"),
             },
         },
@@ -464,7 +470,7 @@ async fn read<B: Backend, C: Cipher>(
 /// What a ticket's caller waits on.
 enum Answer<O> {
     Output(Reply<O>),
-    Ingest(oneshot::Sender<Result<(), Rejected>>),
+    Ingest(oneshot::Sender<Result<(), Rejected<O>>>),
 }
 
 struct Driver<B, C, O> {
@@ -560,9 +566,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 reply.send(handle).ok();
             }
             Input::Close(handle) => self.machine.handle_dropped(handle),
-            Input::Write { handle, op, reply } => {
+            Input::Write {
+                handle,
+                edit,
+                reply,
+            } => {
                 let ticket = self.ticket(Answer::Output(reply));
-                self.machine.write(ticket, handle, op);
+                self.machine.write(ticket, handle, edit);
             }
             Input::Read { handle, op, reply } => {
                 let ticket = self.ticket(Answer::Output(reply));
@@ -665,6 +675,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     }
                     Outcome::Failed => Outcome::Failed,
                     Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Denied => Outcome::Denied,
                     Outcome::Stale { doc } => Outcome::Stale { doc },
                 };
                 self.machine.encrypted(call, outcome);

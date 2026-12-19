@@ -53,6 +53,7 @@ use std::collections::BTreeSet;
 
 use automerge::ROOT;
 use automerge::ReadDoc;
+use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
 
 use super::tests::oracle::World;
@@ -138,6 +139,14 @@ pub(super) enum WriteKind {
     Bad,
     /// The handle belongs to a machine that is gone.
     Stale,
+    /// Built on the empty history, a branch off the start that every change of the document is
+    /// concurrent with (law 10).
+    AtOrigin,
+    /// Built at heads that no document holds (law 10).
+    AtUnheldHeads,
+    /// The closure changes the document and then fails with a failure of its own, which the
+    /// caller must get back intact, the change rolled back (laws 1 and 12).
+    Typed,
 }
 
 /// A request waiting for its reply, with what the reply is checked against.
@@ -145,12 +154,13 @@ enum Waiting {
     Write {
         doc: usize,
         tag: Option<u64>,
+        /// The write names heads the document does not hold: it must be refused.
+        unheld: bool,
+        /// The closure fails with a typed failure: it must come back as it was.
+        typed: bool,
     },
     /// An external author's changes (none, one or a burst), adding `keys`.
-    Ingest {
-        doc: usize,
-        keys: Vec<String>,
-    },
+    Ingest { doc: usize, keys: Vec<String> },
     Read {
         doc: usize,
         must_see: BTreeSet<String>,
@@ -500,24 +510,57 @@ impl Sim {
     }
 
     /// The tag of the next write of `doc`, and the closure that writes it.
-    fn write_op(&mut self, doc: usize, kind: &WriteKind) -> (Option<u64>, WriteOp<Out>) {
+    fn write_op(&mut self, doc: usize, kind: &WriteKind) -> (Option<u64>, Edit<Out>) {
         self.next_tag[doc] += 1;
         let tag = self.next_tag[doc];
-        match kind {
+        let (tagged, edit) = match kind {
             WriteKind::Normal | WriteKind::Stale => (
                 Some(tag),
-                Box::new(move |tx| {
+                Edit::new(move |tx| {
                     tx.put(ROOT, format!("l{tag}"), tag as i64)?;
                     Ok(vec![format!("l{tag}")])
                 }),
             ),
-            WriteKind::Noop => (None, Box::new(|_| Ok(vec![]))),
+            WriteKind::AtOrigin => (
+                Some(tag),
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("l{tag}"), tag as i64)?;
+                    Ok(vec![format!("l{tag}")])
+                })
+                .at(vec![]),
+            ),
+            WriteKind::Typed => (
+                Some(tag),
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("l{tag}"), tag as i64)?;
+                    Err(OpError::Typed(vec![format!("t{tag}")]))
+                }),
+            ),
+            WriteKind::Noop => (None, Edit::new(|_| Ok(vec![]))),
             WriteKind::Bad => (
                 None,
                 // an insert into a map is the caller's mistake
-                Box::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![])),
+                Edit::new(|tx| {
+                    tx.insert(ROOT, 0, 1_i64)
+                        .map(|()| vec![])
+                        .map_err(Into::into)
+                }),
             ),
-        }
+            // it would change something, if it were made
+            WriteKind::AtUnheldHeads => (
+                None,
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("u{tag}"), tag as i64)?;
+                    Ok(vec![format!("u{tag}")])
+                })
+                .at(vec![ChangeHash([0xee; 32])]),
+            ),
+        };
+        // every write carries a message that names it (law 11)
+        (
+            tagged,
+            edit.commit_with(CommitOptions::default().with_message(format!("w{tag}"))),
+        )
     }
 
     pub fn write(&mut self, doc: usize, kind: WriteKind) -> Ticket {
@@ -540,9 +583,16 @@ impl Sim {
                 }
             }
         };
-        let (tag, op) = self.write_op(doc, &kind);
-        let ticket = self.ticket(Waiting::Write { doc, tag });
-        self.machine(doc).doc.write(ticket, handle, op);
+        let (tag, edit) = self.write_op(doc, &kind);
+        let unheld = matches!(kind, WriteKind::AtUnheldHeads);
+        let typed = matches!(kind, WriteKind::Typed);
+        let ticket = self.ticket(Waiting::Write {
+            doc,
+            tag,
+            unheld,
+            typed,
+        });
+        self.machine(doc).doc.write(ticket, handle, edit);
         self.flush(doc);
         ticket
     }
@@ -698,6 +748,9 @@ impl Sim {
         // A cancelled call that raced the cancel reports its real result; otherwise it reports
         // the cancel. The driver also refuses to read what the node may not.
         let refused = fail || cancelled;
+        // (an encryption keyhive refuses is a denial as often as it is a failure)
+        let denied =
+            matches!(flight.ask, Ask::Encrypt(_)) && refused && !cancelled && self.draw(2) == 1;
         let machine = self.machines[doc]
             .as_mut()
             .expect("a call's machine is there");
@@ -730,6 +783,9 @@ impl Sim {
                 call,
                 if cancelled {
                     Outcome::Cancelled
+                } else if denied {
+                    // keyhive refusing the writer
+                    Outcome::Denied
                 } else {
                     Outcome::Failed
                 },
@@ -804,6 +860,11 @@ impl Sim {
                     "doc {doc}: write {tag} landed after write {last}: submission order broken"
                 );
             }
+            assert_eq!(
+                change.message(),
+                Some(format!("w{tag}").as_str()),
+                "doc {doc}: write {tag} landed without the message it was given (law 11)"
+            );
             // Built on every write that had landed through the machine when it was made. (A commit
             // that was reported failed and runs later is not one of them: nobody could build on
             // it.)
@@ -884,12 +945,24 @@ impl Sim {
 
     /// A machine made a change: remember which local writes had landed.
     fn made(&mut self, doc: usize, bytes: &[u8]) {
-        let hash = Change::from_bytes(bytes.to_vec()).expect("a change").hash();
-        self.built_after
-            .insert(hash, self.landed_local[doc].clone());
+        let change = Change::from_bytes(bytes.to_vec()).expect("a change");
+        // A change with no dependencies was written on the empty history (`WriteKind::AtOrigin`)
+        // and is built on nothing by design (law 10). A write at the current heads of a document
+        // that has landed writes always depends on them, so this exempts no ordinary write.
+        let must = if change.deps().is_empty() {
+            BTreeSet::new()
+        } else {
+            self.landed_local[doc].clone()
+        };
+        self.built_after.insert(change.hash(), must);
     }
 
-    fn prepared(&mut self, doc: usize, plan: PlanId, result: Result<PlanPrepared<Out>, Rejected>) {
+    fn prepared(
+        &mut self,
+        doc: usize,
+        plan: PlanId,
+        result: Result<PlanPrepared<Out>, Rejected<Out>>,
+    ) {
         if result.is_ok() {
             // a refusal starts nothing
             self.check_not_held(doc);

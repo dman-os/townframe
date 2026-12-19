@@ -220,3 +220,18 @@ fn planted_apply_on_stale_is_caught() {
 fn planted_trust_in_the_landed_revision_is_caught() {
     caught(Plant::TrustLandedRev, "frontier");
 }
+
+#[test]
+fn planted_write_at_unheld_heads_made_at_the_current_heads_is_caught() {
+    caught(Plant::WriteAtUnheldHeads, "law 10");
+}
+
+#[test]
+fn planted_dropped_commit_options_are_caught() {
+    caught(Plant::DropCommitOptions, "law 11");
+}
+
+#[test]
+fn planted_commit_of_a_failed_closure_is_caught() {
+    caught(Plant::CommitFailedClosure, "law 1");
+}

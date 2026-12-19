@@ -96,7 +96,11 @@
 //!    remote-tree tests build them by hand, and the conformance suite never generates one.
 //! 9. *A missing key is an answer.* Content whose key keyhive cannot derive (the encryption was
 //!    made under a CGKA update this instance has not received) is [`Opened::NoKey`], in position,
-//!    which is how a Document parks; it is neither an error nor a refusal.
+//!    which is how a Document parks; it is neither an error nor a refusal. This includes a write's
+//!    own content between its commit landing and its apply: a rotation (`rows.cgka_ops` not empty)
+//!    is a CGKA operation the instance holds only once the preparation is applied, so until then
+//!    even the content it made answers [`Opened::NoKey`] (the stored row holds the content key for
+//!    a later predecessor, law 3, not the root secret to open with).
 //! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
 //!     a predecessor. Items are opened in order, one at a time, and a refusal ends the batch: the
 //!     items before it were opened and their keys kept.

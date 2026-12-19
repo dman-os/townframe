@@ -8,7 +8,7 @@
 //!
 //! [`World`] is one hive's database with:
 //!
-//! - the production [`Hive`](crate::backend::Hive) behind [`Faulty`], which can decline or
+//! - the production [`SqliteBackend`](crate::backend::SqliteBackend) behind [`Faulty`], which can decline or
 //!   half-run a commit and hold a read until the test releases it;
 //! - [`FakeCipher`], a [`Cipher`](crate::cipher::Cipher) whose ciphertext is the change's bytes
 //!   masked, which reports the document's real key epoch, can withhold a document's keys, and can
@@ -25,6 +25,7 @@ mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod plans;
+mod write_api;
 mod writes;
 
 use std::collections::BTreeMap;
@@ -58,9 +59,9 @@ use tokio::task::JoinHandle;
 
 use crate::backend::Backend;
 use crate::backend::CommitFailed;
-use crate::backend::Hive;
 use crate::backend::Read;
 use crate::backend::Seen;
+use crate::backend::SqliteBackend;
 use crate::cipher::Cipher;
 use crate::cipher::Kind;
 use crate::cipher::Opened;
@@ -73,9 +74,9 @@ use crate::coordinator;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
+use crate::document::Edit;
 use crate::document::ReadOp;
 use crate::document::Start;
-use crate::document::WriteOp;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input;
 use crate::executor::Fault;
@@ -104,7 +105,7 @@ use crate::translate::Write;
 pub(crate) type Out = Option<String>;
 
 pub(crate) type TestHive =
-    Hive<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
+    SqliteBackend<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
 
 /// The seed of the node's signer, so a test can name its verifying key.
 const SIGNER_SEED: [u8; 32] = [42; 32];
@@ -118,8 +119,8 @@ pub(crate) fn local<T>(future: impl Future<Output = T>) -> T {
     tokio::task::LocalSet::new().block_on(&runtime, future)
 }
 
-pub(crate) fn put(key: &'static str, value: &'static str) -> WriteOp<Out> {
-    Box::new(move |tx| {
+pub(crate) fn put(key: &'static str, value: &'static str) -> Edit<Out> {
+    Edit::new(move |tx| {
         tx.put(ROOT, key, value)?;
         Ok(Some(value.to_owned()))
     })
@@ -238,7 +239,7 @@ impl Faulty {
         let hive_rig = rig.sharing();
         let (trap, faults) = Trap::new();
         let backend = Arc::new(Self {
-            inner: Hive::new(
+            inner: SqliteBackend::new(
                 db.clone(),
                 hive_rig.exec,
                 hive_rig.trees,
@@ -663,11 +664,21 @@ impl Cipher for FakeCipher {
         let withheld_commits = self.withheld_commits.lock().unwrap().clone();
         let mut opened = Vec::with_capacity(sealed.len());
         for sealed in sealed {
+            // a write's rotation is a CGKA operation this instance holds only once the
+            // preparation is applied; until then keyhive cannot derive the root secret the
+            // content was encrypted under, even once the commit that carries it landed
+            let rotation_pending = self
+                .strict
+                .lock()
+                .unwrap()
+                .outstanding
+                .values()
+                .any(|held| held.doc == doc && held.head == sealed.head && held.rotates);
             // a blob the cipher did not make is ciphertext keyhive rejects
             let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
                 return Err(Refused);
             };
-            if withheld || withheld_commits.contains(&sealed.head) {
+            if withheld || rotation_pending || withheld_commits.contains(&sealed.head) {
                 opened.push(Opened::NoKey);
                 continue;
             }
