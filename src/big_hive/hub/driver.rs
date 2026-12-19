@@ -132,10 +132,12 @@ use super::Draining;
 use super::EpochMove;
 use super::FeedRow;
 use super::Hub;
+use super::Name;
 use super::RoundEnd;
 use super::RoundFailure;
 use super::RoundResult;
 use super::Settled;
+use super::Subject;
 use super::ToDoc;
 use super::Waiter;
 use crate::backend::Backend;
@@ -183,6 +185,11 @@ pub trait Catalog: Directory {
     /// at this moment, not "ever held `Edit`" (the Document's author filter over what others
     /// wrote), so a downgrade or revocation refuses the next write.
     fn writable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
+
+    /// Whether each `(who, principal)` holds any standing over the principal (a group, say), in
+    /// the order asked: the Keyline's effective power of `who` over it is at least `Relay`. It is
+    /// what separates a group the node is part of from one it has merely been told the name of.
+    fn standing_over(&self, asks: &[(Name, Name)]) -> impl Future<Output = Vec<bool>>;
 }
 
 /// The sessions and routes the Hub asks the layer above for (`big_node` implements it).
@@ -191,8 +198,17 @@ pub trait Network<P, L> {
     /// Open a session to `peer` as `principal`; `true` if it opened.
     fn dial(&self, peer: P, principal: L) -> impl Future<Output = bool>;
     fn close(&self, peer: P, principal: L);
-    fn add_route(&self, doc: DocId, peer: P, principal: L);
-    fn remove_route(&self, doc: DocId, peer: P, principal: L);
+    fn add_route(&self, subject: Subject, peer: P, principal: L);
+    fn remove_route(&self, subject: Subject, peer: P, principal: L);
+    /// Whether the part that serves `subject` from `peer` over the session has reached the
+    /// peer's head: a [`Subject::Part`]'s own part, and for a [`Subject::Group`] the `principal`'s
+    /// own part, which is where the documents a group governs reach it. Never asked of a
+    /// document, whose readiness is the Hub's.
+    fn synced(&self, subject: &Subject, peer: &P, principal: &L) -> bool;
+    /// Confirm the part of `subject` against `peer`'s head again. [`synced`](Self::synced) is
+    /// `false` for it from this call until the confirmation is done, and the network then says so
+    /// with [`Peering::NetworkMoved`].
+    fn verify(&self, subject: &Subject, peer: &P, principal: &L);
 }
 
 /// Keyhive sync rounds with a peer over the connection as one of our principals. A round ends with the admission sequence number it covered
@@ -303,15 +319,18 @@ pub enum Peering<P, L> {
         principal: L,
         connection: super::Connection,
     },
-    /// The sessions that may serve `doc`, the full replacement.
+    /// The sessions that may serve `subject`, the full replacement.
     Standing {
-        doc: DocId,
+        subject: Subject,
         eligible: BTreeMap<(P, L), Tier>,
     },
-    /// The remote refused `doc` on the session.
-    Refused { doc: DocId, session: (P, L) },
+    /// The remote refused `subject` on the session.
+    Refused { subject: Subject, session: (P, L) },
     /// An open session was lost, not closed by us.
     SessionLost { peer: P, principal: L },
+    /// Something the [`Network`] answers for moved (a part became synced, a route was refused):
+    /// the callers that wait on a subject look again ([`HubHandle::moves`]).
+    NetworkMoved,
     /// The admitted head of the keyhive moved ([`Hub::admission_advanced`]).
     AdmissionAdvanced(u64),
 }
@@ -323,15 +342,15 @@ enum Input<O, P, L> {
     },
     Undemand(DocId),
     Lease {
-        doc: DocId,
+        subject: Subject,
         reply: oneshot::Sender<Result<(), Draining>>,
     },
-    Release(DocId),
+    Release(Subject),
     Epoch(Vec<DocId>),
     /// The heads scope changed ([`HubHandle::scope_moved`]).
     Scope,
     Availability {
-        doc: DocId,
+        subject: Subject,
         reply: oneshot::Sender<Availability>,
     },
     /// Which of `docs` the node may write now ([`Catalog::writable`]).
@@ -368,6 +387,8 @@ pub struct HubHandle<O, P, L> {
     plans: CoordinatorHandle<O>,
     /// The source of the waiter ids of [`reconcile`](Self::reconcile), shared by every clone.
     waiters: Arc<AtomicU64>,
+    /// See [`HubHandle::moves`].
+    moves: tokio::sync::watch::Receiver<u64>,
     /// Test-only routing: a plan of one document goes through the Write coordinator too, which
     /// is how the equivalence suite (`e2e::write_equiv`) runs the two implementations of the
     /// write protocol against each other.
@@ -381,6 +402,7 @@ impl<O, P, L> Clone for HubHandle<O, P, L> {
             inputs: self.inputs.clone(),
             plans: self.plans.clone(),
             waiters: Arc::clone(&self.waiters),
+            moves: self.moves.clone(),
             #[cfg(test)]
             through_coordinator: self.through_coordinator,
         }
@@ -480,10 +502,10 @@ impl<O, P, L> Drop for Waiting<'_, O, P, L> {
     }
 }
 
-/// An interest lease on a document: it stays alive and routes to the sessions that may serve
-/// it. Dropping it releases.
+/// An interest lease on a subject: it routes to the sessions that may serve it, and a document
+/// stays alive too. Dropping it releases.
 pub struct Lease<O, P, L> {
-    doc: DocId,
+    subject: Subject,
     inputs: async_channel::Sender<Input<O, P, L>>,
 }
 
@@ -494,7 +516,7 @@ impl<O, P, L> Drop for Lease<O, P, L> {
             return;
         }
         self.inputs
-            .try_send(Input::Release(self.doc))
+            .try_send(Input::Release(self.subject))
             .expect("the Hub loop outlives its handles");
     }
 }
@@ -554,6 +576,7 @@ impl<O, P, L> HubHandle<O, P, L> {
             .expect("the change feed reports its latest revision");
         let (inputs, receiver) = async_channel::unbounded();
         let (reports, report_inbox) = async_channel::unbounded();
+        let (moved, moves) = tokio::sync::watch::channel(0);
         let driver = Driver {
             hub: Hub::new(
                 config.hub,
@@ -594,12 +617,16 @@ impl<O, P, L> HubHandle<O, P, L> {
             draining: false,
             ready: Vec::new(),
             touched: BTreeSet::new(),
+            moved,
+            dirty: false,
+            verified: BTreeSet::new(),
         };
         (
             Self {
                 inputs,
                 plans,
                 waiters: Arc::default(),
+                moves,
                 #[cfg(test)]
                 through_coordinator: false,
             },
@@ -633,15 +660,24 @@ impl<O, P, L> HubHandle<O, P, L> {
         })
     }
 
-    /// Hold interest in the document. `Err` once the Hub drains.
-    pub async fn lease(&self, doc: DocId) -> Result<Lease<O, P, L>, Draining> {
+    /// Hold interest in `subject`. `Err` once the Hub drains.
+    pub async fn lease(&self, subject: Subject) -> Result<Lease<O, P, L>, Draining> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Lease { doc, reply });
+        self.send(Input::Lease { subject, reply });
         answer.await.expect("the loop answers every lease")?;
         Ok(Lease {
-            doc,
+            subject,
             inputs: self.inputs.clone(),
         })
+    }
+
+    /// A counter that moves whenever something a caller waiting on a subject reads may have
+    /// changed: a feed row, a Document's report, an epoch move, a peering input, a part's sync
+    /// fact ([`Peering::NetworkMoved`]), a lease. A wake-up, not a state: read the availability
+    /// again. It moves for more than the subject a waiter asked about, so a waiter that is woken
+    /// for nothing reads and sleeps again.
+    pub fn moves(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.moves.clone()
     }
 
     /// The one way a write enters the hive: run `writes` as one plan. Every document of it is
@@ -722,12 +758,15 @@ impl<O, P, L> HubHandle<O, P, L> {
             .find_map(|(doc, writable)| (!writable).then_some(*doc))
     }
 
-    /// Whether the document can be used now: missing (no content this node can read), pending
-    /// (being brought up to date), parked (content with no key yet) or ready. A snapshot: it is
-    /// read from storage and the Hub as the loop reaches the request.
-    pub async fn availability(&self, doc: DocId) -> Availability {
+    /// Whether the subject can be used now. A document: missing (no content this node can read),
+    /// pending (being brought up to date), parked (content with no key yet) or ready. A group:
+    /// missing until its individual stands in it, then as a part. A part: missing while no
+    /// session serves it, pending while any session that does has not reached the peer's head,
+    /// ready when all have. A snapshot: it is read from storage, the network and the Hub as the
+    /// loop reaches the request.
+    pub async fn availability(&self, subject: Subject) -> Availability {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Availability { doc, reply });
+        self.send(Input::Availability { subject, reply });
         answer.await.expect("the loop answers every availability")
     }
 
@@ -1050,6 +1089,12 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     /// The documents something happened to since the waiters were last looked at: only those
     /// are asked again, so a waiter on a document that is missing costs no read per event.
     touched: BTreeSet<DocId>,
+    /// The counter of [`HubHandle::moves`], and whether something moved since it last did.
+    moved: tokio::sync::watch::Sender<u64>,
+    dirty: bool,
+    /// The groups whose part the network was asked to confirm since their individual stood in
+    /// them ([`Driver::subject_availability`]).
+    verified: BTreeSet<Subject>,
 }
 
 impl<B, C, K, N, R, S, M, F, O, P, L> Driver<B, C, K, N, R, S, M, F, O, P, L>
@@ -1099,6 +1144,10 @@ where
                     break;
                 }
             }
+            if self.dirty || !self.touched.is_empty() {
+                self.dirty = false;
+                self.moved.send_modify(|moves| *moves += 1);
+            }
             let ((), done) = calls.drive(self.settle_ready()).await;
             if !done.is_empty() {
                 // the machine owes its flush before it hears of them
@@ -1135,11 +1184,11 @@ where
 
     async fn input(&mut self, input: Input<O, P, L>) {
         match input {
-            Input::Availability { doc, reply } => {
-                let held = self.held(doc).await;
+            Input::Availability { subject, reply } => {
+                let availability = self.subject_availability(subject).await;
                 // a caller that gave up needs no answer
-                if reply.send(self.hub.availability(doc, held)).is_err() {
-                    tracing::debug!(doc, "the caller stopped waiting for an availability");
+                if reply.send(availability).is_err() {
+                    tracing::debug!(?subject, "the caller stopped waiting for an availability");
                 }
             }
             Input::Writable { docs, reply } => {
@@ -1178,15 +1227,22 @@ where
                 }
             },
             Input::Undemand(doc) => self.hub.undemand(doc),
-            Input::Lease { doc, reply } => {
-                self.touched.insert(doc);
-                let leased = self.hub.interest_acquired(doc);
+            Input::Lease { subject, reply } => {
+                if let Subject::Doc(doc) = subject {
+                    self.touched.insert(doc);
+                }
+                self.dirty = true;
+                let leased = self.hub.interest_acquired(subject);
                 if reply.send(leased).is_err() && leased.is_ok() {
                     // the caller gave up before it held the lease
-                    self.hub.interest_released(doc);
+                    self.hub.interest_released(subject);
                 }
             }
-            Input::Release(doc) => self.hub.interest_released(doc),
+            Input::Release(subject) => {
+                self.dirty = true;
+                self.verified.remove(&subject);
+                self.hub.interest_released(subject);
+            }
             Input::Epoch(docs) => {
                 self.touched.extend(docs.iter().copied());
                 for moved in self.epoch_moves(docs).await {
@@ -1203,26 +1259,30 @@ where
                     self.hub.epoch_moved(moved);
                 }
             }
-            Input::Peering(peering) => match peering {
-                Peering::Connected {
-                    peer,
-                    default_principal,
-                    connection,
-                } => self.hub.peer_connected(peer, default_principal, connection),
-                Peering::Disconnected {
-                    peer,
-                    principal,
-                    connection,
-                } => {
-                    self.hub.peer_disconnected(&peer, &principal, connection);
+            Input::Peering(peering) => {
+                self.dirty = true;
+                match peering {
+                    Peering::Connected {
+                        peer,
+                        default_principal,
+                        connection,
+                    } => self.hub.peer_connected(peer, default_principal, connection),
+                    Peering::Disconnected {
+                        peer,
+                        principal,
+                        connection,
+                    } => {
+                        self.hub.peer_disconnected(&peer, &principal, connection);
+                    }
+                    Peering::Standing { subject, eligible } => self.hub.standing(subject, eligible),
+                    Peering::Refused { subject, session } => self.hub.refused(subject, session),
+                    Peering::SessionLost { peer, principal } => {
+                        self.hub.session_lost((self.clock)(), peer, principal);
+                    }
+                    Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
+                    Peering::NetworkMoved => {}
                 }
-                Peering::Standing { doc, eligible } => self.hub.standing(doc, eligible),
-                Peering::Refused { doc, session } => self.hub.refused(doc, session),
-                Peering::SessionLost { peer, principal } => {
-                    self.hub.session_lost((self.clock)(), peer, principal);
-                }
-                Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
-            },
+            }
             Input::Reconcile {
                 peer,
                 principal,
@@ -1257,6 +1317,75 @@ where
     /// of its own, and what separates a document that is missing from one that is ready.
     async fn held(&self, doc: DocId) -> bool {
         self.backend.tree_rev(doc).await > 0 && self.catalog.readable(&[doc]).await[0]
+    }
+
+    /// Where `subject` stands now (see [`HubHandle::availability`]).
+    ///
+    /// A document is the Hub's view of it with what storage holds. A part has no machine: it is
+    /// `Missing` while no session routes it, `Pending` while a routed session has not reached
+    /// the peer's head, and `Ready` when every routed session has. A group is a part that
+    /// is wanted only once its individual stands in it, so it is `Missing` before that.
+    ///
+    /// **A sync fact older than the standing does not count.** What a group governs reaches the
+    /// individual in its own part, which a driver usually reached the head of long before the
+    /// individual stood in the group: the peer's head moved with the grant, the driver has not
+    /// heard of it yet, and `Synced` is still true of the old head. So the first read that finds
+    /// the individual standing, with a session routed, asks the network to confirm the part
+    /// against the peer's head again ([`Network::verify`]), and the facts of that session are not
+    /// synced until it has. A group is `Ready` only for a fact made after its standing.
+    async fn subject_availability(&mut self, subject: Subject) -> Availability {
+        let (by, owned) = match subject {
+            Subject::Doc(doc) => {
+                let held = self.held(doc).await;
+                return self.hub.availability(doc, held);
+            }
+            // the document may have arrived since: its view, if the hive made one, answers
+            Subject::Absent { by, doc } => {
+                let view = self
+                    .catalog
+                    .views_of(SedimentreeId::new(doc))
+                    .into_iter()
+                    .find(|view| {
+                        keyhive_crypto::identifier::Identifier::from(
+                            self.catalog.names(*view).individual,
+                        )
+                        .to_bytes()
+                            == by
+                    });
+                return match view {
+                    Some(view) => {
+                        let held = self.held(view).await;
+                        self.hub.availability(view, held)
+                    }
+                    None => Availability::Missing,
+                };
+            }
+            Subject::Group { by, group } => (by, Some(group)),
+            Subject::Part { by, .. } => (by, None),
+        };
+        if let Some(group) = owned
+            && !self.catalog.standing_over(&[(by, group)]).await[0]
+        {
+            self.verified.remove(&subject);
+            return Availability::Missing;
+        }
+        let routed = self.hub.routed(&subject);
+        if routed.is_empty() {
+            return Availability::Missing;
+        }
+        if owned.is_some() && self.verified.insert(subject) {
+            for (peer, principal) in &routed {
+                self.network.verify(&subject, peer, principal);
+            }
+        }
+        if routed
+            .iter()
+            .all(|(peer, principal)| self.network.synced(&subject, peer, principal))
+        {
+            Availability::Ready
+        } else {
+            Availability::Pending
+        }
     }
 
     /// Answer the callers of [`HubHandle::ready`] whose document is ready now, or all of them once
@@ -1536,15 +1665,15 @@ where
                 })),
                 Command::Close { peer, principal } => self.network.close(peer, principal),
                 Command::AddRoute {
-                    doc,
+                    subject,
                     peer,
                     principal,
-                } => self.network.add_route(doc, peer, principal),
+                } => self.network.add_route(subject, peer, principal),
                 Command::RemoveRoute {
-                    doc,
+                    subject,
                     peer,
                     principal,
-                } => self.network.remove_route(doc, peer, principal),
+                } => self.network.remove_route(subject, peer, principal),
                 Command::StartRound {
                     call,
                     peer,

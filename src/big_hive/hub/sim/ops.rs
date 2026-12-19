@@ -90,7 +90,7 @@ impl Sim {
             Op::Open(d) => self.open(d),
             Op::CloseHandle(d, pick) => self.close_handle(d, pick),
             Op::InterestOn(d) => {
-                if self.hub.interest_acquired(d as u64).is_ok() {
+                if self.hub.interest_acquired(Subject::Doc(d as u64)).is_ok() {
                     *self.leases.entry(d).or_default() += 1;
                     self.stand(d);
                 }
@@ -98,7 +98,7 @@ impl Sim {
             Op::InterestOff(d) => {
                 if self.leases.get(&d).is_some_and(|n| *n > 0) {
                     *self.leases.get_mut(&d).expect("held") -= 1;
-                    self.hub.interest_released(d as u64);
+                    self.hub.interest_released(Subject::Doc(d as u64));
                     self.pump();
                 }
             }
@@ -176,7 +176,7 @@ impl Sim {
                 let routes: Vec<_> = self.routes.iter().filter(|(doc, _)| *doc == d).collect();
                 if let Some(&&(_, session)) = routes.get(pick % routes.len().max(1)) {
                     self.refused.insert((d, session));
-                    self.hub.refused(d as u64, session);
+                    self.hub.refused(Subject::Doc(d as u64), session);
                 }
             }
             Op::Want(p, waiter) => {
@@ -300,12 +300,12 @@ impl Sim {
             self.refused.retain(|(doc, _)| *doc != d);
             self.told_standing.insert(d, eligible.clone());
         }
-        self.hub.standing(d as u64, eligible);
+        self.hub.standing(Subject::Doc(d as u64), eligible);
     }
 
     fn restand(&mut self) {
         for d in 0..DOCS {
-            if self.hub.interest().phase(&(d as u64)).is_some() {
+            if self.hub.interest().phase(&Subject::Doc(d as u64)).is_some() {
                 self.stand(d);
             }
         }

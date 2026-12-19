@@ -217,7 +217,10 @@ fn availability_follows_a_document_from_missing_to_ready() {
     local(async {
         let real = Real::start(quick_ttl()).await;
         let hub = real.world.hub.clone();
-        assert_eq!(hub.availability(DOC).await, Availability::Missing);
+        assert_eq!(
+            hub.availability(crate::hub::Subject::Doc(DOC)).await,
+            Availability::Missing
+        );
 
         // content arrives in the tree, which the hive catches up
         let waiting = tokio::task::spawn_local({
@@ -228,7 +231,10 @@ fn availability_follows_a_document_from_missing_to_ready() {
         let handle = held.document().open().await;
         held.document().write(handle, put("a", "1")).await.unwrap();
         waiting.await.unwrap().expect("the Hub is not draining");
-        assert_eq!(hub.availability(DOC).await, Availability::Ready);
+        assert_eq!(
+            hub.availability(crate::hub::Subject::Doc(DOC)).await,
+            Availability::Ready
+        );
 
         held.document().close(handle);
         drop(held);

@@ -148,8 +148,10 @@ use crate::hub::Draining;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Registry;
 use crate::hub::driver::Spawn;
+use crate::keyhive_driver::Embedding;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founder;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::KeyUnavailable;
@@ -161,10 +163,12 @@ use crate::keyhive_driver::Ref;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::translate::Directory;
+use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod content;
 mod directory;
+mod interest;
 mod net;
 mod sync;
 
@@ -174,6 +178,9 @@ use net::SlotRounds;
 
 pub use content::Backoff;
 pub use content::PeerRpc;
+pub use interest::Interest;
+pub use interest::OpenOptions;
+pub use interest::Subject;
 pub use net::Connection;
 pub use net::NetError;
 pub use net::NodeEphemeral;
@@ -478,6 +485,77 @@ impl<E: Embedder> Keyring for Keys<E> {
     }
 }
 
+/// An identity to found a document under, known before the document exists
+/// ([`BigHive::reserve_doc`]): the caller can put the identity into the content it founds the
+/// document with. It holds the document's signing key, in memory only: nothing durable stands
+/// behind it, so dropping it abandons it (nothing was written), and a restart forgets it (its
+/// identity is then never founded).
+///
+/// Founding twice under one reservation is idempotent: the second finds the document the first
+/// made and changes nothing, so a caller that lost the answer of a founding (it failed with
+/// [`CreateError::Locked`], or its future was dropped after the founding committed) retries with
+/// a clone. Two foundings under one reservation at the same time are a programming error.
+#[derive(Clone)]
+pub struct DocReservation {
+    key: ed25519_dalek::SigningKey,
+}
+
+impl DocReservation {
+    /// The identity a document founded under this reservation has.
+    pub fn id(&self) -> DocumentId {
+        DocumentId::from(Identifier::from(&self.key))
+    }
+}
+
+impl std::fmt::Debug for DocReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the key is the document's signing authority: only its identity is shown
+        f.debug_struct("DocReservation")
+            .field("id", &self.id())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a document is founded with ([`BigHive::create_doc`]).
+#[derive(Debug, Clone, Default)]
+pub struct NewDoc {
+    /// Principals (agents, groups or documents) made admins of the document by root edges signed
+    /// in the founding itself, so they hold it without a later grant. A group among them governs
+    /// the document: its members reach it.
+    pub parents: Vec<Identifier>,
+    /// The document's first history. `None` is an empty document. A given `Automerge` document
+    /// is the whole of its history: every change of it becomes a commit of the new document (the
+    /// way [`BigDocHandle::ingest`] stores a burst), encrypted under the document's own founding
+    /// epoch in the founding's transaction. That makes this the import of an existing document
+    /// as well as the creation of one with content, and the same path.
+    ///
+    /// Every commit is **signed by the founder** (`by`), and that signature is what the Document's
+    /// author check judges (ADR 070: the author is the signing key of the sedimentree commit,
+    /// and the founder holds `Admin`), so a history made by other automerge actors materializes
+    /// as it is. The actors inside the changes are kept as they are.
+    pub content: Option<automerge::Automerge>,
+    /// The identity to found under; `None` draws a fresh one.
+    pub reservation: Option<DocReservation>,
+}
+
+/// Why a document was not founded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CreateError {
+    /// The founding did not commit: nothing of the document exists.
+    #[error("the founding did not commit: {0:?}")]
+    Locked(LockedError),
+    /// The content cannot be stored as commits: a change depends on more changes than a commit
+    /// can name as parents, or a fragment is larger than the wire format holds. Nothing was done.
+    #[error("the content cannot be stored: a change or a fragment exceeds what a commit holds")]
+    Unstorable,
+}
+
+impl From<LockedError> for CreateError {
+    fn from(error: LockedError) -> Self {
+        Self::Locked(error)
+    }
+}
+
 /// What [`BigHive::get_doc`] found.
 ///
 /// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
@@ -567,6 +645,8 @@ const PARTITIONS: Partitions = Partitions {
     frontier: directory::frontier_key,
     frontier_part: crate::executor::frontier_part,
     part: |who| PartKey::new(&who.to_bytes()),
+    access: crate::access_feed::access_key,
+    access_part: crate::access_feed::access_part,
     peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
 };
 
@@ -599,6 +679,9 @@ pub struct BigHive<D: SqliteDb> {
     /// The nodes serving the hive's individuals, which the Hub's network and rounds and the
     /// notice pump reach them through.
     slot: Arc<net::Slot<D>>,
+    /// What each individual wants from its peers ([`BigHive::interest`]), which the nodes read to
+    /// tell the Hub who may serve it.
+    interests: Arc<interest::Interests>,
     /// The running Document loops, which [`BigHive::until_evicted`] watches.
     registry: Arc<Registry<Output>>,
     loops: Loops,
@@ -654,21 +737,6 @@ impl<D: SqliteDb> BigHive<D> {
 
         let heads = ScopeCell::new(config.heads_scope.clone());
         config.keyhive.heads = heads.watch();
-        let (keyhive, notices, keyhive_loop) = Handle::start(
-            config.keyhive,
-            Arc::clone(&clock),
-            db.clone(),
-            parts.clone(),
-            Arc::clone(&keys) as Arc<dyn crate::keyhive_driver::Individuals<KeyhiveSigner>>,
-            Arc::new(move || embedder.rng()),
-            PARTITIONS,
-        );
-        let keyhive_loop = n0_future::task::spawn(async move {
-            if let Exit::Trapped { during, cause } = keyhive_loop.await {
-                panic!("the keyhive driver trapped during {during:?}: {cause:?}")
-            }
-        });
-
         let (trap, faults) = Trap::new();
         // The tree is minimal under automerge's own fragment metric (a hash with a leading zero
         // byte), and the Documents build fragments by the same one. A hive has no other choice: a
@@ -710,6 +778,27 @@ impl<D: SqliteDb> BigHive<D> {
             ),
             trap,
         ));
+        let (keyhive, notices, keyhive_loop) = Handle::start(
+            config.keyhive,
+            Arc::clone(&clock),
+            db.clone(),
+            parts.clone(),
+            Embedding {
+                individuals: Arc::clone(&keys)
+                    as Arc<dyn crate::keyhive_driver::Individuals<KeyhiveSigner>>,
+                make_rng: Arc::new(move || embedder.rng()),
+                // a founding writes its document's first history through the backend's own
+                // stores
+                founder: Some(Arc::clone(&backend) as Arc<dyn Founder<D>>),
+            },
+            PARTITIONS,
+        );
+        let keyhive_loop = n0_future::task::spawn(async move {
+            if let Exit::Trapped { during, cause } = keyhive_loop.await {
+                panic!("the keyhive driver trapped during {during:?}: {cause:?}")
+            }
+        });
+
         let cipher = Arc::new(keyhive.clone());
         let slot = net::Slot::empty();
 
@@ -767,6 +856,7 @@ impl<D: SqliteDb> BigHive<D> {
             trees,
             keyline: SqliteKeyline::new(db.clone()),
             slot,
+            interests: Arc::default(),
             db,
             registry,
             loops: Loops {
@@ -858,6 +948,22 @@ impl<D: SqliteDb> BigHive<D> {
     /// `group`, in [`frontier_part_store`](Self::frontier_part_store).
     pub fn frontier_part(group: &PartKey) -> PartKey {
         crate::executor::frontier_part(group)
+    }
+
+    /// The part store a local consumer walks the keyhive **access feed** from: one entry per
+    /// subject (a document or a group), the whole set of principals that stand over it, written in
+    /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
+    /// [`access_selector`](crate::access_feed::access_selector) and decode payloads with
+    /// [`AccessDelta::from_payload`](crate::access_feed::AccessDelta::from_payload); see the
+    /// [`access_feed`](crate::access_feed) module. The part is local: nobody is ever granted it, so
+    /// no peer is served the feed. Read it, do not write it.
+    pub fn access_part_store(&self) -> SqlitePartStore<D> {
+        self.parts.clone()
+    }
+
+    /// The one part of the access feed, in [`access_part_store`](Self::access_part_store).
+    pub fn access_part() -> PartKey {
+        crate::access_feed::access_part()
     }
 
     /// How many Document loops run now: none, for a hive that holds documents it cannot read and
@@ -1025,35 +1131,57 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
-    /// Found a document as `by`: a fresh keyhive document with `by` as its only admin and no
-    /// other member, empty, and registered under the hive's own name for `by`'s view of it.
-    /// Returns its identity, which [`get_doc`](Self::get_doc) takes.
+    /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
+    /// row: the key is drawn from the embedder's randomness and held by the caller.
+    pub fn reserve_doc(&self) -> DocReservation {
+        DocReservation {
+            key: ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key()),
+        }
+    }
+
+    /// Found a document as `by`: a fresh keyhive document with `by` as its admin (and `new`'s
+    /// parents beside it), holding `new`'s content, registered under the hive's own name for
+    /// `by`'s view of it. Returns its identity, which [`get_doc`](Self::get_doc) takes.
     ///
-    /// The document's signing key is generated here and reserved, so its identity is known before
-    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The hive's number for
-    /// the document is allocated here and its `hive_document` row is written by that same
-    /// transaction (see the directory's docs), so no registered number exists that no document
-    /// stands behind: a founding that fails, or a crash in the middle of one, leaves no row and
-    /// [`doc_ids`](Self::doc_ids) does not list it.
+    /// **The document either does not exist, or exists with all of its content.** The
+    /// document's signing key is generated here (or taken from `new`'s reservation) and reserved,
+    /// so its identity is known before keyhive is asked, and the founding is one atomic
+    /// transaction: keyhive's rows, the hive's number for the document (its `hive_document` row,
+    /// see the directory's docs), and the content's commits, fragments, keys, tree and first
+    /// frontier are written by the same transaction, the content encrypted under the epoch the
+    /// document has at its founding. A founding that fails, or a crash in the middle of one,
+    /// leaves no row of any of it and [`doc_ids`](Self::doc_ids) does not list it.
+    ///
+    /// Founding under a reservation whose document this hive already holds is a no-op that
+    /// answers the identity: what the first founding stored stays, and `new`'s content is not
+    /// applied (see [`DocReservation`]).
     ///
     /// The founding runs to its end even if this future is dropped, so a caller that gives up
     /// cannot leave the directory out of step with a founding that committed anyway.
-    pub async fn create_doc(&self, by: IndividualId) -> Result<DocumentId, LockedError> {
-        self.create_doc_with_parents(by, Vec::new()).await
-    }
-
-    /// [`create_doc`](Self::create_doc) with `parents` (principals: agents, groups or documents)
-    /// made admins of the document at its founding, by root edges signed in the founding itself,
-    /// so they hold it without a later grant. A group among them governs the document: its
-    /// members reach it. (`big_repo`'s `create_doc_with_parents`.)
-    pub async fn create_doc_with_parents(
+    pub async fn create_doc(
         &self,
         by: IndividualId,
-        parents: Vec<Identifier>,
-    ) -> Result<DocumentId, LockedError> {
-        let reserved = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        new: NewDoc,
+    ) -> Result<DocumentId, CreateError> {
+        let NewDoc {
+            parents,
+            content,
+            reservation,
+        } = new;
+        let reserved = reservation.unwrap_or_else(|| self.reserve_doc()).key;
         let id = DocumentId::from(Identifier::from(&reserved));
-        let doc = self.directory.reserve(id, self.acting(by));
+        // before anything is reserved, and off the founding's critical section: encoding a
+        // large history is the caller's own time, not the exclusive lock's
+        let genesis = content
+            .map(|history| {
+                Genesis::of(&history, |id| CountLeadingZeroBytes.to_depth(id))
+                    .ok_or(CreateError::Unstorable)
+            })
+            .transpose()?;
+        let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+            // the first founding under this key committed: its document stands
+            return Ok(id);
+        };
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
         n0_future::task::spawn(async move {
             match keyhive
@@ -1065,19 +1193,26 @@ impl<D: SqliteDb> BigHive<D> {
                         coparents: parents,
                         members: Vec::new(),
                     },
+                    genesis,
                 )
                 .await
             {
                 Ok(Founded::Document { id: made, created }) => {
-                    assert!(created, "a fresh key's document is new");
                     assert_eq!(made, id, "the document's identity is its reserved key's");
-                    directory.settle(doc);
+                    if created {
+                        directory.settle(doc);
+                    } else {
+                        // keyhive held the document already (an earlier founding under this key
+                        // made it, in a store whose registry the hive did not load): no row was
+                        // written for this name
+                        directory.release(doc);
+                    }
                     Ok(made)
                 }
-                Ok(Founded::Group { .. }) => panic!("a document founding makes a document"),
+                Ok(Founded::Group { .. }) => panic!("a document founding makes a group"),
                 Err(error) => {
                     directory.release(doc);
-                    Err(error)
+                    Err(error.into())
                 }
             }
         })
@@ -1098,10 +1233,15 @@ impl<D: SqliteDb> BigHive<D> {
     /// refused or wait. Two handles on one document through two individuals are two views, two
     /// machines: each reads what its own individual may, and writes under its own signature and
     /// actor.
+    ///
+    /// `options` say what the hold asks of peers: by default nothing ([`OpenOptions`], a
+    /// projection's read), or interest in the document for as long as the handle lives
+    /// ([`OpenOptions::interested`]), which the handle keeps ([`BigDocHandle::interest`]).
     pub async fn get_doc(
         self: &Arc<Self>,
         by: IndividualId,
         document_id: &DocumentId,
+        options: OpenOptions,
     ) -> Result<DocLookup<BigDocHandle<D>>, Draining> {
         let by = self.acting(by);
         let doc = match self.directory.lookup(*document_id, by) {
@@ -1110,6 +1250,11 @@ impl<D: SqliteDb> BigHive<D> {
                 self.directory.register(*document_id, by).await
             }
             None => return Ok(DocLookup::Missing),
+        };
+        let interest = if options.interest {
+            Some(self.interest(by, Subject::Document(*document_id)).await?)
+        } else {
+            None
         };
         let held = self.hub.open(doc).await?;
         let handle = held.document().open().await;
@@ -1120,6 +1265,7 @@ impl<D: SqliteDb> BigHive<D> {
             doc,
             held,
             handle,
+            interest,
         }))
     }
 
@@ -1272,7 +1418,12 @@ async fn pump<D: SqliteDb>(
                     slot.tell(net::Event::Reevaluate(docs.clone()));
                     slot.tell(net::Event::Standing(docs));
                 }
-                Notice::Notify { session, .. } => slot.tell(net::Event::Notified(session)),
+                Notice::Notify { session, .. } => {
+                    // keyhive events were committed: a group or a part an individual wants may
+                    // now be served by a peer that stood over it only in what just landed
+                    slot.tell(net::Event::Subjects);
+                    slot.tell(net::Event::Notified(session));
+                }
                 // everything before it was handed on above, in order
                 Notice::Barrier(reply) => {
                     reply
@@ -1305,6 +1456,9 @@ pub struct BigDocHandle<D: SqliteDb> {
     /// Demands the document from the Hub for as long as this handle lives.
     held: crate::hub::driver::Held<Output, Peer, Peer>,
     handle: crate::document::Handle,
+    /// The document wanted from peers while the handle lives, if it was opened that way
+    /// ([`OpenOptions::interest`]).
+    interest: Option<Interest<D>>,
 }
 
 impl<D: SqliteDb> Drop for BigDocHandle<D> {
@@ -1319,6 +1473,12 @@ impl<D: SqliteDb> Drop for BigDocHandle<D> {
 impl<D: SqliteDb> BigDocHandle<D> {
     pub fn document_id(&self) -> DocumentId {
         self.document_id
+    }
+
+    /// The interest this handle holds in its document, if it was opened with
+    /// [`OpenOptions::interest`].
+    pub fn interest(&mut self) -> Option<&mut Interest<D>> {
+        self.interest.as_mut()
     }
 
     /// The individual whose view of the document this handle is: it reads what that individual

@@ -62,6 +62,7 @@ use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use sqlite_rs::SqliteDb;
 
+use super::Name;
 use super::driver::Catalog;
 use crate::coordinator::DocId;
 use crate::keyhive_driver::Handle;
@@ -215,6 +216,28 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
             .await
             .into_iter()
             .map(|power| power.is_some_and(Power::is_editor))
+            .collect()
+    }
+
+    /// Whether each asked individual holds any standing over what it asks about: its effective
+    /// power over it is `Relay` or more ([`crate::sync::serves`]), the floor at which a principal
+    /// is served the ciphertext. One snapshot for the batch.
+    async fn standing_over(&self, asks: &[(Name, Name)]) -> Vec<bool> {
+        let asks: Vec<(Identifier, Identifier)> = asks
+            .iter()
+            .map(|(who, over)| {
+                (
+                    Identifier::from_bytes(*who).expect("an individual's name is a valid key"),
+                    Identifier::from_bytes(*over).expect("a subject's name is a valid key"),
+                )
+            })
+            .collect();
+        self.keyline
+            .effective_powers(&asks)
+            .await
+            .expect("Keyline answers an effective power")
+            .into_iter()
+            .map(crate::sync::serves)
             .collect()
     }
 }

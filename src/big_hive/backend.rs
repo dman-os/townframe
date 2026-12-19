@@ -73,13 +73,17 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata_sqlite::SqlitePartStore;
+use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
+use future_form::Sendable;
+use futures::future::BoxFuture;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
 use keyhive_core::content::heads::ContentHeads;
@@ -107,10 +111,13 @@ use crate::executor::Frontier;
 use crate::executor::PartRows;
 use crate::executor::Trap;
 use crate::executor::Verdict;
+use crate::keyhive_driver::Founder;
+use crate::keyhive_driver::Written;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::Skeleton;
 use crate::sqlite::queries;
 use crate::translate::Directory;
+use crate::translate::Genesis;
 use crate::translate::Translator;
 use crate::translate::Write;
 
@@ -817,5 +824,49 @@ where
             parts: PartRows::default(),
         };
         Ok(self.executor.run_or_trap(plan, &self.trap).await)
+    }
+}
+
+/// The founding's own transaction writes a document's first history through the same translator
+/// and executor as every other write, so the rows of a founded document are the rows a write of
+/// the same changes makes, whichever way it came to be.
+impl<D, M, W, S, N> Founder<D> for SqliteBackend<D, M, W, S, N, Sendable>
+where
+    D: SqliteDb,
+    M: DepthMetric + Send + Sync + 'static,
+    W: Encode + Decode + Send + Sync + 'static,
+    S: Signer<Sendable> + Send + Sync + 'static,
+    N: Directory + Send + Sync + 'static,
+{
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut SqlitePartTx<D>,
+        doc: DocId,
+        genesis: Genesis,
+        prepared: crate::cipher::Prepared,
+    ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>> {
+        Box::pin(async move {
+            let individual = self.translator.names(doc).individual;
+            let (docs, keyhive) = self
+                .translator
+                .plan(vec![genesis.write(doc, prepared)])
+                .await;
+            let plan = CommitPlan {
+                individual,
+                docs,
+                certificates: Vec::new(),
+                keyhive,
+                parts: PartRows::default(),
+            };
+            let written = self.executor.write_into(tx, plan).await?;
+            Ok(Box::new(written) as Written)
+        })
+    }
+
+    fn committed(&self, written: Written, parts_rev: Option<Rev>) {
+        let written = written
+            .downcast()
+            .expect("what this founder wrote is what it is told committed");
+        self.executor.committed(*written, parts_rev);
     }
 }

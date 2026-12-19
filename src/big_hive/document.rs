@@ -450,6 +450,7 @@ pub use draft::Bundle;
 pub use draft::Draft;
 pub use edit::Edit;
 pub use edit::OpError;
+pub(crate) use pump::drafts_of;
 
 /// The id of a command that expects an answer, fresh per command, never reused.
 pub type CallId = u64;

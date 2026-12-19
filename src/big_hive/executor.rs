@@ -23,6 +23,13 @@
 //! remote content is published (the machine's `PublishFrontier`). A plan with no documents is a
 //! membership or ingest transaction.
 //!
+//! A plan can also be written into a transaction somebody else owns ([`Executor::write_into`]):
+//! that is how a document's first history joins the keyhive run that founds the document, so the
+//! document and its content are one commit. The owner commits, then calls
+//! [`Executor::committed`] for the stores' observers. Such a plan has no epoch to validate (the
+//! document did not exist when the content was encrypted, and no one else could have encrypted
+//! for it), and its frontier is written against the tree's revision 0.
+//!
 //! # What an execution does
 //!
 //! 1. Opens **one** write transaction: the part store's, which is `BEGIN IMMEDIATE` on the
@@ -437,7 +444,7 @@ pub struct Executor<D: SqliteDb, M, T, W> {
 }
 
 /// What a transaction staged, for the stores' `committed` once it is durable.
-struct Written<W> {
+pub(crate) struct Written<W> {
     batch: Batch,
     certificates: Option<Staged<W>>,
     docs: Vec<DocReport>,
@@ -617,7 +624,35 @@ where
             }
         };
         let parts_rev = tx.commit().await.map_err(at(Stage::Commit))?;
-        // Durable: now the observers may move.
+        Ok(Verdict::Committed(self.committed(written, parts_rev)))
+    }
+
+    /// Write `plan` into `tx`, a write transaction the caller owns, and leave it open: the rows
+    /// commit or roll back with whatever else the caller has written in it. This is how a
+    /// founding's locked run adds a document's first commits to the transaction that makes the
+    /// document, so that the document and its content are one commit. The caller commits `tx`,
+    /// and only then calls [`committed`](Self::committed) with what this returned.
+    ///
+    /// A plan written this way has no epoch to validate (a founding's document has none yet), so
+    /// it is never stale: a plan with [`DocCommit::if_epoch`] set panics.
+    pub(crate) async fn write_into(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        plan: CommitPlan<T, W>,
+    ) -> Result<Written<W>, Fault> {
+        assert!(
+            plan.docs.iter().all(|doc| doc.if_epoch.is_none()),
+            "a plan written into a caller's transaction validates no epoch"
+        );
+        match self.write(tx, plan).await {
+            Ok(written) => Ok(written),
+            Err(Stop::Fault(fault)) => Err(fault),
+            Err(Stop::Stale(_)) => unreachable!("a plan with no epoch to check is never stale"),
+        }
+    }
+
+    /// The transaction `written` was written in is durable: now the observers may move.
+    pub(crate) fn committed(&self, written: Written<W>, parts_rev: Option<Rev>) -> Executed {
         let Written {
             batch,
             certificates,
@@ -628,11 +663,11 @@ where
         if let Some(staged) = certificates {
             self.keyline.committed(staged);
         }
-        Ok(Verdict::Committed(Executed {
+        Executed {
             docs,
             tree_rev,
             parts_rev,
-        }))
+        }
     }
 
     async fn write(

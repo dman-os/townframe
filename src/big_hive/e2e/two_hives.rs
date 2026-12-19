@@ -32,17 +32,19 @@ use crate::DocLookup;
 use crate::Embedder as _;
 use crate::ServingNode;
 
+mod interest;
+
 /// One hive on a database of its own, which outlives the hive, with `seeds`' individuals
 /// registered and each served.
-struct Site {
+pub(super) struct Site {
     embedder: Arc<TestEmbedder>,
-    hive: Arc<BigHive<Database>>,
-    who: Vec<IndividualId>,
+    pub(super) hive: Arc<BigHive<Database>>,
+    pub(super) who: Vec<IndividualId>,
     nodes: Vec<ServingNode<Database>>,
 }
 
 impl Site {
-    async fn open(seeds: &[u8]) -> Self {
+    pub(super) async fn open(seeds: &[u8]) -> Self {
         let embedder = TestEmbedder::new().await;
         let who = seeds
             .iter()
@@ -79,7 +81,7 @@ impl Site {
         Self::boot(embedder, who).await
     }
 
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         for node in self.nodes {
             node.shutdown().await;
         }
@@ -87,7 +89,7 @@ impl Site {
     }
 
     /// The `i`th individual as peers and Keyline name it.
-    fn id(&self, i: usize) -> Identifier {
+    pub(super) fn id(&self, i: usize) -> Identifier {
         self.who[i].into()
     }
 
@@ -99,22 +101,27 @@ impl Site {
             .expect("an individual takes a card");
     }
 
-    async fn create(&self, i: usize) -> DocumentId {
+    pub(super) async fn create(&self, i: usize) -> DocumentId {
         self.hive
-            .create_doc(self.who[i])
+            .create_doc(self.who[i], crate::NewDoc::default())
             .await
             .expect("founds a document")
     }
 
-    async fn grant(&self, i: usize, doc: DocumentId, to: Identifier, power: Power) {
+    pub(super) async fn grant(&self, i: usize, doc: DocumentId, to: Identifier, power: Power) {
         self.hive
             .grant_doc_access(self.who[i], doc, to, power)
             .await
             .expect("grants");
     }
 
-    async fn write(&self, i: usize, doc: DocumentId, key: &'static str) {
-        let DocLookup::Ready(handle) = self.hive.get_doc(self.who[i], &doc).await.unwrap() else {
+    pub(super) async fn write(&self, i: usize, doc: DocumentId, key: &'static str) {
+        let DocLookup::Ready(handle) = self
+            .hive
+            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .await
+            .unwrap()
+        else {
             panic!("the hive holds the document");
         };
         handle
@@ -130,7 +137,12 @@ impl Site {
         doc: DocumentId,
         key: &'static str,
     ) -> Result<Option<String>, ()> {
-        let DocLookup::Ready(handle) = self.hive.get_doc(self.who[i], &doc).await.unwrap() else {
+        let DocLookup::Ready(handle) = self
+            .hive
+            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .await
+            .unwrap()
+        else {
             return Err(());
         };
         handle
@@ -143,13 +155,18 @@ impl Site {
             .map_err(|_| ())
     }
 
-    async fn reads(&self, i: usize, doc: DocumentId, key: &'static str) -> bool {
+    pub(super) async fn reads(&self, i: usize, doc: DocumentId, key: &'static str) -> bool {
         matches!(self.peek(i, doc, key).await, Ok(Some(_)))
     }
 
     /// The actors of every change of `doc` the `i`th individual's view holds.
     async fn actors(&self, i: usize, doc: DocumentId) -> BTreeSet<automerge::ActorId> {
-        let DocLookup::Ready(handle) = self.hive.get_doc(self.who[i], &doc).await.unwrap() else {
+        let DocLookup::Ready(handle) = self
+            .hive
+            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .await
+            .unwrap()
+        else {
             panic!("the hive holds the document");
         };
         handle
@@ -181,7 +198,7 @@ where
 }
 
 /// [`dial`] over a plain channel.
-async fn link(a: &Site, i: usize, b: &Site, j: usize) {
+pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
     let (ours, theirs) = subduction_core::connection::test_utils::ChannelTransport::pair();
     dial(a, i, b, j, ours, theirs).await;
 }
@@ -242,7 +259,12 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     // b2 holds read only: its write is refused locally, and a change it authored regardless
     // (the refusal lifted for the test) is read by no other view, since a change whose author
     // never held Edit is withheld (backend.rs)
-    let DocLookup::Ready(handle) = h2.hive.get_doc(h2.who[B2], &d2).await.unwrap() else {
+    let DocLookup::Ready(handle) = h2
+        .hive
+        .get_doc(h2.who[B2], &d2, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("the hive holds the document");
     };
     let refused = handle
@@ -485,7 +507,12 @@ async fn law_9_a_burst_of_concurrent_writes_from_two_individuals_uses_distinct_a
             }
         }
     }
-    let DocLookup::Ready(handle) = site.hive.get_doc(site.who[0], &doc).await.unwrap() else {
+    let DocLookup::Ready(handle) = site
+        .hive
+        .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("the hive holds the document");
     };
     let seqs = handle

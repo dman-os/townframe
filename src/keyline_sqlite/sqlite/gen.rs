@@ -356,6 +356,12 @@ pub async fn reach_standing(db: &impl crate::sqlite_rs_alias::QueryExecutor, s: 
     set.one()
 }
 
+pub const REACH_SUBJECTS_SQL: &str = include_str!("queries/reach_subjects.sql");
+pub async fn reach_subjects(db: &impl crate::sqlite_rs_alias::QueryExecutor, n: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(REACH_SUBJECTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(n)]).await?;
+    set.all()
+}
+
 pub const REVOCATIONS_OF_SQL: &str = include_str!("queries/revocations_of.sql");
 pub async fn revocations_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, delegation: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(REVOCATIONS_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(delegation)]).await?;

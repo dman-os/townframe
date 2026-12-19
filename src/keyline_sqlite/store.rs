@@ -285,6 +285,23 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(members)
     }
 
+    /// Every subject `audience` has positive standing over, through any chain of delegations
+    /// (groups of groups included), without a revocation lowering it: the reverse of the
+    /// `members` question, from the reach index. It is a superset of whom `audience` can read
+    /// now, which is what a caller that asks "whose answers can this change move" needs.
+    pub async fn positive_reach_of(
+        &self,
+        audience: Identifier,
+    ) -> Result<BTreeSet<Identifier>, Error> {
+        let snapshot = self.snapshot().await?;
+        let found = queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
+        snapshot.finish().await?;
+        Ok(found
+            .iter()
+            .map(|subject| rows::identifier_from_sql(subject))
+            .collect())
+    }
+
     /// Answer `question` through `tx`: the answer is a read, and sees what `tx` sees.
     async fn ask_in(&self, tx: &impl Executor, question: Question) -> Result<Reply, Error> {
         read::ask(tx, &question).await
