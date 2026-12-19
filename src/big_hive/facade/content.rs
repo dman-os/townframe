@@ -1,10 +1,10 @@
 //! The content path of the hive's peers: what a connection carries besides keyhive rounds. A peer
-//! that has granted us a document is pulled from, and its frontier and tree arrive in our stores.
+//! that has granted us a document is pulled from, and its tree arrives in our stores.
 //!
 //! # Two transports, two jobs
 //!
 //! The subduction connection ([`ServingNode::connect`]) carries keyhive rounds and the sedimentree
-//! pulls. The part store's sync (which objects changed, and their frontiers) is `big_automata`'s
+//! pulls. The part store's sync (which objects changed, and their sedimentree heads) is `big_automata`'s
 //! service protocol, whose production transport is `big_automata_iroh` on a connection of its own,
 //! as `big_repo` ran big_sync on its own ALPN. The embedder owns both, so it gives the hive the
 //! second one as a [`PeerRpc`] when it connects, and binds [`ServingNode::part_store`] to its server so
@@ -13,15 +13,16 @@
 //! # What a connection starts
 //!
 //! - a `PeerDriver` pulling the one part of our own principal from the peer: the peer keeps one
-//!   group part per principal, holding the frontier of every document it serves that principal
-//!   (the keyhive driver writes the membership, and the principal's access to the part, in the
-//!   transaction that changes keyhive's membership);
+//!   group part per principal, holding the tree object (payload: the sedimentree heads) of every
+//!   document it serves that principal, which any node holding the ciphertext publishes, a
+//!   relay included (the keyhive driver writes the membership, and the principal's access to the
+//!   part, in the transaction that changes keyhive's membership);
 //! - the outbox's connection to the peer, so the wants the driver records are fetched from it. A
-//!   want is a document's frontier, fetched by a subduction pull of its sedimentree
+//!   want is a document's tree object, fetched by a subduction pull of its sedimentree
 //!   ([`SubductionPull`]) over the connection, which the peer's policy answers by Keyline
 //!   standing and ours accepts by the peer's standing in our Keyline.
 //!
-//! A frontier we are not yet a member of (keyhive has not told us of the grant) is held, and
+//! A tree object we are not yet a member of (keyhive has not told us of the grant) is held, and
 //! released by the keyhive driver in the transaction that adds the membership ([`OnMember`]); a
 //! want whose pull is refused meanwhile is retried by the outbox on its backoff, which is how
 //! the sync races keyhive membership by design.
@@ -237,8 +238,23 @@ impl<D: SqliteDb> Content<D> {
         node: Arc<Node<D>>,
         us: PeerId,
         ours: PartKey,
+        primary: bool,
         backoff: Backoff,
     ) -> (Self, Arc<dyn OnMember<D>>) {
+        // Each node has wants and held wants of its own: a want is advertised by a peer of one
+        // node and fetched over that node's session, and landing it must not take it from
+        // another's. The hive's own identity keeps the tables it always had.
+        let scope = if primary {
+            String::new()
+        } else {
+            us.as_bytes()
+                .iter()
+                .fold(String::from("/"), |mut scope, byte| {
+                    use std::fmt::Write as _;
+                    write!(scope, "{byte:02x}").expect("a string is written");
+                    scope
+                })
+        };
         let sessions: SessionOf = Box::new(move |peer: &PeerKey| {
             let bytes: [u8; 32] = peer.as_bytes().try_into().ok()?;
             Some(Session::new(PeerId::new(bytes), us))
@@ -258,6 +274,7 @@ impl<D: SqliteDb> Content<D> {
             directory,
             HeldConfig::default(),
             now_ms,
+            &scope,
         )
         .await
         .expect("the sync backend opens");

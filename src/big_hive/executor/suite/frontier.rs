@@ -1,7 +1,13 @@
 //! Law 4: the frontier row is written exactly when the tree's prior revision is the one it was
 //! computed against. Law 2: a plan is one revision, and `Landed` is what the change feed shows.
 
+use std::sync::Arc;
+
+use big_automata::ObjKey;
+use big_automata::part_store::PartStoreRead as _;
+use big_automata_sqlite::SqlitePartStore;
 use futures::executor::block_on;
+use sedimentree_core::depth::CountLeadingZeroBytes;
 
 use super::Doc;
 use super::Rig;
@@ -11,6 +17,8 @@ use super::tree;
 use crate::document::Landed;
 use crate::executor::Frontier;
 use crate::executor::FrontierOutcome;
+use crate::sedimentree::SedimentreeStore;
+use crate::sedimentree::suite::pooled;
 
 fn written(heads: &[u8], rev: u64) -> Option<Frontier> {
     Some(Frontier {
@@ -94,14 +102,63 @@ fn the_frontier_row_is_written_only_if_the_tree_is_where_the_heads_were_computed
     });
 }
 
+/// Law 6: a frontier is local. The document's own object is in the group part (the plan says so),
+/// and the frontier written beside it is in no part, so no peer replays it.
 #[test]
-fn a_frontier_row_puts_its_object_in_the_documents_group_parts() {
+fn a_frontier_row_is_in_no_part() {
     block_on(async {
         let rig = Rig::on(fresh_db().await).await;
         rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
             .await;
         let (_, parts) = rig.frontier(0).await.unwrap();
-        assert_eq!(parts, [super::group()].into());
+        assert!(parts.is_empty(), "the frontier joined {parts:?}");
+        let object = rig
+            .parts
+            .obj_states(&[super::doc_obj(0)])
+            .await
+            .unwrap()
+            .remove(0)
+            .expect("the document's object is a member of the group");
+        assert_eq!(object.parts, [super::group()].into());
+    });
+}
+
+/// What a peer replays of a document is its tree object's payload, the **sedimentree heads**,
+/// which the publishing store writes with the commit: the heads of the stored ciphertext's commit
+/// graph, there before any document is materialized.
+#[test]
+fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
+    block_on(async {
+        let db = fresh_db().await;
+        let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
+            .await
+            .unwrap();
+        let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
+            .publishing(parts.clone());
+        let rig = Rig::over(db, trees).await;
+        rig.run(vec![Doc::new(0).commits(&[0, 1])]).await;
+
+        let payload = rig
+            .parts
+            .obj_states(&[ObjKey::new(tree(0).as_bytes())])
+            .await
+            .unwrap()
+            .remove(0)
+            .and_then(|state| state.content)
+            .expect("the tree's object has a payload")
+            .0;
+        let mut wanted: Vec<String> = [0, 1]
+            .into_iter()
+            .map(|n| {
+                pooled(n)
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            })
+            .collect();
+        wanted.sort();
+        assert_eq!(payload, serde_json::json!({ "heads": wanted }));
     });
 }
 

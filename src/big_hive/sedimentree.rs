@@ -71,6 +71,7 @@ pub(crate) mod suite;
 use std::sync::Arc;
 
 use big_automata::rev::Rev;
+use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::codec::error::DecodeError;
@@ -104,6 +105,10 @@ pub enum Error {
     /// The Keyline could not answer who holds `Edit` over a document.
     #[error("keyline: {0}")]
     Keyline(#[from] keyline_sqlite::Error),
+
+    /// The part store, which a publishing store writes a tree's heads to, failed.
+    #[error("part store: {0}")]
+    Parts(utils_rs::prelude::eyre::Report),
 }
 
 /// The keyhive document whose writers decide which authors' fragments of a tree cover, or `None`
@@ -150,6 +155,9 @@ struct Shared<D: SqliteDb, M> {
     /// A store of a test that is not about who may cover: every author's fragment covers.
     #[cfg(test)]
     unauthored: bool,
+    /// The part store the tree's heads are published to, if this store publishes (see
+    /// [`SedimentreeStore::publishing`]).
+    parts: Option<SqlitePartStore<D>>,
     cache: tree::Cache,
     /// The highest `rev` this process has committed, for wakeups. Not a source of truth: a
     /// reader always asks the database what changed.
@@ -174,11 +182,27 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 keyhive_of,
                 #[cfg(test)]
                 unauthored: false,
+                parts: None,
                 cache: tree::Cache::new(CACHE_TREES),
                 committed: Arc::new(watch::Sender::new(0)),
             }),
             db,
         }
+    }
+
+    /// Make the store publish: every change of a tree writes the tree's **sedimentree heads**
+    /// as the payload of its object in `parts`, in the transaction that changes the tree
+    /// ([`head_payloads`](Self::head_payloads)). That payload is what a peer's replay of a part
+    /// names, so any node holding the ciphertext, a relay included, tells its peers a tree
+    /// moved. The object is keyed by the tree's own bytes, which is the keyhive document's
+    /// (`facade::directory::object_key`). A store that does not publish (the stores of tests that
+    /// are not about replication) writes no payload.
+    #[must_use]
+    pub fn publishing(mut self, parts: SqlitePartStore<D>) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("a store is made publishing before it is cloned")
+            .parts = Some(parts);
+        self
     }
 
     /// A store whose every fragment covers, for the tests of what a store does with covering

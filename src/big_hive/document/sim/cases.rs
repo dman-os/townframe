@@ -250,3 +250,40 @@ fn planted_fragment_bundled_one_member_short_is_caught() {
 fn planted_partial_landing_of_a_burst_is_caught() {
     caught(Plant::PartialBurstLanding, "law 14");
 }
+
+/// A handle opens while a plan is prepared and then dropped, and a completed read moves the heads.
+///
+/// The trace: a plan queued on a cold document makes it hydrate; a handle opens; the hydration
+/// completes on empty heads, which are what the handle was last told, so nothing is announced. The
+/// plan then prepares its change, which sits in the live document uncommitted (the heads moved, and
+/// law 1 keeps everybody quiet), and a second handle opens. The plan is aborted: the change is
+/// forgotten with the live document, a fresh actor is asked for and the document hydrates again.
+/// The heads are back at what was announced, so the handles hear nothing and law 9 holds. A shrunk
+/// case of a law 9 failure ("the heads moved and the handles were not told") on a base before
+/// bcca69e1, where it failed; it passes on bcca69e1.
+#[test]
+fn a_plan_aborted_after_a_handle_opened_leaves_the_heads_where_they_were_announced() {
+    run_named(
+        0,
+        0,
+        vec![
+            Op::Keys { doc: 0 },
+            Op::PlanFinish {
+                pick: 0,
+                commit: false,
+            },
+            Op::PlanPrepare { mask: 1 },
+            Op::Open { doc: 0 },
+            Op::Complete {
+                pick: 0,
+                fail: false,
+            },
+            Op::Open { doc: 104 },
+            Op::PlanFinish {
+                pick: 0,
+                commit: false,
+            },
+        ],
+        None,
+    );
+}

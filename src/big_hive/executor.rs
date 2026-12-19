@@ -30,7 +30,7 @@
 //!    points), so all the rows commit together or not at all.
 //! 2. **Validates** the plan's key epochs before writing anything (below).
 //! 3. Writes the rows: certificates, keyhive rows, then each document's tree and last the part
-//!    store (frontier payloads, then membership).
+//!    store (the frontier payloads and the trees' heads, then membership).
 //! 4. Commits, then tells each store it committed, which warms the caches and moves the change
 //!    feed (the sedimentree watch, the part store's long polls and watch).
 //! 5. Answers with a [`Verdict`]: [`Executed`] (a [`Landed`] per document, the machine's own
@@ -94,6 +94,10 @@
 //!    equals `if_prior_rev`.
 //! 5. **Observers move after the commit**, never before: a store's `committed` is called only
 //!    once the transaction is durable.
+//! 6. **A frontier is local.** The executor joins a frontier object to no part, so no peer can
+//!    replay it. What peers replay is each changed tree's object, whose payload is the tree's
+//!    sedimentree heads, written in the same transaction as the tree
+//!    ([`SedimentreeStore::head_payloads`](crate::sedimentree::SedimentreeStore::head_payloads)).
 //!
 //! # Platforms
 //!
@@ -148,17 +152,15 @@ use crate::sqlite::queries;
 #[cfg(test)]
 pub(crate) mod suite;
 
-/// A document's frontier row: `heads` published into the frontier part-store scope as the payload
-/// of `obj`, which is made a member of every part `like` (the document's own object) is a member
-/// of. The parts are read **inside the transaction, after the plan's own membership rows are
-/// written**, so a membership change that landed between building the plan and running it (or
-/// that is part of it) is what the frontier follows. The caller names the two objects; the
-/// executor does not derive them.
+/// A document's frontier row: `heads` (the automerge heads of the materialized document) written
+/// as the payload of `obj`. **A frontier is local**: it is never a member of a part, so no peer
+/// can replay it (law 6). Automerge heads come from a materialized document, which a node that
+/// only relays has none of, so they cannot be what peers learn of a document by. What peers
+/// replay is the tree's object, whose payload is the sedimentree's heads
+/// ([`SedimentreeStore::head_payloads`]). The frontier is the signal local consumers follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontierWrite {
     pub obj: ObjKey,
-    /// The object whose parts the frontier joins.
-    pub like: ObjKey,
     pub heads: Vec<ChangeHash>,
     /// Written only if the tree's revision before this plan is this one.
     pub if_prior_rev: Rev,
@@ -570,7 +572,6 @@ where
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
         let mut payloads = Vec::new();
-        let mut joins = Vec::new();
         for doc in docs {
             let tree_id = doc.tree.as_bytes().to_vec();
             let prior = queries::tree_state(x, tree_id)
@@ -614,7 +615,6 @@ where
                         heads: row.heads,
                         rev: landed.rev,
                     };
-                    joins.push((row.obj.clone(), row.like));
                     payloads.push((row.obj, frontier.to_payload()));
                     FrontierOutcome::Written
                 }
@@ -626,7 +626,15 @@ where
             });
         }
 
-        self.write_parts(tx, parts, payloads, joins).await?;
+        // the heads of every tree the plan changed, which peers replay (the store publishes
+        // nothing for a store that was not made to)
+        payloads.extend(
+            self.trees
+                .head_payloads(x, &batch)
+                .await
+                .map_err(at(Stage::Tree))?,
+        );
+        self.write_parts(tx, parts, payloads).await?;
 
         Ok(Written {
             batch,
@@ -635,16 +643,13 @@ where
         })
     }
 
-    /// The part store's rows of a plan: its own membership first (additions before removals), so
-    /// that the parts the frontiers join are read after them, in this transaction; then the
-    /// frontier payloads; then each frontier's membership, which is that of the object it is
-    /// `like`.
+    /// The part store's rows of a plan: its own membership first (additions before removals), then
+    /// the payloads (the frontiers', and the trees' heads).
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
         parts: PartRows,
         payloads: Vec<(ObjKey, ObjPayload)>,
-        joins: Vec<(ObjKey, ObjKey)>,
     ) -> Result<(), Fault> {
         if !parts.add.is_empty() {
             self.parts
@@ -663,30 +668,6 @@ where
                 .set_payloads(tx, payloads)
                 .await
                 .map_err(at(Stage::Frontier))?;
-        }
-        if !joins.is_empty() {
-            let likes: Vec<_> = joins.iter().map(|(_, like)| like.clone()).collect();
-            let states = self
-                .parts
-                .obj_states_in(tx, &likes)
-                .await
-                .map_err(at(Stage::Membership))?;
-            let members: Vec<_> = joins
-                .into_iter()
-                .zip(states)
-                .flat_map(|((obj, _), state)| {
-                    state
-                        .into_iter()
-                        .flat_map(|state| state.parts)
-                        .map(move |part| (obj.clone(), part))
-                })
-                .collect();
-            if !members.is_empty() {
-                self.parts
-                    .add_members(tx, &members)
-                    .await
-                    .map_err(at(Stage::Membership))?;
-            }
         }
         Ok(())
     }

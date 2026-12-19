@@ -47,9 +47,27 @@ use super::nodes::until;
 use crate::BigHive;
 use crate::Config;
 use crate::DocLookup;
-use crate::RelayNode;
+use big_automata::replay::wire::CloseSession;
+use big_automata::replay::wire::PageSession;
+use big_automata::replay::wire::SessionError;
+use big_automata::replay::wire::SessionPage;
+use big_automata::replay::wire::SessionUpdated;
+use big_automata::replay::wire::UpdateSession;
+use big_automata::sync::rpc::BigSyncRpcResult;
+use big_automata::sync::rpc::RpcError;
+use big_automata::sync::rpc::bucket::BucketsError;
+use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
+use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
+use big_automata::sync::rpc::bucket::LeafBucketsRequest;
+use big_automata::sync::rpc::bucket::LeafBucketsResponse;
+use big_automata::sync::rpc::summary::PartSummariesError;
+use big_automata::sync::rpc::summary::PartSummariesRequest;
+use big_automata::sync::rpc::summary::PartSummariesResponse;
+
+use crate::PeerRpc;
+use crate::ServingNode;
 use crate::facade::NodeSpawn;
-use crate::facade::serving_card;
+use crate::keyhive_driver::serving_card;
 use crate::sync::Timer;
 
 type ProbeConn = MessageTransport<ChannelTransport>;
@@ -65,6 +83,54 @@ type ProbeHandler = WireHandler<
     Ignore<KeyhiveMessage>,
     Ignore<subduction_ephemeral::message::EphemeralMessage>,
 >;
+
+/// The part store of a peer that has none (the prober is a bare subduction node): every call is
+/// refused, which the content path takes as a peer it cannot pull parts from.
+struct NoParts;
+
+impl PeerRpc for NoParts {
+    fn part_summaries(
+        &self,
+        _: PartSummariesRequest,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<PartSummariesResponse, PartSummariesError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+
+    fn update_replay_session(
+        &self,
+        _: UpdateSession,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<SessionUpdated, SessionError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+
+    fn page_replay_session(
+        &self,
+        _: PageSession,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<SessionPage, SessionError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+
+    fn close_replay_session(
+        &self,
+        _: CloseSession,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<(), SessionError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+
+    fn get_changed_buckets(
+        &self,
+        _: GetChangedBucketsRequest,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<GetChangedBucketsResponse, BucketsError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+
+    fn leaf_buckets(
+        &self,
+        _: LeafBucketsRequest,
+    ) -> BoxFuture<'_, BigSyncRpcResult<Result<LeafBucketsResponse, BucketsError>>> {
+        async { Err(RpcError::Unauthorized) }.boxed()
+    }
+}
 
 /// The handshake over a channel transport.
 struct Wire(ChannelTransport);
@@ -119,7 +185,7 @@ impl Prober {
     }
 
     /// Dial the endpoint of `relay`, which accepts.
-    async fn dial(&self, relay: &RelayNode<Database>) {
+    async fn dial(&self, relay: &ServingNode<Database>) {
         let (ours, theirs) = ChannelTransport::pair();
         let (dialed, accepted) = tokio::join!(
             handshake::initiate::<Sendable, _, _, _, _>(
@@ -135,7 +201,7 @@ impl Prober {
                 ),
                 Nonce::random(),
             ),
-            relay.accept(theirs),
+            relay.accept(theirs, NoParts),
         );
         let (authenticated, ()) = dialed.expect("the prober dials the endpoint");
         assert_eq!(
@@ -151,7 +217,7 @@ impl Prober {
 
     /// Ask `relay` for the sedimentree `tree`: how many commits and fragments it sent, or `None`
     /// if it refused (it answered unauthorized).
-    async fn fetch(&self, relay: &RelayNode<Database>, tree: SedimentreeId) -> Option<usize> {
+    async fn fetch(&self, relay: &ServingNode<Database>, tree: SedimentreeId) -> Option<usize> {
         let session = Session::new(
             PeerId::new(relay.identity().to_bytes()),
             PeerId::from(self.signer.verifying_key()),
@@ -172,11 +238,14 @@ const R2: [u8; 32] = [0x22; 32];
 /// them through R1 and R2 as they were delegated.
 struct Scene {
     host: Node,
-    r1: RelayNode<Database>,
-    r2: RelayNode<Database>,
+    r1: ServingNode<Database>,
+    r2: ServingNode<Database>,
     u1: Node,
     u2: Node,
+    /// Connected to R1 and nowhere else: a hive's peer is on one endpoint of it.
     prober: Prober,
+    /// Connected to R2, with the same standing as `prober` has.
+    prober2: Prober,
     d1: DocumentId,
     d2: DocumentId,
 }
@@ -203,14 +272,21 @@ impl Scene {
     /// The host learns it all from the users that are linked to it, and holds both documents.
     async fn open() -> Self {
         let host = Node::open(1).await;
-        let r1 = host.serve_relay(R1).await;
-        let r2 = host.serve_relay(R2).await;
+        let r1 = host.serve_as(R1).await;
+        let r2 = host.serve_as(R2).await;
         let (u1, u2) = (Node::open(2).await, Node::open(3).await);
         let prober = Prober::new([0x33; 32]);
-        let prober_card = serving_card(&[0x33; 32]).await;
+        let prober2 = Prober::new([0x34; 32]);
+        let prober_cards = [
+            serving_card(&[0x33; 32]).await,
+            serving_card(&[0x34; 32]).await,
+        ];
 
         for user in [&u1, &u2] {
-            for card in [r1.contact_card(), r2.contact_card(), &prober_card] {
+            for card in [r1.contact_card(), r2.contact_card()]
+                .into_iter()
+                .chain(&prober_cards)
+            {
                 user.receive_keyhive_contact_card(card)
                     .await
                     .expect("a user takes a card");
@@ -228,6 +304,7 @@ impl Scene {
             host.local_peer_id(),
             relayed(r1.contact_card()),
             prober.identity(),
+            prober2.identity(),
         ] {
             u1.grant_doc_access(d1, who, Power::Relay).await.unwrap();
         }
@@ -236,6 +313,7 @@ impl Scene {
             relayed(r1.contact_card()),
             relayed(r2.contact_card()),
             prober.identity(),
+            prober2.identity(),
         ] {
             u2.grant_doc_access(d2, who, Power::Relay).await.unwrap();
         }
@@ -256,9 +334,8 @@ impl Scene {
             })
             .await;
         }
-        for relay in [&r1, &r2] {
-            prober.dial(relay).await;
-        }
+        prober.dial(&r1).await;
+        prober2.dial(&r2).await;
         Self {
             host,
             r1,
@@ -266,6 +343,7 @@ impl Scene {
             u1,
             u2,
             prober,
+            prober2,
             d1,
             d2,
         }
@@ -276,6 +354,7 @@ impl Scene {
     }
 
     async fn close(self) {
+        // the probers' connections end with the endpoints
         self.r1.shutdown().await;
         self.r2.shutdown().await;
         self.host.shutdown().await;
@@ -297,15 +376,13 @@ async fn a_relay_serves_what_it_was_delegated_and_no_more() {
         "R1 serves D1: {through_r1:?}"
     );
     assert_eq!(
-        scene.prober.fetch(&scene.r2, d1).await,
+        scene.prober2.fetch(&scene.r2, d1).await,
         None,
-        "R2 holds no standing over D1, so it serves none of it"
+        "R2 holds no standing over D1, so it serves none of it, to a peer that has standing"
     );
     // D2 was delegated to both
-    // (each fetch by a prober that holds nothing yet, or a second one would find nothing to send)
-    for relay in [&scene.r1, &scene.r2] {
-        let prober = Prober::new([0x33; 32]);
-        prober.dial(relay).await;
+    // (each prober holds nothing of D2 yet, or it would find nothing to send)
+    for (prober, relay) in [(&scene.prober, &scene.r1), (&scene.prober2, &scene.r2)] {
         let served = prober.fetch(relay, d2).await;
         assert!(
             served.is_some_and(|sent| sent > 0),
@@ -368,8 +445,8 @@ async fn one_copy_of_each_tree_serves_every_identity() {
 
     // serving D2 through both identities, repeatedly, adds nothing to the store
     for _ in 0..2 {
-        for relay in [&scene.r1, &scene.r2] {
-            scene.prober.fetch(relay, scene.tree(scene.d2)).await;
+        for (prober, relay) in [(&scene.prober, &scene.r1), (&scene.prober2, &scene.r2)] {
+            prober.fetch(relay, scene.tree(scene.d2)).await;
         }
     }
     assert_eq!(
@@ -387,7 +464,7 @@ async fn one_copy_of_each_tree_serves_every_identity() {
         rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await > commits
     })
     .await;
-    let via_r2 = scene.prober.fetch(&scene.r2, scene.tree(scene.d2)).await;
+    let via_r2 = scene.prober2.fetch(&scene.r2, scene.tree(scene.d2)).await;
     assert!(
         via_r2.is_some_and(|sent| sent > 0),
         "R2 sends the write the host pulled, which only the shared store carried to it: {via_r2:?}"

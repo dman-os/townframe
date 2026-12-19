@@ -30,6 +30,11 @@ where
         }
         self.sessions
             .peer_connected(peer.clone(), default_principal);
+        // Known limitation: the Hub's peers (and the sessions under them, and the standing it is
+        // told) are keyed by the peer alone, so one peer is connected to one of a hive's nodes
+        // (identities) at a time. A peer that connects to two identities of one hive trips this
+        // assert (and `Sessions`' own). Hub sessions and standing become keyed by (local
+        // identity, peer) with the multi-identity work.
         let previous = self.peers.insert(peer, PeerRound::new());
         assert!(previous.is_none(), "a peer connected twice");
     }
