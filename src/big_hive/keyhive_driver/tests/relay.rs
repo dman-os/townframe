@@ -9,7 +9,7 @@ use keyline::power::Power;
 use nonempty::nonempty;
 
 use super::world::peer;
-use crate::facade::serving_card;
+use crate::keyhive_driver::serving_card;
 
 #[tokio::test]
 async fn a_relay_holds_standing_over_a_document_without_joining_its_cgka_group() {

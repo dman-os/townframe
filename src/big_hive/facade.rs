@@ -23,7 +23,7 @@
 //! 4. the Write coordinator;
 //! 5. the Hub, which starts and stops the Document loops as callers and the change feed want them.
 //!
-//! Opening starts no network. [`BigHive::serve`] and [`BigHive::serve_relay`] start the nodes that
+//! Opening starts no network. [`BigHive::serve`] and [`BigHive::serve_as`] start the nodes that
 //! serve the hive, each with its own shutdown (see the `net` module), and every node is shut down
 //! before the hive.
 //!
@@ -162,10 +162,7 @@ pub use content::PeerRpc;
 pub use net::NetError;
 #[cfg(test)]
 pub(crate) use net::NodeSpawn;
-pub use net::RelayNode;
 pub use net::ServingNode;
-#[cfg(test)]
-pub(crate) use net::serving_card;
 mod edit;
 
 pub use edit::DocEdit;
@@ -404,7 +401,6 @@ impl<D: SqliteDb> BigHive<D> {
             Arc::new(|| OsRng),
             Partitions {
                 object: directory::object_key,
-                frontier: directory::frontier_key,
                 part: |who| PartKey::new(&who.to_bytes()),
                 peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
             },
@@ -438,7 +434,9 @@ impl<D: SqliteDb> BigHive<D> {
                     .doc_of(tree)
                     .map(|doc| writers.names(doc).keyhive.into())
             },
-        );
+        )
+        // every change of a tree publishes its sedimentree heads, which is what peers replay
+        .publishing(parts.clone());
         let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks);
         let executor = Executor::new(
             trees.clone(),
@@ -552,11 +550,18 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
+    /// How many Document loops run now: none, for a hive that holds documents it cannot read and
+    /// whose handles nobody holds (an unreadable document is never started on the change feed).
+    #[cfg(test)]
+    pub(crate) fn documents_running(&self) -> usize {
+        self.registry.running()
+    }
+
     /// Stop the hive in the reverse of the order it was started, and wait for every loop to end.
     /// A loop that trapped or panicked, and a storage fault that was never reported, is a panic
     /// here.
     ///
-    /// Every [`BigDocHandle`] and every [`ServingNode`] or [`RelayNode`] of the hive must have been
+    /// Every [`BigDocHandle`] and every [`ServingNode`] of the hive must have been
     /// dropped or shut down first: a handle keeps its document running and a node keeps the hive's
     /// stores in use, so the hive could not stop under them, and this panics naming the number of
     /// references left instead of waiting for them.

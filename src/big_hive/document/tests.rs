@@ -4,6 +4,7 @@
 
 use super::*;
 
+mod conformance;
 mod invariants;
 mod laws;
 pub(crate) mod oracle;

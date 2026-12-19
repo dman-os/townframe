@@ -79,7 +79,6 @@ use super::Pull;
 use super::SubductionPull;
 use super::Timer;
 use crate::coordinator::DocId;
-use crate::executor::Frontier;
 use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
 use crate::executor::suite::file_db;
@@ -133,11 +132,11 @@ fn names(doc: u8) -> DocNames {
 }
 
 impl Documents for Docs {
-    fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames> {
+    fn by_object(&self, object: &ObjKey) -> Option<DocNames> {
         self.0
             .iter()
             .map(|doc| names(*doc))
-            .find(|names| names.frontier == *frontier)
+            .find(|names| names.object == *object)
     }
 
     async fn register(&self, _: &DocNames) {}
@@ -273,6 +272,7 @@ impl Hive {
                 )
                 .unwrap()
             }),
+            "",
         )
         .await
         .unwrap();
@@ -385,20 +385,17 @@ impl Hive {
             .unwrap();
     }
 
-    /// [`commit_chain`](Self::commit_chain), then publish the frontier at `chain`'s last head,
-    /// readable by `reader`.
+    /// [`commit_chain`](Self::commit_chain), then publish the tree's heads (the chain's last
+    /// head), readable by `reader`.
     async fn publish(&self, doc: u8, chain: &[u8], reader: &PeerKey) {
         self.commit_chain(doc, chain).await;
-        let frontier = Frontier {
-            heads: vec![head(*chain.last().unwrap())],
-            rev: self.trees.latest_rev().await.unwrap(),
-        };
-        self.publish_payload(doc, frontier.to_payload(), reader)
-            .await;
+        let heads = serde_json::json!({ "heads": [head(*chain.last().unwrap()).to_string()] });
+        self.publish_payload(doc, heads, reader).await;
     }
 
-    /// Publish `payload` as `doc`'s frontier object, in the group, readable by `reader`. A
-    /// payload that is no `Frontier` is what a misbehaving peer would serve.
+    /// Publish `payload` as `doc`'s tree object's, in the group, readable by `reader`: what the
+    /// sedimentree store writes with a tree (its heads). A payload that is no tree's is what a
+    /// misbehaving peer would serve.
     async fn publish_payload(&self, doc: u8, payload: ObjPayload, reader: &PeerKey) {
         let mut tx = self.parts.begin().await.unwrap();
         self.parts.ensure_parts(&mut tx, &[group()]).await.unwrap();
@@ -407,11 +404,11 @@ impl Hive {
             .await
             .unwrap();
         self.parts
-            .set_payloads(&mut tx, vec![(frontier_obj(doc), payload)])
+            .set_payloads(&mut tx, vec![(doc_obj(doc), payload)])
             .await
             .unwrap();
         self.parts
-            .add_members(&mut tx, &[(frontier_obj(doc), group())])
+            .add_members(&mut tx, &[(doc_obj(doc), group())])
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -535,7 +532,7 @@ async fn two_hives(dir: &tempfile::TempDir) -> (Hive, Hive) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_frontier_change_on_a_becomes_a_want_on_b_and_a_pull_of_the_tree() {
+async fn a_tree_change_on_a_becomes_a_want_on_b_and_a_pull_of_the_tree() {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
     // B is a member of the document: the group-part worker has added it.
@@ -555,7 +552,7 @@ async fn a_frontier_change_on_a_becomes_a_want_on_b_and_a_pull_of_the_tree() {
     // The pull went through the hive's store: the tree has a revision and shows in B's feed.
     assert!(b.trees.latest_rev().await.unwrap() > 0);
 
-    // A newer frontier is a new identity: it is pulled again, and brings only what is new.
+    // Newer tree heads are a new identity: pulled again, bringing only what is new.
     a.publish(1, &[0, 1, 3], &b.key).await;
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
@@ -659,7 +656,7 @@ async fn a_held_want_that_names_no_part_of_the_membership_is_not_released() {
     assert_eq!(b.pulls(), 0);
 }
 
-/// A frontier payload a well-behaved peer never serves, one shape per `n`.
+/// A tree payload a well-behaved peer never serves, one shape per `n`.
 fn malformed_payload(n: usize) -> ObjPayload {
     match n % 4 {
         0 => serde_json::json!({ "rev": 1 }),
@@ -669,14 +666,14 @@ fn malformed_payload(n: usize) -> ObjPayload {
     }
 }
 
-/// `malformed` entries that are not frontiers, in the same replay as one good frontier: the
-/// good want is recorded and pulled, the bad ones are settled and counted, and the part's
-/// cursor moved past all of them, which a later frontier change shows.
+/// `malformed` entries whose payloads are not tree heads, in the same replay as one good tree:
+/// the good want is recorded and pulled, the bad ones are settled and counted, and the part's
+/// cursor moved past all of them, which a later change shows.
 async fn malformed_entries_do_not_wedge_the_part(malformed: usize) {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
     b.member_added(1).await;
-    // Documents 2.. are the malformed ones: only their frontier rows exist, with no tree.
+    // Documents 2.. are the malformed ones: only their objects exist, with no tree.
     for n in 0..malformed {
         a.publish_payload(2 + u8::try_from(n).unwrap(), malformed_payload(n), &b.key)
             .await;

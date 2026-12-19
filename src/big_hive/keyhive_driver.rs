@@ -77,7 +77,7 @@
 //! - the part store's group-part membership of the named documents whose readers changed, found by
 //!   asking Keyline who may read each before and after, when the certificate set grew.
 //!
-//! Which part keys a document's frontier belongs to is the embedder's ([`Partitions`]); the loop
+//! Which part keys a document's tree object belongs to is the embedder's ([`Partitions`]); the loop
 //! only computes who gained or lost the document.
 //!
 //! # Encryption
@@ -243,6 +243,8 @@ use sqlite_rs::SqliteDb;
 pub use access::Access;
 pub use access::AccessError;
 pub use access::Sessions;
+#[cfg(test)]
+pub(crate) use access::serving_card;
 pub use wire::KeyhiveChanged;
 pub use wire::KeyhiveNotifyClient;
 pub use wire::KeyhiveNotifyError;

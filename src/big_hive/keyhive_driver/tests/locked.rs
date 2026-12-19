@@ -90,7 +90,7 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
         epoch_after > epoch_before,
         "the CGKA operation of the add was written in the same transaction"
     );
-    // The group-part membership of the document's frontier object followed, in that transaction.
+    // The group-part membership of the document's tree object followed, in that transaction.
     let object = (partitions().object)(doc);
     let state = world
         .parts

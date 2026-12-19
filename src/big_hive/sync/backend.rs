@@ -33,13 +33,13 @@ use utils_rs::prelude::eyre;
 use super::Pull;
 use crate::translate::DocNames;
 
-/// The hive's registry of documents, as sync needs it: which document a frontier object
+/// The hive's registry of documents, as sync needs it: which document a tree object
 /// belongs to. Implemented by whatever owns the registry (the Hub).
 pub trait Documents {
-    /// The names of the document whose frontier object is `frontier`, or `None` if this hive
-    /// knows no such document (yet): a notification of it is held as one of an object we are not
-    /// a member of.
-    fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames>;
+    /// The names of the document whose tree object is `object`, or `None` if this hive knows no
+    /// such document (yet): a notification of it is held as one of an object we are not a member
+    /// of.
+    fn by_object(&self, object: &ObjKey) -> Option<DocNames>;
 
     /// The document `names` is the hive's from now on, before a tree of it is pulled: the
     /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
@@ -76,9 +76,9 @@ impl<D: SqliteDb, P, N> Clone for HiveSync<D, P, N> {
     }
 }
 
-/// What a frontier payload says to fetch, as a want's identity: the sorted heads. The frontier's
-/// `rev` is the advertiser's own revision of its tree, so it is not part of what is fetched. A
-/// notification with no payload is the empty identity (a pull fetches whatever the peer has).
+/// What a tree object's payload says to fetch, as a want's identity: the sorted **sedimentree**
+/// heads the advertiser's tree has. A notification with no payload is the empty identity (a pull
+/// fetches whatever the peer has).
 ///
 /// A payload whose `heads` is not an array of strings is a peer's malformed input, not ours to
 /// retry: the `Err` names what is wrong with it, and [`PeerBackend`] rejects the notification
@@ -90,10 +90,10 @@ pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str
     let heads = payload
         .get("heads")
         .and_then(|heads| heads.as_array())
-        .ok_or("a frontier payload has no heads array")?;
+        .ok_or("a tree payload has no heads array")?;
     let heads = heads
         .iter()
-        .map(|head| head.as_str().ok_or("a frontier head is not a string"))
+        .map(|head| head.as_str().ok_or("a tree head is not a string"))
         .collect::<Result<BTreeSet<_>, _>>()?;
     Ok(ByteKey::new(
         heads.into_iter().collect::<Vec<_>>().join(",").as_bytes(),
@@ -108,15 +108,21 @@ where
 {
     /// The hive's sync backend over `parts`' database: opens (or reopens) the `wants` and `held`
     /// okv tables there, so a want and the membership that releases it share transactions.
+    /// `scope` is appended to the tables' names: the empty scope is the hive's own identity's,
+    /// and a node serving another identity of the hive keeps tables of its own.
     pub async fn open(
         parts: SqlitePartStore<D>,
         pull: P,
         docs: N,
         held: HeldConfig,
         now_ms: NowMs,
+        scope: &str,
     ) -> Res<Self> {
-        let wants = WantsTable::new(SqliteOkv::open(&parts, "wants").await?);
-        let held = HeldTable::new(SqliteOkv::open(&parts, "held").await?, held);
+        let wants = WantsTable::new(SqliteOkv::open(&parts, &format!("wants{scope}")).await?);
+        let held = HeldTable::new(
+            SqliteOkv::open(&parts, &format!("held{scope}")).await?,
+            held,
+        );
         Ok(Self {
             inner: Arc::new(Inner {
                 parts,
@@ -155,7 +161,7 @@ where
     }
 
     /// The membership source's hook (held wants, law 19): call it in the transaction that adds
-    /// `names.object` to `part`. Releases the want held for the document's frontier, if a
+    /// `names.object` to `part`. Releases the want held for the document's tree object, if a
     /// notification named `part`, into the wants table, advertised by every peer that held it,
     /// so a crash keeps both the membership and the want or neither. Whether a want was
     /// released.
@@ -166,7 +172,7 @@ where
         part: &PartKey,
     ) -> Res<bool> {
         let inner = &self.inner;
-        let Some(want) = inner.held.release(tx, &names.frontier, part).await? else {
+        let Some(want) = inner.held.release(tx, &names.object, part).await? else {
             return Ok(false);
         };
         let now_ms = (inner.now_ms)();
@@ -174,7 +180,7 @@ where
             let advert = Advert::new(provider, want.priority, want.identity.clone());
             inner
                 .wants
-                .record(tx, &names.frontier, advert, now_ms)
+                .record(tx, &names.object, advert, now_ms)
                 .await?;
         }
         Ok(true)
@@ -210,8 +216,8 @@ where
         let names = self
             .inner
             .docs
-            .by_frontier(&job.obj)
-            .ok_or_else(|| eyre::eyre!("no document for the frontier {}", job.obj))?;
+            .by_object(&job.obj)
+            .ok_or_else(|| eyre::eyre!("no document for the tree object {}", job.obj))?;
         self.inner.docs.register(&names).await;
         self.inner.pull.pull(&job.provider, names.tree).await?;
         Ok(Fetched::Durable)
@@ -260,12 +266,12 @@ where
                     obj = ?job.obj,
                     parts = ?job.add,
                     reason,
-                    "rejected a peer's malformed frontier payload"
+                    "rejected a peer's malformed tree payload"
                 );
                 return Ok(Settle::Done);
             }
         };
-        if let Some(names) = inner.docs.by_frontier(&job.obj)
+        if let Some(names) = inner.docs.by_object(&job.obj)
             && self.sync.member_part(&names, &job.add).await?.is_some()
         {
             let advert = Advert::new(self.peer.clone(), 0, identity);
@@ -294,7 +300,7 @@ where
 
         // The membership source may have added the object between the check and the hold, and
         // its hook found nothing to release: look again, now that the want is visible to it.
-        if let Some(names) = inner.docs.by_frontier(&job.obj)
+        if let Some(names) = inner.docs.by_object(&job.obj)
             && let Some(part) = self.sync.member_part(&names, &job.add).await?
         {
             let mut tx = inner.parts.begin().await?;
