@@ -229,14 +229,6 @@ impl PairRoots {
         Ok(())
     }
 
-    pub(crate) async fn is_claimed(&self, c_hash: Hash) -> Res<bool> {
-        Ok(
-            !sqlite::queries::preclaim(&self.sql, c_hash.to_hex().to_string())
-                .await?
-                .is_empty(),
-        )
-    }
-
     /// Every row a previous run left unresolved, with whatever the rooting path
     /// recorded about the facets that were expected to claim it.
     ///

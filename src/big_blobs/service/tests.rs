@@ -235,7 +235,10 @@ async fn shutdown_recovers_pending_effects_after_service_handles_drop() -> Res<(
 #[tokio::test]
 async fn shutdown_drains_cancelled_publication_before_closing_store() -> Res<()> {
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
-    let sql = runtime.ephemeral(&[])?;
+    // A publication writes through the hive's part store, so the service is on the hive's database.
+    let hive = crate::test_hive::TestHive::open(&runtime, 108).await;
+    let sql = hive.sql.clone();
+    let parts = hive.parts().await;
     let (blobs, stop) = boot(Config {
         upload_hold_grace: None,
         storage: Storage::memory().unwrap(),
@@ -268,7 +271,11 @@ async fn shutdown_drains_cancelled_publication_before_closing_store() -> Res<()>
         Box::pin(async move {
             started.send(()).unwrap();
             waiting.await?;
-            publication.release(&owner).await
+            publication
+                .transaction(&parts, move |tx| {
+                    Box::pin(async move { tx.release(&owner).await })
+                })
+                .await
         })
     }));
     assert!(futures::poll!(publishing.as_mut()).is_pending());
@@ -294,6 +301,7 @@ async fn shutdown_drains_cancelled_publication_before_closing_store() -> Res<()>
             .is_empty()
     );
     assert!(store.blobs().has(hash).await.is_err());
+    hive.shutdown().await;
     Ok(())
 }
 

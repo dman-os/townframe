@@ -9,11 +9,6 @@ mod info;
 pub mod peers;
 mod realm_serving;
 
-pub use info::GET_NODE_INFO;
-pub use info::GetNodeInfo;
-pub use info::NodeInfo;
-pub use info::NodeInfoError;
-pub use info::RealmInfo;
 use big_blobs::BlobService;
 use big_cabinet::Authority;
 use big_cabinet::DocAccess;
@@ -40,15 +35,20 @@ use big_cartridges_core::protocol::CartridgesScope;
 use big_cartridges_core::protocol::MintCartridgesCapability;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
-use big_dispatch_router::ServiceProvider;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
+use big_dispatch_router::ServiceProvider;
 use big_hive::ServingNode;
 use big_nodule::Nodules;
 use big_nodule::NodulesConfig;
 use big_nodule_exec::executor::NoduleExecutor;
 use futures::FutureExt;
+pub use info::GET_NODE_INFO;
+pub use info::GetNodeInfo;
+pub use info::NodeInfo;
+pub use info::NodeInfoError;
+pub use info::RealmInfo;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
@@ -90,10 +90,12 @@ impl ExecutorDeps {
 /// Each method is called once, in boot order.
 #[async_trait::async_trait]
 pub trait NodeComposition: Send {
-    /// The blob store and the databases the blob service keeps its state in, built before the blob
-    /// service boots. The state must not outlive the bytes: a composition whose store is lost on
-    /// restart gives databases that are lost with it.
-    async fn boot_blobs(&mut self, node_sql: &Database) -> Res<BlobsBackend>;
+    /// The blob store, built before the blob service boots. The blob service keeps its state in
+    /// the node's database, which is the hive's: its parts are a namespace of the hive's part
+    /// store, and a peer's read of one is judged against the blob service's tables in the same
+    /// snapshot. The state must not outlive the bytes: a composition whose store is lost on
+    /// restart gives the node a database that is lost with it.
+    async fn boot_blobs(&mut self) -> Res<BlobsBackend>;
 
     /// The executor that hosts the nodules' handlers, built once the services it calls exist.
     async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor>;
@@ -103,13 +105,6 @@ pub trait NodeComposition: Send {
 pub struct BlobsBackend {
     /// The blob store.
     pub storage: big_blobs::Storage,
-    /// The blob service's own tables: the node's database on a node that keeps it, an in-memory one
-    /// on a node whose store is in memory.
-    pub sql: Database,
-    /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
-    /// part store's tables are named by its migrations, so the hive's database cannot hold a second
-    /// one. One per node.
-    pub parts: Database,
     /// How long an upload nothing references keeps its bytes; `None` is
     /// [`big_blobs::service::DEFAULT_UPLOAD_HOLD_GRACE`].
     pub upload_hold_grace: Option<std::time::Duration>,
@@ -370,7 +365,8 @@ impl CoreNode {
             );
         }
         let default_drawer = self.drawers.node_default_drawer().await?;
-        stop.stages.push(self.register_late_built_ins(default_drawer));
+        stop.stages
+            .push(self.register_late_built_ins(default_drawer));
         Ok(())
     }
 
@@ -405,7 +401,7 @@ impl CoreNode {
             let (dispatch_actor, dispatch_namespace) = open_actor(&authority, "dispatch").await?;
             let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
             tracing::info!("boot: blobs backend");
-            let backend = composition.boot_blobs(&config.sql).await?;
+            let backend = composition.boot_blobs().await?;
             tracing::info!("boot: hive");
             let node_hive = hive::NodeHive::boot(
                 config.hive,
@@ -431,7 +427,7 @@ impl CoreNode {
             let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
                 upload_hold_grace: backend.upload_hold_grace,
                 storage: backend.storage,
-                sql: backend.sql.clone(),
+                sql: config.sql.clone(),
                 authority: authority.client.clone(),
                 namespace: blobs_namespace,
             })
@@ -513,8 +509,7 @@ impl CoreNode {
             tracing::info!("boot: blob workers");
             let blob_workers = blob_boot::boot(
                 blob_boot::BlobBoot {
-                    sql: backend.sql,
-                    parts: backend.parts,
+                    sql: config.sql.clone(),
                     hive: &hive,
                     acting: acting.clone(),
                     blobs: &blobs,
@@ -715,7 +710,10 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
 /// router claims (pushed before the executor and nodule stages, so shutdown unbinds them only after
 /// the nodule service, their consumer, has stopped); then the executor (`host`), which the nodule
 /// service calls and so stops after it; then the nodule service.
-#[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boot wiring of already-built services"
+)]
 async fn boot_consumers(
     authority: &Authority,
     docs: &DocsRepo,
@@ -770,11 +768,11 @@ async fn boot_consumers(
     ));
     let (executor, executor_stop) = composition
         .executor(ExecutorDeps::of(
-        &blobs.service,
-        &dispatch.client,
-        core_cartridge::id(&cartridges.publisher),
-    ))
-    .await?;
+            &blobs.service,
+            &dispatch.client,
+            core_cartridge::id(&cartridges.publisher),
+        ))
+        .await?;
     stop.stages.push(Stage::Service(executor_stop));
     // The nodule service resolves the versions its installs pin through the cartridges service,
     // presenting a read-only handle the operator introduces to it, bound to its own actor.
@@ -1177,4 +1175,3 @@ mod tests {
         secrets.stop().await.unwrap();
     }
 }
-

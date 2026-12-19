@@ -143,8 +143,8 @@ impl Fixture {
         let receiver = Peer::boot(112, None).await?;
         let runtime = SqliteRuntime::new(Default::default());
         let hive = crate::test_hive::TestHive::open_as(&runtime, &[112, 111]).await;
-        let sql = runtime.ephemeral(&[])?;
-        let parts = hive.parts(&runtime, sql.clone()).await;
+        let sql = hive.sql.clone();
+        let parts = hive.parts().await;
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
@@ -161,16 +161,15 @@ impl Fixture {
         .await?;
         crate::retention::Retention::migrate(&sql).await?;
         let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
-        let (mirrors, mirror_stop) =
-            InventoryMirrors::boot(
-                sql,
-                blobs.service,
-                parts,
-                Arc::clone(&hive.hive),
-                hive.acting.clone(),
-                queue,
-            )
-            .await?;
+        let (mirrors, mirror_stop) = InventoryMirrors::boot(
+            sql,
+            blobs.service,
+            parts,
+            Arc::clone(&hive.hive),
+            hive.acting.clone(),
+            queue,
+        )
+        .await?;
         let receiver_endpoint = receiver.router.endpoint().clone();
         let receiver_lookup = receiver.lookup.clone();
         let backend = BlobSyncBackend::new(

@@ -1,9 +1,9 @@
 //! A hive for the tests of this crate: the production wiring on an in-memory database, one
-//! individual whose seed the test holds in place of a keyring, and a blob part store of its own
-//! on a second database.
+//! individual whose seed the test holds in place of a keyring. Its database stands in for the
+//! node's: a test opens blobs' tables on it ([`TestHive::sql`]), as the blob parts are a namespace
+//! of the hive's part store and are judged against those tables.
 
 use crate::parts::Parts;
-use big_automata::kit::Rng;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
 use big_hive::BigHive;
@@ -61,6 +61,8 @@ impl Embedder for Storage {
 /// One hive serving one individual.
 pub(crate) struct TestHive {
     pub(crate) hive: Arc<Hive>,
+    /// The hive's database, which is the node's: where a test keeps blobs' tables.
+    pub(crate) sql: Database,
     pub(crate) acting: Acting,
     pub(crate) who: IndividualId,
     /// Every individual the hive serves, `who` first.
@@ -103,7 +105,7 @@ impl TestHive {
         let who = individuals[0].0;
         let hive = BigHive::open(
             Arc::new(Storage {
-                db,
+                db: db.clone(),
                 seeds: individuals.clone(),
             }),
             big_hive::Config {
@@ -119,30 +121,16 @@ impl TestHive {
         }
         Self {
             hive,
+            sql: db,
             acting: Acting::node(who),
             who,
             individuals: individuals.into_iter().map(|(who, _)| who).collect(),
         }
     }
 
-    /// The blob part store of this node, on a database of its own; `sql` is the node database
-    /// that records the inventories.
-    pub(crate) async fn parts(&self, runtime: &SqliteRuntime, sql: Database) -> Parts {
-        self.parts_in(runtime.ephemeral(&[]).expect("an in-memory database"), sql)
-            .await
-    }
-
-    /// [`parts`](Self::parts) on `db`, which a test that reopens its node keeps.
-    pub(crate) async fn parts_in(&self, db: Database, sql: Database) -> Parts {
-        Parts::open(
-            db,
-            sql,
-            Arc::clone(&self.hive),
-            Arc::new(web_time::Instant::now),
-            Rng::os(),
-        )
-        .await
-        .expect("the blob part store opens")
+    /// The blobs namespace of this hive's part store.
+    pub(crate) async fn parts(&self) -> Parts {
+        Parts::open(&self.hive).await
     }
 
     /// A document of this hive, founded by its individual with some content; its id is the

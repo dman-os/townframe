@@ -35,7 +35,7 @@ impl Harness {
         let (blobs, blobs_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
-            sql: runtime.ephemeral(&[])?,
+            sql: hive.sql.clone(),
             authority: Client::new(Transport::direct(
                 Arc::new(UnusedAuthority),
                 CallOrigin::LocalNode,
@@ -46,11 +46,11 @@ impl Harness {
             },
         })
         .await?;
-        let (admission, admission_stop) = Admission::boot(runtime.ephemeral(&[])?).await?;
+        let (admission, admission_stop) = Admission::boot(hive.sql.clone()).await?;
         Ok(Self {
             projection: Projection {
                 service: blobs.service,
-                parts: hive.parts(&runtime, runtime.ephemeral(&[])?).await,
+                parts: hive.parts().await,
                 hive: Arc::clone(&hive.hive),
                 acting: hive.acting.clone(),
             },
