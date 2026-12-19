@@ -266,91 +266,10 @@ pub(crate) async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use automerge::ROOT;
-    use automerge::transaction::Transactable;
-    use big_hive::BigHive;
-    use big_hive::Config;
-    use big_hive::Embedder;
-    use big_hive::KeyUnavailable;
-    use big_hive::Seed;
-    use futures::FutureExt;
-    use futures::future::BoxFuture;
-    use keyhive_sqlite::Kek;
-    use sqlite_rs::Database;
-    use sqlite_rs::RuntimeConfig;
-    use sqlite_rs::SqliteRuntime;
+    use crate::drawer::descriptor_doc;
+    use crate::drawer::test_hive::hive;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
-
-    static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
-        SqliteRuntime::new(RuntimeConfig {
-            workers: 2,
-            ..RuntimeConfig::default()
-        })
-    });
-
-    /// A hive's storage and the seed of its one identity, which a real embedder keeps in a keyring.
-    struct Storage {
-        db: Database,
-        who: IndividualId,
-        seed: [u8; 32],
-    }
-
-    impl Embedder for Storage {
-        type Db = Database;
-        type Keks = Kek;
-        type Rng = rand08::rngs::OsRng;
-
-        fn db(&self) -> Database {
-            self.db.clone()
-        }
-
-        fn clock(&self) -> big_automata::kit::Clock {
-            Arc::new(web_time::Instant::now)
-        }
-
-        fn wall(&self) -> big_hive::WallClock {
-            big_hive::WallClock::system()
-        }
-
-        fn rng(&self) -> Self::Rng {
-            rand08::rngs::OsRng
-        }
-
-        fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
-            let found = (who == self.who).then(|| Seed::new(self.seed));
-            futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
-        }
-
-        fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
-            futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
-        }
-    }
-
-    /// A hive on its own database with one registered individual.
-    async fn hive() -> (Arc<Hive>, IndividualId) {
-        let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
-        for (table, migrations) in BigHive::<Database>::migrations() {
-            db.apply_migrations(table, migrations).await.unwrap();
-        }
-        let who = IndividualId::try_from(
-            ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key(),
-        )
-        .expect("a signing key is a valid key");
-        let hive = BigHive::open(
-            Arc::new(Storage {
-                db,
-                who,
-                seed: [1; 32],
-            }),
-            Config::default(),
-        )
-        .await;
-        hive.register_individual(who)
-            .await
-            .expect("the embedder holds the seed");
-        (hive, who)
-    }
 
     fn identifier(node: GroupKey) -> Identifier {
         Identifier::from_bytes(node.0).expect("a founded group's key is a valid key")
@@ -358,7 +277,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
-        let (hive, founder) = hive().await;
+        let (hive, who) = hive(&[1]).await;
+        let founder = who[0];
         let stated = Mutex::new(None);
         let founded = found_drawer(
             &hive,
@@ -369,13 +289,7 @@ mod tests {
             },
             |descriptor| {
                 *stated.lock().unwrap() = Some(descriptor.clone());
-                let mut history = Automerge::new();
-                history
-                    .transact(|tx| {
-                        tx.put(ROOT, "descriptor", serde_json::to_string(descriptor).unwrap())
-                    })
-                    .map_err(|failure| failure.error)?;
-                Ok::<_, automerge::AutomergeError>(history)
+                descriptor_doc::stage(descriptor)
             },
         )
         .await

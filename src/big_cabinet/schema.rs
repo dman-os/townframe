@@ -487,3 +487,14 @@ impl KnownSchemas {
 
 #[cfg(test)]
 mod tests;
+
+/// The handle of a core datum, which every build carries: the codec that stages and reads
+/// datums this crate writes itself, outside a repo's registry (a drawer's descriptor).
+pub(crate) fn core_schema(datum_tag: &str) -> SchemaHandle {
+    static HANDLES: LazyLock<Vec<SchemaHandle>> = LazyLock::new(|| core_schemas().collect());
+    HANDLES
+        .iter()
+        .find(|handle| handle.datum_tag() == datum_tag)
+        .unwrap_or_else(|| panic!("{datum_tag} is a core datum"))
+        .clone()
+}
