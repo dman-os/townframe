@@ -34,7 +34,7 @@ keyline = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09a
 sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
-subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
+subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97", features = ["handler"] }
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
