@@ -36,7 +36,7 @@ use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
 use crate::keyhive_driver::hive::Hive;
 
-pub(super) type Peer = Keyhive<
+pub(crate) type Peer = Keyhive<
     Sendable,
     MemorySigner,
     Ref,
@@ -49,20 +49,20 @@ pub(super) type Peer = Keyhive<
 >;
 
 /// The name the machines know the test document by.
-pub(super) const DOC: DocId = 1;
+pub(crate) const DOC: DocId = 1;
 
-pub(super) fn kek() -> Kek {
+pub(crate) fn kek() -> Kek {
     Kek::new(1, [7; 32])
 }
 
-pub(super) fn partitions() -> Partitions {
+pub(crate) fn partitions() -> Partitions {
     Partitions {
         object: |doc| ObjKey::new(&doc.to_bytes()),
         part: |who| PartKey::new(&who.to_bytes()),
     }
 }
 
-pub(super) async fn peer_with(signer: MemorySigner) -> Peer {
+pub(crate) async fn peer_with(signer: MemorySigner) -> Peer {
     Keyhive::generate(
         signer,
         MemoryCiphertextStore::new(),
@@ -75,12 +75,12 @@ pub(super) async fn peer_with(signer: MemorySigner) -> Peer {
     .expect("a peer keyhive generates")
 }
 
-pub(super) async fn peer() -> Peer {
+pub(crate) async fn peer() -> Peer {
     peer_with(MemorySigner::generate(&mut OsRng)).await
 }
 
 /// The events that introduce `peer`: its prekey operations.
-pub(super) async fn introduction(peer: &Peer) -> Vec<StaticEvent<Ref>> {
+pub(crate) async fn introduction(peer: &Peer) -> Vec<StaticEvent<Ref>> {
     peer.identity()
         .await
         .prekey_ops
@@ -90,14 +90,14 @@ pub(super) async fn introduction(peer: &Peer) -> Vec<StaticEvent<Ref>> {
 }
 
 /// What a peer founded: the document, and everything we may see of it.
-pub(super) struct Scene {
+pub(crate) struct Scene {
     pub founder: Peer,
     pub doc: DocumentId,
     pub events: Vec<StaticEvent<Ref>>,
 }
 
 /// Our hive on a database `D`, and what the tests read it with.
-pub(super) struct World<D: SqliteDb> {
+pub(crate) struct World<D: SqliteDb> {
     pub db: D,
     pub signer: MemorySigner,
     pub us: IndividualId,
@@ -108,7 +108,7 @@ pub(super) struct World<D: SqliteDb> {
 impl<D: SqliteDb> World<D> {
     /// Our identity written to `db` as a keyhive that was just generated leaves it, and an
     /// instance opened over it.
-    pub(super) async fn on(db: D) -> Self {
+    pub(crate) async fn on(db: D) -> Self {
         let signer = MemorySigner::generate(&mut OsRng);
         let keyhive = peer_with(signer.clone()).await;
         let identity = keyhive.identity().await;
@@ -157,17 +157,17 @@ impl<D: SqliteDb> World<D> {
     }
 
     /// A new instance over the same database, as after a restart.
-    pub(super) async fn restart(&mut self) {
+    pub(crate) async fn restart(&mut self) {
         self.hive = Self::instance(&self.db, &self.parts, &self.signer).await;
     }
 
     /// Our identifier, as a peer names us.
-    pub(super) fn identifier(&self) -> Identifier {
+    pub(crate) fn identifier(&self) -> Identifier {
         self.us.into()
     }
 
     /// A peer founds a document and makes us an admin of it, and says so.
-    pub(super) async fn founded(&self) -> Scene {
+    pub(crate) async fn founded(&self) -> Scene {
         let founder = peer().await;
         let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), kek());
         let reader = self.db.begin_read().await.unwrap();
@@ -205,7 +205,7 @@ impl<D: SqliteDb> World<D> {
 
 /// Drive `world`'s instance with a loop beside `body`, and return what the body returned and how
 /// the loop ended. The loop ends, with [`Exit::Closed`], when the body drops the handle.
-pub(super) async fn driven<D, T, Fut>(
+pub(crate) async fn driven<D, T, Fut>(
     world: &World<D>,
     config: BoundaryConfig,
     body: impl FnOnce(Handle, async_channel::Receiver<Notice>) -> Fut,
@@ -224,7 +224,7 @@ where
 }
 
 /// A boundary configuration whose debounce is short enough for a test to wait through.
-pub(super) fn quick() -> BoundaryConfig {
+pub(crate) fn quick() -> BoundaryConfig {
     BoundaryConfig {
         debounce: std::time::Duration::from_millis(1),
         max_delay: std::time::Duration::from_millis(5),
@@ -233,16 +233,16 @@ pub(super) fn quick() -> BoundaryConfig {
 }
 
 /// An automerge change, and the document it was made on, which makes the next ones.
-pub(super) struct Author(automerge::AutoCommit);
+pub(crate) struct Author(automerge::AutoCommit);
 
 impl Author {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(automerge::AutoCommit::new())
     }
 
     /// The next change, as a commit to encrypt: it sets `key` and depends on the one before, which
     /// are its content reference and its predecessors.
-    pub(super) fn change(&mut self, key: &str) -> Plain {
+    pub(crate) fn change(&mut self, key: &str) -> Plain {
         use automerge::transaction::Transactable;
         self.0
             .put(automerge::ROOT, key, 1_i64)

@@ -706,7 +706,7 @@ where
         op: Option<LockedOp>,
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
-    ) -> Result<Report, Fail> {
+    ) -> Result<(Report, Vec<DocId>), Fail> {
         self.note("run");
         let keyhive = self.keyhive();
         let capture = self
@@ -805,8 +805,10 @@ where
         // writes through it.
         let tx = self.shared.close();
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
-        let durable = {
+        let cgka_docs = Self::cgka_docs(reported.iter().chain(&handed));
+        let (durable, epochs_before, epochs_after) = {
             let session = self.store.session(tx.executor());
+            let epochs_before = self.epochs(&session, &cgka_docs).await?;
             // The secrets keyhive made during this run, as it announced them: the cost follows what
             // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
             // encryption path travel in that preparation's rows.)
@@ -825,7 +827,8 @@ where
                 .await?;
             self.write_pending(&session, &pending_now, pending_events)
                 .await?;
-            durable
+            let epochs_after = self.epochs(&session, &cgka_docs).await?;
+            (durable, epochs_before, epochs_after)
         };
         let mut tx = tx;
         self.write_parts(&mut tx, &readers_before, &readers_after)
@@ -843,11 +846,65 @@ where
             tx,
             pending: pending_now,
         });
-        Ok(Report {
-            hydrated,
-            events,
-            prekeys,
-        })
+        let moved = Self::moved_docs(
+            named,
+            [&epochs_before, &epochs_after],
+            [&readers_before, &readers_after],
+        );
+        Ok((
+            Report {
+                hydrated,
+                events,
+                prekeys,
+            },
+            moved,
+        ))
+    }
+
+    /// The documents of the CGKA operations among `events`: the ones whose key epoch the inserts
+    /// bump (a trigger, so an operation already held does not count). The transaction holds the
+    /// epoch as it was at the last commit until `write_events` inserts them: keyhive writes
+    /// certificates into it, never CGKA operations.
+    fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTreeSet<DocumentId> {
+        events
+            .filter_map(|event| match event {
+                Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The key epoch of each of `docs` as `session`'s transaction sees it.
+    async fn epochs(
+        &self,
+        session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+        docs: &BTreeSet<DocumentId>,
+    ) -> Result<BTreeMap<DocumentId, u64>, Fail> {
+        let mut epochs = BTreeMap::new();
+        for doc in docs {
+            epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
+        }
+        Ok(epochs)
+    }
+
+    /// The named documents a run moved: the ones whose epoch differs after the operations were
+    /// inserted, and the ones whose readers changed (that moves what this node may read of a
+    /// document whether or not an operation came with it; the diff is the one the group-part rows
+    /// are written from). A document keyhive learns of before it is named has no hub identity
+    /// yet, is not listed, and the hub reads where it stands when it starts it.
+    fn moved_docs(
+        named: &BTreeMap<DocId, DocumentId>,
+        [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
+        [readers_before, readers_after]: [&BTreeMap<DocumentId, BTreeSet<Identifier>>; 2],
+    ) -> Vec<DocId> {
+        named
+            .iter()
+            .filter(|(_, doc)| {
+                epochs_before.get(*doc) != epochs_after.get(*doc)
+                    || readers_before.get(*doc) != readers_after.get(*doc)
+            })
+            .map(|(doc, _)| *doc)
+            .collect()
     }
 
     /// Write the prekey and CGKA operations among `events`, the ones keyhive reported and the ones

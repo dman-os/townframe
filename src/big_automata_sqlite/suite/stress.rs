@@ -86,28 +86,12 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
-use big_automata::replay::responder::Responder;
-use big_automata::replay::server::ReplayServer;
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::SessionPage;
-use big_automata::replay::wire::SessionUpdated;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
-use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata::sync::rpc::RpcError;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsResponse;
-use big_automata::sync::rpc::responder::RpcResponder;
-use big_automata::sync::rpc::summary::PartSummariesError;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
-use big_automata::sync::rpc::summary::PartSummariesResponse;
+use big_automata::sync::rpc::in_process::InProcessClient;
+use big_automata::sync::rpc::in_process::InProcessServer;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -145,8 +129,7 @@ fn reader() -> PeerKey {
 struct Serving {
     store: Store,
     cursors: SqlitePeerCursors<Database>,
-    rpc: RpcResponder<Store>,
-    server: Mutex<ReplayServer>,
+    server: Arc<InProcessServer<Store, Time>>,
 }
 
 impl Serving {
@@ -155,10 +138,9 @@ impl Serving {
         let db = RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE);
         let store = Store::open(db.clone(), time.clock()).await?;
         Ok(Arc::new(Self {
-            rpc: RpcResponder::new(store.clone()),
+            server: Arc::new(InProcessServer::new(store.clone(), time.clone())),
             cursors: SqlitePeerCursors::new(db),
             store,
-            server: default(),
         }))
     }
 }
@@ -264,98 +246,9 @@ impl Link {
     }
 }
 
-/// A driver's connection to a node: the real responders, called in process.
-#[derive(Clone)]
-struct Wire {
-    time: Time,
-    link: Arc<Link>,
-}
-
-impl BigSyncRpcClient for Wire {
-    async fn part_summaries(
-        &self,
-        req: PartSummariesRequest,
-    ) -> BigSyncRpcResult<Result<PartSummariesResponse, PartSummariesError>> {
-        let serving = self.link.gate()?;
-        Ok(serving
-            .rpc
-            .part_summaries(&reader(), req)
-            .await
-            .expect("store"))
-    }
-
-    async fn update_replay_session(
-        &self,
-        req: UpdateSession,
-    ) -> BigSyncRpcResult<Result<SessionUpdated, SessionError>> {
-        let serving = self.link.gate()?;
-        let mut responder = Responder::new(serving.store.clone(), self.time.clone());
-        let admits = responder.admission(&reader(), &req).await.expect("store");
-        Ok(serving.server.lock().expect("server lock").update(
-            &reader(),
-            &req,
-            self.time.now(),
-            admits,
-        ))
-    }
-
-    async fn page_replay_session(
-        &self,
-        req: PageSession,
-    ) -> BigSyncRpcResult<Result<SessionPage, SessionError>> {
-        let serving = self.link.gate()?;
-        let mut responder = Responder::new(serving.store.clone(), self.time.clone());
-        Ok(responder
-            .page(&reader(), |round| {
-                serving.server.lock().expect("server lock").resolve_round(
-                    &reader(),
-                    &req,
-                    self.time.now(),
-                    round,
-                )
-            })
-            .await
-            .expect("store")
-            .cloned())
-    }
-
-    async fn close_replay_session(
-        &self,
-        req: CloseSession,
-    ) -> BigSyncRpcResult<Result<(), SessionError>> {
-        let serving = self.link.gate()?;
-        serving
-            .server
-            .lock()
-            .expect("server lock")
-            .close(&reader(), &req);
-        Ok(Ok(()))
-    }
-
-    async fn get_changed_buckets(
-        &self,
-        req: GetChangedBucketsRequest,
-    ) -> BigSyncRpcResult<Result<GetChangedBucketsResponse, BucketsError>> {
-        let serving = self.link.gate()?;
-        Ok(serving
-            .rpc
-            .changed_buckets(&reader(), req)
-            .await
-            .expect("store"))
-    }
-
-    async fn leaf_buckets(
-        &self,
-        req: LeafBucketsRequest,
-    ) -> BigSyncRpcResult<Result<LeafBucketsResponse, BucketsError>> {
-        let serving = self.link.gate()?;
-        Ok(serving
-            .rpc
-            .leaf_buckets(&reader(), req)
-            .await
-            .expect("store"))
-    }
-}
+/// A driver's connection to a node: the real responders, called in process, reaching whatever
+/// the node's link serves at the time of each call.
+type Wire = InProcessClient<Store, Time>;
 
 // # The backend
 
@@ -739,10 +632,12 @@ impl Cluster {
     }
 
     fn connect_pull(&self, at: usize, from: usize) {
-        self.nodes[at].pulls[&from].driver.connect(Wire {
-            time: self.time.clone(),
-            link: Arc::clone(&self.nodes[from].link),
-        });
+        let link = Arc::clone(&self.nodes[from].link);
+        self.nodes[at].pulls[&from].driver.connect(Wire::through(
+            move || link.gate().map(|serving| Arc::clone(&serving.server)),
+            reader(),
+            self.time.clock(),
+        ));
     }
 
     fn connect_pulls(&self, at: usize) {

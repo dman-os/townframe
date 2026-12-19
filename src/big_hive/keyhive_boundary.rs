@@ -141,6 +141,8 @@
 //!     only after every in-hive predecessor's key is applied) is that they ask for a document's
 //!     next encryption only after settling the previous one: the Document machine does, one
 //!     change at a time, and so does a plan, which holds its documents until it has settled.
+//!     The Quint model of this machine (`keyhive_boundary/spec`) states the first part as `s6` and
+//!     its mutant `mutantEncryptBeforeApply` shows TLC catches an encryption issued during an apply.
 //!
 //! # Where its neighbours come in
 //!
@@ -172,6 +174,8 @@ use crate::document::Ticket;
 mod answers;
 mod policy;
 
+#[cfg(test)]
+mod conformance;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]

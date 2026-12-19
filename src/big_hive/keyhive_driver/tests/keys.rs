@@ -72,7 +72,7 @@ fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>
 }
 
 /// Ingest what the founder sent and name the document.
-pub(super) async fn joined(handle: &Handle, scene: &Scene) {
+pub(crate) async fn joined(handle: &Handle, scene: &Scene) {
     handle.ingest(SOURCE, &scene.events).await.unwrap();
     handle.name_doc(DOC, scene.doc);
 }

@@ -50,6 +50,8 @@
 use crate::interlude::*;
 
 pub mod bucket;
+#[cfg(any(test, feature = "test-support"))]
+pub mod in_process;
 pub mod responder;
 pub mod summary;
 

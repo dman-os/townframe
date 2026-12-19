@@ -82,6 +82,20 @@
 //! through catch-up, for a document it has just made readable and that is stale. Between a
 //! Document and the Hub there is no ordering except FIFO from the Hub to one Document.
 //!
+//! # Where epoch moves come from
+//!
+//! The Hub reads nothing of keyhive itself: an [`EpochMove`] is an input. In the composed hive it
+//! is the Keyhive driver that knows, because every change of a document's key epoch or readers
+//! goes through one of its locked operations (a membership change or an ingest of a peer's
+//! events). When one commits, the driver sends [`Notice::EpochMoved`](crate::keyhive_driver::Notice)
+//! with the named documents whose CGKA operations grew or whose readers changed, once per commit
+//! and after it landed. The composition forwards the list to [`HubHandle::epoch_moved`](driver::HubHandle::epoch_moved),
+//! whose loop reads each document's readability, tree revision and frontier revision into an
+//! [`EpochMove`] and gives it to [`Hub::epoch_moved`]. A key that arrives by this path is what
+//! unparks a document (law 4) and what makes a newly readable stale document run (law 3). An
+//! encryption's own rotation is committed by the executor, not a locked operation, and is not
+//! reported: the writer's document is running and readable already.
+//!
 //! # Windows
 //!
 //! Each machine bounds what it has outstanding toward each other actor, so each mailbox has a
@@ -222,8 +236,9 @@ pub struct FeedRow {
     pub readable: bool,
 }
 
-/// The keyhive epoch for a document moved. The Keyhive boundary computes the documents an event
-/// affects and reads where each stands.
+/// The keyhive epoch for a document moved. The keyhive driver reports which documents moved
+/// ([`Notice::EpochMoved`](crate::keyhive_driver::Notice)), and the Hub driver reads where each
+/// stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EpochMove {
     pub doc: DocId,
