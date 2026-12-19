@@ -204,17 +204,41 @@ impl Filter {
     }
 }
 
-/// The wall clock the ephemeral handler stamps and checks message ages with. It is `web_time`'s,
-/// because `std::time::SystemTime` panics on `wasm32-unknown-unknown`.
-#[derive(Debug, Clone, Copy)]
-pub struct WallClock;
+/// The wall clock (seconds since the Unix epoch) that the embedder injects: the ephemeral handler
+/// stamps and checks message ages with it, and a handshake carries its time. Unlike the
+/// monotonic [`Clock`](big_automata::kit::Clock) the machines read, it is the one thing a peer
+/// compares with its own, so a simulation gives each node its own skew here. Clones are the same
+/// clock.
+#[derive(Clone)]
+pub struct WallClock(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl WallClock {
+    /// A clock that reads `seconds`.
+    pub fn new(seconds: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(seconds))
+    }
+
+    /// The system clock. It is `web_time`'s, because `std::time::SystemTime` panics on
+    /// `wasm32-unknown-unknown`.
+    pub fn system() -> Self {
+        Self::new(|| {
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_secs()
+        })
+    }
+}
+
+impl std::fmt::Debug for WallClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WallClock(..)")
+    }
+}
 
 impl Clock for WallClock {
     fn now(&self) -> TimestampSeconds {
-        let since_epoch = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .expect("the system clock is after the Unix epoch");
-        TimestampSeconds::new(since_epoch.as_secs())
+        TimestampSeconds::new((self.0)())
     }
 }
 
@@ -353,13 +377,13 @@ fn associated_data(topic: Topic, epoch: EpochId) -> Vec<u8> {
 
 /// Seal `payload` for the members of the document `topic` names, under `keyed`, the key of its
 /// current epoch: `version(1) ‖ epoch(64) ‖ nonce(24) ‖ ciphertext ‖ tag(16)`. What is sealed is
-/// a random salt, the payload's length and the payload, zero padded to a multiple of [`PAD_TO`].
-/// The salt makes two sealings of one payload differ, which the cipher's synthetic nonce
-/// (derived from what it seals) would not.
-pub(crate) fn seal(topic: Topic, keyed: &EpochKey, payload: &[u8]) -> Vec<u8> {
+/// a random `salt` (the caller's draw), the payload's length and the payload, zero padded to a
+/// multiple of [`PAD_TO`]. The salt makes two sealings of one payload differ, which the cipher's
+/// synthetic nonce (derived from what it seals) would not.
+pub(crate) fn seal(topic: Topic, keyed: &EpochKey, payload: &[u8], salt: [u8; 16]) -> Vec<u8> {
     let length = u32::try_from(payload.len()).expect("a payload is under 4 GiB");
     let mut plain = Vec::with_capacity(16 + 4 + payload.len() + PAD_TO);
-    plain.extend_from_slice(&rand08::random::<[u8; 16]>());
+    plain.extend_from_slice(&salt);
     plain.extend_from_slice(&length.to_le_bytes());
     plain.extend_from_slice(payload);
     plain.resize(plain.len().next_multiple_of(PAD_TO), 0);
@@ -432,6 +456,9 @@ pub struct Ephemeral<C: Clone + 'static, P: EphemeralPolicy<Sendable>, Sp> {
     signer: MemorySigner,
     commands: Sender<Command>,
     next_id: Arc<AtomicU64>,
+    /// The stamp of a published message, and where its dedup nonce comes from.
+    wall: WallClock,
+    rng: big_automata::kit::Rng,
 }
 
 impl<C, P, Sp> Clone for Ephemeral<C, P, Sp>
@@ -446,6 +473,8 @@ where
             signer: self.signer.clone(),
             commands: self.commands.clone(),
             next_id: Arc::clone(&self.next_id),
+            wall: self.wall.clone(),
+            rng: self.rng.clone(),
         }
     }
 }
@@ -466,6 +495,8 @@ where
         handler: EphemeralHandler<Sendable, C, P, WallClock, Sp>,
         signer: MemorySigner,
         events: Receiver<EphemeralEvent>,
+        wall: WallClock,
+        rng: big_automata::kit::Rng,
     ) -> (Self, impl Future<Output = ()> + Send + use<C, P, Sp>) {
         let (commands, command_rx) = async_channel::unbounded();
         let router = route(handler.clone(), events, command_rx);
@@ -474,6 +505,8 @@ where
             signer,
             commands,
             next_id: Arc::new(AtomicU64::new(0)),
+            wall,
+            rng,
         };
         (this, router)
     }
@@ -482,8 +515,8 @@ where
     pub async fn publish(&self, topic: Topic, payload: Vec<u8>) {
         let payload = EphemeralPayload {
             id: topic,
-            nonce: rand08::random(),
-            timestamp: WallClock.now(),
+            nonce: self.rng.u64(),
+            timestamp: self.wall.now(),
             payload,
         };
         let signed = Signed::seal::<Sendable, _>(&self.signer, payload).await;
@@ -639,7 +672,7 @@ mod tests {
     fn a_payload_opens_with_the_key_of_the_epoch_it_names_and_only_there() {
         let topic = Topic::new([7; 32]);
         let keyed = keyed(1, 2);
-        let envelope = seal(topic, &keyed, b"cursor at 12");
+        let envelope = seal(topic, &keyed, b"cursor at 12", [0; 16]);
 
         let epoch = epoch_of(&envelope).expect("an envelope names its epoch");
         assert_eq!(epoch, keyed.epoch);
@@ -673,7 +706,7 @@ mod tests {
     fn a_tampered_or_truncated_envelope_does_not_open() {
         let topic = Topic::new([7; 32]);
         let keyed = keyed(1, 2);
-        let envelope = seal(topic, &keyed, b"typing");
+        let envelope = seal(topic, &keyed, b"typing", [0; 16]);
         for at in 1 + EpochId::LEN..envelope.len() {
             let mut altered = envelope.clone();
             altered[at] ^= 1;
@@ -699,8 +732,8 @@ mod tests {
     fn payloads_are_padded_and_salted_and_say_nothing_of_their_content() {
         let topic = Topic::new([7; 32]);
         let keyed = keyed(1, 2);
-        let short = seal(topic, &keyed, b"a");
-        let longer = seal(topic, &keyed, &[b'a'; 200]);
+        let short = seal(topic, &keyed, b"a", [0; 16]);
+        let longer = seal(topic, &keyed, &[b'a'; 200], [0; 16]);
         assert_eq!(
             short.len(),
             longer.len(),
@@ -712,7 +745,7 @@ mod tests {
             "the sealed plaintext is a whole number of pads"
         );
         assert_ne!(
-            seal(topic, &keyed, b"a"),
+            seal(topic, &keyed, b"a", [1; 16]),
             short,
             "the same payload sealed twice differs"
         );
@@ -720,7 +753,7 @@ mod tests {
             !longer.windows(8).any(|w| w == [b'a'; 8]),
             "the payload is not in the envelope"
         );
-        let empty = seal(topic, &keyed, b"");
+        let empty = seal(topic, &keyed, b"", [0; 16]);
         assert_eq!(
             open(topic, keyed.epoch, &keyed.key, &empty).as_deref(),
             Some(&b""[..])

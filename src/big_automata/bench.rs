@@ -340,7 +340,7 @@ pub async fn sync_once(
     }
     let pulled_into = local.clone();
     let facts = Facts::new();
-    let mut driver_config = DriverConfig::new(PeerKey::new(&[9]), "bench");
+    let mut driver_config = DriverConfig::new(PeerKey::new(&[9]), "bench", crate::kit::Rng::os());
     config(&mut driver_config);
     let peer_key = driver_config.peer.clone();
     let (driver, driver_loop) = PeerDriver::start(

@@ -26,7 +26,10 @@ fn cursors_survive_reopening() -> Res<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cursors.sqlite");
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
-        let (old, new) = (Generation::mint(), Generation::mint());
+        let (old, new) = {
+            let rng = big_automata::kit::Rng::os();
+            (Generation::mint(&rng), Generation::mint(&rng))
+        };
         let at = |generation, rev| PeerCursor { generation, rev };
         let cursors = SqlitePeerCursors::new(RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE));
         cursors
@@ -59,11 +62,12 @@ fn cursors_survive_reopening() -> Res<()> {
 fn cursors_share_a_database_with_the_part_store() -> Res<()> {
     block_on(async {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
-        let store = SqlitePartStore::open(db.clone(), super::clock()).await?;
+        let store =
+            SqlitePartStore::open(db.clone(), super::clock(), big_automata::kit::Rng::os()).await?;
         let cursors = SqlitePeerCursors::new(db);
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {
-            generation: Generation::mint(),
+            generation: Generation::mint(&big_automata::kit::Rng::os()),
             rev: 5,
         };
         cursors

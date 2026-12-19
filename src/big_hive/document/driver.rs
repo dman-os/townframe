@@ -196,6 +196,8 @@ pub struct Config {
     pub machine: super::Config,
     /// How many notifications a slow subscriber may fall behind by before it loses the oldest.
     pub notifications: usize,
+    /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
+    pub observer: crate::Observer,
 }
 
 impl Default for Config {
@@ -203,6 +205,7 @@ impl Default for Config {
         Self {
             machine: super::Config::default(),
             notifications: 64,
+            observer: crate::Observer::default(),
         }
     }
 }
@@ -249,6 +252,7 @@ impl<O> DocumentHandle<O> {
         let driver = Driver {
             doc,
             generation: start.generation,
+            observer: config.observer,
             clock,
             backend,
             cipher,
@@ -409,6 +413,129 @@ enum Done {
         call: CallId,
         kind: Kind,
     },
+}
+
+/// What the observer is told of an outcome: its call and how it ended, and the ids a read or a
+/// commit moved. The content (the changes, the batch) is not reported; the commands and inputs
+/// around it name it.
+impl std::fmt::Debug for Done {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn ended<T>(outcome: &Outcome<T>) -> String {
+            match outcome {
+                Outcome::Done(_) => "Done".into(),
+                Outcome::Failed => "Failed".into(),
+                Outcome::Denied => "Denied".into(),
+                Outcome::Cancelled => "Cancelled".into(),
+                Outcome::Stale { doc } => format!("Stale({doc})"),
+            }
+        }
+        match self {
+            Done::Read {
+                call,
+                hydrate,
+                outcome,
+                delivered,
+                skipped,
+            } => write!(
+                formatter,
+                "Read(call {call}, hydrate {hydrate}, {}, delivered {delivered:?}, skipped {skipped:?})",
+                ended(outcome)
+            ),
+            Done::Encrypted { call, outcome } => {
+                write!(formatter, "Encrypted(call {call}, {})", ended(outcome))
+            }
+            Done::Committed {
+                call,
+                outcome,
+                items,
+            } => match outcome {
+                Outcome::Done(landed) => write!(
+                    formatter,
+                    "Committed(call {call}, {landed:?}, items {items:?})"
+                ),
+                other => write!(formatter, "Committed(call {call}, {})", ended(other)),
+            },
+            Done::Published { call, outcome } => {
+                write!(formatter, "Published(call {call}, {})", ended(outcome))
+            }
+            Done::Covered { call, outcome } => {
+                write!(formatter, "Covered(call {call}, {})", ended(outcome))
+            }
+            Done::Audited { call, retracted } => {
+                write!(formatter, "Audited(call {call}, retracted {retracted})")
+            }
+            Done::Cancelled { call, kind } => write!(formatter, "Cancelled(call {call}, {kind:?})"),
+        }
+    }
+}
+
+/// What the observer is told of an input: its variant and the ids it carries, not a caller's
+/// closure or reply channel.
+impl<O> std::fmt::Debug for Input<O> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Open(_) => formatter.write_str("Open"),
+            Input::Close(handle) => write!(formatter, "Close({handle:?})"),
+            Input::Write { handle, .. } => write!(formatter, "Write({handle:?})"),
+            Input::Read { handle, .. } => write!(formatter, "Read({handle:?})"),
+            Input::Ingest { changes, .. } => write!(
+                formatter,
+                "Ingest({:?})",
+                changes.iter().map(Change::hash).collect::<Vec<_>>()
+            ),
+            Input::Notice(notice) => write!(formatter, "{notice:?}"),
+            Input::ActorAssigned { call, actor } => {
+                write!(formatter, "ActorAssigned(call {call}, {actor:?})")
+            }
+            Input::Prepare { plan, work } => write!(formatter, "Prepare({plan:?}, {work:?})"),
+            Input::Apply { plan, landed } => write!(formatter, "Apply({plan:?}, {landed:?})"),
+            Input::Abort { plan } => write!(formatter, "Abort({plan:?})"),
+            Input::Stop => formatter.write_str("Stop"),
+        }
+    }
+}
+
+/// A [`Command`] as the observer is told of it: the machine's `Debug`, except that an answer
+/// to a caller says whether it was an answer or a refusal and not what it carried, which is
+/// the caller's type.
+struct Shape<'a, O>(&'a Command<O>);
+
+impl<O> std::fmt::Debug for Shape<'_, O> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn verdict<T, E>(result: &Result<T, E>) -> &'static str {
+            if result.is_ok() { "Ok" } else { "Refused" }
+        }
+        match self.0 {
+            Command::Prepared { plan, result } => {
+                write!(formatter, "Prepared({plan:?}, {})", verdict(result))
+            }
+            Command::Reply { ticket, result } => {
+                write!(formatter, "Reply({ticket}, {})", verdict(result))
+            }
+            Command::Ingested { ticket, result } => {
+                write!(formatter, "Ingested({ticket}, {})", verdict(result))
+            }
+            Command::Hydrate { call } => write!(formatter, "Hydrate({call})"),
+            Command::Decrypt { call, heads, rev } => {
+                write!(formatter, "Decrypt({call}, {heads:?}, {rev:?})")
+            }
+            Command::PrepareEncrypt { call, changes } => {
+                write!(formatter, "PrepareEncrypt({call}, {changes:?})")
+            }
+            Command::Commit { call, plan } => write!(formatter, "Commit({call}, {plan:?})"),
+            Command::SettleEncrypt { token, applied } => {
+                write!(formatter, "SettleEncrypt({token}, {applied})")
+            }
+            Command::Notify { origin, heads } => write!(formatter, "Notify({origin:?}, {heads:?})"),
+            Command::PublishFrontier { call, heads, rev } => {
+                write!(formatter, "PublishFrontier({call}, {heads:?}, {rev:?})")
+            }
+            Command::Cancel { call } => write!(formatter, "Cancel({call})"),
+            Command::NewActor { call } => write!(formatter, "NewActor({call})"),
+            Command::Cover { call } => write!(formatter, "Cover({call})"),
+            Command::Evictable => formatter.write_str("Evictable"),
+        }
+    }
 }
 
 /// The items a commit of the change `head` stores: the loose commit and, if the change heads a
@@ -603,6 +730,7 @@ enum Answer<O> {
 struct Driver<B, C, O> {
     doc: DocId,
     generation: u64,
+    observer: crate::Observer,
     clock: Clock,
     backend: Arc<B>,
     cipher: Arc<C>,
@@ -696,6 +824,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
     }
 
     fn input(&mut self, input: Input<O>, inputs: &async_channel::Receiver<Input<O>>) {
+        self.observer.record("document.input", &(self.doc, &input));
         match input {
             Input::Open(reply) => {
                 let handle = self.machine.opened();
@@ -773,6 +902,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
 
     /// An outcome goes to the machine once.
     fn feed(&mut self, done: Done) {
+        self.observer.record("document.done", &(self.doc, &done));
         match done {
             Done::Read {
                 call,
@@ -895,6 +1025,8 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
         self.machine.flush((self.clock)(), &mut commands);
         let mut issued = Vec::new();
         for command in commands {
+            self.observer
+                .record("document.command", &(self.doc, Shape(&command)));
             match command {
                 Command::Hydrate { call } => {
                     issued.push(self.issue(call, Kind::Hydrate, Call::Hydrate))

@@ -587,7 +587,7 @@ pub async fn filter_objects<S: PartStoreRead>(
     let states = part_store.obj_states(&objs).await?;
     let states = objs.into_iter().zip(states).collect::<Map<_, _>>();
 
-    let mut out = Map::new();
+    let mut out = Map::default();
     for (buck_id, page) in bucks {
         let empty = local_empty[&buck_id];
         let entries = page

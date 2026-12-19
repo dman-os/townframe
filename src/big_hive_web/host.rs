@@ -83,9 +83,13 @@ async fn run() {
     let b = migrated("hive-b").await;
 
     // the hive's own part store, opened the way the hive opens it, answers for an unknown object
-    let parts = SqlitePartStore::open(a.clone(), Arc::new(web_time::Instant::now))
-        .await
-        .expect("the part store opens");
+    let parts = SqlitePartStore::open(
+        a.clone(),
+        Arc::new(web_time::Instant::now),
+        big_automata::kit::Rng::os(),
+    )
+    .await
+    .expect("the part store opens");
     let states = parts
         .obj_states(&[ObjKey::new(b"nothing")])
         .await

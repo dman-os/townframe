@@ -460,6 +460,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
         let (hub, hub_loop) = HubHandle::start(
             config.clone(),
             clock(),
+            big_automata::kit::Rng::os(),
             local_backend,
             Arc::clone(&cipher),
             Arc::clone(&catalog),
@@ -1318,6 +1319,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
     let (hub, hub_loop) = HubHandle::start(
         Config::default(),
         clock(),
+        big_automata::kit::Rng::os(),
         Arc::clone(&backend),
         Arc::clone(&cipher),
         Arc::new(TestCatalog::default()),

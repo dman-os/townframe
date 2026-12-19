@@ -124,7 +124,6 @@ use subduction_core::remote_heads::RemoteHeadsNotifier;
 use subduction_core::spawn::Spawn;
 use subduction_core::subduction::Subduction;
 use subduction_core::subduction::builder::SubductionBuilder;
-use subduction_core::timestamp::TimestampSeconds;
 use subduction_core::transport::Transport;
 use subduction_core::transport::message::MessageTransport;
 use subduction_crypto::nonce::Nonce;
@@ -174,6 +173,7 @@ use crate::keyhive_driver::WeakHandle;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
 use crate::sync::Timer;
+use subduction_ephemeral::clock::Clock as _;
 
 /// The session a contact card taken out of band is held under: no connection has it
 /// ([`Sessions`] counts from 1).
@@ -899,6 +899,10 @@ pub(super) struct Peers<D: SqliteDb> {
     /// What the individuals of the hive hold interest in: the node tells the Hub who may serve
     /// each of its own individual's.
     interests: Arc<super::interest::Interests>,
+    /// The embedder's wall clock, which a handshake is stamped with and a peer's is checked
+    /// against, and its entropy, which draws a handshake's nonce.
+    wall: WallClock,
+    rng: big_automata::kit::Rng,
 }
 
 impl<D: SqliteDb> Clone for Peers<D> {
@@ -919,6 +923,8 @@ impl<D: SqliteDb> Clone for Peers<D> {
             ephemeral: self.ephemeral.clone(),
             commands: self.commands.clone(),
             interests: Arc::clone(&self.interests),
+            wall: self.wall.clone(),
+            rng: self.rng.clone(),
         }
     }
 }
@@ -977,6 +983,8 @@ impl<D: SqliteDb> Peers<D> {
         db: D,
         parts: SqlitePartStore<D>,
         clock: big_automata::kit::Clock,
+        wall: WallClock,
+        rng: big_automata::kit::Rng,
         backoff: Backoff,
         trees: Trees<D>,
         directory: DocDirectory<D>,
@@ -1024,7 +1032,7 @@ impl<D: SqliteDb> Peers<D> {
                         sync.connections(),
                         ephemeral_policy,
                         EphemeralConfig::default(),
-                        WallClock,
+                        wall.clone(),
                         NodeSpawn,
                     );
                     (
@@ -1039,7 +1047,13 @@ impl<D: SqliteDb> Peers<D> {
                         (keyhive_handler, ephemeral_handler, events),
                     )
                 });
-        let (ephemeral, router) = Ephemeral::new(ephemeral, signer.clone(), ephemeral_events);
+        let (ephemeral, router) = Ephemeral::new(
+            ephemeral,
+            signer.clone(),
+            ephemeral_events,
+            wall.clone(),
+            rng.clone(),
+        );
         let mut tasks = NodeTasks {
             tasks: Vec::new(),
             router: None,
@@ -1050,6 +1064,7 @@ impl<D: SqliteDb> Peers<D> {
             db.clone(),
             parts.clone(),
             clock,
+            rng.clone(),
             NodeDocs {
                 directory: directory.clone(),
                 individual: me,
@@ -1084,6 +1099,8 @@ impl<D: SqliteDb> Peers<D> {
                 ephemeral,
                 commands,
                 interests,
+                wall,
+                rng,
             },
             rounds,
             tasks,
@@ -1480,6 +1497,8 @@ impl<D: SqliteDb> BigHive<D> {
             self.db.clone(),
             self.parts.clone(),
             Arc::clone(&self.clock),
+            self.wall.clone(),
+            self.rng.clone(),
             self.backoff,
             self.trees.clone(),
             self.directory.clone(),
@@ -1536,7 +1555,10 @@ async fn node_pump<D: SqliteDb>(
     let mut stopped = stopped.fuse();
     let mut facts = node.peers.content.facts().subscribe();
     loop {
-        futures::select! {
+        // Biased: what the keyhive moved, then connection lifecycle, then the stop. Any order
+        // is one the unbiased `select!` could have taken; it picks by a counter that two runs of
+        // one input need not agree on.
+        futures::select_biased! {
             event = events.recv().fuse() => match event.expect("the slot holds the sender until the pump has stopped") {
                 Event::Standing(docs) => {
                     node.peers.standing(&node.hub, &docs).await;
@@ -1605,6 +1627,8 @@ pub struct NodeEphemeral<D: SqliteDb> {
     /// The individual the node serves as: its view of a document is the one it seals under.
     me: IndividualId,
     keyhive: WeakHandle,
+    /// The salt of each sealed payload.
+    rng: big_automata::kit::Rng,
 }
 
 impl<D: SqliteDb> Clone for NodeEphemeral<D> {
@@ -1614,6 +1638,7 @@ impl<D: SqliteDb> Clone for NodeEphemeral<D> {
             directory: self.directory.clone(),
             me: self.me,
             keyhive: self.keyhive.clone(),
+            rng: self.rng.clone(),
         }
     }
 }
@@ -1650,7 +1675,10 @@ impl<D: SqliteDb> NodeEphemeral<D> {
             .await
             .ok_or(PublishError::NoKey { topic })?;
         self.ephemeral
-            .publish(topic, ephemeral::seal(topic, &keyed, &payload))
+            .publish(
+                topic,
+                ephemeral::seal(topic, &keyed, &payload, self.rng.bytes()),
+            )
             .await;
         Ok(())
     }
@@ -1752,7 +1780,14 @@ impl<D: SqliteDb> ServingNode<D> {
             directory: self.peers.directory.clone(),
             me: self.peers.me,
             keyhive: self.peers.keyhive.downgrade(),
+            rng: self.peers.rng.clone(),
         }
+    }
+
+    /// The hive's injected time, which an in-process server of this node's parts runs on.
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> big_automata::kit::Clock {
+        Arc::clone(&self.hive.clock)
     }
 
     /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
@@ -1783,8 +1818,8 @@ impl<D: SqliteDb> ServingNode<D> {
             |hand, _| (MessageTransport::new(hand.0), ()),
             &self.peers.signer,
             audience,
-            now(),
-            Nonce::random(),
+            self.peers.wall.now(),
+            Nonce::from_u128(self.peers.rng.u128()),
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
@@ -1809,7 +1844,7 @@ impl<D: SqliteDb> ServingNode<D> {
             self.peers.node.nonce_cache(),
             us,
             None,
-            now(),
+            self.peers.wall.now(),
             MAX_DRIFT,
         )
         .await
@@ -1896,13 +1931,4 @@ impl<D: SqliteDb> ServingNode<D> {
     pub(crate) fn has_session(&self, peer: Identifier) -> bool {
         self.peers.sessions.of(&peer.to_bytes()).is_some()
     }
-}
-
-fn now() -> TimestampSeconds {
-    TimestampSeconds::new(
-        web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .expect("the clock is after the Unix epoch")
-            .as_secs(),
-    )
 }

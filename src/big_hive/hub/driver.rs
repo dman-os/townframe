@@ -166,6 +166,8 @@ const PAGE: Limits = Limits {
 pub struct Config {
     pub hub: super::Config,
     pub document: crate::document::driver::Config,
+    /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
+    pub observer: crate::Observer,
 }
 
 /// What the node knows about its documents that the hive's storage does not: whether it can read
@@ -532,6 +534,7 @@ impl<O, P, L> HubHandle<O, P, L> {
     pub async fn start<B, C, K, N, R, S, M, F>(
         config: Config,
         clock: Clock,
+        rng: big_automata::kit::Rng,
         backend: Arc<B>,
         cipher: Arc<C>,
         catalog: Arc<K>,
@@ -582,10 +585,11 @@ impl<O, P, L> HubHandle<O, P, L> {
                 config.hub,
                 Boot {
                     cursor,
-                    nonce: rand08::random(),
+                    nonce: rng.bytes(),
                 },
             ),
             document: config.document,
+            observer: config.observer,
             clock,
             cursor,
             phase: if replay_until > cursor {
@@ -930,6 +934,67 @@ enum Done<T: RevSource<Key = SedimentreeId, Value = ()>> {
     },
 }
 
+/// What the observer is told of an outcome: the call, and what it came back with. The stream a
+/// feed page belongs to is the loop's own and is left out.
+impl<T: RevSource<Key = SedimentreeId, Value = ()>> std::fmt::Debug for Done<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Done::Dialed { call, ok } => formatter
+                .debug_struct("Dialed")
+                .field("call", call)
+                .field("ok", ok)
+                .finish(),
+            Done::Round { call, outcome } => formatter
+                .debug_struct("Round")
+                .field("call", call)
+                .field("outcome", outcome)
+                .finish(),
+            Done::Fed {
+                rows,
+                through,
+                scanned,
+                ..
+            } => formatter
+                .debug_struct("Fed")
+                .field("rows", rows)
+                .field("through", through)
+                .field("scanned", scanned)
+                .finish(),
+        }
+    }
+}
+
+/// What the observer is told of an input: its variant and what it names. The reply channels are
+/// the caller's and are left out.
+impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, L> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Demand { doc, .. } => write!(formatter, "Demand({doc})"),
+            Input::Undemand(doc) => write!(formatter, "Undemand({doc})"),
+            Input::Lease { subject, .. } => write!(formatter, "Lease({subject:?})"),
+            Input::Release(subject) => write!(formatter, "Release({subject:?})"),
+            Input::Epoch(docs) => write!(formatter, "Epoch({docs:?})"),
+            Input::Scope => formatter.write_str("Scope"),
+            Input::Availability { subject, .. } => write!(formatter, "Availability({subject:?})"),
+            Input::Writable { docs, .. } => write!(formatter, "Writable({docs:?})"),
+            Input::Ready { doc, .. } => write!(formatter, "Ready({doc})"),
+            Input::Settled { doc, .. } => write!(formatter, "Settled({doc})"),
+            Input::Peering(peering) => write!(formatter, "{peering:?}"),
+            Input::Reconcile {
+                peer,
+                principal,
+                waiter,
+                ..
+            } => write!(formatter, "Reconcile({peer:?}, {principal:?}, {waiter:?})"),
+            Input::CancelReconcile(waiter) => write!(formatter, "CancelReconcile({waiter:?})"),
+            Input::KeyhiveChanged(peer, principal) => {
+                write!(formatter, "KeyhiveChanged({peer:?}, {principal:?})")
+            }
+            Input::Drain(_) => formatter.write_str("Drain"),
+        }
+    }
+}
+
 /// The one function every call is run by, so the pool holds one future type.
 async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, L>(
     backend: Arc<B>,
@@ -1057,6 +1122,7 @@ async fn rows_of<B: Backend, K: Catalog>(
 struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     hub: Hub<P, L>,
     document: crate::document::driver::Config,
+    observer: crate::Observer,
     clock: Clock,
     /// The cursor the Hub started from: the startup scan's upper bound.
     cursor: Rev,
@@ -1161,12 +1227,15 @@ where
             {
                 Event::Done(done) => self.feed_done(now, done),
                 Event::Input(Some(input)) => {
+                    self.observer.record("hub.input", &input);
                     let ((), done) = calls.drive(self.input(input)).await;
                     ended = done;
                 }
                 Event::Input(None) => break,
                 Event::Extra(report) => {
                     let (doc, generation, report) = report.expect("the loop holds a sender");
+                    self.observer
+                        .record("hub.report", &(doc, generation, &report));
                     if report == super::Report::Stopped {
                         self.registry.remove(doc, generation);
                     }
@@ -1526,6 +1595,7 @@ where
 
     /// An outcome goes to the machine once.
     fn feed_done(&mut self, now: big_automata::kit::Instant, done: Done<B::Trees>) {
+        self.observer.record("hub.done", &done);
         match done {
             Done::Dialed { call, ok } => self.hub.dialed(now, call, ok),
             Done::Round { call, outcome } => {
@@ -1600,6 +1670,7 @@ where
         self.hub.flush((self.clock)(), &mut commands);
         let mut issued = Vec::new();
         for command in commands {
+            self.observer.record("hub.command", &command);
             match command {
                 Command::StartDocument {
                     doc,

@@ -88,7 +88,7 @@ fn the_machine_stops_listing_past_the_last_bucket_and_emits_its_member() {
         assert!(!machine.walk_done(), "the leaf is still to read");
         out.clear();
         machine.on_obj_page(
-            Map::from([(
+            Map::from_iter([(
                 last,
                 BucketObjLeafPage {
                     after: None,

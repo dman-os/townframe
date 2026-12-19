@@ -101,6 +101,7 @@ async fn run(wants_n: usize, outbox: Config) -> Outcome {
                 provider.clone(),
                 u8::try_from(priority_of(&obj_of(row))).expect("small"),
                 ByteKey::new(&row.to_be_bytes()),
+                row as u64,
             );
             wants
                 .record(&mut tx, &obj_of(row), advert, row as u64 * ARRIVAL_GAP_MS)

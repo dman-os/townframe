@@ -289,6 +289,8 @@ pub(super) struct Content<D: SqliteDb> {
     db: D,
     parts: SqlitePartStore<D>,
     clock: Clock,
+    /// Each driver's entropy.
+    rng: big_automata::kit::Rng,
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
@@ -322,6 +324,7 @@ impl<D: SqliteDb> Content<D> {
         db: D,
         parts: SqlitePartStore<D>,
         clock: Clock,
+        rng: big_automata::kit::Rng,
         docs: NodeDocs<D>,
         node: Arc<Node<D>>,
         trees: SedimentreeStore<D, CountLeadingZeroBytes>,
@@ -352,6 +355,7 @@ impl<D: SqliteDb> Content<D> {
             db,
             parts,
             clock,
+            rng,
             ours,
             backoff,
             facts: Facts::new(),
@@ -480,7 +484,7 @@ impl<D: SqliteDb> Drivers<D> {
     async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
         let content = &self.content;
         let key = PeerKey::new(peer.as_bytes());
-        let mut config = DriverConfig::new(key.clone(), "hive");
+        let mut config = DriverConfig::new(key.clone(), "hive", content.rng.clone());
         config.min_backoff = content.backoff.min;
         config.max_backoff = content.backoff.max;
         let (driver, run) = PeerDriver::start(

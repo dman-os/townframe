@@ -180,7 +180,7 @@ fn filter_objects_compares_payloads_by_stored_digest() {
 
     let seed = FingerprintSeed::new(1, 2);
     let leaf = |digest| {
-        Map::from([(
+        Map::from_iter([(
             BuckId::ROOT,
             RawLeafBucketPage {
                 after: None,

@@ -449,7 +449,7 @@ fn law_3_a_request_over_the_cap_is_refused_whole_and_one_at_the_cap_is_answered(
             .unwrap();
         assert_eq!(
             at_cap,
-            Ok(Map::new()),
+            Ok(Map::default()),
             "none of these parts exists, and that is no error"
         );
         let calls = rig.store.calls();

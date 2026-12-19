@@ -43,6 +43,7 @@ impl Keyhive {
         let (handle, notices, run) = Handle::attach(
             quick(),
             crate::keyhive_driver::Config::default().idle,
+            crate::Observer::default(),
             clock(),
             Arc::clone(&world.hive),
         );

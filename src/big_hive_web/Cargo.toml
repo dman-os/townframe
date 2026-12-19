@@ -18,9 +18,9 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }
 sqlite_rs.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "21f15e282cf38c4421cd4f3f004953b3ea33258b" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "21f15e282cf38c4421cd4f3f004953b3ea33258b", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "21f15e282cf38c4421cd4f3f004953b3ea33258b", default-features = false, features = ["std"] }
 automerge = "0.12.0"
 # The crypto provider is the host's choice: rustls over `ring`, which builds for
 # wasm32-unknown-unknown (the endpoint `big_automata_web` binds).

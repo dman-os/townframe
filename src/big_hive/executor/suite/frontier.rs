@@ -141,9 +141,13 @@ fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_
 fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
     block_on(async {
         let db = fresh_db().await;
-        let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
-            .await
-            .unwrap();
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            Arc::new(web_time::Instant::now),
+            big_automata::kit::Rng::os(),
+        )
+        .await
+        .unwrap();
         let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
             .publishing(parts.clone());
         let rig = Rig::over(db, trees, super::fixture_individual()).await;

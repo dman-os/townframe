@@ -332,6 +332,10 @@ impl crate::Embedder for Shaky {
         std::sync::Arc::new(web_time::Instant::now)
     }
 
+    fn wall(&self) -> crate::WallClock {
+        crate::WallClock::system()
+    }
+
     fn rng(&self) -> Self::Rng {
         rand08::rngs::OsRng
     }
