@@ -1,0 +1,46 @@
+[package]
+name = "big_hive_iroh"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+big_hive = { path = "../big_hive" }
+big_automata = { path = "../big_automata", default-features = false }
+big_automata_iroh = { path = "../big_automata_iroh" }
+big_automata_sqlite = { path = "../big_automata_sqlite" }
+sqlite_rs.workspace = true
+method_core.workspace = true
+service_client_iroh_rs.workspace = true
+service_utils_rs = { workspace = true, features = ["iroh-http"] }
+iroh.workspace = true
+n0-future.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# This crate runs on the keyhive and subduction forks `big_hive` is built on (see its manifest),
+# not on the workspace's `subduction_*` pins for `big_repo`: the transport it hands the serving
+# node must implement the very `Transport` trait `big_hive` names. The subduction rev contains
+# the fork's fix that makes `subduction_iroh`'s tokio a dev-dependency, without which tokio/net
+# (and mio) is unified into the wasm32-unknown-unknown build.
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e", default-features = false, features = ["std"] }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "029a0672fac8cad32d2db179eeeeb7f08b01a4f1" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "029a0672fac8cad32d2db179eeeeb7f08b01a4f1", default-features = false }
+
+[dev-dependencies]
+big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
+keyhive_sqlite = { path = "../keyhive_sqlite" }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e" }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e", default-features = false, features = ["std"] }
+automerge = "0.12.0"
+web-time.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+utils_rs.workspace = true
+ed25519-dalek.workspace = true
+rand08 = { package = "rand", version = "0.8" }

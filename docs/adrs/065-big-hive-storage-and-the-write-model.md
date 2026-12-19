@@ -50,9 +50,11 @@ fragmented a local write's history in the same transaction as the write.
 | One store-wide operation counter | `total_op_count` is bumped by every append in the same write, so reading it scans nothing. |
 | Hydrating an evicted document reads the leaf secrets the store holds | A write that landed but whose preparation was refused or dropped never recorded its rotation's leaf secret in memory, so a reload could not derive the key and the write became permanently unreadable even to its author. |
 | `receive_prekey_op` hydrates first | Ingest of a prekey operation needs the individual's state. |
+| `Keyhive::open_sibling` over one Keyline store (added 2026-11-28, `45b15477`) | Several keyhive instances, one per individual, open over the one store of certificates; each has its own secrets. This is what lets a hive act as N individuals without N copies of the graph (ADR 066 decision 3). |
 
 The subduction fork carries its own set (ADR 066 and ADR 068): keying connections by (remote, local principal), the sending
-peer on ingest, ownership of saving by our transaction (a save failure is an error), and a round that reports completion.
+peer on ingest, ownership of saving by our transaction (a save failure is an error), a round that reports completion, and, added
+2026-11-28 (`409235b2`, `keyline/refusal-kinds`), `SyncStats::refusal`, which says whether a not-served pull was our own policy's denial, a remote `NotFound` or a remote `Unauthorized`. Without it the three are one answer, and big_hive cannot retry the first two and reconcile on the third (ADR 060 decision 8).
 Several were first lost on a pin bump and rediscovered missing.
 
 ### 3. Persist-then-apply
@@ -68,13 +70,14 @@ Several were first lost on a pin bump and rediscovered missing.
   bytes; committing on the live document and taking the bytes avoids it.
 - Everything is one SQL transaction per write path: both write paths (a plan over N documents; a membership or ingest change)
   commit once, or roll back and discard in-memory state.
+- Revised 2026-11-28: a local write needs **Edit standing** at the time it is submitted. `submit` asks for the current effective power (Edit or more) of every document of a plan before either route prepares anything, and refuses with `PlanError::Denied`. Old `big_repo` refused the same way (`has_doc_write_access`); a write by an author who never held Edit is masked by every reader anyway (ADR 070), so the refusal is at the source (`57666586`).
 
 ### 4. The keyhive lock exists because keyhive's in-memory copy changes *during* a call
 
 - Membership and ingest operations mutate keyhive's memory before our transaction commits. The lock stops other operations
   seeing that uncommitted state and lets a failed commit throw it away cleanly. SQLite itself needs no lock: a write
   transaction already serializes writers. Order: take the lock, **then** begin the transaction (the reverse can deadlock).
-  Encryption takes the lock shared; membership and ingest take it exclusive.
+  Encryption takes the lock shared; membership and ingest take it exclusive. Revised 2026-11-28: with several individuals there is still **one** exclusive lock, over every individual's machine (a locked operation of any starts only with no keyhive call of any out), because they share one database writer and one Keyline store (`3d0cb637`).
 
 ### 5. Optimistic epoch validation replaces holding the lock until apply
 
@@ -114,7 +117,7 @@ Several were first lost on a pin bump and rediscovered missing.
 ### 8. One database per hive; reads across processes, one writer
 
 - All replicated state is in one SQLite database per hive (a node may hold N), in one transaction across sedimentree, Keyline,
-  CGKA, part store and outbox. No files: keys come from `secrets_rs`, which owns the `0600` question, not big_hive. The stores sit
+  CGKA and part store (the durable outbox of big_automata is not among them: the hive has none, ADR 060 decision 8, revised 2026-11-28). A hive acts as several individuals over this one database, each with its own scope of the secret tables and one shared copy of the public Keyline tables (ADR 066). No files: keys come from `secrets_rs`, which owns the `0600` question, not big_hive. The stores sit
   behind traits so a Postgres store can replace SQLite later; it is not built now.
 - Several processes may read the same store; only one serves. Every cache is checked against a revision row (the tree store, Keyline,
   the per-document epoch), so a second reader stays correct whenever it is turned on. A read-only open is deliverable but deferred.
@@ -128,6 +131,7 @@ Several were first lost on a pin bump and rediscovered missing.
 - What remains is the **concurrent-epoch-with-invite** gap: an epoch created concurrently with an invite is unreadable by the invitee
   until a member holding both writes again. It is closed by a write-path checkpoint, checked before encrypting and put in the same
   plan; there is no public `ensure_causal_coverage` and no checkpoint machine. Not yet built.
+- **Revised 2026-11-28: built** (`dab760f8`, `214c289c`). It is *not* checked before encrypting and put in the plan, as written above; it is a commit of its own. The Cipher answers whether a checkpoint is due (the tree's heads with the epoch each was made under, judged by `uncovered_heads` over keyhive's operation graph), and the Document's driver asks after a read applied what it found and after a local write's commit, and writes it as a commit under the current epoch whose parents are the covered heads, once per change of the tree's heads. Its id is a hash of the group's operation heads and what it covers, so every member that writes one writes the same commit; it is no change of the document, and materialization counts it delivered and never hands it to Automerge. A head's epoch is read from its ciphertext, not from a stored column, because a commit that arrived by sync has none (`214c289c`). **Why a commit of its own, not part of the plan:** the decision needs the operation graph and the stored epochs, which only the drivers hold, and it moves neither the heads nor the frontier, so no state of the Document machine depends on it. Cost: the *deciding* sits in the cipher and the driver, not in a machine; the alternative (a cover request in the machine) is in the known-problems ledger, P4, and was not taken.
 
 ### 10. A burst is one transaction; a local write is fragmented; a created document is stored fragmented
 
@@ -155,11 +159,12 @@ Several were first lost on a pin bump and rediscovered missing.
      rows. A writer revoked later does not undo past pruning, which was valid when it happened. A non-writer's fragment is stored in full and covers nothing.
      - **If the writer's grant arrives later, that fragment stays non-covering, and storage is not re-minimized.** The verdict is not re-asked today. The consequence is **a correctness no-op, but storage that is not minimal**: the commits the fragment
        spans stay as loose rows, are listed in the tree and are re-sent to peers, and the fragment itself is kept beside them.
-     - **The fix, not yet built:** re-evaluate covering when Keyline changes (a grant or revocation reaching this node), the way the author filter of ADR 070 re-checks held-back changes on a local Keyline change, and re-minimize the trees whose fragments'
+     - **The fix, built since (2026-11-28, `6fc311fe`; see the first review note):** re-evaluate covering when Keyline changes (a grant or revocation reaching this node), the way the author filter of ADR 070 re-checks held-back changes on a local Keyline change, and re-minimize the trees whose fragments'
        verdicts changed. The verdict is monotone in the right direction ("ever held Edit" only grows), so a later grant can only turn "does not cover" into "covers".
   2. Fragments are encrypted under their head change's key and checked at build.
   3. The frontier row carries the keyhive epoch (ADR 063 §4).
   4. Nothing of ours depends on checkpoint ids, which upstream may drop.
+- **What the node is handed (added 2026-11-28).** The tree handed to subduction, for a summary, a diff or the heads of a payload, lists only the fragments that **cover**; the rows keep the others for the rejudge (`1e980471`). Subduction takes a fragment in a peer's summary to cover the range under its head and skips every commit it has under that range, so a non-covering fragment in the summary made a reader that held the fragment but not the commits never be sent them. What the reader holds is a lookup of stored rows: a loose commit, a fragment head, or the head or checkpoint of a covering fragment that absorbed it; a parent or a boundary is a reference and not a hold (`2965dc62`, `cc16edf8`).
 - **Accepted for now:** the oversend upstream's #326 introduced (some commits inside fragments the remote already holds are re-sent;
   fixing it needs a wire-format change). It costs bandwidth, not correctness.
 - Two payloads for one head keep the lowest digest, so the result can depend on arrival order; pinned by a test and raised upstream
@@ -172,6 +177,12 @@ Several were first lost on a pin bump and rediscovered missing.
   revoked reader kept the plaintext it had already decrypted. This matches upstream's "only care about the latest heads". Keeping held
   content readable would be a Document design change; the parity tests pin today's behaviour.
 
+### 13. Content is decrypted causally, and a key learned through a descendant is kept (added 2026-11-28)
+
+- A batch is decrypted as one call: every item opens under the CGKA key, then keyhive's `try_causal_decrypt_from_keys` walks from the ancestors the opened items list that are still closed, over the batch, in any order (`f991efa9`). Content written in an epoch the reader could not derive (concurrently with its grant) opens through a later write whose envelope names its key. Old `big_repo` decrypted this way (`try_causal_decrypt_content`) and the first big_hive opened each item alone, leaving such content `NoKey` with every keyhive event delivered.
+- **Learned keys are stored.** A key that opened content through a descendant is kept in a table of its own, `kh_learned_key` (`21198fae`), and a closed item is opened from it first, so the ancestor opens on its own when its ciphertext arrives later, after a reload included (`70093d0f` first kept them in the instance's memory only). **This, over** reusing the store's cached content keys: those also hold the key of content *we* wrote, which must stay unopenable until its rotation is applied (Cipher law 9, the durability law of decision 6). Nothing we wrote is ever in the learned table.
+- Cost: one key-table read per closed item; the table grows with content opened through descendants.
+
 ## Consequences
 
 - The fork is a permanent maintenance cost: about eight patch sets on a 7,650-line `keyhive.rs` that upstream is actively changing.
@@ -182,7 +193,7 @@ Several were first lost on a pin bump and rediscovered missing.
 
 ## Deferred
 
-- The concurrent-epoch checkpoint (decision 9) and the epoch on the frontier row.
+- The epoch on the frontier row (the concurrent-epoch checkpoint of decision 9 is built).
 - Lazy loading's eviction policy (memory grows with the documents a process touches); a per-document version check for a read-only
   process's hydrated CGKA.
 - Upstreaming the storage contract, the prepare/apply split and the batch seam.

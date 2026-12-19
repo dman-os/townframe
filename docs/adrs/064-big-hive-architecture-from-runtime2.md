@@ -61,6 +61,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
   document, was refined by the operator: the point is that every message is routed through the hub, which does not
   itself do the work.
 - A hive is one node's view of one graph. Whether one process holds several is ADR 066's question, not this one's.
+- Revised 2026-11-28: the hive acts as several **individuals** over one database (ADR 066), and the machines widened by a key, not by new states. The Hub stays one per hive and keys its connections by (individual, peer, connection), so a peer may reach several of our individuals at once and a reconnect replaces only that connection (`0b7410e5`, `99611241`; `close_connection` ends exactly one). A Document machine is per **view**, a (document, individual) pair (`833fe198`): what an individual can decrypt differs, so the materialized document does too. The translator, the executor, the actor base and the sync policy are per individual.
 
 ### 4. The four walkers and the janitors do not survive as workers
 
@@ -69,7 +70,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
   the boundary.
 - **Prekey janitor:** refill is a boundary reaction inside the write plan.
 - **Frontier worker:** replaced by the Document machine publishing (ADR 063).
-- **Causal-checkpoint worker:** only the concurrent-epoch gap remains, as a check on the write path (ADR 065 §10).
+- **Causal-checkpoint worker:** only the concurrent-epoch gap remains, as a check on the write path (ADR 065 §10). Revised 2026-11-28: built (`dab760f8`, `214c289c`). The Cipher decides whether a checkpoint is due (`uncovered_heads` over keyhive's operation graph, reading each head's epoch from its ciphertext, because a commit that arrived by sync has no epoch column), and the Document's **driver** asks after a read applied what it found and after a local write's commit, then writes the commit itself. The Document machine never sees it: a checkpoint is no change of the document, and only the drivers hold the operation graph. This puts the *deciding* in the cipher and driver, against the rule that machines decide; the alternative, a cover request in the machine, is recorded in the known-problems ledger (P4) and was not taken.
 - **Keyhive dispatcher:** target selection moves into the boundary, the debounce becomes `next_due`, the send is the driver's.
 - **This, over** porting each worker as a state machine: "most of these aren't state machines; they're incremental
   maintainers of derived state that follow a stream and do idempotent per-key work". The real machines are few: the Hub,
@@ -78,6 +79,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
 
 ### 5. The Keyhive boundary is the one owner of the in-memory keyhive
 
+- Revised 2026-11-28: one actor *per individual*, under one loop: each individual has its own boundary machine and a lazily opened keyhive instance, and the loop holds what spans them (one exclusive lock over all machines, every instance reopened when a locked operation fails, other individuals' views of a document a locked operation moved evicted). The reason is that every law of the boundary machine and its Quint model is about one keyhive instance, and each stays exactly true for an individual's own machine (`3d0cb637`; see ADR 066 decision 3).
 - Every call into keyhive goes through one actor: hydrating a document, preparing and applying encryption, membership
   changes and incoming keyhive events (under the lock and our transaction), choosing which peers to notify, the prekey
   refill policy. Keyhive is touched from one place, and that is where its lock lives. Independent encryptions may run
@@ -98,7 +100,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
 
 ### 7. One API, two paths behind it
 
-- Every local write, single or multi-document, enters through `submit(Vec<(DocId, Work)>)`. A plan of one document is
+- Every local write, single or multi-document, enters through `submit(Vec<(DocId, Work)>)`. Revised 2026-11-28: `submit` first asks whether the acting individual may write every document of the plan (current effective power Edit or more) and answers `PlanError::Denied` before either route prepares anything; old `big_repo` refused a local write the same way (`has_doc_write_access`) (`57666586`). A plan of one document is
   delegated to the Document machine, which runs the same protocol with n = 1 itself; two or more documents use the
   coordinator.
 - **This, over** routing every write through the coordinator (the operator's phrase was "the multi doc and single doc
@@ -130,6 +132,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
   new); a causal checkpoint minted after every membership change (ADR 065 §10); leases whose drop `try_send`s to the hub
   and `unreachable!`s on a full channel; a log-and-continue maintenance loop; unbounded channels.
 - Not ported: test seams such as `wait_for_quiescence`; public conditions replace them. Daybook is legacy and ignored.
+- Revised 2026-11-28: the public conditions exist, as caller-driven sync (`src/big_hive/facade/sync.rs`). `sync_doc_with_peer(by, doc, peer)` pulls the document's tree over the acting individual's session (the same pull a fetch makes, no second pipeline) and then waits on `HubHandle::settled`, answering a `SyncDocReceipt`: `Applied` (applied and the frontier published), `Stored` (stored; this replica cannot read it), or `Pending { blocked }` (keys missing). `sync_keyhive_with_peer(by, peer)` runs a keyhive round that began after the call and waits for its events to be durable and for the Hub to have been told which documents they moved. A caller that gives up drops the future, which changes nothing in the hive. Their errors are typed (`NotFound`, `Unauthorized`, `Policy`, `TransportError`, `Disconnected`, `Draining`), and a refused ask registers no document (`5737fd88`, `7b158a33`, `bbcb1d74`, `57666586`). The hive keeps itself in sync through the connection's part driver and the Hub's rounds; these are for a caller that must *know*.
 
 ### 10. What was carried over on purpose
 
@@ -158,7 +161,7 @@ What was wrong with runtime2, found by reading it (hub 4.3k lines, native 2.8k, 
 - Measuring the database-theory levers (group commit, encrypt-before-slot, optimistic validation for plans).
 - The keyhive access-delta feed and the cabinet-side walkers (ADR 063).
 - Cheaper aborts, backoff tuning and the O(objects) scan on session loss (delegated, left to measurement).
-- Extracting the shared driver loop into `kit` once three drivers repeat it (ADR 062).
+- ~~Extracting the shared driver loop into `kit` once three drivers repeat it (ADR 062).~~ Done (`ee14b40d`, `src/big_automata/kit/calls.rs`); the Hub and keyhive drivers use it, and its law 9 (a loop never awaits inline without polling its pool) came out of deadlocks in the Hub (`43ad6f61`). Revised 2026-11-28.
 
 ## Review notes
 
@@ -175,5 +178,5 @@ These are critique, not decisions.
 - **The hub's shutdown and draining** are described as an explicit state in one design table but this ADR does not say who owns
   ordering of machine shutdown against driver loops; the repo's rule (reverse construction order) is not tied to it.
 - **The hive is "one graph, one view" here and N identities in ADR 066.** The operator himself noted the apparent tension
-  ("I'm not even sure we can have multiple hives"); 066 resolves it by sharing the graph and multiplying identities, which this
-  ADR's machines (one Keyhive boundary, one `us`) do not yet support.
+  ("I'm not even sure we can have multiple hives"); 066 resolves it by sharing the graph and multiplying identities. At first this
+  ADR's machines (one Keyhive boundary, one `us`) did not support it; since 2026-11-28 they do (see decisions 3 and 5, revised above).

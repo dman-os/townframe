@@ -87,6 +87,12 @@ simulation as well as a real transport, run in a browser, and be understood file
 - **While waiting on a cursor write the loop keeps polling its calls**, because a call may hold what the write
   needs: a backend sharing a SQLite file with the cursor table holds the file's writer lease between
   statements, and only the loop polls calls. (Not obvious, and a deadlock found the hard way.)
+  **Revised 2026-11-28: was a rule about cursor writes only, now a law of every driver (law 9 of the
+  skeleton): a loop never awaits anything that can wait on one of its own calls without polling its
+  pool meanwhile (`Pool::drive`).** The same deadlock came back in the Hub (the relay-only e2e hang
+  under load), the peer driver's route updates (an inline cursor read) and the keyhive driver's
+  evictions. Tests missed it because no fixture's connections were held across polls; `OneTurn` is
+  the fixture now (`36d9f36d`, `549fb767`, `43ad6f61`, `b378910c`).
 - **Losing the connection disconnects the machine** rather than repairing it: every call is cancelled and
   nothing is reported; a new connection is a fresh machine with a fresh session id, given the current routes
   as additions with their persisted cursors. Errors are `Lost` (transport) or `Failed` (backend) and retry
@@ -99,11 +105,11 @@ simulation as well as a real transport, run in a browser, and be understood file
 - **The rule for `Send`:**
   1. **There is no `future_form`.** Shared code is plain Rust, and types are `Send` automatically (a type with no `Rc` is `Send`); we write no `Send` bound on types or type parameters.
   2. **`Send`-ness is checked at the concrete spawn sites, through auto-trait leakage.** A future returned from a trait method on a *concrete* impl leaks its auto traits, so a driver generic over `B: SyncBackend` produces a loop future whose `Send`-ness is decided when it is monomorphized, and the concrete call site's `tokio::spawn` checks it (`service_client_core_rs`'s `UnaryTransport` works the same way).
-  3. **Trait futures carry `+ Send` only where generic code must prove `Send` itself**: where a generic function spawns the future or stores it as `Send` (`-> impl Future<Output = T> + Send`, as in `okv.rs:127-157` and `part_store.rs:515-613`). The driver traits do not need it, because nothing generic spawns their futures.
+  3. **Trait futures carry `+ Send` only where generic code must prove `Send` itself**: where a generic function spawns the future or stores it as `Send` (`-> impl Future<Output = T> + Send`, as in `okv.rs:115-157` and `part_store.rs:515-580` at `7dcce3ed`). The driver traits do not need it, because nothing generic spawns their futures.
 - In the browser, shared code stays `Send` (ADR 039 section 1); `n0_future` spawns on tokio natively and locally in the browser, and browser-only values are made `Send` with a panic on cross-thread access, which cannot happen on a single-threaded target.
 - What we rule out is `future_form` (the `Sendable`/`Local` split), not `Send`. The lead recommended dropping it for plain code; ADR 039 and the operator had already decided it ("We don't use future form. We are gonna be using send. That was a decision").
 - **This, over** `future_form` throughout: it forces every trait to carry a form parameter and every call site to name it. `future_form` stays only where we implement keyhive and subduction trait impls.
-- **One wording fix, not a bug:** `src/big_automata/driver.rs:70-77` is a valid formulation of the mechanism above, except its remark that a browser backend "is not `Send`"; under `n0_future` that is just a local spawn. Reword that clause.
+- **One wording fix, not a bug:** the `driver.rs` docs said a browser backend "is not `Send`"; under `n0_future` that is just a local spawn. Done 2026-11-28 (`da6ef41f`): `src/big_automata/driver.rs` ("Runtimes", lines 62-77 at `7dcce3ed`) now states the rule above.
 
 ### 8. The machine convention is the convention for every machine
 
@@ -111,8 +117,8 @@ simulation as well as a real transport, run in a browser, and be understood file
   every outward call. A scheduler (`KeyedScheduler`) is something a machine **embeds**: the outbox holds one and
   turns its spawn queue into `Command::Fetch` and its stop queue into `Command::Cancel`. There is no generic
   task layer; each machine has its own `Command` enum.
-- Once three drivers repeat the same loop skeleton (mailbox, in-flight call set, timer, flush) it moves into
-  `kit` once, rather than being copied a fourth time. big_hive adopts this convention (ADR 064).
+- The same loop skeleton (mailbox, in-flight call set, timer, flush) lives in `kit` once (`kit/calls.rs`, `ee14b40d`; revised 2026-11-28: was "moves there once three drivers repeat it", it moved when the peer and outbox drivers were ported),
+  rather than being copied. big_hive adopts this convention (ADR 064).
 
 ## Consequences
 
@@ -122,13 +128,16 @@ simulation as well as a real transport, run in a browser, and be understood file
 - One connection per peer, one driver per backend, means a peer with several backends holds several
   sessions; the peer caps the sessions a client may hold, so a new connection closes the replaced session
   best-effort and the peer's TTL sweeps the rest.
+  Revised 2026-11-28: the serving side's `Sessions` is keyed by (peer, principal), because one peer may
+  connect as several of our principals at once; a disconnect of one leaves the peer's others, and each
+  connection has a default session (`0b7410e5`, P9 of the known-problems ledger).
 - There is no global concurrency cap across connections. Each machine bounds itself; a cap across many peers
   is the embedder's.
 - A cursor write lag is safe (it only replays from an older cursor) but means a crash replays work.
 
 ## Deferred
 
-- Extracting the common driver loop into `kit` (after the third repetition).
+- ~~Extracting the common driver loop into `kit` (after the third repetition).~~ Done before this ADR was written (`ee14b40d`; the skeleton is `src/big_automata/kit/calls.rs`, shared by the peer, outbox, Hub and keyhive drivers). Revised 2026-11-28.
 - Dedup of one object's fetch across peers.
 - A browser client for the sync calls built on `service_client_iroh_rs` (ADR 068) rather than the native
   transport.
