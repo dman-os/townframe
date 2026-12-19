@@ -25,6 +25,7 @@ use iroh_blobs::protocol::Request;
 use service_client_native_rs::Client;
 use service_client_native_rs::InlineRoute;
 use service_client_native_rs::Transport;
+use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 use sqlite_rs::SqliteRuntime;
 use std::sync::atomic::AtomicUsize;
@@ -216,7 +217,10 @@ impl Fixture {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
             sql: sql.clone(),
-            authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+            authority: Client::new(Transport::direct(
+                Arc::new(UnusedAuthority),
+                CallOrigin::LocalNode,
+            )),
             namespace: Namespace {
                 namespace_id: Uuid7::new(),
                 capability: CapId::from_bytes([113; 16]),

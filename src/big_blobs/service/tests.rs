@@ -13,6 +13,7 @@ use iroh_blobs::HashAndFormat;
 use iroh_blobs::store::virtual_blob::Provider as _;
 use service_client_native_rs::InlineRoute;
 use service_client_native_rs::Transport;
+use service_utils_rs::CallOrigin;
 
 struct UnusedAuthority;
 
@@ -31,7 +32,10 @@ async fn reopen(
         upload_hold_grace: None,
         storage: Storage::filesystem(directory.join("store")).await?,
         sql: sql.clone(),
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),
@@ -155,7 +159,10 @@ async fn shutdown_recovers_pending_effects_after_service_handles_drop() -> Res<(
             upload_hold_grace: None,
             storage,
             sql: sql.clone(),
-            authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+            authority: Client::new(Transport::direct(
+                Arc::new(UnusedAuthority),
+                CallOrigin::LocalNode,
+            )),
             namespace: Namespace {
                 namespace_id: Uuid7::new(),
                 capability: CapId::from_bytes([7; 16]),
@@ -218,7 +225,10 @@ async fn shutdown_drains_cancelled_publication_before_closing_store() -> Res<()>
         upload_hold_grace: None,
         storage: Storage::memory().unwrap(),
         sql: sql.clone(),
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),
@@ -280,7 +290,10 @@ async fn complete_virtual_outboard_is_unavailable_after_final_owner_release() ->
         upload_hold_grace: None,
         storage: Storage::memory().unwrap(),
         sql: sql.clone(),
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),
