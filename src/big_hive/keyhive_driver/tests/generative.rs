@@ -689,6 +689,7 @@ impl Run<'_> {
                 if let Some(live) = self.live[doc].as_ref() {
                     live.doc.send(Input::Notice(crate::hub::Notice {
                         readable: Some(true),
+                        epoch: Some(0),
                         ..Default::default()
                     }));
                 }

@@ -443,6 +443,68 @@ fn law_5_frontier() {
     assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
 }
 
+/// A key epoch move with the heads unchanged owes the frontier a new row, stamped with the new
+/// epoch (ADR 063 section 4): content that was blocked may decrypt after an access change, and a
+/// consumer following the frontier learns of it only from a row that differs. The row keeps its
+/// tree revision and its heads; only the epoch moves, and a move delivered twice writes nothing
+/// more.
+#[test]
+fn law_5_an_epoch_move_with_unchanged_heads_publishes_a_frontier_of_the_new_epoch() {
+    let mut sim = live();
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    sim.deliver_all();
+    assert!(sim.in_flight(0).is_empty());
+    let (rev, heads) = (sim.world.frontier_rev(0), sim.world.frontier_heads(0));
+    assert_eq!(sim.world.frontier_epoch(0), 0);
+
+    sim.move_epoch(0);
+    sim.deliver_all();
+    assert_eq!(sim.in_flight(0), ["publish"], "the move owes a row");
+    assert!(sim.complete_kind(0, "publish", false));
+    assert_eq!(sim.world.frontier_epoch(0), 1);
+    assert_eq!(sim.world.frontier_rev(0), rev, "the tree did not move");
+    assert_eq!(sim.world.frontier_heads(0), heads, "nor did the heads");
+    assert_eq!(sim.world.tree_rev(0), rev);
+
+    // the same move told again is no new epoch: nothing is owed
+    sim.deliver_all();
+    assert!(sim.in_flight(0).is_empty());
+}
+
+/// A document whose tree was never written has no heads: an epoch move (a founding's, or a
+/// grant made before the first write) owes its frontier nothing, and starts no hydration for one.
+#[test]
+fn law_5_an_epoch_move_of_a_document_that_was_never_written_owes_no_frontier() {
+    let mut sim = Sim::new(1, None);
+    assert_eq!(sim.world.tree_rev(0), 0);
+    sim.move_epoch(0);
+    sim.deliver_all();
+    assert!(!sim.hub(), "no machine is started for an empty tree");
+    sim.quiesce();
+    assert_eq!(sim.world.frontier_epoch(0), 0);
+}
+
+/// A move that lands while the previous epoch's row is being published leaves the row current for
+/// the old epoch only: the machine publishes again.
+#[test]
+fn law_5_an_epoch_that_moves_during_a_publication_is_published_after_it() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    assert!(sim.complete_kind(0, "decrypt", false));
+    assert_eq!(sim.in_flight(0), ["publish"]);
+    sim.move_epoch(0);
+    sim.deliver_all();
+    assert!(sim.complete_kind(0, "publish", false));
+    assert_eq!(sim.world.frontier_epoch(0), 0);
+    assert_eq!(sim.in_flight(0), ["publish"]);
+    assert!(sim.complete_kind(0, "publish", false));
+    assert_eq!(sim.world.frontier_epoch(0), 1);
+    sim.quiesce();
+}
+
 /// Found by the simulation: a frontier that was current for what was applied, in a document the
 /// tree had moved ahead of, was left current when the live copy was dropped.
 #[test]
@@ -578,7 +640,7 @@ fn law_6_a_key_arriving_after_a_cold_hydration_opens_what_it_blocked() {
 }
 
 /// A hydrated document blocked on content it cannot read still follows the retain watermark: the
-/// driver's audit reports a change that is no longer admissible, the document is rebuilt from
+/// backend's audit reports a change that is no longer admissible, the document is rebuilt from
 /// storage, and what it hydrates next leaves the change out and stays blocked on the rest.
 #[test]
 fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted() {
@@ -613,6 +675,7 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
         bundles: vec![],
         rev: 1,
         frontier_rev: 0,
+        frontier_epoch: 0,
         blocked: blocked.clone(),
         withheld: false,
     };
@@ -625,6 +688,8 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
             readable: true,
             heads: true,
             known_rev: 1,
+            epoch: 0,
+            frontier_epoch: 0,
             frontier_rev: 0,
         },
     );
@@ -644,8 +709,24 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
     assert_eq!(heads, &[changes[1].hash()]);
     assert_eq!(doc.missing(), &blocked[..], "and is blocked on the rest");
 
+    // a keyhive move makes the machine ask the backend whether what it applied still stands, and
     // the audit finds the second change ruled out by a revocation that arrived
-    doc.retracted();
+    doc.epoch_moved(true, 0);
+    out.clear();
+    doc.flush(now, &mut out);
+    let audit = out
+        .iter()
+        .find_map(|command| match command {
+            Command::Audit { call } => Some(*call),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a keyhive move asks for an audit: {out:?}"));
+    for command in &out {
+        if let Command::Decrypt { call, .. } = command {
+            doc.decrypted(*call, Outcome::Cancelled);
+        }
+    }
+    doc.audited(audit, Outcome::Done(true));
     out.clear();
     doc.flush(now, &mut out);
     let [Command::Hydrate { call }] = out[..] else {
@@ -746,6 +827,7 @@ fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
         bundles: vec![],
         rev,
         frontier_rev: 0,
+        frontier_epoch: 0,
         blocked: if lacking { blocked.clone() } else { vec![] },
         withheld: false,
     };
@@ -758,6 +840,8 @@ fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
                 actor: ActorId::from(vec![1]),
                 readable: true,
                 heads: true,
+                epoch: 0,
+                frontier_epoch: 0,
                 known_rev: 1,
                 frontier_rev: 0,
             },
@@ -825,7 +909,7 @@ fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
             };
             assert_eq!(kind(&doc), Kind::Parked);
             if by_epoch {
-                doc.epoch_moved(true);
+                doc.epoch_moved(true, 0);
             } else {
                 doc.tree_changed(9);
             }
@@ -883,6 +967,8 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             actor: automerge::ActorId::from(vec![1]),
             readable: true,
             heads: true,
+            epoch: 0,
+            frontier_epoch: 0,
             known_rev: 1,
             frontier_rev: 0,
         },
@@ -908,6 +994,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             bundles: vec![],
             rev: 1,
             frontier_rev: 0,
+            frontier_epoch: 0,
             blocked: vec![ContentRef([1; 32])],
             withheld: false,
         }),
@@ -1226,6 +1313,8 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             generation: 1,
             actor: automerge::ActorId::from(vec![1]),
             readable: true,
+            epoch: 0,
+            frontier_epoch: 0,
             heads: false,
             known_rev: 1,
             frontier_rev: 0,
@@ -1253,6 +1342,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             bundles: vec![],
             rev: 1,
             frontier_rev: 0,
+            frontier_epoch: 0,
             blocked: vec![],
             withheld: false,
         }),
@@ -1296,6 +1386,8 @@ mod checkpoint_trigger {
             Start {
                 generation: 1,
                 actor: automerge::ActorId::from(vec![1]),
+                epoch: 0,
+                frontier_epoch: 0,
                 readable: true,
                 heads,
                 known_rev: rev,
@@ -1312,6 +1404,7 @@ mod checkpoint_trigger {
             bundles: vec![],
             rev,
             frontier_rev: rev,
+            frontier_epoch: 0,
             blocked: vec![],
             withheld: false,
         })
@@ -1377,7 +1470,7 @@ mod checkpoint_trigger {
     #[test]
     fn an_epoch_move_asks_again_about_the_same_revision() {
         let mut doc = asked(true, 1);
-        doc.epoch_moved(true);
+        doc.epoch_moved(true, 0);
         let out = flush(&mut doc);
         assert!(
             cover(&out).is_some(),
@@ -1411,7 +1504,7 @@ mod checkpoint_trigger {
         );
 
         // keys arrive: it hydrates, and is asked
-        doc.epoch_moved(true);
+        doc.epoch_moved(true, 0);
         let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
             panic!("the epoch move reads again");
         };
@@ -1420,7 +1513,7 @@ mod checkpoint_trigger {
         doc.covered(call, Outcome::Done(()));
 
         // access lost: no question, whatever moves
-        doc.epoch_moved(false);
+        doc.epoch_moved(false, 0);
         doc.tree_changed(2);
         assert!(
             cover(&flush(&mut doc)).is_none(),
@@ -1447,12 +1540,15 @@ mod checkpoint_trigger {
             panic!("a tree that moved is read: {out:?}");
         };
         doc.decrypted(call, found(2));
-        doc.epoch_moved(true);
+        doc.epoch_moved(true, 0);
         let out = flush(&mut doc);
         assert!(
             cover(&out).is_none(),
             "out of scope after a read and an epoch move: {out:?}"
         );
+        // (the move is audited, which has nothing to do with the scope)
+        let call = audit(&out).expect("a live document audits a keyhive move");
+        doc.audited(call, Outcome::Done(false));
         assert!(!doc.evictable(), "(held by its interest)");
         doc.interest_released();
         assert!(
@@ -1487,5 +1583,89 @@ mod checkpoint_trigger {
             "a failed question waits for the tree or the epoch to move"
         );
         assert!(doc.evictable());
+    }
+
+    /// The call of the one `Audit` among `out`, if any.
+    fn audit(out: &[Command<()>]) -> Option<CallId> {
+        let mut calls = out.iter().filter_map(|command| match command {
+            Command::Audit { call } => Some(*call),
+            _ => None,
+        });
+        let call = calls.next();
+        assert!(calls.next().is_none(), "one audit at a time: {out:?}");
+        call
+    }
+
+    /// Law 16: a keyhive move makes the machine ask whether what it applied still stands, once
+    /// per move, of a live document only (a cold one applied nothing, and what it hydrates next
+    /// is judged afresh), and never for a move that left the document unreadable.
+    #[test]
+    fn an_audit_is_asked_once_per_keyhive_move_of_a_live_document() {
+        let mut doc = start(true, 1);
+        doc.epoch_moved(true, 0);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        // the move was seen before the document was live: it is asked once it is
+        let out = flush(&mut doc);
+        let call = audit(&out).expect("a live document is asked about the move it saw");
+        doc.audited(call, Outcome::Done(false));
+        let call = cover(&out).expect("its checkpoint question is its own");
+        doc.covered(call, Outcome::Done(()));
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "answered, not asked again"
+        );
+
+        doc.epoch_moved(true, 0);
+        let out = flush(&mut doc);
+        let call = audit(&out).expect("each move is asked about");
+        doc.audited(call, Outcome::Done(false));
+        let out = flush(&mut doc);
+        assert!(
+            !out.iter()
+                .any(|command| matches!(command, Command::Hydrate { .. })),
+            "a clean audit rebuilds nothing: {out:?}"
+        );
+
+        doc.epoch_moved(false, 0);
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "an unreadable move asks nothing"
+        );
+    }
+
+    /// An audit that found a change ruled out makes the live document hydrate again from storage;
+    /// one in flight (or due) keeps the machine from being evictable, a cancelled one is asked
+    /// again, and an answer for a call the machine does not hold changes nothing.
+    #[test]
+    fn a_retraction_rebuilds_from_storage_and_a_question_in_flight_is_not_evictable() {
+        let mut doc = asked(true, 1);
+        doc.interest_released();
+        doc.epoch_moved(true, 0);
+        assert!(!doc.evictable(), "an audit is due");
+        let call = audit(&flush(&mut doc)).expect("asked");
+        assert!(!doc.evictable(), "an audit is out");
+        doc.audited(call, Outcome::Cancelled);
+        assert!(!doc.evictable(), "a cancelled audit is still owed");
+        let call = audit(&flush(&mut doc)).expect("asked again");
+        doc.interest_acquired();
+        doc.audited(call + 1, Outcome::Done(true));
+        assert!(
+            !flush(&mut doc)
+                .iter()
+                .any(|command| matches!(command, Command::Hydrate { .. })),
+            "an answer for another call is ignored"
+        );
+        doc.audited(call, Outcome::Done(true));
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("a retraction rebuilds from storage");
+        };
+        doc.hydrated(call, found(1));
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "what it hydrated is judged afresh: no further question"
+        );
     }
 }

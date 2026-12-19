@@ -29,8 +29,9 @@ pub(crate) struct DocModel {
     pub changes: Vec<Stored>,
     pub tree_rev: Rev,
     pub readable: bool,
-    /// The published frontier row: its heads (sorted) and the revision they reflect.
-    pub frontier: Option<(Vec<ChangeHash>, Rev)>,
+    /// The published frontier row: its heads (sorted), the revision they reflect and the key
+    /// epoch the document was materialized at.
+    pub frontier: Option<(Vec<ChangeHash>, Rev, u64)>,
     /// The remote node's replica, which its next change builds on.
     remote: Automerge,
     remote_writes: u64,
@@ -298,22 +299,32 @@ impl World {
                 wanted,
                 "doc {doc}: a frontier row written at rev {rev} holds the heads of the tree at {rev}"
             );
-            self.write_frontier(doc, wanted, rev);
+            self.write_frontier(doc, wanted, rev, row.epoch);
         }
         landed
     }
 
-    fn write_frontier(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev) {
+    fn write_frontier(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev, epoch: u64) {
         assert!(
             rev >= self.frontier_rev(doc),
             "doc {doc}: the frontier went back from {} to {rev}",
             self.frontier_rev(doc)
         );
-        self.docs[doc].frontier = Some((heads, rev));
+        assert!(
+            epoch >= self.frontier_epoch(doc),
+            "doc {doc}: the frontier's epoch went back from {} to {epoch}",
+            self.frontier_epoch(doc)
+        );
+        assert!(
+            epoch <= self.docs[doc].epoch,
+            "doc {doc}: a frontier row at epoch {epoch} is ahead of the key epoch {}",
+            self.docs[doc].epoch
+        );
+        self.docs[doc].frontier = Some((heads, rev, epoch));
     }
 
     /// The machine publishes a frontier row on its own.
-    pub fn publish(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev) {
+    pub fn publish(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev, epoch: u64) {
         assert!(
             rev <= self.docs[doc].tree_rev,
             "doc {doc}: a frontier at {rev} is ahead of the tree"
@@ -324,11 +335,28 @@ impl World {
             "doc {doc}: a frontier published at {rev} holds the heads of the tree at {rev}"
         );
         let wanted = self.heads_at(doc, rev);
-        self.write_frontier(doc, wanted, rev);
+        self.write_frontier(doc, wanted, rev, epoch);
     }
 
     pub fn frontier_rev(&self, doc: usize) -> Rev {
-        self.docs[doc].frontier.as_ref().map_or(0, |(_, rev)| *rev)
+        self.docs[doc]
+            .frontier
+            .as_ref()
+            .map_or(0, |(_, rev, _)| *rev)
+    }
+
+    pub fn frontier_heads(&self, doc: usize) -> Vec<ChangeHash> {
+        self.docs[doc]
+            .frontier
+            .as_ref()
+            .map_or_else(Vec::new, |(heads, ..)| heads.clone())
+    }
+
+    pub fn frontier_epoch(&self, doc: usize) -> u64 {
+        self.docs[doc]
+            .frontier
+            .as_ref()
+            .map_or(0, |(_, _, epoch)| *epoch)
     }
 
     /// What reading the document finds: the changes with keys, the revision, and what has none.
@@ -355,6 +383,7 @@ impl World {
             bundles: Vec::new(),
             rev: model.tree_rev,
             frontier_rev: self.frontier_rev(doc),
+            frontier_epoch: self.frontier_epoch(doc),
             blocked: model
                 .changes
                 .iter()

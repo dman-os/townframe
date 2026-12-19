@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::part_store::Generation;
 use crate::part_store::PartDirtyCount;
 use proptest::prelude::*;
 
@@ -203,7 +204,10 @@ proptest! {
             };
             match strat {
                 PeerPartStrat::Unknown => prop_assert!(false, "answered part decided Unknown"),
-                PeerPartStrat::Cursor { generation, latest } => {
+                PeerPartStrat::Cursor {
+                    generation,
+                    latest,
+                } => {
                     prop_assert_eq!(generation, sum.generation);
                     prop_assert_eq!(latest, sum.latest_cursor);
                 }

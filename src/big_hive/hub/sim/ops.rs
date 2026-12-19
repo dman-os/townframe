@@ -328,6 +328,7 @@ impl Sim {
                 frontier_rev: self.world.frontier_rev(doc),
                 readable,
                 heads: true,
+                epoch_behind: self.world.frontier_epoch(doc) < self.world.docs[doc].epoch,
             });
             let seen = self.delivered_tree.entry(doc).or_default();
             *seen = (*seen).max(rev);
@@ -358,6 +359,8 @@ impl Sim {
             heads: true,
             tree_rev,
             frontier_rev,
+            epoch: self.world.docs[doc].epoch,
+            frontier_epoch: self.world.frontier_epoch(doc),
         });
         let seen = self.delivered_tree.entry(doc).or_default();
         *seen = (*seen).max(tree_rev);
@@ -401,7 +404,10 @@ impl Sim {
         match input {
             ToDoc::Notice(notice) => {
                 if let Some(readable) = notice.readable {
-                    machine.doc.epoch_moved(readable);
+                    machine.doc.epoch_moved(
+                        readable,
+                        notice.epoch.expect("a readability move names the epoch"),
+                    );
                 }
                 if let Some(rev) = notice.tree {
                     machine.doc.tree_changed(rev);

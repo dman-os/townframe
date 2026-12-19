@@ -354,6 +354,7 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
             handle.ingest(SOURCE, &fresh).await.unwrap();
             doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
                 readable: Some(true),
+                epoch: Some(0),
                 ..Default::default()
             }));
             assert_eq!(heard.recv().await.unwrap().origin, Origin::Remote);

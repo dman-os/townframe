@@ -5,6 +5,7 @@
 use big_automata::BuckLevel;
 use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
+use big_automata::part_store::Generation;
 use big_automata::part_store::Judge;
 use big_automata::part_store::LeafEntry;
 use big_automata::part_store::LeafPage;
@@ -100,8 +101,18 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
     );
 
     page.parts.clear();
+    page.generations.clear();
     for part in routes.parts.keys() {
-        page.parts.push(judge.verdict(part).await?.into());
+        let verdict = ReadVerdict::from(judge.verdict(part).await?);
+        page.parts.push(verdict);
+        page.generations.push(match verdict {
+            ReadVerdict::Permitted => queries::part_row(x, part.blob())
+                .await?
+                .map_or_else(Generation::default, |row| {
+                    sql::generation_from_sql(&row.generation)
+                }),
+            _ => Generation::default(),
+        });
     }
     let mut arms = Vec::new();
     page.objects = object_routes(x, judge, routes, &mut arms).await?;
@@ -159,7 +170,6 @@ pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
     judge: &mut Judge<'_, P, X>,
     parts: &[(PartKey, Rev)],
 ) -> Res<Vec<Option<PartSummary>>> {
-    let generation = read::generation(x).await?;
     let mut summaries = Vec::with_capacity(parts.len());
     for (part, since) in parts {
         if !judge.grants(part).await? {
@@ -168,13 +178,18 @@ pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
         }
         let since = sql::rev_bound(*since);
         let member_changes = queries::part_member_changes(x, part.blob(), since).await?;
+        // A policy may grant a part the store holds no row for (the group-part policy grants a
+        // declared one that nothing has written yet): it has no life to name.
+        let (latest_cursor, generation) = match queries::part_row(x, part.blob()).await? {
+            Some(row) => (
+                sql::rev_from_sql(row.latest_cursor),
+                sql::generation_from_sql(&row.generation),
+            ),
+            None => (0, Generation::default()),
+        };
         summaries.push(Some(PartSummary {
             generation,
-            latest_cursor: sql::rev_from_sql(
-                queries::part_latest_cursor(x, part.blob())
-                    .await?
-                    .unwrap_or(0),
-            ),
+            latest_cursor,
             member_count: read::member_count(x, part).await?,
             deepest_bucket_level: BuckId::MAX_LEVEL,
             dirty: PartDirtyCount {

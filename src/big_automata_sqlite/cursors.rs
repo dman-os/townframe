@@ -91,7 +91,13 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             .collect();
         sql::execute_values(
             &tx,
-            "INSERT INTO big_automata_peer_cursors (peer, backend, part_key, cursor, generation) ",
+            "INSERT INTO big_automata_peer_cursors (
+                   peer
+                 , backend
+                 , part_key
+                 , cursor
+                 , generation
+             ) ",
             rows,
             5,
             " ON CONFLICT (peer, backend, part_key) DO UPDATE SET

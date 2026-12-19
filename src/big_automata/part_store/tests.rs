@@ -75,8 +75,8 @@ fn a_listing_ends_at_the_last_bucket_of_a_level() -> Res<()> {
 }
 
 #[test]
-fn generations_identify_the_log() -> Res<()> {
-    block_on(laws::generations_identify_the_log(&Memory))
+fn a_remint_gives_every_part_a_new_generation() -> Res<()> {
+    block_on(laws::a_remint_gives_every_part_a_new_generation(&Memory))
 }
 
 #[test]
@@ -183,6 +183,28 @@ fn a_partless_object_is_listed_until_its_payload_is_dropped() -> Res<()> {
 #[test]
 fn dropping_is_atomic_with_its_transaction() -> Res<()> {
     block_on(laws::dropping_is_atomic_with_its_transaction(&Memory))
+}
+
+#[test]
+fn a_dropped_part_is_gone() -> Res<()> {
+    block_on(laws::a_dropped_part_is_gone(&Memory))
+}
+
+#[test]
+fn a_part_made_again_is_a_new_generation() -> Res<()> {
+    block_on(laws::a_part_made_again_is_a_new_generation(&Memory))
+}
+
+#[test]
+fn a_read_names_the_generation_of_each_part_it_reads() -> Res<()> {
+    block_on(laws::a_read_names_the_generation_of_each_part_it_reads(
+        &Memory,
+    ))
+}
+
+#[test]
+fn a_client_of_the_old_generation_ends_with_the_new_membership() -> Res<()> {
+    block_on(laws::a_client_of_the_old_generation_ends_with_the_new_membership(&Memory))
 }
 
 #[test]

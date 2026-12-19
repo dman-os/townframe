@@ -16,9 +16,9 @@ fn obj_route(index: u8) -> Route {
     }
 }
 
-fn updated(generation: Generation, refused: &[TargetId]) -> Result<SessionUpdated, SessionError> {
+fn updated(seq: UpdateSeq, refused: &[TargetId]) -> Result<SessionUpdated, SessionError> {
     Ok(SessionUpdated {
-        generation,
+        seq,
         refused: refused.to_vec(),
     })
 }
@@ -66,7 +66,7 @@ fn law_1_the_first_update_opens_with_the_whole_wanted_set() {
     client.want(obj_route(1));
     let open = send(&mut client);
     assert_eq!(open.session_id, Uuid::from_u128(1));
-    assert_eq!(open.generation, 0);
+    assert_eq!(open.seq, 0);
     assert!(open.removals.is_empty());
     let mut routes: Vec<_> = open
         .additions
@@ -89,12 +89,12 @@ fn law_2_one_update_flies_and_a_lost_one_is_resent_unchanged() {
     client.update_lost(&open);
     assert_eq!(send(&mut client), open);
     assert!(client.next_update().is_none());
-    // The retry's answer is the first answer's: generation 0, nothing refused.
+    // The retry's answer is the first answer's: seq 0, nothing refused.
     client
         .update_answered(&open, &updated(0, &[]), &mut vec![])
         .unwrap();
     let next = send(&mut client);
-    assert_eq!(next.generation, 1);
+    assert_eq!(next.seq, 1);
     assert_eq!(next.additions.len(), 1);
     assert_eq!(next.additions[0].1, part_route(2));
 }
@@ -225,7 +225,7 @@ fn law_5_unknown_session_reopens_with_the_whole_wanted_set() {
     assert!(client.round(|_| Some(0), 10, 0, None).is_none());
     let reopen = send(&mut client);
     assert_eq!(reopen.session_id, client.session_id());
-    assert_eq!(reopen.generation, 0);
+    assert_eq!(reopen.seq, 0);
     assert!(reopen.removals.is_empty());
     assert_eq!(reopen.additions.len(), 3);
     assert!(reopen.additions.iter().all(|(id, _)| !old_ids.contains(id)));
@@ -306,7 +306,7 @@ fn law_14_a_limit_unwinds_the_update_as_maybe_applied() {
         UpdateOutcome::Limit
     );
     let again = send(&mut client);
-    assert_eq!(again.generation, next.generation + 1);
+    assert_eq!(again.seq, next.seq + 1);
     assert_eq!(again.removals, [one, two]);
     assert_eq!(again.additions.len(), 1);
     assert_ne!(again.additions[0].0, two);
@@ -578,7 +578,7 @@ fn law_4_unwanting_an_in_flight_route_removes_it_after_the_update_is_answered() 
         "a dropped route is not acknowledged"
     );
     let removal = send(&mut client);
-    assert_eq!(removal.generation, 1);
+    assert_eq!(removal.seq, 1);
     assert_eq!(removal.removals, [id]);
     assert!(removal.additions.is_empty());
 }

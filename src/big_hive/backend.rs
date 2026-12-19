@@ -60,9 +60,10 @@
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
 //!   them (see [`crate::translate`]) and hands the rows to the [executor](crate::executor).
 //!
-//! - **[`Backend::frontier_revs`]** and **[`Backend::tree_rev`]** are the two revisions the Hub
-//!   compares to know that a document is stale (its tree is ahead of its published frontier),
-//!   without reading any commit.
+//! - **[`Backend::frontiers`]**, **[`Backend::epochs`]** and **[`Backend::tree_rev`]** are what the Hub
+//!   compares to know that a document is stale (its tree is ahead of its published frontier, or
+//!   its key epoch is ahead of the epoch the frontier was materialized at), without reading any
+//!   commit.
 //! - **[`Backend::trees`]** is the change feed the Hub follows, and **[`Backend::load_cursor`]** and
 //!   **[`Backend::save_cursor`]** are where it keeps its place.
 //!
@@ -88,6 +89,7 @@ use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
+use keyhive_sqlite::SqliteKeyhiveStore;
 use keyline::certificate::Certificate;
 use keyline::delegation::Delegation;
 use keyline::power::Power;
@@ -105,6 +107,7 @@ use crate::cipher::Ref;
 use crate::cipher::Sealed;
 use crate::cipher::SealedId;
 use crate::coordinator::DocId;
+use crate::document::Epoch;
 use crate::executor::CommitPlan;
 use crate::executor::Executor;
 use crate::executor::Frontier;
@@ -165,6 +168,13 @@ impl Extend<SealedId> for Seen {
     }
 }
 
+/// What a document's published frontier reflects ([`Backend::frontiers`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Published {
+    pub rev: Rev,
+    pub epoch: Epoch,
+}
+
 /// What [`Backend::read`] found.
 #[derive(Debug)]
 pub struct Read {
@@ -173,6 +183,8 @@ pub struct Read {
     /// The revision the document's published frontier reflects. Read before the tree, so it can
     /// only be older than the tree, never ahead of it.
     pub frontier_rev: Rev,
+    /// The key epoch the published frontier reflects, read with `frontier_rev`.
+    pub frontier_epoch: Epoch,
     /// The stored commits and fragments the caller had not seen, and may materialize: those
     /// whose author holds `Edit`, or held it and made them before its revocation's watermark.
     pub sealed: Vec<Sealed>,
@@ -306,9 +318,14 @@ pub trait Backend {
     /// The change feed. A clone of the store's own, so every stream shares its commit watch.
     fn trees(&self) -> Self::Trees;
 
-    /// The revision each document's published frontier reflects, in the order asked (0 for a
-    /// document that never published one). One batched read.
-    fn frontier_revs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Rev>>;
+    /// The revision and key epoch each document's published frontier reflects, in the order
+    /// asked (both 0 for a document that never published one). One batched read.
+    fn frontiers(&self, docs: &[DocId]) -> impl Future<Output = Vec<Published>>;
+
+    /// The key epoch of each document now, in the order asked (0 for a document keyhive holds no
+    /// CGKA operation of). Read **after** [`frontiers`](Self::frontiers) when the two are
+    /// compared: the epoch only grows, so a frontier read first is never ahead of it.
+    fn epochs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Epoch>>;
 
     /// The revision of `doc`'s tree now (0 if it was never written).
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
@@ -471,11 +488,18 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
                 Some(closure) => closure,
                 None => self.closure(document).await,
             };
-            // A re-issued delegation names the revocation it is issued past: that revocation
-            // is the one a re-grant supersedes.
+            // A re-issued delegation names the revocation it is issued past, and a heal re-issues
+            // to the audience the revoked delegation had: that (revocation, audience) pair is
+            // what a re-grant supersedes. A delegation to another audience citing the same
+            // revocation heals nobody here (the `citation` carries no semantics, so anyone may
+            // cite anything) and must not exempt it for this audience.
             let cited: BTreeSet<_> = delegations
                 .values()
-                .filter_map(|delegation| delegation.citation)
+                .filter_map(|delegation| {
+                    delegation
+                        .citation
+                        .map(|revocation| (revocation, delegation.audience))
+                })
                 .collect();
             let tx = self.db.begin_read().await.expect("a read begins");
             for (author, id) in revoked {
@@ -485,12 +509,12 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
                 let mut covered = false;
                 let mut unnamed = false;
                 for (revocation_id, revocation) in &revocations {
-                    if cited.contains(revocation_id) {
-                        continue;
-                    }
                     let Some(delegation) = delegations.get(&revocation.revoke) else {
                         continue;
                     };
+                    if cited.contains(&(*revocation_id, delegation.audience)) {
+                        continue;
+                    }
                     if !delegation.power.is_editor() {
                         continue;
                     }
@@ -641,7 +665,19 @@ where
         self.trees.clone()
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+    async fn epochs(&self, docs: &[DocId]) -> Vec<Epoch> {
+        let keyhive: Vec<_> = docs
+            .iter()
+            .map(|doc| self.translator.names(*doc).keyhive)
+            .collect();
+        // (no individual's store: the epoch table is the replica's, and the Hub reads it for a
+        // document of an individual that has not opened yet)
+        SqliteKeyhiveStore::<Ref, D>::doc_epochs(&self.db, &keyhive)
+            .await
+            .expect("the keyhive store failed a read")
+    }
+
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<Published> {
         let frontiers: Vec<_> = docs
             .iter()
             .map(|doc| self.translator.names(*doc).frontier)
@@ -652,9 +688,16 @@ where
             .expect("the part store failed a read")
             .into_iter()
             .map(|state| {
-                state
-                    .and_then(|state| state.content)
-                    .map_or(0, |(payload, _)| Frontier::from_payload(&payload).rev)
+                state.and_then(|state| state.content).map_or_else(
+                    Published::default,
+                    |(payload, _)| {
+                        let frontier = Frontier::from_payload(&payload);
+                        Published {
+                            rev: frontier.rev,
+                            epoch: frontier.epoch,
+                        }
+                    },
+                )
             })
             .collect()
     }
@@ -745,7 +788,10 @@ where
 
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         let names = self.translator.names(doc);
-        let frontier_rev = self.frontier_revs(&[doc]).await.remove(0);
+        let Published {
+            rev: frontier_rev,
+            epoch: frontier_epoch,
+        } = self.frontiers(&[doc]).await.remove(0);
         let unseen = self
             .trees
             .unseen(names.tree, &seen.commits, &seen.fragments)
@@ -799,6 +845,7 @@ where
         Read {
             rev: unseen.rev,
             frontier_rev,
+            frontier_epoch,
             withheld: total - sealed.len(),
             sealed,
         }

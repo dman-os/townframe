@@ -71,6 +71,7 @@ pub async fn stage<S: GrantStore>(store: &S, tx: &mut S::Tx, write: PartWrite) -
         PartWrite::AddMembers(members) => store.add_members(tx, &members).await,
         PartWrite::RemoveMembers(members) => store.remove_members(tx, &members).await,
         PartWrite::DropPayloads(objs) => store.drop_payloads(tx, &objs).await,
+        PartWrite::DropPart(part) => store.drop_part(tx, &part).await,
         PartWrite::GrantAccess(grants) => store.grant_access(tx, &grants).await,
         PartWrite::RevokeAccess(revokes) => store.revoke_access(tx, &revokes).await,
     }
@@ -94,6 +95,9 @@ pub fn set(payloads: &[(u8, u8)]) -> PartWrite {
 }
 pub fn drop_payloads(objs: &[u8]) -> PartWrite {
     PartWrite::DropPayloads(objs.iter().map(|&o| obj(o)).collect())
+}
+pub fn drop_part(part_index: u8) -> PartWrite {
+    PartWrite::DropPart(part(part_index))
 }
 pub fn grant(grants: &[(u8, u8)]) -> PartWrite {
     PartWrite::GrantAccess(

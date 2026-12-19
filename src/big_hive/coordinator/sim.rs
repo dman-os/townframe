@@ -68,6 +68,7 @@ enum Ask {
     Publish {
         heads: Vec<ChangeHash>,
         rev: Rev,
+        epoch: u64,
     },
     Actor,
     Encrypt {
@@ -244,6 +245,8 @@ impl Sim {
                     heads: true,
                     known_rev: model.tree_rev,
                     frontier_rev: self.world.frontier_rev(doc),
+                    epoch: model.epoch,
+                    frontier_epoch: self.world.frontier_epoch(doc),
                 },
             );
             machine.interest_acquired();
@@ -267,13 +270,18 @@ impl Sim {
             match command {
                 DocCommand::Hydrate { call } => self.fly(Owner::Doc(doc), call, Ask::Hydrate),
                 DocCommand::Decrypt { call, .. } => self.fly(Owner::Doc(doc), call, Ask::Decrypt),
-                DocCommand::PublishFrontier { call, heads, rev } => {
-                    self.fly(Owner::Doc(doc), call, Ask::Publish { heads, rev })
-                }
+                DocCommand::PublishFrontier {
+                    call,
+                    heads,
+                    rev,
+                    epoch,
+                } => self.fly(Owner::Doc(doc), call, Ask::Publish { heads, rev, epoch }),
                 DocCommand::NewActor { call } => self.fly(Owner::Doc(doc), call, Ask::Actor),
                 DocCommand::Cancel { call } => self.cancel(&Owner::Doc(doc), call),
                 // no keyhive here, so no checkpoint is ever due: the question ends at once
                 DocCommand::Cover { call } => self.docs[doc].covered(call, Outcome::Done(())),
+                // nor a keyline: nothing is ever ruled out
+                DocCommand::Audit { call } => self.docs[doc].audited(call, Outcome::Done(false)),
                 DocCommand::Prepared { plan, result } => self.on_prepared(doc, plan, result),
                 // single-document writes and listeners are not part of these plans
                 DocCommand::PrepareEncrypt { .. }
@@ -625,7 +633,7 @@ impl Sim {
             Mail::Tree(doc, rev) => self.docs[doc].tree_changed(rev),
             Mail::Epoch(doc, readable) => {
                 self.told_readable[doc] = readable;
-                self.docs[doc].epoch_moved(readable);
+                self.docs[doc].epoch_moved(readable, self.world.docs[doc].epoch);
             }
         }
         self.flush_doc(doc);
@@ -662,11 +670,11 @@ impl Sim {
                 self.docs[doc].decrypted(flight.call, out);
                 self.flush_doc(doc);
             }
-            (Owner::Doc(doc), Ask::Publish { heads, rev }) => {
+            (Owner::Doc(doc), Ask::Publish { heads, rev, epoch }) => {
                 let out = if refused {
                     failed(cancelled)
                 } else {
-                    self.world.publish(doc, heads, rev);
+                    self.world.publish(doc, heads, rev, epoch);
                     Outcome::Done(())
                 };
                 self.docs[doc].published(flight.call, out);

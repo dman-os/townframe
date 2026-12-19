@@ -48,6 +48,7 @@ fn stale(doc: DocId, rev: Rev) -> FeedRow {
         doc,
         rev,
         frontier_rev: 0,
+        epoch_behind: false,
         readable: true,
         heads: true,
     }
@@ -176,6 +177,7 @@ fn law_3_a_stale_readable_document_is_started_and_caught_up() {
         doc: 2,
         rev: 6,
         frontier_rev: 6,
+        epoch_behind: false,
         readable: true,
         heads: true,
     });
@@ -183,6 +185,7 @@ fn law_3_a_stale_readable_document_is_started_and_caught_up() {
         doc: 3,
         rev: 7,
         frontier_rev: 0,
+        epoch_behind: false,
         readable: false,
         heads: true,
     });
@@ -232,6 +235,8 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
     h.epoch_moved(EpochMove {
         doc: 1,
         readable: true,
+        epoch: 0,
+        frontier_epoch: 0,
         heads: true,
         tree_rev: 5,
         frontier_rev: 0,
@@ -243,6 +248,8 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
     h.epoch_moved(EpochMove {
         doc: 1,
         readable: false,
+        epoch: 0,
+        frontier_epoch: 0,
         heads: true,
         tree_rev: 5,
         frontier_rev: 0,
@@ -260,6 +267,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
         doc: 1,
         rev: 3,
         frontier_rev: 0,
+        epoch_behind: false,
         readable: true,
         heads: false,
     });
@@ -270,6 +278,8 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
     // the scope widens to take it in: it is stale, so it is caught up
     h.epoch_moved(EpochMove {
         doc: 1,
+        epoch: 0,
+        frontier_epoch: 0,
         readable: true,
         heads: true,
         tree_rev: 3,
@@ -284,6 +294,8 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
     // the scope narrows again: the pursuit ends and the running Document is told
     h.epoch_moved(EpochMove {
         doc: 1,
+        epoch: 0,
+        frontier_epoch: 0,
         readable: true,
         heads: false,
         tree_rev: 3,
@@ -314,6 +326,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
         doc: 1,
         rev: 4,
         frontier_rev: 0,
+        epoch_behind: false,
         readable: true,
         heads: false,
     });
@@ -326,6 +339,8 @@ fn law_5_a_keyhive_epoch_starts_nothing() {
     let mut h = hub();
     // a document nobody holds, and one that is not stale
     h.epoch_moved(EpochMove {
+        epoch: 0,
+        frontier_epoch: 0,
         doc: 1,
         readable: true,
         heads: true,
@@ -345,6 +360,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         doc: 2,
         rev: 2,
         frontier_rev: 2,
+        epoch_behind: false,
         readable: true,
         heads: true,
     });
@@ -363,6 +379,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         doc: 4,
         rev: 3,
         frontier_rev: 3,
+        epoch_behind: false,
         readable: true,
         heads: true,
     });
@@ -371,6 +388,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         doc: 5,
         rev: 3,
         frontier_rev: 3,
+        epoch_behind: false,
         readable: true,
         heads: true,
     });
@@ -417,6 +435,7 @@ fn law_8_notices_coalesce_inside_the_window() {
         vec![Notice {
             tree: Some(3),
             readable: None,
+            epoch: None,
             heads: None,
             acquired: 1,
             released: 0,

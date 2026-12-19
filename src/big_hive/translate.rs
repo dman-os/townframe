@@ -316,6 +316,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                 like: names.object,
                 heads: row.heads,
                 if_prior_rev: row.if_prior_rev,
+                epoch: row.epoch,
             });
             docs.push(DocCommit {
                 doc: write.doc,
@@ -515,12 +516,14 @@ impl Genesis {
     /// fragments, with the first frontier. The tree has no revision yet, so the frontier is
     /// written against revision 0, and the document has no earlier epoch to validate.
     pub(crate) fn write(self, doc: DocId, prepared: Prepared) -> Write {
+        let epoch = prepared.epoch;
         Write {
             doc,
             changes: Some(extras(prepared, self.items)),
             frontier: Some(FrontierRow {
                 heads: self.heads,
                 if_prior_rev: 0,
+                epoch,
             }),
             if_epoch: None,
         }
@@ -599,6 +602,7 @@ pub(crate) struct Found {
 pub(crate) fn materialize(
     rev: Rev,
     frontier_rev: Rev,
+    frontier_epoch: Epoch,
     ids: &[SealedId],
     opened: Vec<Opened>,
 ) -> Found {
@@ -641,6 +645,7 @@ pub(crate) fn materialize(
             bundles,
             rev,
             frontier_rev,
+            frontier_epoch,
             blocked,
             // the backend left items out before they were opened: the driver says so
             withheld: false,

@@ -184,8 +184,9 @@ pub fn opened(targets: usize) -> (usize, ReplayServer) {
     let mut server = ReplayServer::default();
     let open = UpdateSession {
         session_id: uuid::Uuid::from_u128(1),
-        generation: 0,
+        seq: 0,
         additions: (0..targets).map(route).collect(),
+        generations: vec![],
         removals: vec![],
     };
     server
@@ -199,14 +200,15 @@ pub fn opened(targets: usize) -> (usize, ReplayServer) {
 pub fn replay_replace_every_target((targets, mut server): (usize, ReplayServer)) -> u64 {
     let replace = UpdateSession {
         session_id: uuid::Uuid::from_u128(1),
-        generation: 1,
+        seq: 1,
         additions: (targets..2 * targets).map(route).collect(),
+        generations: vec![],
         removals: (0..targets).map(|row| route(row).0).collect(),
     };
     server
         .update(&reader(), &replace, Instant::now(), |_| true)
         .expect("applies")
-        .generation
+        .seq
 }
 
 // # durable outbox machine
