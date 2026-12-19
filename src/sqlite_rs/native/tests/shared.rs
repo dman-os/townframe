@@ -932,7 +932,7 @@ async fn shared_database_migration_histories_are_independent_and_atomic() -> Sql
     );
     assert!(database.execute_batch("COMMIT").await.is_err());
     assert_eq!(
-        database.migration_status().await?,
+        database.migration_status("_sqlite_rs_migrations", MIGRATIONS).await?,
         vec![(MIGRATIONS[0], MigrationState::Applied)]
     );
     Ok(())
@@ -943,7 +943,7 @@ async fn migration_status_is_read_only_and_embedded_migrations_apply() -> SqlRes
     let db = db(MIGRATIONS);
     let runtime = &db._runtime;
     assert_eq!(
-        db.migration_status().await?,
+        db.migration_status("_sqlite_rs_migrations", MIGRATIONS).await?,
         vec![(MIGRATIONS[0], MigrationState::Pending)]
     );
     assert!(!db.inner.path.exists());
@@ -951,7 +951,7 @@ async fn migration_status_is_read_only_and_embedded_migrations_apply() -> SqlRes
     db.migrate().await?;
     db.migrate().await?;
     assert_eq!(
-        db.migration_status().await?,
+        db.migration_status("_sqlite_rs_migrations", MIGRATIONS).await?,
         vec![(MIGRATIONS[0], MigrationState::Applied)]
     );
     assert_eq!(

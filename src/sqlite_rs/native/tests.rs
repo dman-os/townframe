@@ -24,6 +24,7 @@ fn runtime_on(execution: Execution) -> SqliteRuntime {
         cache_size_kib: -2000,
         statement_cache_size: 64,
         statement_delay: Duration::ZERO,
+        web_rules: false,
     })
 }
 

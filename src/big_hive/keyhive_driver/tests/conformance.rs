@@ -19,6 +19,7 @@
 mod foreign;
 
 use automerge::transaction::Transactable;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
 use proptest::prelude::*;
@@ -47,6 +48,7 @@ use crate::e2e::FakeCipher;
 use crate::executor::Verdict;
 use crate::executor::suite::Doc;
 use crate::executor::suite::Rig;
+use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
 
@@ -100,6 +102,8 @@ enum Seen {
 /// what a preparation carries, and changing membership.
 trait Subject {
     fn cipher(&self) -> &impl Cipher;
+    /// The individual the document is a view of, which is who writes it.
+    fn who(&self) -> IndividualId;
     /// The document's key epoch in the store.
     async fn epoch(&self) -> u64;
     /// Commit the plan that carries `prepared`'s rows under the epoch it reports.
@@ -129,6 +133,10 @@ impl Strict {
 impl Subject for Strict {
     fn cipher(&self) -> &impl Cipher {
         &self.cipher
+    }
+
+    fn who(&self) -> IndividualId {
+        fixture_individual()
     }
 
     async fn epoch(&self) -> u64 {
@@ -164,6 +172,10 @@ struct Real<'a> {
 impl Subject for Real<'_> {
     fn cipher(&self) -> &impl Cipher {
         self.handle
+    }
+
+    fn who(&self) -> IndividualId {
+        self.handle.us
     }
 
     async fn epoch(&self) -> u64 {
@@ -348,7 +360,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                 let change = change % pool.changes.len();
                 match subject
                     .cipher()
-                    .prepare_encrypt(DOC, vec![pool.changes[change].clone()])
+                    .prepare_encrypt(DOC, subject.who(), vec![pool.changes[change].clone()])
                     .await
                 {
                     Ok(prepared) => {
@@ -582,7 +594,7 @@ async fn concatenated_changes_are_not_one_change() {
     both.bytes.extend(&b.bytes);
     strict
         .cipher()
-        .prepare_encrypt(DOC, vec![both])
+        .prepare_encrypt(DOC, strict.who(), vec![both])
         .await
         .unwrap();
 }
@@ -595,7 +607,7 @@ async fn a_head_that_is_not_the_changes_hash_is_refused_by_the_fake() {
     plain.head = CommitId::new([9; 32]);
     strict
         .cipher()
-        .prepare_encrypt(DOC, vec![plain])
+        .prepare_encrypt(DOC, strict.who(), vec![plain])
         .await
         .unwrap();
 }
@@ -612,7 +624,7 @@ async fn a_large_change_in_its_uncompressed_form_is_refused_by_the_fake() {
     assert!(plain.bytes.len() > change.bytes().len(), "compressible");
     strict
         .cipher()
-        .prepare_encrypt(DOC, vec![plain])
+        .prepare_encrypt(DOC, strict.who(), vec![plain])
         .await
         .unwrap();
 }
@@ -623,7 +635,7 @@ async fn an_apply_before_the_commit_landed_is_caught_by_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, vec![first_change()])
+        .prepare_encrypt(DOC, strict.who(), vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, true);
@@ -638,7 +650,7 @@ async fn a_double_settle_panics_in_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, vec![first_change()])
+        .prepare_encrypt(DOC, strict.who(), vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, false);
@@ -651,7 +663,7 @@ async fn a_double_settle_panics_in_the_real_cipher() {
     on_real(async |real| {
         let prepared = real
             .cipher()
-            .prepare_encrypt(DOC, vec![first_change()])
+            .prepare_encrypt(DOC, real.who(), vec![first_change()])
             .await
             .unwrap();
         real.cipher().settle(prepared.token, false);
@@ -772,10 +784,10 @@ fn chain() -> (Plain, Plain) {
 /// What both ciphers promise of a batch: one preparation, a ciphertext and a PCS update hash per
 /// change, a content key per change, and a change may name an earlier one of its batch as a
 /// predecessor though nothing of it is stored.
-async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C) {
+async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C, by: IndividualId) {
     let (a, b) = chain();
     let prepared = cipher
-        .prepare_encrypt(DOC, vec![a.clone(), b.clone()])
+        .prepare_encrypt(DOC, by, vec![a.clone(), b.clone()])
         .await
         .expect("the second names the first, which is in its batch");
     assert_eq!(prepared.ciphertexts.len(), 2);
@@ -794,10 +806,10 @@ async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C) {
 
 /// The same two changes in the other order name a parent that is neither stored nor earlier in the
 /// batch.
-async fn a_batch_names_only_earlier_items<C: Cipher>(cipher: &C) {
+async fn a_batch_names_only_earlier_items<C: Cipher>(cipher: &C, by: IndividualId) {
     let (a, b) = chain();
     assert!(
-        cipher.prepare_encrypt(DOC, vec![b, a]).await.is_err(),
+        cipher.prepare_encrypt(DOC, by, vec![b, a]).await.is_err(),
         "a parent that comes later in the batch is not held"
     );
 }
@@ -805,15 +817,15 @@ async fn a_batch_names_only_earlier_items<C: Cipher>(cipher: &C) {
 #[tokio::test]
 async fn a_batch_chains_in_the_fake() {
     let strict = Strict::new().await;
-    a_batch_chains_through_its_own_items(strict.cipher()).await;
-    a_batch_names_only_earlier_items(strict.cipher()).await;
+    a_batch_chains_through_its_own_items(strict.cipher(), strict.who()).await;
+    a_batch_names_only_earlier_items(strict.cipher(), strict.who()).await;
 }
 
 #[tokio::test]
 async fn a_batch_chains_in_the_real_cipher() {
     on_real(async |real| {
-        a_batch_chains_through_its_own_items(real.cipher()).await;
-        a_batch_names_only_earlier_items(real.cipher()).await;
+        a_batch_chains_through_its_own_items(real.cipher(), real.who()).await;
+        a_batch_names_only_earlier_items(real.cipher(), real.who()).await;
     })
     .await;
 }
@@ -1081,7 +1093,7 @@ async fn a_fragment_opens_to_its_bundle_beside_its_head<S: Subject>(
 ) -> Result<Vec<Opened>, Refused> {
     let prepared = subject
         .cipher()
-        .prepare_encrypt(DOC, vec![plain.clone()])
+        .prepare_encrypt(DOC, subject.who(), vec![plain.clone()])
         .await
         .expect("the first change encrypts");
     assert!(matches!(

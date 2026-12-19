@@ -34,8 +34,20 @@
 //!
 //! # Migrations
 //!
-//! [`WebDb::apply_migrations`] runs the same rules as the native runtime
-//! (`validate_migrations`, `judge_history`, the checksum), over this backend's transactions.
+//! [`SqliteDb::apply_migrations`] and [`SqliteDb::migration_status`] are the trait's provided
+//! methods, which run the same rules as the native runtime (`validate_migrations`,
+//! `judge_history`, the checksum) over this backend's transactions. [`WebDb`] repeats them as
+//! inherent methods so a caller that names the handle needs no trait import.
+//!
+//! # One name per role
+//!
+//! `lib.rs` exports `Database`, `Tx` and `ReadTx` on this target as [`WebDb`], [`WebWrite`] and
+//! [`WebRead`]. They carry the inherent methods the native types have (`begin_write`,
+//! `begin_read`, `query`, `execute`, `execute_batch`, `commit`, `rollback`) with the same
+//! signatures, and the executor traits are implemented over those the way native does
+//! (`delegate_executors!`). What stays native-only: `Savepoint`, `SqliteRuntime`,
+//! `RuntimeConfig` and `Database::migrate` (a lazily-registered file path has no browser
+//! meaning).
 //!
 //! # Persistence: OPFS in a dedicated worker
 //!
@@ -71,22 +83,15 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 
 use crate::ExecuteResult;
-use crate::Executor;
 use crate::IntoParams;
 use crate::Migration;
 use crate::MigrationState;
-use crate::QueryExecutor;
 use crate::ResultSet;
 use crate::Row;
 use crate::SqlError;
 use crate::SqlResult;
 use crate::SqlValue;
 use crate::SqliteDb;
-use crate::portable::MIGRATION_TABLE_EXISTS_SQL;
-use crate::portable::history_table;
-use crate::portable::judge_history;
-use crate::portable::validate_migrations;
-use crate::query::valid_identifier;
 
 /// The writer takes this many permits: more than any number of snapshots that can be open.
 const WRITER_PERMITS: u32 = 1 << 20;
@@ -491,74 +496,90 @@ impl WebDb {
         })
     }
 
-    /// Bring the database to `migrations`, recorded in the table `table`: each pending one runs
-    /// with its history row in one transaction. The rules are the native runtime's.
+    /// Open a write transaction: take every permit, then `BEGIN IMMEDIATE`. The same name and
+    /// signature as the native `Database::begin_write`.
+    pub async fn begin_write(&self) -> SqlResult<WebWrite> {
+        let permit = Arc::clone(&self.inner.gate)
+            .acquire_many_owned(WRITER_PERMITS)
+            .await
+            .expect("the gate is never closed");
+        self.inner.connection.control("BEGIN IMMEDIATE")?;
+        Ok(WebWrite {
+            db: Arc::clone(&self.inner),
+            finished: false,
+            _permit: permit,
+        })
+    }
+
+    /// Open a read snapshot: take one permit, and `BEGIN` if it is the first.
+    pub async fn begin_read(&self) -> SqlResult<WebRead> {
+        let permit = Arc::clone(&self.inner.gate)
+            .acquire_owned()
+            .await
+            .expect("the gate is never closed");
+        {
+            let mut readers = self.inner.readers.lock().expect("no panic holds the lock");
+            if *readers == 0 {
+                self.inner.connection.control("BEGIN")?;
+            }
+            *readers += 1;
+        }
+        Ok(WebRead {
+            db: Arc::clone(&self.inner),
+            finished: false,
+            _permit: permit,
+        })
+    }
+
+    /// Run one read statement in a snapshot of its own.
+    pub async fn query(&self, sql: &str, params: impl IntoParams) -> SqlResult<ResultSet> {
+        let snapshot = self.begin_read().await?;
+        let result = snapshot.query(sql, params).await;
+        snapshot.rollback().await?;
+        result
+    }
+
+    /// Run one statement in a write transaction of its own, committed when it succeeds.
+    pub async fn execute(&self, sql: &str, params: impl IntoParams) -> SqlResult<ExecuteResult> {
+        let tx = self.begin_write().await?;
+        let result = tx.execute(sql, params).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Run a batch of statements with no parameters in a write transaction of its own.
+    pub async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        let tx = self.begin_write().await?;
+        let result = tx.execute_batch(sql).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Always false: there is one connection, so a snapshot and the writer cannot be open
+    /// together.
+    pub fn supports_concurrent_readers(&self) -> bool {
+        false
+    }
+
+    /// [`SqliteDb::apply_migrations`], callable without the trait in scope as native
+    /// `Database::apply_migrations` is.
     pub async fn apply_migrations(
         &self,
         table: &str,
         migrations: &[Migration<'_>],
     ) -> SqlResult<()> {
-        assert!(valid_identifier(table), "invalid migration table name");
-        validate_migrations(migrations)?;
-        for migration in migrations {
-            let tx = self.begin_write().await?;
-            let status = history(&tx, table, migrations).await?;
-            let index = usize::try_from(migration.version - 1).expect("validated version");
-            if status[index].1 == MigrationState::Applied {
-                continue;
-            }
-            tx.execute_batch(history_table::create(table).as_parts().0)?;
-            tx.execute_batch(migration.sql)?;
-            tx.execute(
-                history_table::insert(table).as_parts().0,
-                (
-                    migration.version,
-                    migration.name,
-                    crate::portable::checksum(migration.sql),
-                ),
-            )
-            .await?;
-            Self::commit(tx).await?;
-        }
-        Ok(())
+        SqliteDb::apply_migrations(self, table, migrations).await
     }
 
-    /// Where each of `migrations` stands in the history table `table`.
+    /// [`SqliteDb::migration_status`], callable without the trait in scope as native
+    /// `Database::migration_status` is.
     pub async fn migration_status<'sql>(
         &self,
         table: &str,
         migrations: &[Migration<'sql>],
     ) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
-        assert!(valid_identifier(table), "invalid migration table name");
-        validate_migrations(migrations)?;
-        let tx = self.begin_read().await?;
-        let status = history(&tx, table, migrations).await;
-        Self::end_read(tx).await?;
-        status
+        SqliteDb::migration_status(self, table, migrations).await
     }
-}
-
-/// Read the history table (if there is one) and judge it.
-async fn history<'sql, Q: QueryExecutor>(
-    queries: &Q,
-    table: &str,
-    migrations: &[Migration<'sql>],
-) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
-    let exists: bool = queries
-        .query(MIGRATION_TABLE_EXISTS_SQL, (table,))
-        .await?
-        .rows
-        .first()
-        .expect("EXISTS returns a row")
-        .get_at(0)?;
-    let mut applied = Vec::new();
-    if exists {
-        let rows = history_table::select(table).query(queries).await?.rows;
-        for row in rows {
-            applied.push((row.get_at::<i64>(0)?, row.get_at::<String>(1)?));
-        }
-    }
-    judge_history(&applied, migrations)
 }
 
 /// An open write transaction. Dropping it unfinished rolls it back.
@@ -569,31 +590,41 @@ pub struct WebWrite {
 }
 
 impl WebWrite {
+    pub async fn query(&self, sql: &str, params: impl IntoParams) -> SqlResult<ResultSet> {
+        self.db.connection.query(sql, &params.into_params(), false)
+    }
+
+    pub async fn execute(&self, sql: &str, params: impl IntoParams) -> SqlResult<ExecuteResult> {
+        self.db.connection.execute(sql, &params.into_params())
+    }
+
     /// Run a batch of statements with no parameters (DDL, pragmas).
-    pub fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+    pub async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
         self.db.connection.execute_batch(sql)
     }
-}
 
-impl QueryExecutor for WebWrite {
-    fn query(
-        &self,
-        sql: &str,
-        params: impl IntoParams,
-    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
-        let params = params.into_params();
-        async move { self.db.connection.query(sql, &params, false) }
+    pub async fn commit(mut self) -> SqlResult<()> {
+        self.finished = true;
+        match self.db.connection.control("COMMIT") {
+            Ok(()) => Ok(()),
+            Err(commit_error) => {
+                // A failed COMMIT can leave the transaction open; the rollback frees the writer.
+                self.db
+                    .connection
+                    .control("ROLLBACK")
+                    .map_err(|rollback_error| {
+                        SqlError::Unexpected(format!(
+                            "commit failed: {commit_error}; rollback failed: {rollback_error}"
+                        ))
+                    })?;
+                Err(commit_error)
+            }
+        }
     }
-}
 
-impl Executor for WebWrite {
-    fn execute(
-        &self,
-        sql: &str,
-        params: impl IntoParams,
-    ) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
-        let params = params.into_params();
-        async move { self.db.connection.execute(sql, &params) }
+    pub async fn rollback(mut self) -> SqlResult<()> {
+        self.finished = true;
+        self.db.connection.control("ROLLBACK")
     }
 }
 
@@ -616,7 +647,15 @@ pub struct WebRead {
 }
 
 impl WebRead {
+    pub async fn query(&self, sql: &str, params: impl IntoParams) -> SqlResult<ResultSet> {
+        self.db.connection.query(sql, &params.into_params(), true)
+    }
+
     /// Leave the snapshot; the last one out ends the shared read transaction.
+    pub async fn rollback(mut self) -> SqlResult<()> {
+        self.release()
+    }
+
     fn release(&mut self) -> SqlResult<()> {
         self.finished = true;
         let mut readers = self.db.readers.lock().expect("no panic holds the lock");
@@ -628,17 +667,6 @@ impl WebRead {
     }
 }
 
-impl QueryExecutor for WebRead {
-    fn query(
-        &self,
-        sql: &str,
-        params: impl IntoParams,
-    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
-        let params = params.into_params();
-        async move { self.db.connection.query(sql, &params, true) }
-    }
-}
-
 impl Drop for WebRead {
     fn drop(&mut self) {
         if !self.finished {
@@ -647,71 +675,36 @@ impl Drop for WebRead {
     }
 }
 
+crate::query::delegate_executors!(
+    query: [WebDb, WebWrite, WebRead],
+    execute: [WebDb, WebWrite],
+);
+
 impl SqliteDb for WebDb {
     type Write = WebWrite;
     type Read = WebRead;
 
-    async fn begin_write(&self) -> SqlResult<WebWrite> {
-        let permit = Arc::clone(&self.inner.gate)
-            .acquire_many_owned(WRITER_PERMITS)
-            .await
-            .expect("the gate is never closed");
-        self.inner.connection.control("BEGIN IMMEDIATE")?;
-        Ok(WebWrite {
-            db: Arc::clone(&self.inner),
-            finished: false,
-            _permit: permit,
-        })
+    fn begin_write(&self) -> impl Future<Output = SqlResult<WebWrite>> + Send {
+        WebDb::begin_write(self)
     }
 
-    async fn begin_read(&self) -> SqlResult<WebRead> {
-        let permit = Arc::clone(&self.inner.gate)
-            .acquire_owned()
-            .await
-            .expect("the gate is never closed");
-        {
-            let mut readers = self.inner.readers.lock().expect("no panic holds the lock");
-            if *readers == 0 {
-                self.inner.connection.control("BEGIN")?;
-            }
-            *readers += 1;
-        }
-        Ok(WebRead {
-            db: Arc::clone(&self.inner),
-            finished: false,
-            _permit: permit,
-        })
+    fn begin_read(&self) -> impl Future<Output = SqlResult<WebRead>> + Send {
+        WebDb::begin_read(self)
     }
 
-    async fn commit(mut tx: WebWrite) -> SqlResult<()> {
-        tx.finished = true;
-        match tx.db.connection.control("COMMIT") {
-            Ok(()) => Ok(()),
-            Err(commit_error) => {
-                // A failed COMMIT can leave the transaction open; the rollback frees the writer.
-                tx.db
-                    .connection
-                    .control("ROLLBACK")
-                    .map_err(|rollback_error| {
-                        SqlError::Unexpected(format!(
-                            "commit failed: {commit_error}; rollback failed: {rollback_error}"
-                        ))
-                    })?;
-                Err(commit_error)
-            }
-        }
+    fn commit(tx: WebWrite) -> impl Future<Output = SqlResult<()>> + Send {
+        tx.commit()
     }
 
-    async fn rollback(mut tx: WebWrite) -> SqlResult<()> {
-        tx.finished = true;
-        tx.db.connection.control("ROLLBACK")
+    fn rollback(tx: WebWrite) -> impl Future<Output = SqlResult<()>> + Send {
+        tx.rollback()
     }
 
-    async fn end_read(mut tx: WebRead) -> SqlResult<()> {
-        tx.release()
+    fn end_read(tx: WebRead) -> impl Future<Output = SqlResult<()>> + Send {
+        tx.rollback()
     }
 
     fn supports_concurrent_readers(&self) -> bool {
-        false
+        WebDb::supports_concurrent_readers(self)
     }
 }

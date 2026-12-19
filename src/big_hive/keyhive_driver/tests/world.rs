@@ -451,6 +451,16 @@ impl Mine {
         }
     }
 
+    /// Encrypt `plains` for `doc` as the individual this handle acts as, which is the one the
+    /// tests name their documents as ([`Mine::name_doc`]).
+    pub(crate) async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        plains: Vec<Plain>,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        crate::cipher::Cipher::prepare_encrypt(self, doc, self.us, plains).await
+    }
+
     pub(crate) async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
         self.handle.name_doc(doc, keyhive_doc, self.us).await;
     }
@@ -527,9 +537,10 @@ impl crate::cipher::Cipher for Mine {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.handle.prepare_encrypt(doc, plains).await
+        self.handle.prepare_encrypt(doc, by, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -557,7 +568,7 @@ impl crate::cipher::Cipher for Mine {
         &self,
         doc: DocId,
         heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, crate::cipher::Refused> {
         self.handle.checkpoint(doc, heads).await
     }
 }

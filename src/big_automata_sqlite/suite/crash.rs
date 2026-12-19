@@ -164,7 +164,7 @@ fn migrations_apply_from_empty_and_are_idempotent() -> Res<()> {
         let path = dir.path().join("parts.sqlite");
         let db = open_file(&path);
         assert!(
-            db.migration_status()
+            db.migration_status(MIGRATION_TABLE, MIGRATIONS)
                 .await?
                 .iter()
                 .all(|(_, state)| *state == MigrationState::Pending),
@@ -173,7 +173,7 @@ fn migrations_apply_from_empty_and_are_idempotent() -> Res<()> {
         db.migrate().await?;
         db.migrate().await?;
         db.apply_migrations(MIGRATION_TABLE, MIGRATIONS).await?;
-        let status = db.migration_status().await?;
+        let status = db.migration_status(MIGRATION_TABLE, MIGRATIONS).await?;
         assert_eq!(status.len(), MIGRATIONS.len());
         assert!(
             status

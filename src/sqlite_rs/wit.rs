@@ -104,6 +104,10 @@ impl<C: WitConnection> Executor for WitWrite<C> {
     ) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
         self.0.execute(sql.to_owned(), params.into_params())
     }
+
+    fn execute_batch(&self, sql: &str) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
+        self.0.execute_batch(sql.to_owned())
+    }
 }
 
 impl<C: WitConnection> QueryExecutor for WitRead<C> {

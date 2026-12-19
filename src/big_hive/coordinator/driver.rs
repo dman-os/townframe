@@ -44,6 +44,7 @@ use big_automata::kit::calls::Aborts;
 use big_automata::kit::calls::Event;
 use big_automata::kit::calls::Pool;
 use futures::channel::oneshot;
+use keyhive_core::principal::individual::id::IndividualId;
 
 use super::Answer;
 use super::CallId;
@@ -54,6 +55,7 @@ use super::Coordinator;
 use super::DocChanges;
 use super::DocId;
 use super::DocRows;
+use super::Entry;
 use super::PlanKind;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
@@ -67,7 +69,6 @@ use crate::document::PlanId;
 use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
-use crate::document::Work;
 use crate::document::driver::Input as DocumentInput;
 use crate::executor::Rows;
 use crate::executor::Verdict;
@@ -87,7 +88,7 @@ pub trait Documents<O> {
 /// What reaches the coordinator's loop.
 pub enum Input<O> {
     Submit {
-        writes: Vec<(DocId, Work<O>)>,
+        writes: Vec<Entry<O>>,
         /// A locked keyhive operation that commits in the plan's transaction (see
         /// [`PlanOp`]).
         op: Option<PlanOp>,
@@ -148,11 +149,11 @@ impl<O> CoordinatorHandle<O> {
             .expect("the coordinator loop outlives its handles");
     }
 
-    /// Run `writes` (each document once, with its work) as one plan. Answered with each
+    /// Run `writes` (each document once, with its work and its writer) as one plan. Answered with each
     /// document's output once every change is committed, or with why nothing was.
     pub async fn submit(
         &self,
-        writes: Vec<(DocId, Work<O>)>,
+        writes: Vec<Entry<O>>,
         op: Option<PlanOp>,
         rows: Option<Rows>,
     ) -> Answer<O> {
@@ -186,6 +187,7 @@ enum Kind {
 enum Call {
     Encrypt {
         doc: DocId,
+        by: IndividualId,
         changes: Vec<Draft>,
     },
     Commit {
@@ -229,9 +231,9 @@ async fn run_call<B: Backend, C: Cipher>(
     what: Call,
 ) -> Done {
     match what {
-        Call::Encrypt { doc, changes } => Done::Encrypted {
+        Call::Encrypt { doc, by, changes } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*cipher, doc, changes).await,
+            outcome: translate::encrypt(&*cipher, doc, by, changes).await,
         },
         Call::Commit {
             writes,
@@ -298,9 +300,10 @@ async fn run_call<B: Backend, C: Cipher>(
                 .map(
                     |DocChanges {
                          doc,
+                         by,
                          changes,
                          frontier,
-                     }| Unsealed::of(doc, changes, frontier),
+                     }| Unsealed::of(doc, by, changes, frontier),
                 )
                 .collect::<Option<Vec<_>>>()
             else {
@@ -481,13 +484,24 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
         let mut issued = Vec::new();
         for command in commands {
             match command {
-                Command::Prepare { doc, plan, work } => {
+                Command::Prepare {
+                    doc,
+                    by,
+                    plan,
+                    work,
+                } => {
                     self.documents
-                        .send(doc, DocumentInput::Prepare { plan, work });
+                        .send(doc, DocumentInput::Prepare { plan, by, work });
                 }
                 Command::PrepareEncrypt {
-                    call, doc, changes, ..
-                } => issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, changes })),
+                    call,
+                    doc,
+                    by,
+                    changes,
+                    ..
+                } => {
+                    issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, by, changes }))
+                }
                 Command::Commit {
                     call, plan, rows, ..
                 } => {

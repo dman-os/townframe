@@ -57,7 +57,26 @@ use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
 
 use super::tests::oracle::World;
+use super::tests::writer;
 use super::*;
+
+/// The writers of the simulated documents: every machine serves all of them, each under an actor
+/// of its own.
+const WRITERS: u8 = 2;
+
+/// The writer of the request numbered `n`: the writers take turns, without drawing from the seed,
+/// so the cases the seeds make are the ones they made with one writer, and a writer's undecided
+/// commit is followed by the other's request before its own next one.
+fn turn(n: u64, writers: u8) -> IndividualId {
+    writer((n % u64::from(writers)) as u8)
+}
+
+/// Which writer `by` is, as the actors of the simulation name it.
+fn writer_index(by: IndividualId) -> u8 {
+    (0..WRITERS)
+        .find(|n| writer(*n) == by)
+        .expect("the simulation's writers are the only ones that write")
+}
 
 mod checks;
 mod ops;
@@ -136,7 +155,8 @@ enum Ask {
         rev: Rev,
         epoch: u64,
     },
-    Actor,
+    /// A fresh actor for this writer.
+    Actor(IndividualId),
     /// The checkpoint question: the simulated world has no keyhive, so no checkpoint is ever
     /// due, and the answer is only that the question ended.
     Cover,
@@ -264,6 +284,13 @@ pub(super) struct Sim {
     pub keys_read_at_start: Option<bool>,
     plant: Option<Plant>,
     trace: bool,
+    /// How many of the simulation's writers take turns at the requests (one, or [`WRITERS`]).
+    pub writers: u8,
+    /// Every change a machine made and sent for encryption: its document, its writer's index and
+    /// the first byte of the actor it was made under (`0xa0` a writer's base, `0xa1` an actor the
+    /// Hub gave it after an undecided commit; anything else is a write at heads, under an actor
+    /// automerge derives).
+    pub made_under: Vec<(usize, u8, u8)>,
 }
 
 impl Ask {
@@ -278,7 +305,7 @@ impl Ask {
             Ask::Encrypt(_) => "encrypt",
             Ask::Commit(_) => "commit",
             Ask::Publish { .. } => "publish",
-            Ask::Actor => "actor",
+            Ask::Actor(_) => "actor",
             Ask::Cover => "cover",
             Ask::Audit => "audit",
         }
@@ -324,6 +351,8 @@ impl Sim {
             keys_read_at_start: None,
             plant,
             trace: std::env::var_os("SIM_TRACE").is_some(),
+            writers: 1,
+            made_under: vec![],
         }
     }
 
@@ -346,7 +375,13 @@ impl Sim {
             self.config.clone(),
             Start {
                 generation: self.generation,
-                actor: ActorId::from(vec![0xa0, doc as u8, self.generation as u8]),
+                actors: {
+                    // the base of each writer, which no other machine of the document shares
+                    let generation = self.generation as u8;
+                    ActorOf::new(move |by| {
+                        ActorId::from(vec![0xa0, doc as u8, generation, writer_index(by)])
+                    })
+                },
                 readable: model.readable,
                 heads: true,
                 known_rev: model.tree_rev,
@@ -419,8 +454,27 @@ impl Sim {
                 );
                 self.fly(doc, call, Ask::Decrypt);
             }
-            Command::PrepareEncrypt { call, changes } => {
+            Command::PrepareEncrypt { call, by, changes } => {
                 self.check_not_held(doc);
+                for change in &changes {
+                    // a change made under one of the machine's own actors is under its writer's
+                    // (a write at heads is made under an actor automerge derives, which has no tag)
+                    let actor = Change::from_bytes(change.bytes.clone())
+                        .expect("a change")
+                        .actor_id()
+                        .to_bytes()
+                        .to_vec();
+                    let of = match actor[0] {
+                        0xa0 => Some(actor[3]),
+                        0xa1 => Some(actor[2]),
+                        _ => None,
+                    };
+                    assert!(
+                        of.is_none_or(|of| of == writer_index(by)),
+                        "doc {doc}: a change is made under the actor of its writer (law 12)"
+                    );
+                    self.made_under.push((doc, writer_index(by), actor[0]));
+                }
                 assert!(
                     self.machine(doc).unsettled.is_empty(),
                     "doc {doc}: a batch is prepared before the one before it was settled"
@@ -465,7 +519,7 @@ impl Sim {
                 self.check_publish(doc, rev);
                 self.fly(doc, call, Ask::Publish { heads, rev, epoch });
             }
-            Command::NewActor { call } => self.fly(doc, call, Ask::Actor),
+            Command::NewActor { call, by } => self.fly(doc, call, Ask::Actor(by)),
             Command::Cover { call } => {
                 self.check_cover(doc);
                 self.fly(doc, call, Ask::Cover);
@@ -666,6 +720,7 @@ impl Sim {
             }
         };
         let (tag, edit) = self.write_op(doc, &kind);
+        let by = turn(self.next_ticket + 1, self.writers);
         let unheld = matches!(kind, WriteKind::AtUnheldHeads);
         let typed = matches!(kind, WriteKind::Typed);
         let ticket = self.ticket(Waiting::Write {
@@ -674,7 +729,7 @@ impl Sim {
             unheld,
             typed,
         });
-        self.machine(doc).doc.write(ticket, handle, edit);
+        self.machine(doc).doc.write(ticket, handle, by, edit);
         self.flush(doc);
         ticket
     }
@@ -697,8 +752,9 @@ impl Sim {
                 sent
             }
         };
+        let by = turn(self.next_ticket + 1, self.writers);
         let ticket = self.ticket(Waiting::Ingest { doc, keys });
-        self.machine(doc).doc.ingest(ticket, changes);
+        self.machine(doc).doc.ingest(ticket, by, changes);
         self.flush(doc);
         ticket
     }
@@ -923,10 +979,10 @@ impl Sim {
             Ask::Cover => machine.doc.covered(call, Outcome::Done(())),
             Ask::Audit if cancelled => machine.doc.audited(call, Outcome::Cancelled),
             Ask::Audit => machine.doc.audited(call, Outcome::Done(fail)),
-            Ask::Actor => {
-                // a fresh actor, which no earlier machine of the document used
+            Ask::Actor(by) => {
+                // a fresh actor, which no earlier machine of the document used for any writer
                 self.next_actor += 1;
-                let mut actor = vec![0xa1, doc as u8];
+                let mut actor = vec![0xa1, doc as u8, writer_index(by)];
                 actor.extend(self.next_actor.to_be_bytes());
                 machine.doc.actor_assigned(call, ActorId::from(actor));
             }
@@ -1048,6 +1104,8 @@ impl Sim {
                 // a refusal already ended the plan
                 break;
             }
+            // a plan's entries are by the writers in turn, so one plan holds several
+            let by = turn(plan + doc as u64, self.writers);
             if ingest.unwrap_or_else(|| self.draw(3) == 0) {
                 // (a plan carries one burst of an author per document, of one change or several)
                 let count = 1 + self.draw(3) as u64;
@@ -1056,10 +1114,10 @@ impl Sim {
                 let burst = self.world.author_changes(doc, n, count);
                 self.bursts
                     .push((doc, burst.iter().map(Change::hash).collect()));
-                self.machine(doc).doc.prepare_ingest(plan, burst);
+                self.machine(doc).doc.prepare_ingest(plan, by, burst);
             } else {
                 let (_, op) = self.write_op(doc, &WriteKind::Normal);
-                self.machine(doc).doc.prepare(plan, op);
+                self.machine(doc).doc.prepare(plan, by, op);
             }
             self.flush(doc);
         }

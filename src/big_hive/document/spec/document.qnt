@@ -33,6 +33,12 @@ module document {
   // committed as one batch) that may be asked for in all, and the longest burst.
   const NLOCAL: int
   const BURST: int
+  // The individuals that write the document: writers 0..WRITERS-1. One machine serves them all,
+  // each under an actor of its own (Hub law 12 is per document and individual), so a write names
+  // its writer and so do the commands that leave for the cipher (`Prepare`) and the Hub
+  // (`NewActor`). A writer is nothing else to the model: the tree, the keys and the epoch are the
+  // document's.
+  const WRITERS: int
   // How many requests may wait in the queue at once.
   const QCAP: int
   // The machine's `max_stale_retries`.
@@ -77,10 +83,10 @@ module document {
   pure val LIDS: Set[int] = LBASE.to(LBASE + NLOCAL - 1)
 
   // The write in flight: the changes of one batch, in the order they were made (a closure's is one).
-  type Built = { tk: int, ids: List[int], row: int, ingest: bool, attempts: int }
-  type Item = { tk: int, ingest: bool, ids: List[int] }
-  type Cmd = { kind: str, a: int, b: int, c: int, set: Set[int], s: str }
-  type Event = { kind: str, a: int, res: str }
+  type Built = { tk: int, by: int, ids: List[int], row: int, ingest: bool, attempts: int }
+  type Item = { tk: int, by: int, ingest: bool, ids: List[int] }
+  type Cmd = { kind: str, a: int, b: int, c: int, w: int, set: Set[int], s: str }
+  type Event = { kind: str, a: int, w: int, res: str }
 
   type S = {
     // ---- the machine ----
@@ -146,9 +152,9 @@ module document {
   }
   type X = { s: S, c: Set[Cmd] }
 
-  pure val NOB: Built = { tk: -1, ids: List(), row: -1, ingest: false, attempts: 0 }
-  pure val NOC: Cmd = { kind: "", a: -1, b: -1, c: -1, set: Set(), s: "" }
-  pure val NOE: Event = { kind: "init", a: -1, res: "" }
+  pure val NOB: Built = { tk: -1, by: -1, ids: List(), row: -1, ingest: false, attempts: 0 }
+  pure val NOC: Cmd = { kind: "", a: -1, b: -1, c: -1, w: -1, set: Set(), s: "" }
+  pure val NOE: Event = { kind: "init", a: -1, w: -1, res: "" }
 
   pure val INIT: S = {
     phase: "cold", missing: Set(), remote: "-", applied: Set(), appliedRev: 0, known: 0, frev: 0,
@@ -249,11 +255,13 @@ module document {
     if (res == "ok") upd(x2, { ...x2.s, acked: x2.s.acked.union(listSet(b.ids)) }) else x2
   }
 
-  // `forget_write`: a write ended without a commit; the live document with its change is thrown
-  // away. After a commit that may have landed the machine asks for another actor.
-  pure def forgetWrite(x: X, undecided: bool): X = {
+  // `forget_write`: a write by `by` ended without a commit; the live document with its change is
+  // thrown away. After a commit that may have landed the machine asks for another actor for `by`
+  // alone. (One request is out at a time, and no write can end while one is: the call blocks the
+  // hydration, so the document has no live document to write on.)
+  pure def forgetWrite(x: X, undecided: bool, by: int): X = {
     val x1 = goCold(x)
-    if (undecided and not(x1.s.aw)) emit(upd(x1, { ...x1.s, aw: true }), cmd("NewActor")) else x1
+    if (undecided and not(x1.s.aw)) emit(upd(x1, { ...x1.s, aw: true }), { ...cmd("NewActor"), w: by }) else x1
   }
 
   // `land`: the change in the live document is committed.
@@ -282,10 +290,10 @@ module document {
     if (res == "stale") {
       val x1 = emit(upd(x, idle), { ...cmd("Settle"), s: "dropped" })
       if (b.attempts >= STALE_MAX)
-        endWrite(forgetWrite(x1, false), b, "stale")
+        endWrite(forgetWrite(x1, false, b.by), b, "stale")
       else {
         val x2 = emit(upd(x1, { ...x1.s, writes: "enc", wb: { ...b, attempts: b.attempts + 1 } }),
-                      { ...cmd("Prepare"), set: listSet(b.ids) })
+                      { ...cmd("Prepare"), w: b.by, set: listSet(b.ids) })
         x2
       }
     } else if (res == "done") {
@@ -293,7 +301,7 @@ module document {
       endWrite(land(x1, b.row, rev, prior), b, "ok")
     } else {
       val x1 = emit(upd(x, idle), { ...cmd("Settle"), s: "dropped" })
-      endWrite(forgetWrite(x1, true), b, "failed")
+      endWrite(forgetWrite(x1, true, b.by), b, "failed")
     }
   }
 
@@ -306,7 +314,7 @@ module document {
     if (res == "done") {
       val x1 = upd(x, { ...s, writes: "com" })
       emit(x1, { ...cmd("Commit"), set: listSet(b.ids), b: b.row, c: s.encEp })
-    } else endWrite(forgetWrite(upd(x, idle), false), b, if (res == "denied") "denied" else "failed")
+    } else endWrite(forgetWrite(upd(x, idle), false, b.by), b, if (res == "denied") "denied" else "failed")
   }
 
   // A hydration serves what it can read and blocks on the rest, as a live read does (`decrypted`).
@@ -410,12 +418,12 @@ module document {
     val rest = if (FIFO) s.queue.tail() else s.queue.slice(0, qi)
     val c = it.ids.head()
     val row = if (s.remote == "up") s.appliedRev else -1
-    val b = { tk: it.tk, ids: it.ids, row: row, ingest: it.ingest, attempts: 0 }
+    val b = { tk: it.tk, by: it.by, ids: it.ids, row: row, ingest: it.ingest, attempts: 0 }
     val locals = treeSet(s.tree).filter(t => not(isRemote(t)))
     val x1 = check(x, "law2_fifo", rest.indices().exists(i => rest.nth(i).ids.head() < c))
     val x2 = check(x1, "law2_base", not(locals.subseteq(s.applied)))
     val x3 = upd(x2, { ...x2.s, queue: rest, applied: s.applied.union(listSet(it.ids)), writes: "enc", wb: b })
-    emit(x3, { ...cmd("Prepare"), set: listSet(it.ids) })
+    emit(x3, { ...cmd("Prepare"), w: it.by, set: listSet(it.ids) })
   }
 
   // `step_pipeline` on a live document.
@@ -469,17 +477,19 @@ module document {
 
   pure val UNREADABLE_ARGS: Set[int] = if (TOGGLE_READABLE) Set(0, 1) else Set(1)
 
-  pure def ev(k: str, a: int, r: str): Event = { kind: k, a: a, res: r }
+  pure def ev(k: str, a: int, r: str): Event = { kind: k, a: a, w: -1, res: r }
+  pure val WIDS: Set[int] = 0.to(WRITERS - 1)
   pure def results(k: str, rs: Set[str]): Set[Event] = rs.map(r => ev(k, -1, r))
 
   pure val EVENTS: Set[Event] = {
     val failRes: Set[str] = if (FAILS) Set("fail") else Set()
-    Set(ev("open", -1, ""), ev("drop", -1, ""), ev("req_write", -1, ""), ev("req_read", -1, ""),
+    Set(ev("open", -1, ""), ev("drop", -1, ""), ev("req_read", -1, ""),
         ev("feed", -1, ""), ev("epoch", -1, ""), ev("cancel_report", -1, ""), ev("actor", -1, ""),
         ev("tick", -1, ""), ev("stop_req", -1, ""), ev("stop_ans", -1, "refuse"),
         ev("stop_ans", -1, "ask"), ev("none", -1, ""))
       .union(if (INTEREST) Set(ev("acq", -1, ""), ev("rel", -1, "")) else Set())
-      .union(1.to(BURST).map(k => ev("req_ingest", k, "")))
+      .union(WIDS.map(w => { ...ev("req_write", -1, ""), w: w }))
+      .union(1.to(BURST).map(k => WIDS.map(w => { ...ev("req_ingest", k, ""), w: w })).flatten())
       .union(REMOTES.map(r => ev("remote_commit", r, "")))
       .union(REMOTES.map(r => ev("key", r, "")))
       .union(UNREADABLE_ARGS.map(a => ev("member", a, "")))
@@ -542,13 +552,13 @@ module document {
     else if (k == "rel") pump(upd(x0, { ...s, interest: false }))
     else if (k == "req_write") {
       val id = s.nextId
-      pump(upd(x0, { ...s, nextId: id + 1, queue: s.queue.append({ tk: id, ingest: false, ids: List(id) }),
+      pump(upd(x0, { ...s, nextId: id + 1, queue: s.queue.append({ tk: id, by: e.w, ingest: false, ids: List(id) }),
                        owed: if (GHOSTS) s.owed.union(Set(id)) else s.owed }))
     }
     else if (k == "req_ingest") {
       val id = s.nextId
       pump(upd(x0, { ...s, nextId: id + e.a,
-                       queue: s.queue.append({ tk: id, ingest: true, ids: range(id, id + e.a) }),
+                       queue: s.queue.append({ tk: id, by: e.w, ingest: true, ids: range(id, id + e.a) }),
                        owed: if (GHOSTS) s.owed.union(Set(id)) else s.owed }))
     }
     else if (k == "req_read") pump(upd(x0, { ...s, reads: true }))
@@ -797,6 +807,7 @@ module graphPark {
   import document(REMOTES = Set(0),
                   NLOCAL = 0,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -824,6 +835,7 @@ module graphWrite {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -844,6 +856,64 @@ module graphWrite {
                   READS_WAIT_FOR_WRITE = true).*
 }
 
+// The conformance graph of two writers of one document: a write by each, one machine, an actor
+// per writer. A failed commit by one writer asks for another actor for that writer alone (the
+// `NewActor` command names it), and the other writer's write is prepared as itself. Nothing else
+// moves (no remote content, no membership change, no readability toggle), so the graph is the
+// actor flow and the queue's order of writers.
+module graphWriters {
+  import document(REMOTES = Set(),
+                  NLOCAL = 2,
+                  BURST = 1,
+                  WRITERS = 2,
+                  QCAP = 2,
+                  STALE_MAX = 1,
+                  MEMBERS = 0,
+                  TOGGLE_READABLE = false,
+                  INTEREST = false,
+                  FAILS = true,
+                  UNDECIDED = false,
+                  GHOSTS = false,
+                  ATOMIC_CANCEL = true,
+                  STOP_QUEUED = false,
+                  EPOCH_CANCELS_READ = true,
+                  EPOCH_UNPARKS = true,
+                  PARTIAL_BATCH = false,
+                  STOP_REFUSES = true,
+                  HYDRATE_NOTIFIES = true,
+                  QUIET_DURING_WRITE = true,
+                  FIFO = true,
+                  READS_WAIT_FOR_WRITE = true).*
+}
+
+// The safety configuration of two writers, with the ghosts: two writes by two writers and an
+// undecided commit, so every law holds with the writer named on the queue, the write in flight
+// and the commands.
+module checkWriters {
+  import document(REMOTES = Set(0),
+                  NLOCAL = 2,
+                  BURST = 1,
+                  WRITERS = 2,
+                  QCAP = 2,
+                  STALE_MAX = 1,
+                  MEMBERS = 1,
+                  TOGGLE_READABLE = true,
+                  INTEREST = false,
+                  FAILS = true,
+                  UNDECIDED = true,
+                  GHOSTS = true,
+                  ATOMIC_CANCEL = false,
+                  STOP_QUEUED = true,
+                  EPOCH_CANCELS_READ = true,
+                  EPOCH_UNPARKS = true,
+                  PARTIAL_BATCH = false,
+                  STOP_REFUSES = true,
+                  HYDRATE_NOTIFIES = true,
+                  QUIET_DURING_WRITE = true,
+                  FIFO = true,
+                  READS_WAIT_FOR_WRITE = true).*
+}
+
 // The safety configuration, with the ghosts: a remote change, two local ones (a burst of two or
 // two writes), a membership change that revokes and grants readability, and an undecided commit.
 // (The interest lease is covered by `livePark`, whose safety run is cheap.)
@@ -851,6 +921,7 @@ module check {
   import document(REMOTES = Set(0),
                   NLOCAL = 3,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -876,6 +947,7 @@ module liveWrite {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -902,6 +974,7 @@ module livePark {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -928,6 +1001,7 @@ module graphMixed {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 0,
@@ -954,6 +1028,7 @@ module graphCancel {
   import document(REMOTES = Set(0),
                   NLOCAL = 0,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -979,6 +1054,7 @@ module mutantNoCancel {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1004,6 +1080,7 @@ module mutantParkedStays {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1029,6 +1106,7 @@ module mutantPartialBatch {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1054,6 +1132,7 @@ module mutantStopWaits {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1079,6 +1158,7 @@ module mutantNoHydrateNotify {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1104,6 +1184,7 @@ module mutantNotifyDuringWrite {
   import document(REMOTES = Set(0),
                   NLOCAL = 1,
                   BURST = 1,
+                  WRITERS = 1,
                   QCAP = 1,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1129,6 +1210,7 @@ module mutantLifo {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,
@@ -1154,6 +1236,7 @@ module mutantReadsDuringWrite {
   import document(REMOTES = Set(),
                   NLOCAL = 2,
                   BURST = 2,
+                  WRITERS = 1,
                   QCAP = 2,
                   STALE_MAX = 1,
                   MEMBERS = 1,

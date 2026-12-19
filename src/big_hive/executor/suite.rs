@@ -68,7 +68,6 @@ mod arrivals;
 mod atomic;
 mod differential;
 mod epoch;
-pub(crate) mod exclusive;
 mod frontier;
 
 pub(crate) type Ref = [u8; 32];

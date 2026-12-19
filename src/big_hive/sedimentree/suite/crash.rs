@@ -22,7 +22,7 @@ use crate::MIGRATIONS;
 use crate::sedimentree::Mutation;
 
 fn open_file(path: &Path) -> TestDb {
-    TestDb::new(RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE))
+    RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE)
 }
 
 fn commit(head: u8, parents: &[u8]) -> Spec {
@@ -113,7 +113,7 @@ fn migrations_apply_from_empty_and_reopening_applies_nothing_twice() {
         let path = dir.path().join("hive.sqlite");
         let db = open_file(&path);
         assert!(
-            db.migration_status()
+            db.migration_status(MIGRATION_TABLE, MIGRATIONS)
                 .await
                 .unwrap()
                 .iter()
@@ -125,7 +125,10 @@ fn migrations_apply_from_empty_and_reopening_applies_nothing_twice() {
         db.apply_migrations(MIGRATION_TABLE, MIGRATIONS)
             .await
             .unwrap();
-        let status = db.migration_status().await.unwrap();
+        let status = db
+            .migration_status(MIGRATION_TABLE, MIGRATIONS)
+            .await
+            .unwrap();
         assert_eq!(status.len(), MIGRATIONS.len());
         assert!(
             status
