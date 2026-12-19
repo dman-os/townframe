@@ -8,6 +8,7 @@ allowed_dependencies = [
     "big_hive",
     "big_repo",
     "keyhive_core",
+    "keyhive_sqlite",
     "keyhive_crypto",
     "keyline",
     "keyhive_sqlite",
@@ -39,6 +40,8 @@ features = []
 "src/big_cabinet/drawer/sqlite/migrations/004_sensitive_root_index.sql" = "41c76fdf9599a040efb4f597237e26a95aaee0a6407e28360823560b8aefc4b9"
 "src/big_cabinet/drawer/sqlite/migrations/005_config_drawer.sql" = "a96ad1c2ec934d9080231dc6e132475f2e1da268865058fb2601d26f4229200d"
 "src/big_cabinet/grants/sqlite/migrations/001_grants.sql" = "edb7fc250a18bc27e1acaf04f61cefe73a5077ab9fc4baa9f09ae74adeb58380"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/002_known.sql" = "f6007829b11477336db4ce9f6a70a10bccd135e1ec40a597adadfb7f6330ead3"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/001_listing.sql" = "3964c0ccc23b0487589baea378fe6daaf6b83eca18bfe2d564921aebad3720f2"
 "src/big_cabinet/index/datum_ref/sqlite/migrations/001_init.sql" = "6f48d99e84520d17824e28824447e8919cf8c20a91df29f2002d8b4162001f37"
 "src/big_cabinet/index/datum_set/sqlite/migrations/001_init.sql" = "5ae10c8c2ce066a47e276b380556a693f72d12e108db9c1103dba4873df12845"
 "src/big_cabinet/index/datum_set/sqlite/migrations/002_ref_tags.sql" = "fa474961c7ffb38890e5978be8dea8995f5ed5b2183c6595ef5845c6a63f19c9"

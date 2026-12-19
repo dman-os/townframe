@@ -1,0 +1,290 @@
+//! The drawer service on Keyline (ADR 073) as a protocol: creating drawers, the realm's default
+//! drawer, the drawers an individual stands in, putting docs in, and changing who is in a drawer.
+//!
+//! It is declared beside the old drawer protocol (`super::protocol`), which the last layer deletes,
+//! and none of its methods names an acting individual: the service resolves it from the call's
+//! capability and origin. What a capability may touch is a [`HostScope`], a narrowing only: who may
+//! do what inside a drawer is the authority graph's to decide, and the service asks Keyline.
+
+use std::collections::BTreeSet;
+
+use method_core::ContextError;
+use serde::Deserialize;
+use serde::Serialize;
+use service_core_rs::declare_service_protocol;
+
+use super::GroupKey;
+use super::node::DocKind;
+use super::node::DrawerId;
+use super::node::DrawerRef;
+use super::node::RoleKind;
+use super::views::AddDoc;
+use super::views::AddedDoc;
+use super::views::DrawerView;
+use super::views::MemberLevel;
+use crate::authority::AuthorityServiceError;
+use crate::authority::CapId;
+use crate::authority::Capability;
+use crate::authority::Rights;
+use crate::dmeta::DocId;
+use crate::dmeta::Uuid7;
+
+/// A key of an individual or group a request names: 32 bytes, in the text form of a [`GroupKey`].
+pub type PrincipalKey = GroupKey;
+
+/// What a handle minted by this service may touch. The operator and an actor presenting its own
+/// identity are not scoped.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostScope {
+    /// The drawers the handle may name in a request and see in a listing.
+    pub drawers: BTreeSet<DrawerId>,
+    /// Whether it may create drawers and resolve the default drawer (which creates on first use).
+    pub create: bool,
+}
+
+impl HostScope {
+    /// Whether every drawer and the creation right of `self` is within `wider`.
+    pub fn is_within(&self, wider: &HostScope) -> bool {
+        self.drawers.is_subset(&wider.drawers) && (!self.create || wider.create)
+    }
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum DrawerHostError {
+    #[error("request context failed: {0}")]
+    Context(#[from] ContextError),
+    /// The capability does not reach what the request names.
+    #[error("the presented capability does not permit this operation")]
+    Denied,
+    #[error("authority failed: {0}")]
+    Authority(AuthorityServiceError),
+    #[error("authority transport failed: {0}")]
+    AuthorityUnavailable(String),
+    /// The acting individual does not stand where the operation needs: an Admin of this role.
+    #[error("the acting individual does not administer the {needs:?} role")]
+    NeedsStanding { needs: RoleKind },
+    /// The drawer has no such role.
+    #[error("the drawer has no {0:?} role")]
+    NoRole(RoleKind),
+    /// This node holds no readable descriptor for the drawer, or the one it holds names another.
+    #[error("{0:?} is not a drawer this node can read")]
+    UnknownDrawer(DrawerRef),
+    /// A request named a key that is not a valid public key.
+    #[error("{0} is not a valid key")]
+    InvalidKey(PrincipalKey),
+    /// A request named a value that is not a doc id.
+    #[error("{0} is not a doc id")]
+    InvalidDoc(DocId),
+    /// The hive did not commit the change, or the service's storage failed; nothing the caller
+    /// named is at fault.
+    #[error("the change did not commit: {0}")]
+    Failed(String),
+}
+
+/// Mint a handle narrowed to `scope`, as the old service's mint does: from the handle `capability`
+/// names (it must carry `Rights::NARROW` and cover `scope`), or, with `None`, from the request's
+/// credential, which is how the operator mints any scope.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MintHostCapability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub scope: HostScope,
+    pub rights: Rights,
+    pub subject: Option<Uuid7>,
+}
+
+/// Found a drawer that is not the realm's default.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDrawer {
+    pub capability: CapId,
+    /// The kinds of doc it takes; `None` takes every kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts: Option<Vec<DocKind>>,
+}
+
+/// The realm's default drawer, created on first use.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultDrawer {
+    pub capability: CapId,
+}
+
+/// The drawers the acting individual stands in (or lost standing in, until dismissed).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDrawers {
+    pub capability: CapId,
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerViews {
+    pub drawers: Vec<DrawerView>,
+}
+
+/// Remember a drawer the acting individual was admitted to (from an invite or a link) and follow
+/// it in the listing.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowDrawer {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    #[serde(default)]
+    pub realm_default: bool,
+}
+
+/// Stop showing a drawer the acting individual lost standing in.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissDrawer {
+    pub capability: CapId,
+    pub drawer: DrawerId,
+}
+
+/// Put a doc into a drawer ([`AddDoc`]).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutDoc {
+    pub capability: CapId,
+    #[serde(flatten)]
+    pub request: AddDoc,
+}
+
+/// A change of who is in a drawer, signed by the acting individual: each needs the standing the
+/// ADR gives it, which the service reads from Keyline.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "change",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MemberChange {
+    /// Admit to Members at a level. Needs Admin over Members.
+    AddMember { who: PrincipalKey, level: MemberLevel },
+    /// A plain member invites at or below their own level, riding their own standing. Provisional:
+    /// it dies with the inviter.
+    InviteProvisionally { who: PrincipalKey, level: MemberLevel },
+    RemoveMember { who: PrincipalKey },
+    SetLevel { who: PrincipalKey, level: MemberLevel },
+    AddCurator { who: PrincipalKey },
+    RemoveCurator { who: PrincipalKey },
+    AddMemberManager { who: PrincipalKey },
+    /// Remove a member manager and rotate the classes below it, as one plan. Needs an owner.
+    RemoveMemberManager { who: PrincipalKey },
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMembers {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    #[serde(flatten)]
+    pub change: MemberChange,
+}
+
+/// A change of how drawers include each other (ADR 073 section 6).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "change",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LinkChange {
+    /// Mint the optional Links role, so the drawer's managers can cut inclusions.
+    AddLinksRole,
+    /// Include `parent` in this drawer at `level`, riding the acting individual's standing here.
+    Include {
+        parent: DrawerId,
+        level: MemberLevel,
+        through_links: bool,
+    },
+    Cut {
+        parent: DrawerId,
+        through_links: bool,
+    },
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeLinks {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    #[serde(flatten)]
+    pub change: LinkChange,
+}
+
+/// A curator's act on the listing.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "change",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ListingChange {
+    /// Attest a doc the drawer reaches, so it is listed while the signer stands in Curators.
+    Attest { doc: DocId },
+    /// Hide a doc from the listing. Members still reach it.
+    Delist { doc: DocId },
+    /// Stop showing a lapsed entry (its signer stopped standing in Curators) the user has seen.
+    DismissLapsed { doc: DocId },
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeListing {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    #[serde(flatten)]
+    pub change: ListingChange,
+}
+
+method_core::methods! {
+    error = DrawerHostError, nsid_prefix = "org.example.daybook.drawerHost.";
+    MintHostCapability => Capability, procedure, "mintHostCapability";
+    CreateDrawer => DrawerRef, procedure, "createDrawer";
+    DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
+    ListDrawers => DrawerViews, query, "listDrawers";
+    KnowDrawer => (), procedure, "knowDrawer";
+    DismissDrawer => (), procedure, "dismissDrawer";
+    PutDoc => AddedDoc, procedure, "putDoc";
+    ChangeMembers => (), procedure, "changeMembers";
+    ChangeLinks => (), procedure, "changeLinks";
+    ChangeListing => (), procedure, "changeListing";
+}
+
+declare_service_protocol! {
+    pub enum DrawerHostProtocol => DrawerHostMessage {
+        unary {
+            MintHostCapability(MintHostCapability),
+            CreateDrawer(CreateDrawer),
+            DefaultDrawer(DefaultDrawer),
+            ListDrawers(ListDrawers),
+            KnowDrawer(KnowDrawer),
+            DismissDrawer(DismissDrawer),
+            PutDoc(PutDoc),
+            ChangeMembers(ChangeMembers),
+            ChangeLinks(ChangeLinks),
+            ChangeListing(ChangeListing)
+        }
+        stream {}
+    }
+}
