@@ -161,7 +161,7 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
         let mut encryptions = Vec::new();
         for n in 0..6 {
             let change = Author::new().change(&format!("k{n}"));
-            encryptions.push(handle.prepare_encrypt(DOC, change));
+            encryptions.push(handle.prepare_encrypt(DOC, vec![change]));
         }
         let decryptions = (0..3)
             .map(|_| {

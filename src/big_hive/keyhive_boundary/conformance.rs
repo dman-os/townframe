@@ -227,7 +227,7 @@ impl Rig {
 
     fn phase_of(&self, slot: usize) -> (&'static str, usize, bool) {
         let held = self.m.held.iter().find(
-            |request| matches!(&request.work, Work::Encrypt(change) if change[0] as usize == slot),
+            |request| matches!(&request.work, Work::Encrypt(changes) if changes[0][0] as usize == slot),
         );
         let token = self.token[slot].and_then(|token| self.m.tokens.get(&token));
         assert!(
@@ -535,7 +535,7 @@ impl Rig {
                 let call = self.fresh_call();
                 self.slot_of_call.insert(call, slot);
                 self.slot_doc[slot] = doc as usize;
-                self.m.prepare_encrypt(call, doc, vec![slot as u8]);
+                self.m.prepare_encrypt(call, doc, vec![vec![slot as u8]]);
             }
             "req_dec" => {
                 let call = self.fresh_call();
@@ -592,7 +592,7 @@ impl Rig {
                 let rotates = res == "done" && self.underiv[self.slot_doc[slot]];
                 self.rot[slot] = rotates;
                 let prepared = Prepared {
-                    ciphertext: vec![slot as u8],
+                    ciphertexts: vec![vec![slot as u8]],
                     events: if rotates {
                         vec![slot as u64 + 1]
                     } else {
@@ -709,8 +709,8 @@ impl Rig {
                 self.hydrating.insert(doc as usize, call);
                 json!({"kind": "Hydrate", "doc": doc})
             }
-            Command::Encrypt { call, doc, change } => {
-                let slot = change[0] as usize;
+            Command::Encrypt { call, doc, changes } => {
+                let slot = changes[0][0] as usize;
                 self.encrypting.insert(slot, call);
                 self.token[slot] = Some(call);
                 json!({"kind": "Encrypt", "slot": slot, "doc": doc})
@@ -889,7 +889,7 @@ fn a_trapped_machine_ignores_every_input() {
     assert_eq!(emitted, [json!({"kind": "Trap", "arg": "Hydrate"})]);
     let m = &mut rig.m;
     assert!(m.is_trapped());
-    m.prepare_encrypt(1, 0, vec![]);
+    m.prepare_encrypt(1, 0, vec![vec![]]);
     m.decrypt(2, 0, vec![]);
     m.serve(4, ServeRequest::TotalOps);
     m.locked(3, LockedOp::Membership(vec![]));

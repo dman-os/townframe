@@ -42,12 +42,15 @@ mod sqlite {
 
 use sqlite_rs as sqlite_rs_alias;
 
+pub use facade::Backoff;
 pub use facade::BigDocHandle;
 pub use facade::BigHive;
 pub use facade::Config;
+pub use facade::DocEdit;
 pub use facade::DocHeadState;
 pub use facade::DocLookup;
 pub use facade::Embedder;
+pub use facade::PeerRpc;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
 

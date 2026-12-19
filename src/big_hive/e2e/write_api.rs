@@ -3,15 +3,13 @@
 //! driver. Nothing here reaches into a machine, a driver's inputs or a stored row; what is not
 //! the public surface is the fixture's (see the "fixture" notes on [`Real`]).
 //!
-//! Covered: the actor the embedder claims a prefix of ([`Config::actor_prefix`]), a write at
-//! chosen heads ([`Edit::at`]), the commit message ([`Edit::commit_with`]), a closure's typed
-//! failure ([`OpError::Typed`]), keyhive's refusal ([`Rejected::Denied`], [`PlanError::Denied`])
-//! and the availability of a document ([`HubHandle::availability`], [`HubHandle::ready`]).
+//! Covered: keyhive's refusal ([`Rejected::Denied`], [`PlanError::Denied`]) and the availability
+//! of a document ([`HubHandle::availability`], [`HubHandle::ready`]). The write at chosen heads, the
+//! commit message and the caller's typed failure are tested through the facade, in
+//! `hub_keyhive`.
 
 use std::time::Duration;
 
-use automerge::ChangeHash;
-use automerge::transaction::CommitOptions;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
@@ -21,7 +19,6 @@ use super::hub_driver::HubWorld;
 use super::hub_driver::TestCatalog;
 use super::*;
 use crate::coordinator::PlanError;
-use crate::document::OpError;
 use crate::document::Rejected;
 use crate::document::Work;
 use crate::hub::Availability;
@@ -153,241 +150,10 @@ impl Real {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// The document's heads, as hex joined by commas.
-fn heads() -> ReadOp<Out> {
-    Box::new(|doc| {
-        Some(
-            doc.get_heads()
-                .iter()
-                .map(|head| hex(&head.0))
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-    })
-}
-
-fn parse(heads: &str) -> Vec<ChangeHash> {
-    heads
-        .split(',')
-        .filter(|head| !head.is_empty())
-        .map(|head| {
-            let mut bytes = [0u8; 32];
-            for (at, byte) in bytes.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&head[2 * at..2 * at + 2], 16).expect("hex");
-            }
-            ChangeHash(bytes)
-        })
-        .collect()
-}
-
-/// The actor of every change, oldest first, as hex joined by commas.
-fn actors() -> ReadOp<Out> {
-    Box::new(|doc| {
-        Some(
-            doc.get_changes(&[])
-                .iter()
-                .map(|change| hex(change.actor_id().to_bytes()))
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-    })
-}
-
-/// The dependencies of the change committed with `message`, as hex joined by commas.
-fn deps_of(message: &'static str) -> ReadOp<Out> {
-    Box::new(move |doc| {
-        let change = doc
-            .get_changes(&[])
-            .into_iter()
-            .find(|change| change.message() == Some(message))
-            .expect("a change with the message");
-        Some(
-            change
-                .deps()
-                .iter()
-                .map(|dep| hex(&dep.0))
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-    })
-}
-
 fn quick_ttl() -> Config {
     let mut config = Config::default();
     config.document.machine.idle_ttl = Duration::from_millis(30);
     config
-}
-
-fn text(out: Result<Out, Rejected<Out>>) -> String {
-    out.expect("the read is answered").expect("a text")
-}
-
-#[test]
-fn every_actor_starts_with_the_embedders_prefix_and_no_two_machines_share_one() {
-    local(async {
-        let mut config = quick_ttl();
-        config.hub.actor_prefix = vec![0xca, 0xb1, 0x7e];
-        let real = Real::start(config).await;
-        let hub = real.world.hub.clone();
-
-        // two machines of one document, each writing once
-        for (n, key) in ["a", "b"].into_iter().enumerate() {
-            let held = hub.open(DOC).await.unwrap();
-            let handle = held.document().open().await;
-            held.document()
-                .write(handle, put(key, "v"))
-                .await
-                .expect("the write commits");
-            held.document().close(handle);
-            drop(held);
-            real.world.stopped(n).await;
-        }
-
-        let held = hub.open(DOC).await.unwrap();
-        let handle = held.document().open().await;
-        let seen = text(held.document().read(handle, actors()).await);
-        let actors: Vec<&str> = seen.split(',').collect();
-        assert_eq!(actors.len(), 2);
-        for actor in &actors {
-            assert!(actor.starts_with("cab17e"), "the actor carries the prefix");
-            assert_eq!(actor.len(), 2 * (3 + crate::hub::ACTOR_SUFFIX));
-        }
-        assert_ne!(
-            actors[0], actors[1],
-            "a new machine writes under a new actor"
-        );
-
-        held.document().close(handle);
-        drop(held);
-        drop(hub);
-        real.finish().await;
-    });
-}
-
-#[test]
-fn a_write_at_heads_is_built_on_them_with_its_message_and_unheld_heads_are_refused() {
-    local(async {
-        let real = Real::start(quick_ttl()).await;
-        let hub = real.world.hub.clone();
-        let held = hub.open(DOC).await.unwrap();
-        let document = held.document();
-        let handle = document.open().await;
-
-        document.write(handle, put("a", "1")).await.unwrap();
-        let first = text(document.read(handle, heads()).await);
-        document.write(handle, put("b", "2")).await.unwrap();
-
-        // a branch off the first write, with a message: it lands beside the second
-        document
-            .write(
-                handle,
-                put("c", "3")
-                    .at(parse(&first))
-                    .commit_with(CommitOptions::default().with_message("branch")),
-            )
-            .await
-            .expect("heads the document holds");
-        assert_eq!(
-            text(document.read(handle, heads()).await)
-                .split(',')
-                .count(),
-            2,
-            "two branches"
-        );
-        assert_eq!(text(document.read(handle, deps_of("branch")).await), first);
-
-        // heads the document does not hold: refused, and the next write runs
-        let unheld = ChangeHash([0xee; 32]);
-        let refused = document
-            .write(handle, put("d", "4").at(vec![unheld]))
-            .await
-            .expect_err("unheld heads");
-        assert_eq!(refused, Rejected::UnknownHeads(vec![unheld]));
-        document.write(handle, put("e", "5")).await.unwrap();
-
-        // a machine that starts afterwards hydrates the branch and its message from storage
-        document.close(handle);
-        drop(held);
-        real.world.stopped(0).await;
-        let held = hub.open(DOC).await.unwrap();
-        let handle = held.document().open().await;
-        assert_eq!(
-            text(held.document().read(handle, deps_of("branch")).await),
-            first,
-            "the message and the dependencies survived encryption, commit and decryption"
-        );
-        for key in ["a", "b", "c", "e"] {
-            assert!(
-                held.document()
-                    .read(handle, get(key))
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-        }
-        assert!(
-            held.document()
-                .read(handle, get("d"))
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        held.document().close(handle);
-        drop(held);
-        drop(hub);
-        real.finish().await;
-    });
-}
-
-#[test]
-fn a_closure_that_fails_with_a_typed_error_gets_it_back_intact_and_leaves_nothing() {
-    local(async {
-        let real = Real::start(quick_ttl()).await;
-        let hub = real.world.hub.clone();
-        let held = hub.open(DOC).await.unwrap();
-        let document = held.document();
-        let handle = document.open().await;
-
-        let refused = document
-            .write(
-                handle,
-                Edit::new(|tx| {
-                    tx.put(ROOT, "k", "never")?;
-                    Err(OpError::Typed(Some("no k".to_owned())))
-                }),
-            )
-            .await
-            .expect_err("the closure refuses");
-        assert_eq!(refused, Rejected::Aborted(Some("no k".to_owned())));
-        assert!(
-            document.read(handle, get("k")).await.unwrap().is_none(),
-            "what the closure made before it failed is rolled back"
-        );
-
-        // an automerge error is an `Op` failure, and the document writes on
-        let bad = document
-            .write(
-                handle,
-                Edit::new(|tx| {
-                    tx.insert(ROOT, 0, 1_i64)?;
-                    Ok(None)
-                }),
-            )
-            .await
-            .expect_err("an insert into a map");
-        assert!(matches!(bad, Rejected::Op(_)), "{bad:?}");
-        document.write(handle, put("k", "v")).await.unwrap();
-
-        document.close(handle);
-        drop(held);
-        drop(hub);
-        real.finish().await;
-    });
 }
 
 #[test]

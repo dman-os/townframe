@@ -40,6 +40,11 @@ pub trait Documents {
     /// knows no such document (yet): a notification of it is held as one of an object we are not
     /// a member of.
     fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames>;
+
+    /// The document `names` is the hive's from now on, before a tree of it is pulled: the
+    /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
+    /// unregistered one would be refused as no access. Idempotent.
+    fn register(&self, names: &DocNames) -> impl Future<Output = ()> + Send;
 }
 
 /// The writer's clock in milliseconds since the Unix epoch: a want's age, and a held want's TTL,
@@ -207,6 +212,7 @@ where
             .docs
             .by_frontier(&job.obj)
             .ok_or_else(|| eyre::eyre!("no document for the frontier {}", job.obj))?;
+        self.inner.docs.register(&names).await;
         self.inner.pull.pull(&job.provider, names.tree).await?;
         Ok(Fetched::Durable)
     }

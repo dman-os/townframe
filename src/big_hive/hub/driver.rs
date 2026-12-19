@@ -225,6 +225,11 @@ impl<O> Registry<O> {
         );
     }
 
+    /// How many Document loops run now.
+    pub(crate) fn running(&self) -> usize {
+        self.docs.lock().unwrap().len()
+    }
+
     /// The handle of the loop of `generation`, if that is the one that runs.
     fn handle(&self, doc: DocId, generation: u64) -> Option<DocumentHandle<O>> {
         match self.docs.lock().unwrap().get(&doc) {
@@ -513,7 +518,7 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// not at all. A plan of one document is delegated to the Document machine, which runs the
     /// same protocol with n = 1 itself: through the coordinator it would cost a prepare, a
     /// prepared answer, an apply and a reply more (four channel hops, and a plan per write where
-    /// the Document batches a burst) for the same commit. It is also safe: a single-document write
+    /// the Document runs a burst as one batch) for the same commit. It is also safe: a single-document write
     /// is a one-lock transaction that waits on nothing but its own commit, so it cannot be part of
     /// a deadlock cycle, and the coordinator exists only to avoid cycles among several documents
     /// (`docs/scratch/big-hive-runtime.md`, the locking table at line 470; commits serialize in
@@ -527,7 +532,7 @@ impl<O, P, L> HubHandle<O, P, L> {
             let handle = document.open().await;
             let outcome = match work {
                 Work::Op(op) => document.write(handle, op).await.map(Some),
-                Work::Change(change) => document.ingest(vec![*change]).await.map(|()| None),
+                Work::Changes(changes) => document.ingest(changes).await.map(|()| None),
             };
             document.close(handle);
             return Ok(outcome

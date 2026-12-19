@@ -168,12 +168,9 @@ impl<O> Document<O> {
             match queued {
                 Queued::Write { ticket, work } => self.answer(
                     ticket,
-                    matches!(work, Work::Change(_)),
+                    matches!(work, Work::Changes(_)),
                     Err(Rejected::Unreadable),
                 ),
-                Queued::Burst { ticket, .. } => {
-                    self.answer(ticket, true, Err(Rejected::Unreadable))
-                }
                 Queued::Plan { plan, .. } => self.pending.push(Command::Prepared {
                     plan,
                     result: Err(Rejected::Unreadable),
@@ -370,48 +367,25 @@ impl<O> Document<O> {
         let next = self.queue.pop_front();
         match next.expect("a write is due") {
             Queued::Write { ticket, work } => {
-                let ingest = matches!(work, Work::Change(_));
+                let ingest = matches!(work, Work::Changes(_));
                 match self.build(work) {
                     Err(error) => {
                         self.answer(ticket, ingest, Err(error));
                         true
                     }
-                    Ok(Drafted {
-                        bytes: None, out, ..
-                    }) => {
+                    Ok(Drafted { drafts, out, .. }) if drafts.is_empty() => {
                         self.answer(ticket, ingest, Ok(out));
                         true
                     }
                     Ok(Drafted {
-                        bytes: Some(bytes),
+                        drafts,
                         frontier,
                         out,
                     }) => {
-                        self.start_encrypt(ticket, bytes, frontier, out, VecDeque::new());
+                        self.start_encrypt(ticket, drafts, frontier, out);
                         false
                     }
                 }
-            }
-            Queued::Burst {
-                ticket,
-                mut changes,
-            } => {
-                // The next change the document does not hold already is made on its own, the rest
-                // of the burst going along with it (a change sent again is a no-op).
-                while let Some(change) = changes.pop_front() {
-                    let Ok(Drafted {
-                        bytes: Some(bytes),
-                        frontier,
-                        ..
-                    }) = self.build(Work::Change(Box::new(change)))
-                    else {
-                        continue;
-                    };
-                    self.start_encrypt(ticket, bytes, frontier, None, changes);
-                    return false;
-                }
-                self.answer(ticket, true, Ok(None));
-                true
             }
             Queued::Plan { plan, work } => match self.build(work) {
                 Err(error) => {
@@ -422,15 +396,15 @@ impl<O> Document<O> {
                     true
                 }
                 Ok(Drafted {
-                    bytes,
+                    drafts,
                     frontier,
                     out,
                 }) => {
-                    let changed = bytes.is_some();
+                    let changed = !drafts.is_empty();
                     self.pending.push(Command::Prepared {
                         plan,
                         result: Ok(PlanPrepared {
-                            change: bytes,
+                            changes: drafts,
                             frontier: frontier.clone(),
                             out,
                         }),
@@ -446,28 +420,27 @@ impl<O> Document<O> {
         }
     }
 
-    /// The change `bytes` is made: send it for encryption, and wait for it.
+    /// The changes in `drafts` are made: send them, each with its fragment, for encryption as
+    /// one batch, and wait for it.
     fn start_encrypt(
         &mut self,
         ticket: Ticket,
-        bytes: Vec<u8>,
+        drafts: Vec<Draft>,
         frontier: Option<FrontierRow>,
         out: Option<O>,
-        burst: VecDeque<Change>,
     ) {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
-            change: bytes.clone(),
+            changes: drafts.clone(),
         });
         self.writes = Writes::Encrypting {
             call,
             ticket,
             built: Built {
-                bytes,
+                drafts,
                 frontier,
                 out,
-                burst,
             },
             attempts: 0,
         };
@@ -477,10 +450,20 @@ impl<O> Document<O> {
     /// apply the author's changes, and take the bytes of what changed. The change is in the live
     /// document from here until the write ends, which is why nothing may look at it.
     fn build(&mut self, work: Work<O>) -> Result<Drafted<O>, Rejected<O>> {
+        // A boundary change's fragment is taken from the live document right after the change is
+        // applied, before the commit: the bundle goes through encryption with the change and
+        // lands in the same transaction.
+        let flaws = Fragmenting {
+            depth: self.config.depth,
+            #[cfg(test)]
+            skip: self.plant == Some(Plant::DropFragment),
+            #[cfg(test)]
+            short: self.plant == Some(Plant::ShortFragment),
+        };
         let Phase::Live(live) = &mut self.phase else {
             unreachable!("a write is made on a live document");
         };
-        let (bytes, out) = match work {
+        let (drafts, out): (Vec<Draft>, Option<O>) = match work {
             Work::Op(Edit { op, at, commit }) => {
                 let mut tx = match at {
                     None => live.doc.transaction(),
@@ -536,7 +519,7 @@ impl<O> Document<O> {
                 let (hash, _) = tx.commit_with(commit);
                 let Some(hash) = hash else {
                     return Ok(Drafted {
-                        bytes: None,
+                        drafts: Vec::new(),
                         frontier: None,
                         out: Some(out),
                     });
@@ -549,22 +532,37 @@ impl<O> Document<O> {
                     .doc
                     .get_change_by_hash(&hash)
                     .expect("the change just made");
-                (change.bytes().into_owned(), Some(out))
+                let bytes = change.bytes().into_owned();
+                (vec![flaws.draft(&live.doc, hash, bytes)], Some(out))
             }
-            Work::Change(mut change) => {
-                if live.doc.get_change_meta_by_hash(&change.hash()).is_some() {
+            Work::Changes(changes) => {
+                // Changes the document holds already are a no-op (a burst sent again).
+                let fresh: Vec<Change> = changes
+                    .into_iter()
+                    .filter(|change| live.doc.get_change_meta_by_hash(&change.hash()).is_none())
+                    .collect();
+                if fresh.is_empty() {
                     return Ok(Drafted {
-                        bytes: None,
+                        drafts: Vec::new(),
                         frontier: None,
                         out: None,
                     });
                 }
                 // the chunk form, as for a closure's change
-                let bytes = change.bytes().into_owned();
-                live.doc
-                    .apply_changes([*change])
-                    .expect("an author's change applies");
-                (bytes, None)
+                // Each change is applied and its fragment taken before the next: the fragment of
+                // a change is built from the document as it is after that change, in order, so
+                // it may cover earlier changes of this burst (law 13).
+                let mut drafts = Vec::with_capacity(fresh.len());
+                for mut change in fresh {
+                    // the chunk form, as for a closure's change
+                    let bytes = change.bytes().into_owned();
+                    let hash = change.hash();
+                    live.doc
+                        .apply_changes([change])
+                        .expect("an author's change applies");
+                    drafts.push(flaws.draft(&live.doc, hash, bytes));
+                }
+                (drafts, None)
             }
         };
         // A document that is behind or blocked has heads that are not the heads at a revision.
@@ -573,9 +571,81 @@ impl<O> Document<O> {
             if_prior_rev: live.applied_rev,
         });
         Ok(Drafted {
-            bytes: Some(bytes),
+            drafts,
             frontier,
             out,
+        })
+    }
+}
+
+/// How a write turns a change it has made into a [`Draft`]: with the fragment the change heads, if
+/// its hash is of a boundary depth under `depth`. In tests two planted bugs distort it.
+#[derive(Clone, Copy)]
+struct Fragmenting {
+    depth: fn(CommitId) -> Depth,
+    #[cfg(test)]
+    skip: bool,
+    #[cfg(test)]
+    short: bool,
+}
+
+impl Fragmenting {
+    /// The draft of the change `hash` ('bytes'), which is in `doc` already.
+    fn draft(self, doc: &Automerge, hash: ChangeHash, bytes: Vec<u8>) -> Draft {
+        #[cfg(test)]
+        let (skip, short) = (self.skip, self.short);
+        #[cfg(not(test))]
+        let (skip, short) = (false, false);
+        let fragment = if skip {
+            None
+        } else {
+            self.bundle(doc, hash, short)
+        };
+        Draft { bytes, fragment }
+    }
+
+    /// The fragment `head` heads in `doc`, if its hash is of a boundary depth: the
+    /// members of the fragment (everything between `head` and the changes just outside it) as one
+    /// automerge bundle.
+    ///
+    /// The fragment is `get_fragment`'s and its bundle is `bundle`'s, which is how `big_repo` built
+    /// the fragments it stored; the members are in `doc` because `head` is, and automerge caches a
+    /// fragment when its head is applied. The cost is the size of the fragment, paid once per
+    /// boundary change (about one change in 256 at depth one, with deeper fragments rarer and larger).
+    fn bundle(self, doc: &Automerge, head: ChangeHash, short: bool) -> Option<Bundle> {
+        if !(self.depth)(CommitId::new(head.0)).is_boundary() {
+            return None;
+        }
+        let fragment = doc
+            .get_fragment(head)
+            .expect("a change of the live document has its fragment");
+        let members: BTreeSet<ChangeHash> = fragment.members.iter().copied().collect();
+        // a planted bug bundles one member too few
+        let bundled = fragment.members.into_iter().skip(usize::from(short));
+        let bundle = doc
+            .bundle(bundled)
+            .expect("a fragment's members are in the document");
+        // Verified before it is committed: a fragment that covers the wrong set of changes would let
+        // minimization delete loose commits whose content no stored item holds anymore.
+        let held: BTreeSet<ChangeHash> = bundle
+            .to_changes()
+            .expect("a bundle just made decodes")
+            .iter()
+            .map(Change::hash)
+            .collect();
+        assert_eq!(
+            held, members,
+            "a fragment's bundle holds exactly the fragment's members"
+        );
+        let bytes = bundle.bytes().to_vec();
+        assert!(
+            Automerge::new().load_incremental(&bytes).is_ok(),
+            "a bundle just made loads"
+        );
+        Some(Bundle {
+            boundary: fragment.boundary,
+            checkpoints: fragment.checkpoints,
+            bytes,
         })
     }
 }

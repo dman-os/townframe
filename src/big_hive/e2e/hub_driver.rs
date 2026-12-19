@@ -38,7 +38,7 @@ type Principal = u8;
 /// What this node can read: everything, except what a test takes away. It records which
 /// documents readability was asked of.
 #[derive(Default)]
-pub(super) struct TestCatalog {
+pub(crate) struct TestCatalog {
     unreadable: Mutex<BTreeSet<DocId>>,
     asked: Mutex<Vec<Vec<DocId>>>,
 }
@@ -166,23 +166,23 @@ async fn enroll(rig: &Rig<Database>, doc: u8) {
 
 /// One hive with its Hub driver, over a database that outlives a restart. The cipher is the fake
 /// one, unless a test brings its own ([`HubWorld::with`]).
-pub(super) struct HubWorld<C = FakeCipher, K = TestCatalog> {
+pub(crate) struct HubWorld<C = FakeCipher, K = TestCatalog> {
     pub(super) db: Database,
     pub(super) rig: Arc<Rig<Database>>,
-    pub(super) backend: Arc<Faulty>,
+    pub(crate) backend: Arc<Faulty>,
     pub(super) cipher: Arc<C>,
     pub(super) catalog: Arc<K>,
     rounds: Arc<FakeRounds>,
     routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
     documents: LocalSpawn,
-    pub(super) hub: HubHandle<Out, Peer, Principal>,
+    pub(crate) hub: HubHandle<Out, Peer, Principal>,
     config: Config,
     loops: Vec<JoinHandle<()>>,
     faults: mpsc::Receiver<Fault>,
 }
 
 impl HubWorld {
-    async fn new(config: Config) -> Self {
+    pub(crate) async fn new(config: Config) -> Self {
         let db = fresh_db().await;
         let rig = Arc::new(Rig::on(db.clone()).await);
         Self::on(db, rig, config).await
@@ -205,7 +205,7 @@ impl HubWorld {
     /// Drain the Hub and check what every test owes: every loop ended without a panic, no storage
     /// fault was trapped, and every encryption was settled exactly once. Every handle the test
     /// made must be dropped first.
-    async fn finish(self) {
+    pub(crate) async fn finish(self) {
         self.finish_loops().await.assert_settled();
     }
 
@@ -277,7 +277,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
 
     /// The document's own object joins the group its frontier is published in, as the hub's
     /// directory would have it before anything starts.
-    pub(super) async fn enroll(&self, doc: u8) {
+    pub(crate) async fn enroll(&self, doc: u8) {
         enroll(&self.rig, doc).await;
     }
 
@@ -287,7 +287,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
     }
 
     /// Wait for the loop of the `n`th started Document to end: a stop.
-    pub(super) async fn stopped(&self, n: usize) {
+    pub(crate) async fn stopped(&self, n: usize) {
         let ended = std::mem::replace(
             &mut self.documents.loops.lock().unwrap()[n],
             tokio::task::spawn_local(async {}),

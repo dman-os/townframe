@@ -181,8 +181,8 @@ impl Sim {
                 );
                 self.acked[doc].extend(keys);
             }
-            // A burst that failed keeps the changes that landed before it, and nothing else (the
-            // key may be one in an ingest that is still in flight).
+            // A burst that failed landed nothing (law 14); its keys may be in the document only
+            // as committed content or as another ingest still in flight.
             Err(_) => assert!(
                 live.is_none_or(|live| keys
                     .iter()
@@ -199,13 +199,20 @@ impl Sim {
         let mut bytes: Vec<Vec<u8>> = vec![];
         for flight in self.flights.iter().filter(|flight| flight.doc == doc) {
             match &flight.ask {
-                Ask::Encrypt(change) => bytes.push(change.clone()),
-                Ask::Commit(plan) => bytes.push(plan.change.ciphertext.clone()),
+                Ask::Encrypt(drafts) => {
+                    bytes.extend(drafts.iter().map(|draft| draft.bytes.clone()))
+                }
+                Ask::Commit(plan) => bytes.extend(plan.batch.ciphertexts.iter().cloned()),
                 _ => {}
             }
         }
         if let Some(plan) = self.held.get(&doc) {
-            bytes.extend(self.plans[plan].prepared[&doc].change.clone());
+            bytes.extend(
+                self.plans[plan].prepared[&doc]
+                    .changes
+                    .iter()
+                    .map(|draft| draft.bytes.clone()),
+            );
         }
         bytes
             .into_iter()
@@ -215,6 +222,19 @@ impl Sim {
 
     /// After every step.
     pub(super) fn check(&mut self) {
+        // law 14: a burst is all or nothing in the store, whatever failed or crashed
+        for (doc, hashes) in &self.bursts {
+            let committed = self.world.committed_hashes(*doc);
+            let landed = hashes
+                .iter()
+                .filter(|hash| committed.contains(hash))
+                .count();
+            assert!(
+                landed == 0 || landed == hashes.len(),
+                "doc {doc}: a burst landed in part, {landed} of {} changes (law 14)",
+                hashes.len()
+            );
+        }
         // a machine that has hydrated again has learned the frontier row: nothing is excused
         let live: Vec<usize> = (0..DOCS)
             .filter(|doc| {

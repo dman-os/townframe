@@ -178,6 +178,140 @@ fn law_1_an_ingested_change_is_visible_only_once_committed() {
     assert_eq!(sim.unanswered(), 0);
 }
 
+/// Every change of a burst may head a fragment, tested alike and in order: the changes whose hash is
+/// of a boundary depth carry a bundle and no other does, a later change's bundle holds the earlier
+/// changes of the same burst it covers (it is built after them), and the one commit lands them all
+/// with their fragments (the rig checks the landing against the metric).
+#[test]
+fn law_13_every_change_of_a_burst_that_is_a_boundary_carries_its_fragment() {
+    let mut sim = live();
+    sim.ingest(0, false, 48);
+    let drafts = sim.encrypting(0);
+    assert_eq!(drafts.len(), 48);
+    let heads: Vec<automerge::ChangeHash> = drafts
+        .iter()
+        .map(|draft| {
+            automerge::Change::from_bytes(draft.bytes.clone())
+                .expect("a change")
+                .hash()
+        })
+        .collect();
+    let bundled: Vec<usize> = (0..drafts.len())
+        .filter(|at| drafts[*at].fragment.is_some())
+        .collect();
+    assert!(
+        bundled.len() >= 2,
+        "the burst crosses several boundaries: {bundled:?}"
+    );
+    for at in bundled {
+        let bundle = drafts[at].fragment.as_ref().expect("filtered");
+        let covered: BTreeSet<automerge::ChangeHash> =
+            automerge::Bundle::try_from(bundle.bytes.as_slice())
+                .expect("a bundle decodes")
+                .to_changes()
+                .expect("a bundle holds changes")
+                .iter()
+                .map(automerge::Change::hash)
+                .collect();
+        assert!(
+            covered.contains(&heads[at]),
+            "the bundle of change {at} holds its head"
+        );
+        // The burst is a chain, so a change after the first depends on the one before it: that one
+        // is in the bundle (the fragment was built after it, in order) or just outside it, as the
+        // boundary the fragment depends on.
+        if at > 0 {
+            assert!(
+                covered.contains(&heads[at - 1]) || bundle.boundary.contains(&heads[at - 1]),
+                "the bundle of change {at} covers the earlier change of its burst it depends on"
+            );
+        }
+    }
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    assert_eq!(sim.unanswered(), 0);
+}
+
+/// A burst of `count` changes is one write: one encryption of the whole batch, one commit (one
+/// revision of the tree), one answer. Zero changes is no write at all.
+#[test]
+fn law_14_a_burst_is_one_encryption_and_one_commit_whatever_its_size() {
+    for count in [1u64, 2, 5] {
+        let mut sim = live();
+        let before = sim.world.tree_rev(0);
+        sim.ingest(0, false, count);
+        assert_eq!(
+            sim.in_flight(0),
+            ["encrypt"],
+            "{count} changes, one encryption"
+        );
+        assert!(sim.complete_kind(0, "encrypt", false));
+        assert_eq!(sim.in_flight(0), ["commit"], "{count} changes, one commit");
+        assert_eq!(sim.unanswered(), 1, "not answered before the commit");
+        assert!(sim.complete_kind(0, "commit", false));
+        assert_eq!(sim.unanswered(), 0);
+        assert!(sim.in_flight(0).is_empty());
+        assert_eq!(
+            sim.world.tree_rev(0),
+            before + 1,
+            "{count} changes landed at one revision"
+        );
+        let all: Vec<String> = (1..=count).map(|key| format!("e{key}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        assert_eq!(sim.live(0), Some(keys(&all)));
+    }
+}
+
+#[test]
+fn law_14_a_burst_of_none_makes_no_call() {
+    let mut sim = live();
+    let before = sim.world.tree_rev(0);
+    sim.ingest(0, false, 0);
+    assert!(sim.in_flight(0).is_empty());
+    assert_eq!(sim.unanswered(), 0, "answered at once");
+    assert_eq!(sim.world.tree_rev(0), before);
+}
+
+/// A failed batch lands none of it, and the burst sent again lands whole.
+#[test]
+fn law_14_a_burst_whose_commit_fails_lands_none_of_it() {
+    let mut sim = live();
+    sim.ingest(0, false, 3);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", true));
+    assert_eq!(sim.world.visible(0), keys(&[]), "no prefix landed");
+    assert!(sim.complete_kind(0, "actor", false));
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.live(0), Some(keys(&[])));
+    sim.ingest(0, true, 3);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    assert_eq!(sim.world.visible(0), keys(&["e1", "e2", "e3"]));
+}
+
+/// The process dies with the batch's commit in flight: the store holds all of the burst or none
+/// of it, whichever way the transaction went, and the rig checks it after every step.
+#[test]
+fn law_14_a_crash_mid_batch_leaves_the_burst_whole_or_absent() {
+    for landed in [0, 1] {
+        let mut sim = live();
+        sim.ingest(0, false, 3);
+        assert!(sim.complete_kind(0, "encrypt", false));
+        assert_eq!(sim.in_flight(0), ["commit"]);
+        sim.crash(landed);
+        let expected = if landed == 1 {
+            keys(&["e1", "e2", "e3"])
+        } else {
+            keys(&[])
+        };
+        assert_eq!(sim.world.visible(0), expected);
+        // whatever landed, the author sending the burst again ends with all of it
+        sim.ingest(0, true, 3);
+        sim.quiesce();
+        assert_eq!(sim.world.visible(0), keys(&["e1", "e2", "e3"]));
+    }
+}
+
 /// automerge is a CRDT: remote changes are applied while a write is in flight. If the write
 /// then fails, the new document has the durable remote change and not the local one.
 #[test]

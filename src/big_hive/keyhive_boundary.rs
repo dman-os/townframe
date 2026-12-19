@@ -29,7 +29,7 @@
 //! `Hydrate`) and nothing longer: a prepared encryption waiting for its commit holds no lock,
 //! so a membership change does not wait for plans to commit. Safety is validated at the commit
 //! instead (optimistic concurrency). [`Command::Encrypted`] carries the document's key epoch
-//! the encryption was made under ([`EncryptedChange::epoch`]), a per-document CGKA version that
+//! the encryption was made under ([`EncryptedBatch::epoch`]), a per-document CGKA version that
 //! the store bumps whenever a CGKA op for the document is appended. The epoch flows into the
 //! plan's `if_epoch`, the commit executor checks each plan document's epoch against it, and a
 //! plan whose epoch has moved fails as stale and is prepared again. That is what keeps a key prepared before a removal from landing after it. Apply
@@ -171,7 +171,10 @@
 //!     apply is answered. The askers' part of the invariant (a change's encryption is prepared
 //!     only after every in-hive predecessor's key is applied) is that they ask for a document's
 //!     next encryption only after settling the previous one: the Document machine does, one
-//!     change at a time, and so does a plan, which holds its documents until it has settled.
+//!     batch at a time, and so does a plan, which holds its documents until it has settled. A batch of
+//!     changes is ONE preparation, one token and one [`Command::Encrypt`]: the changes of a burst chain
+//!     inside that call (keyhive's prepare takes the earlier preparations of the batch), so law 10
+//!     orders batches and is silent about the changes within one.
 //!     The Quint model of this machine (`keyhive_boundary/spec`) states the first part as `s6` and
 //!     its mutant `mutantEncryptBeforeApply` shows TLC catches an encryption issued during an apply.
 //! 11. **A serve is answered once, to the call that asked it.** [`Command::Served`] echoes the
@@ -209,7 +212,7 @@ use std::time::Duration;
 
 use crate::coordinator::DocId;
 use crate::document::CallId;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Epoch;
 use crate::document::Instant;
 use crate::document::Outcome;
@@ -277,12 +280,12 @@ pub enum Ended<T> {
     Cancelled,
 }
 
-/// What an encryption's preparation made: the ciphertext (standing for every row the commit
-/// carries for it: content key, rotation) and the keyhive events the commit makes durable, such
+/// What an encryption's preparation made: one ciphertext per change of the batch (standing for
+/// every row the commit carries for it: content keys, rotation) and the keyhive events the commit makes durable, such
 /// as a rotation's CGKA op.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
-    pub ciphertext: Vec<u8>,
+    pub ciphertexts: Vec<Vec<u8>>,
     pub events: Vec<EventId>,
     /// The document's key epoch the encryption was made under.
     pub epoch: Epoch,
@@ -347,12 +350,14 @@ pub enum Step {
 pub enum Command {
     /// Load the document into the keyhive instance. Answer: [`KeyhiveBoundary::hydrated`].
     Hydrate { call: CallId, doc: DocId },
-    /// Prepare an encryption. Its `call` is the preparation's token from here on. Answer:
+    /// Prepare an encryption of a batch of changes, in order, as one preparation: the changes of
+    /// one batch chain inside this one call (each is prepared with the earlier ones' keys, see
+    /// the module docs' law 10). Its `call` is the preparation's token from here on. Answer:
     /// [`KeyhiveBoundary::encrypted`].
     Encrypt {
         call: CallId,
         doc: DocId,
-        change: Vec<u8>,
+        changes: Vec<Vec<u8>>,
     },
     /// Decrypt a payload for a document. Holds the shared lock while out. Answer:
     /// [`KeyhiveBoundary::decrypted`].
@@ -406,7 +411,7 @@ pub enum Command {
     /// The answer to a [`KeyhiveBoundary::prepare_encrypt`].
     Encrypted {
         call: CallId,
-        outcome: Outcome<EncryptedChange>,
+        outcome: Outcome<EncryptedBatch>,
     },
     /// The answer to a [`KeyhiveBoundary::decrypt`].
     Decrypted {
@@ -498,7 +503,7 @@ struct Token {
 
 /// What a held request wants done to its document.
 enum Work {
-    Encrypt(Vec<u8>),
+    Encrypt(Vec<Vec<u8>>),
     Decrypt(Vec<u8>),
 }
 
@@ -616,14 +621,14 @@ impl KeyhiveBoundary {
 
     /// Encrypt `change` of `doc`. The caller's `call` is echoed by the [`Command::Encrypted`]
     /// answer, which is all the answer is routed by, so the caller keeps its calls unique.
-    pub fn prepare_encrypt(&mut self, call: CallId, doc: DocId, change: Vec<u8>) {
+    pub fn prepare_encrypt(&mut self, call: CallId, doc: DocId, changes: Vec<Vec<u8>>) {
         if self.trapped {
             return;
         }
         self.held.push_back(Request {
             call,
             doc,
-            work: Work::Encrypt(change),
+            work: Work::Encrypt(changes),
         });
     }
 

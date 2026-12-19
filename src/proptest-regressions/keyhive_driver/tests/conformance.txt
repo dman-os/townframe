@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 4b39cbda1b6b466bdfbb1c78457ec5899f62b00660542b12d4171207f97a8cc8 # shrinks to ops = [Make { author: 0, size: 1 }, Prepare { change: 0 }, Commit { prep: 0 }, Decrypt { changes: [0] }]
+cc 0a400c86b3b98ba7c24a19daabadd5670efb7fc9b75cf38fbf0120e2844ab4c5 # shrinks to ops = [Make { author: 2, size: 1 }, Make { author: 0, size: 1 }, Make { author: 0, size: 1 }, Prepare { change: 4 }, Commit { prep: 0 }, Settle { prep: 0, applied: false }, Make { author: 0, size: 1 }, Make { author: 0, size: 1 }, Decrypt { changes: [6] }]
