@@ -77,7 +77,7 @@ fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
                 .write(open, put("k", "v"))
                 .await
                 .expect("the write commits");
-            assert_eq!(written.as_deref(), Some("v"));
+            assert_eq!(written.out.as_deref(), Some("v"));
 
             // what is stored is keyhive's ciphertext of the change, not the change
             let commits = hive.commits(DOC as u8).await;

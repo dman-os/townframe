@@ -812,7 +812,7 @@ impl<'a> Position<'a> {
             |key, declaration| {
                 let entry = doc.get(&id, key)?;
                 Ok(discriminant_matches(
-                    entry.as_ref().and_then(|(value, _id)| value.to_str()),
+                    entry.as_ref().and_then(|(value, _id)| value.as_str()),
                     declaration,
                 ))
             },

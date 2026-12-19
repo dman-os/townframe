@@ -38,6 +38,11 @@ pub struct Edit<O> {
     /// live document does not hold every one of them; the machine does not wait for them (see
     /// law 10).
     pub(super) at: Option<Vec<ChangeHash>>,
+    /// The heads the live document must have when the write is applied, or it is refused with
+    /// [`Rejected::HeadsMoved`](super::Rejected::HeadsMoved) and nothing changes (law 10). Not
+    /// [`at`](Self::at): that is what the change is built on, and this is what the document
+    /// must still be.
+    pub(super) if_heads: Option<Vec<ChangeHash>>,
     /// The commit's message and time, which are part of the change (and so of its hash). A caller
     /// that must find its change again after a crash looks for the message it gave here.
     pub(super) commit: CommitOptions,
@@ -50,8 +55,15 @@ impl<O> Edit<O> {
         Self {
             op: Box::new(op),
             at: None,
+            if_heads: None,
             commit: CommitOptions::default(),
         }
+    }
+
+    /// Require the document's live heads to be exactly `heads` when the write is applied.
+    pub fn if_heads(mut self, heads: Vec<ChangeHash>) -> Self {
+        self.if_heads = Some(heads);
+        self
     }
 
     /// Build the change at `heads` instead of the document's current heads.
@@ -65,4 +77,13 @@ impl<O> Edit<O> {
         self.commit = options;
         self
     }
+}
+
+/// What a committed write answers with: the closure's output (`T`; an `Option` for the answer of
+/// a plan, whose ingests have none) and the document's heads at the moment the change was
+/// applied, which the commit then made durable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written<T> {
+    pub out: T,
+    pub heads: Vec<ChangeHash>,
 }

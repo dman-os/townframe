@@ -255,6 +255,10 @@ impl host::Host for SharedWashCtx {
         })))
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the job's resume receiver is exclusive to its one parked session and needs &mut across the await"
+    )]
     async fn persist_step(
         &mut self,
         job_id: partition_host::JobId,
@@ -315,6 +319,10 @@ impl host::Host for SharedWashCtx {
         }
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the job's resume receiver is exclusive to its one parked session and needs &mut across the await"
+    )]
     async fn sleep(
         &mut self,
         job_id: partition_host::JobId,
@@ -372,6 +380,10 @@ impl host::Host for SharedWashCtx {
         }
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the job's resume receiver is exclusive to its one parked session and needs &mut across the await"
+    )]
     async fn recv_message(
         &mut self,
         job_id: partition_host::JobId,

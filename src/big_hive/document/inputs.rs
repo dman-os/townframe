@@ -57,7 +57,10 @@ impl<O> Document<O> {
     /// document is live and idle; the reply comes after the change is committed and applied.
     pub fn write(&mut self, ticket: Ticket, handle: Handle, edit: Edit<O>) {
         if !self.is_open(handle) {
-            self.reply(ticket, Err(Rejected::StaleHandle));
+            self.pending.push(Command::Wrote {
+                ticket,
+                result: Err(Rejected::StaleHandle),
+            });
         } else {
             self.queue.push_back(Queued::Write {
                 ticket,
@@ -136,16 +139,30 @@ impl<O> Document<O> {
         &mut self,
         ticket: Ticket,
         ingest: bool,
-        result: Result<Option<O>, Rejected<O>>,
+        result: Result<Written<Option<O>>, Rejected<O>>,
     ) {
         match (ingest, result) {
-            (false, Ok(Some(out))) => self.reply(ticket, Ok(out)),
-            (false, Err(error)) => self.reply(ticket, Err(error)),
+            (
+                false,
+                Ok(Written {
+                    out: Some(out),
+                    heads,
+                }),
+            ) => self.pending.push(Command::Wrote {
+                ticket,
+                result: Ok(Written { out, heads }),
+            }),
+            (false, Err(error)) => self.pending.push(Command::Wrote {
+                ticket,
+                result: Err(error),
+            }),
             (true, result) => self.pending.push(Command::Ingested {
                 ticket,
-                result: result.map(|_| ()),
+                result: result.map(|written| written.heads),
             }),
-            (false, Ok(None)) => unreachable!("a closure's write has an output"),
+            (false, Ok(Written { out: None, .. })) => {
+                unreachable!("a closure's write has an output")
+            }
         }
     }
 
@@ -648,7 +665,14 @@ impl<O> Document<O> {
     /// output or the burst's acknowledgement, or with why it failed.
     fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected<O>>) {
         let ingest = built.out.is_none();
-        self.answer(ticket, ingest, result.map(|()| built.out));
+        self.answer(
+            ticket,
+            ingest,
+            result.map(|()| Written {
+                out: built.out,
+                heads: built.heads,
+            }),
+        );
     }
 
     /// A [`Command::Cover`] ended: a checkpoint was written, none was due, or none could be

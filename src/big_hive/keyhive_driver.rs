@@ -996,6 +996,11 @@ impl Handle {
                         })
                         .collect(),
                     steps: batched.steps.clone(),
+                    reserved: batched
+                        .reserved
+                        .iter()
+                        .map(|(at, key)| (*at, *key.seed()))
+                        .collect(),
                 };
                 (
                     batched.by,
@@ -1070,7 +1075,7 @@ impl Handle {
                 LockedOp::Found {
                     doc: None,
                     spec: crate::keyhive_boundary::Secret::new(
-                        founding.encode(codec::FoundKind::Group),
+                        founding.encode(codec::FoundKind::Group { reserved: None }),
                     ),
                 },
             )

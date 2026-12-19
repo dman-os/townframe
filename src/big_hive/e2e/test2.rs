@@ -10,6 +10,7 @@ mod capability;
 mod cgka;
 mod conn_lifecycle;
 mod convergence;
+mod edit_preconditions;
 mod encryption;
 mod facade_end;
 mod facade_errors;
@@ -57,6 +58,7 @@ async fn try_write(
     handle
         .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
         .await
+        .map(|_| ())
 }
 
 /// Write `value` at `key` of `doc`, which `node` holds.

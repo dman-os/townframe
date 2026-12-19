@@ -149,6 +149,8 @@ use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
+use crate::document::Written;
+use automerge::ChangeHash;
 use keyhive_core::principal::document::id::DocumentId;
 
 pub mod driver;
@@ -282,7 +284,7 @@ pub enum CommitStop {
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
-pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
+pub type Answer<O> = Result<Vec<(DocId, Written<Option<O>>)>, PlanError<O>>;
 
 /// One document's rows of a plan's commit, by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,6 +382,7 @@ struct Prepared<O> {
     changes: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
+    heads: Vec<ChangeHash>,
 }
 
 enum Stage<O> {
@@ -519,6 +522,7 @@ impl<O> Coordinator<O> {
                         changes: answer.changes,
                         frontier: answer.frontier,
                         out: answer.out,
+                        heads: answer.heads,
                     },
                 );
                 if waiting.is_empty() {
@@ -944,7 +948,16 @@ impl<O> Coordinator<O> {
         let outs = running
             .docs
             .iter()
-            .map(|doc| (*doc, prepared.get_mut(doc).and_then(|p| p.out.take())))
+            .map(|doc| {
+                let prepared = prepared
+                    .get_mut(doc)
+                    .expect("every document of a plan prepared");
+                let written = Written {
+                    out: prepared.out.take(),
+                    heads: std::mem::take(&mut prepared.heads),
+                };
+                (*doc, written)
+            })
             .collect();
         self.pending.push(Command::Reply {
             ticket: running.ticket,

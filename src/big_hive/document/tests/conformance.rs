@@ -955,10 +955,16 @@ impl Rig {
                     json!({"kind": "Reply", "a": ticket, "s": s, "set": []})
                 }
             }
+            Command::Wrote { ticket, result } => {
+                let s = result
+                    .as_ref()
+                    .map_or_else(|error| rejected(error), |_| "ok");
+                json!({"kind": "Reply", "a": ticket, "s": s, "set": []})
+            }
             Command::Ingested { ticket, result } => {
                 let s = result
                     .as_ref()
-                    .map_or_else(|error| rejected(error), |()| "ok");
+                    .map_or_else(|error| rejected(error), |_| "ok");
                 json!({"kind": "Ingested", "a": ticket, "s": s})
             }
             Command::Notify { origin, heads } => json!({

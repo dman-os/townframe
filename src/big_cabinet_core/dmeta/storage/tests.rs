@@ -431,7 +431,7 @@ fn concurrent_replacements_keep_both_signatures_intact_at_supplied_heads() {
             let (entry, id) = merged.get(&before.2[2], index).unwrap().unwrap();
             assert_ne!(id, old_entry);
             assert_eq!(merged.get_all(&before.2[2], index).unwrap().len(), 1);
-            let Some(ScalarValue::Bytes(packed)) = entry.to_scalar() else {
+            let Some(ScalarValue::Bytes(packed)) = entry.as_scalar() else {
                 panic!("a signature entry is a bytes scalar")
             };
             assert_eq!(packed.len(), 97);
@@ -631,7 +631,7 @@ fn an_ordinary_write_is_four_operations_and_one_packed_scalar() {
     assert_eq!(write(&mut doc, &schema, &value), 4);
     assert_eq!(doc.length(&lists[2]), 1);
     let (stored, _) = doc.get(&lists[2], 0).unwrap().unwrap();
-    let Some(ScalarValue::Bytes(packed)) = stored.to_scalar() else {
+    let Some(ScalarValue::Bytes(packed)) = stored.as_scalar() else {
         panic!("a signature entry is a bytes scalar")
     };
     assert_eq!(packed.len(), 97);
