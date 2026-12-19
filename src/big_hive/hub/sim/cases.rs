@@ -136,3 +136,30 @@ planted! {
         ops
     },
 }
+
+/// A document that was made unreadable (its content was keyless, then its keys arrived) and is
+/// told so only after the Hub was told it readable and stale: it must still be served.
+#[test]
+fn a_stale_document_told_readable_stays_served_through_a_readability_flip() {
+    run(
+        &[
+            Op::RemoteWrite(2, true),
+            Op::RemoteWrite(1, false),
+            Op::RemoteWrite(0, false),
+            Op::Feed(0),
+            Op::Complete(0, false),
+            Op::Complete(0, false),
+            Op::Feed(1),
+            Op::GrantKeys(0),
+            Op::GrantKeys(2),
+            Op::SetReadable(0, false),
+            Op::Complete(0, false),
+            Op::Epoch(1703866056019421788),
+            Op::DocMail(8787103948037179276),
+            Op::Reports(7950737344605870003),
+            Op::Open(0),
+            Op::Reports(14881323825880160059),
+        ],
+        None,
+    );
+}

@@ -6,6 +6,7 @@ pub const MIGRATION_TABLE: &str = "_big_hive_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
+    Migration { version: 2, name: "002_hub_feed_cursor.sql", sql: include_str!("migrations/002_hub_feed_cursor.sql") },
 ];
 
 pub const CHANGES_BEYOND_SQL: &str = include_str!("queries/changes_beyond.sql");
@@ -107,6 +108,12 @@ pub async fn delete_fragments(db: &impl crate::sqlite_rs_alias::Executor, tree_i
     db.execute(DELETE_FRAGMENTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await
 }
 
+pub const FEED_CURSOR_SQL: &str = include_str!("queries/feed_cursor.sql");
+pub async fn feed_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(FEED_CURSOR_SQL, &[]).await?;
+    set.one()
+}
+
 pub const FRAGMENT_BLOBS_BY_PCS_UPDATE_SQL: &str = include_str!("queries/fragment_blobs_by_pcs_update.sql");
 pub async fn fragment_blobs_by_pcs_update(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>, pcs_update_hash: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(FRAGMENT_BLOBS_BY_PCS_UPDATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(pcs_update_hash)]).await?;
@@ -183,6 +190,11 @@ pub const RETIRE_TREE_SQL: &str = include_str!("queries/retire_tree.sql");
 pub async fn retire_tree(db: &impl crate::sqlite_rs_alias::Executor, rev: Option<i64>, tree_id: Vec<u8>) -> SqlResult<Option<i64>> {
     let set = db.execute(RETIRE_TREE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(rev), crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?.result_set;
     set.optional()
+}
+
+pub const SAVE_FEED_CURSOR_SQL: &str = include_str!("queries/save_feed_cursor.sql");
+pub async fn save_feed_cursor(db: &impl crate::sqlite_rs_alias::Executor, rev: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SAVE_FEED_CURSOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(rev)]).await
 }
 
 pub const TOUCH_TREE_SQL: &str = include_str!("queries/touch_tree.sql");

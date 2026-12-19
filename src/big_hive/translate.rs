@@ -65,7 +65,7 @@ use automerge::Automerge;
 use automerge::Change;
 use big_automata::ObjKey;
 use big_automata::rev::Rev;
-use future_form::Local;
+use future_form::FutureForm;
 use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::blob::Blob;
 use sedimentree_core::blob::verified::VerifiedBlobMeta;
@@ -138,14 +138,23 @@ pub struct Write {
 }
 
 /// Turns [`Write`]s into the executor's rows, signing with the node's signer.
-pub struct Translator<S, N> {
+///
+/// `K` is the future form the signer runs in: [`Sendable`](future_form::Sendable) for a signer
+/// whose futures are `Send` (so a native embedder can spawn the loops that sign with it on a
+/// multi-thread runtime), [`Local`](future_form::Local) for one that is not (the browser's).
+pub struct Translator<K, S, N> {
     signer: S,
     directory: N,
+    form: std::marker::PhantomData<fn() -> K>,
 }
 
-impl<S: Signer<Local>, N: Directory> Translator<S, N> {
+impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
     pub fn new(signer: S, directory: N) -> Self {
-        Self { signer, directory }
+        Self {
+            signer,
+            directory,
+            form: std::marker::PhantomData,
+        }
     }
 
     pub fn names(&self, doc: DocId) -> DocNames {
@@ -161,7 +170,7 @@ impl<S: Signer<Local>, N: Directory> Translator<S, N> {
             let names = self.directory.names(write.doc);
             let mut commits = Vec::new();
             if let Some((ciphertext, extras)) = write.change {
-                let verified = VerifiedMeta::<LooseCommit>::seal::<Local, _>(
+                let verified = VerifiedMeta::<LooseCommit>::seal::<K, _>(
                     &self.signer,
                     (names.tree, extras.head, extras.parents),
                     VerifiedBlobMeta::new(Blob::new(ciphertext)),
