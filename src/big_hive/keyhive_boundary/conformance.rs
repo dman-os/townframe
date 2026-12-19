@@ -338,7 +338,9 @@ impl Rig {
         };
         let kinds = if self.shape.found {
             let doc = |op: Option<&LockedOp>| match op {
+                // the model founds one document per operation
                 Some(LockedOp::Found { doc: Some(doc), .. }) => *doc as i64,
+                Some(LockedOp::Batch { docs, .. }) => docs.first().map_or(-1, |doc| *doc as i64),
                 _ => -1,
             };
             format!(
@@ -352,7 +354,7 @@ impl Rig {
                 self.m
                     .active
                     .as_ref()
-                    .and_then(|active| active.founds)
+                    .and_then(|active| active.founds.first().copied())
                     .map_or(-1, |d| d as i64),
             )
         } else {
@@ -585,7 +587,7 @@ impl Rig {
                     1,
                     LockedOp::Found {
                         doc: Some(doc),
-                        spec: vec![],
+                        spec: super::Secret::default(),
                     },
                 );
             }

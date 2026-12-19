@@ -865,7 +865,7 @@ impl Cipher for FakeCipher {
     async fn commit_plan(
         &self,
         _op: &crate::cipher::PlanOp,
-        _writes: Vec<crate::translate::Write>,
+        _entries: crate::cipher::PlanEntries,
         _rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
         unimplemented!("a plan with a founding runs on the real keyhive")

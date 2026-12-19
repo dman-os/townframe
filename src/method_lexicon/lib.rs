@@ -326,12 +326,6 @@ fn builtin_list() -> &'static [Builtin] {
             cartridges::ResolveCartridgeVersion,
             cartridges::ResolveCartridgePin,
             cartridges::WatchCartridges,
-            replay::UpdateSession,
-            replay::PageSession,
-            replay::CloseSession,
-            sync_rpc::summary::PartSummariesRequest,
-            sync_rpc::bucket::GetChangedBucketsRequest,
-            sync_rpc::bucket::LeafBucketsRequest,
             cartridges::InstallCartridge,
             cartridges::SetCartridgeEnabled,
             cartridges::UninstallCartridge,
@@ -345,6 +339,12 @@ fn builtin_list() -> &'static [Builtin] {
             cartridges::ListCartridgeGrants,
             cartridges::AwaitCartridgeGrants,
             cartridges::ObserveCartridgeInstalls,
+            replay::UpdateSession,
+            replay::PageSession,
+            replay::CloseSession,
+            sync_rpc::summary::PartSummariesRequest,
+            sync_rpc::bucket::GetChangedBucketsRequest,
+            sync_rpc::bucket::LeafBucketsRequest,
         ]
     });
     &LIST

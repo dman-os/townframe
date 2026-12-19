@@ -459,6 +459,7 @@ mod tests {
     use crate::Database;
     use crate::Execution;
     use crate::RuntimeConfig;
+    use crate::Sql;
     use crate::SqliteRuntime;
 
     const SCHEMA: &[crate::Migration] = &[];
@@ -469,7 +470,8 @@ mod tests {
             ..RuntimeConfig::default()
         });
         let db = runtime.ephemeral(SCHEMA).expect("an ephemeral database");
-        db.execute("CREATE TABLE t (v INTEGER)", ())
+        Sql::new("CREATE TABLE t (v INTEGER)")
+            .execute(&db)
             .await
             .expect("a table");
         (FaultyDb::new(db), runtime)
@@ -478,11 +480,11 @@ mod tests {
     async fn insert(db: &FaultyDb<Database>, v: i64) -> SqlResult<()> {
         db.write(|tx| {
             Box::pin(async move {
-                tx.execute(
-                    "INSERT INTO t VALUES (?)",
-                    vec![crate::SqlValue::Integer(v)],
-                )
-                .await?;
+                Sql::new("INSERT INTO t VALUES (")
+                    .bind(v)
+                    .push(")")
+                    .execute(tx)
+                    .await?;
                 Ok::<_, SqlError>(())
             })
         })
@@ -490,8 +492,8 @@ mod tests {
     }
 
     async fn rows(db: &FaultyDb<Database>) -> Vec<i64> {
-        db.inner()
-            .query("SELECT v FROM t ORDER BY v", ())
+        Sql::new("SELECT v FROM t ORDER BY v")
+            .query(db.inner())
             .await
             .expect("rows")
             .rows
@@ -517,7 +519,7 @@ mod tests {
     #[tokio::test]
     async fn a_failure_before_commit_leaves_the_file_without_the_write() {
         let (db, _runtime) = faulty().await;
-        db.arm(Arm::writing("INSERT INTO t", Fault::FailBeforeCommit));
+        db.arm(Arm::writing("INTO t", Fault::FailBeforeCommit));
         insert(&db, 1).await.expect_err("the commit fails");
         assert_eq!(rows(&db).await, Vec::<i64>::new());
         insert(&db, 2).await.expect("the arm is spent");
@@ -527,7 +529,7 @@ mod tests {
     #[tokio::test]
     async fn a_failure_after_commit_leaves_the_write_in_the_file() {
         let (db, _runtime) = faulty().await;
-        db.arm(Arm::writing("INSERT INTO t", Fault::FailAfterCommit));
+        db.arm(Arm::writing("INTO t", Fault::FailAfterCommit));
         insert(&db, 1).await.expect_err("the caller sees an error");
         assert_eq!(rows(&db).await, [1], "and the write landed");
     }
@@ -535,10 +537,10 @@ mod tests {
     #[tokio::test]
     async fn an_arm_selects_by_statement_and_by_how_many_matched_before() {
         let (db, _runtime) = faulty().await;
-        db.arm(Arm::writing("INSERT INTO t", Fault::FailAfterCommit).after(1));
+        db.arm(Arm::writing("INTO t", Fault::FailAfterCommit).after(1));
         db.write(|tx| {
             Box::pin(async move {
-                tx.execute("UPDATE t SET v = v", ()).await?;
+                Sql::new("UPDATE t SET v = v").execute(tx).await?;
                 Ok::<_, SqlError>(())
             })
         })
@@ -552,7 +554,7 @@ mod tests {
     #[tokio::test]
     async fn a_crash_before_commit_stalls_everything_and_loses_the_write() {
         let (db, _runtime) = faulty().await;
-        db.arm(Arm::writing("INSERT INTO t", Fault::CrashBeforeCommit));
+        db.arm(Arm::writing("INTO t", Fault::CrashBeforeCommit));
         assert!(stalls(insert(&db, 1)).await, "the committer never hears");
         assert!(db.crashed());
         assert!(stalls(insert(&db, 2)).await, "nothing completes after it");
@@ -566,7 +568,7 @@ mod tests {
     #[tokio::test]
     async fn a_crash_after_commit_stalls_the_caller_and_keeps_the_write() {
         let (db, _runtime) = faulty().await;
-        db.arm(Arm::writing("INSERT INTO t", Fault::CrashAfterCommit));
+        db.arm(Arm::writing("INTO t", Fault::CrashAfterCommit));
         assert!(stalls(insert(&db, 1)).await);
         assert!(db.crashed());
         db.recover();
@@ -577,11 +579,11 @@ mod tests {
         db.write(|tx| {
             Box::pin(async move {
                 for v in [1, 2] {
-                    tx.execute(
-                        "INSERT INTO t VALUES (?)",
-                        vec![crate::SqlValue::Integer(v)],
-                    )
-                    .await?;
+                    Sql::new("INSERT INTO t VALUES (")
+                        .bind(v)
+                        .push(")")
+                        .execute(tx)
+                        .await?;
                 }
                 Ok::<_, SqlError>(())
             })
@@ -624,7 +626,7 @@ mod tests {
                 ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             });
         }
-        db.arm(Arm::writing("INSERT INTO t", Fault::CrashAfterCommit));
+        db.arm(Arm::writing("INTO t", Fault::CrashAfterCommit));
         assert!(stalls(insert(&db, 1)).await);
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 2);
         db.recover();

@@ -2,6 +2,7 @@
 //! or group made by one locked operation, with its coparents and members, named and usable at once,
 //! and either all committed or nothing. No peer keyhive founds anything here.
 
+use crate::keyhive_driver::Roots;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -49,7 +50,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
     let reserved = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
     let id = DocumentId::from(keyhive_crypto::identifier::Identifier::from(&reserved));
     let founding = Founding {
-        coparents: vec![],
+        roots: Roots::Admins(vec![]),
         members: vec![(third.id().into(), Power::Read)],
     };
     let (_, exit) = started(&world, async |handle, notices| {
@@ -126,7 +127,7 @@ async fn a_refused_founding_leaves_nothing_and_names_nothing() {
                 DOC,
                 None,
                 &Founding {
-                    coparents: vec![unknown.id().into()],
+                    roots: Roots::Admins(vec![unknown.id().into()]),
                     members: vec![],
                 },
             )
@@ -206,7 +207,7 @@ async fn a_group_is_founded_with_its_members_and_can_then_be_a_member_of_a_docum
             .unwrap();
         let group = handle
             .found_group(&Founding {
-                coparents: vec![],
+                roots: Roots::Admins(vec![]),
                 members: vec![(third.id().into(), Power::Edit)],
             })
             .await
@@ -222,7 +223,7 @@ async fn a_group_is_founded_with_its_members_and_can_then_be_a_member_of_a_docum
                 DOC,
                 None,
                 &Founding {
-                    coparents: vec![group.into()],
+                    roots: Roots::Admins(vec![group.into()]),
                     members: vec![],
                 },
             )

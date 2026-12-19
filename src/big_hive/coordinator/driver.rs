@@ -51,10 +51,13 @@ use super::Command;
 use super::CommitStop;
 use super::Config;
 use super::Coordinator;
+use super::DocChanges;
 use super::DocId;
 use super::DocRows;
+use super::PlanKind;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
+use crate::cipher::PlanEntries;
 use crate::cipher::PlanOp;
 use crate::document::Draft;
 use crate::document::EncryptedBatch;
@@ -71,6 +74,7 @@ use crate::executor::Verdict;
 use crate::keyhive_driver::PlanStop;
 use crate::translate;
 use crate::translate::Extras;
+use crate::translate::Unsealed;
 use crate::translate::Write;
 
 /// The registry of running Document loops, as the coordinator reaches them. A document of a plan
@@ -189,6 +193,12 @@ enum Call {
         op: Option<Arc<PlanOp>>,
         rows: Option<Rows>,
     },
+    /// A batch plan's commit, whose run encrypts the changes.
+    CommitUnsealed {
+        docs: Vec<DocChanges>,
+        op: Arc<PlanOp>,
+        rows: Option<Rows>,
+    },
 }
 
 enum Done {
@@ -244,7 +254,10 @@ async fn run_call<B: Backend, C: Cipher>(
         } => {
             // the operation's own documents are not the plan's: the machine is told of the plan's
             let docs: BTreeSet<DocId> = writes.iter().map(|write| write.doc).collect();
-            let outcome = match cipher.commit_plan(&op, writes, rows).await {
+            let outcome = match cipher
+                .commit_plan(&op, PlanEntries::Sealed(writes), rows)
+                .await
+            {
                 Ok(executed) => Outcome::Done(
                     executed
                         .landed()
@@ -254,10 +267,84 @@ async fn run_call<B: Backend, C: Cipher>(
                 ),
                 Err(PlanStop::Stale(doc)) => Outcome::Stale { doc },
                 Err(PlanStop::Draining) => Outcome::Failed,
-                Err(PlanStop::Refused) => {
+                Err(PlanStop::Membership(_) | PlanStop::Denied(_)) => {
+                    unreachable!("only a batch plan's run refuses a step or encrypts")
+                }
+                Err(PlanStop::Founding(at)) => {
                     return Done::CommitStopped {
                         call,
-                        stop: CommitStop::FoundingRefused,
+                        stop: CommitStop::Founding(at),
+                    };
+                }
+                Err(PlanStop::KeysUnavailable) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::KeysUnavailable,
+                    };
+                }
+                Err(PlanStop::RowsAborted) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::RowsAborted,
+                    };
+                }
+            };
+            Done::Committed { call, outcome }
+        }
+        Call::CommitUnsealed { docs, op, rows } => {
+            let wanted: BTreeSet<DocId> = docs.iter().map(|docs| docs.doc).collect();
+            let Some(entries) = docs
+                .into_iter()
+                .map(
+                    |DocChanges {
+                         doc,
+                         changes,
+                         frontier,
+                     }| Unsealed::of(doc, changes, frontier),
+                )
+                .collect::<Option<Vec<_>>>()
+            else {
+                // a change the commit format cannot hold (see `translate::encrypt`)
+                return Done::Committed {
+                    call,
+                    outcome: Outcome::Failed,
+                };
+            };
+            let outcome = match cipher
+                .commit_plan(&op, PlanEntries::Unsealed(entries), rows)
+                .await
+            {
+                Ok(executed) => Outcome::Done(
+                    executed
+                        .landed()
+                        .into_iter()
+                        .filter(|(doc, _)| wanted.contains(doc))
+                        .collect(),
+                ),
+                Err(PlanStop::Stale(_)) => unreachable!("a batch plan validates no epoch"),
+                Err(PlanStop::Draining) => Outcome::Failed,
+                Err(PlanStop::KeysUnavailable) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::KeysUnavailable,
+                    };
+                }
+                Err(PlanStop::Membership(at)) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::Membership(at),
+                    };
+                }
+                Err(PlanStop::Founding(at)) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::Founding(at),
+                    };
+                }
+                Err(PlanStop::Denied(doc)) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::Denied(doc),
                     };
                 }
                 Err(PlanStop::RowsAborted) => {
@@ -321,7 +408,12 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                 reply,
             } => {
                 self.next_ticket += 1;
-                let plan = self.machine.submit(self.next_ticket, writes, op.is_some());
+                let kind = match &op {
+                    None => PlanKind::Documents,
+                    Some(PlanOp::Found(_)) => PlanKind::Founding,
+                    Some(PlanOp::Batch(_)) => PlanKind::Batch,
+                };
+                let plan = self.machine.submit(self.next_ticket, writes, kind);
                 if let Some(op) = op {
                     self.ops.insert(plan, Arc::new(op));
                 }
@@ -425,6 +517,19 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                     let op = self.ops.get(&plan).cloned();
                     let rows = self.rows.get(&plan).cloned();
                     issued.push(self.issue(call, Kind::Commit, Call::Commit { writes, op, rows }));
+                }
+                Command::CommitUnsealed { call, plan, docs } => {
+                    let op = self
+                        .ops
+                        .get(&plan)
+                        .cloned()
+                        .expect("a batch plan carries its operation");
+                    let rows = self.rows.get(&plan).cloned();
+                    issued.push(self.issue(
+                        call,
+                        Kind::Commit,
+                        Call::CommitUnsealed { docs, op, rows },
+                    ));
                 }
                 Command::SettleEncrypt { token, applied } => {
                     self.encryptions.remove(&token);

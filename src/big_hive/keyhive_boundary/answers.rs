@@ -205,10 +205,10 @@ impl KeyhiveBoundary {
                 }
                 // a founding leaves its document loaded in the instance, whether or not the
                 // report lists it
-                if let Some(doc) = self.active.as_ref().and_then(|active| active.founds)
-                    && !self.planted_founded_not_loaded()
-                {
-                    self.docs.insert(doc, Load::Loaded);
+                if !self.planted_founded_not_loaded() {
+                    for doc in &self.active.as_ref().expect("a locked operation").founds {
+                        self.docs.insert(*doc, Load::Loaded);
+                    }
                 }
                 let call = self.fresh_call();
                 self.active.as_mut().expect("active").phase = Phase::Committing(call, report);

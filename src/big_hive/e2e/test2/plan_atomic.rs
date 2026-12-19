@@ -155,7 +155,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         control: &sqlite_rs::FaultyDb<sqlite_rs::Database>,
         me: keyhive_core::principal::individual::id::IndividualId,
         doc: DocumentId,
-        born: crate::DocReservation,
+        born: std::sync::Arc<crate::DocReservation>,
         history: automerge::Automerge,
     ) -> bool {
         let task = {
@@ -171,7 +171,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                     me,
                     NewDoc {
                         content: Some(history),
-                        reservation: Some(born),
+                        reservation: Some(&*born),
                         ..NewDoc::default()
                     },
                 )
@@ -205,7 +205,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                 &control,
                 me,
                 doc,
-                hive.reserve_doc(),
+                std::sync::Arc::new(hive.reserve_doc()),
                 history.clone()
             )
             .await
@@ -220,9 +220,17 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
     for at in 0..total {
         let hive = settled(&embedder).await;
         let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
-        let born = hive.reserve_doc();
+        let born = std::sync::Arc::new(hive.reserve_doc());
         control.arm_statement(at, Statement::Hang);
-        let answered = run(&hive, &control, me, doc, born.clone(), history.clone()).await;
+        let answered = run(
+            &hive,
+            &control,
+            me,
+            doc,
+            std::sync::Arc::clone(&born),
+            history.clone(),
+        )
+        .await;
         control.disarm();
         drop(hive);
 

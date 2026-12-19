@@ -13,8 +13,8 @@ struct Tx {
     ticket: Option<Ticket>,
     /// The session whose contact card the operation takes.
     card: Option<SessionId>,
-    /// The document the operation founds.
-    founds: Option<DocId>,
+    /// The documents the operation founds.
+    founds: Vec<DocId>,
     events: Vec<(EventId, Option<SessionId>)>,
     prekeys: usize,
 }
@@ -428,7 +428,7 @@ impl Oracle {
         self.tx = Some(Tx {
             ticket: None,
             card: None,
-            founds: None,
+            founds: Vec::new(),
             events: vec![],
             prekeys: self.level,
         });
@@ -439,7 +439,7 @@ impl Oracle {
         &mut self,
         ticket: Option<Ticket>,
         card: Option<SessionId>,
-        founds: Option<DocId>,
+        founds: Vec<DocId>,
         refill: bool,
         ended: &Ended<Report>,
     ) {
@@ -450,7 +450,7 @@ impl Oracle {
                 self.ran_ok = true;
                 self.loaded.extend(report.hydrated.iter().copied());
                 // the founded document is in keyhive's memory once the run ends
-                self.loaded.extend(founds);
+                self.loaded.extend(founds.iter().copied());
                 if refill {
                     assert!(
                         report.prekeys >= self.floor,
@@ -486,9 +486,7 @@ impl Oracle {
             {
                 self.cards.insert(session);
             }
-            if let Some(doc) = tx.founds {
-                self.founded.insert(doc);
-            }
+            self.founded.extend(tx.founds);
             self.commit_events(tx.events);
         }
     }
