@@ -823,6 +823,7 @@ async fn a_part_store_request_is_answered_only_while_its_pair_has_a_session() {
         async move {
             client
                 .part_summaries(PartSummariesRequest {
+                    namespace: big_hive::HIVE_DOCS.clone(),
                     parts: Default::default(),
                 })
                 .await

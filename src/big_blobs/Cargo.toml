@@ -63,9 +63,14 @@ ed25519-dalek.workspace = true
 send_wrapper = { workspace = true, features = ["futures"] }
 
 [dev-dependencies]
+#
+# internal
+keyhive_sqlite.workspace = true
+
+#
+# misc
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 tempfile.workspace = true
-keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 subduction_iroh.workspace = true
 proptest.workspace = true

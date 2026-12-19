@@ -22,11 +22,15 @@ use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AccessPolicy;
+use big_automata::part_store::Holding;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::PolicyChange;
 use big_automata::part_store::Verdict;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
+use big_automata_sqlite::NamespacedStore;
 use big_automata_sqlite::SqlitePartStore;
 use big_cabinet::hive::Hive;
 use keyhive_crypto::identifier::Identifier;
@@ -74,6 +78,11 @@ impl<Tx: ?Sized + Sync> AccessPolicy<Tx> for BlobPolicy {
     }
 }
 
+/// The one namespace of the blob part store: every inventory part is in it, and it is served to
+/// peers under [`BlobPolicy`].
+pub static BLOBS_NAMESPACE: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.blobs"));
+
 /// The part store the blob workers write inventories into and peers read them from.
 pub type BlobPartStore = SqlitePartStore<Database, BlobPolicy>;
 
@@ -81,6 +90,8 @@ pub type BlobPartStore = SqlitePartStore<Database, BlobPolicy>;
 #[derive(Clone)]
 pub struct Parts {
     store: BlobPartStore,
+    /// The blobs namespace of `store`: what its writes and reads go through.
+    ns: NamespacedStore<Database, BlobPolicy>,
 }
 
 impl Parts {
@@ -98,14 +109,31 @@ impl Parts {
             big_automata_sqlite::MIGRATIONS,
         )
         .await?;
-        Ok(Self {
-            store: SqlitePartStore::open(db, clock, rng, BlobPolicy::new(hive, sql)).await?,
-        })
+        let store = SqlitePartStore::open(
+            db,
+            clock,
+            rng,
+            [(BLOBS_NAMESPACE.clone(), Holding::Served(BlobPolicy::new(hive, sql)))],
+        )
+        .await?;
+        let ns = store.ns(&BLOBS_NAMESPACE);
+        Ok(Self { store, ns })
     }
 
     /// The store itself: what the embedder serves to peers and reads the log of.
     pub fn store(&self) -> &BlobPartStore {
         &self.store
+    }
+
+    /// The blobs namespace of the store: what a sync driver pulls into (it reads and writes parts).
+    pub fn namespace(&self) -> &NamespacedStore<Database, BlobPolicy> {
+        &self.ns
+    }
+
+    /// Tells the parked reads of the namespace that who may read some parts changed.
+    pub(crate) fn policy_changed(&self, change: PolicyChange) {
+        use big_automata::part_store::PartStoreServe as _;
+        self.ns.policy_changed(change);
     }
 
     /// Makes `obj` a member of `part` carrying `payload`, creating the part if need be.
@@ -116,20 +144,20 @@ impl Parts {
         part: PartKey,
     ) -> Res<()> {
         let mut tx = self.store.begin().await?;
-        self.store
+        self.ns
             .ensure_parts(&mut tx, std::slice::from_ref(&part))
             .await?;
-        self.store
+        self.ns
             .set_payloads(&mut tx, vec![(obj.clone(), payload)])
             .await?;
-        self.store.add_members(&mut tx, &[(obj, part)]).await?;
+        self.ns.add_members(&mut tx, &[(obj, part)]).await?;
         tx.commit().await?;
         Ok(())
     }
 
     pub(crate) async fn withdraw(&self, obj: ObjKey, part: PartKey) -> Res<()> {
         let mut tx = self.store.begin().await?;
-        self.store.remove_members(&mut tx, &[(obj, part)]).await?;
+        self.ns.remove_members(&mut tx, &[(obj, part)]).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -141,7 +169,7 @@ impl Parts {
     pub(crate) async fn obj_parts(&self, obj: ObjKey) -> Res<Vec<PartKey>> {
         use big_automata::part_store::PartStoreRead as _;
         Ok(self
-            .store
+            .ns
             .obj_states(&[obj])
             .await?
             .remove(0)
@@ -152,7 +180,7 @@ impl Parts {
     pub(crate) async fn obj_payload(&self, obj: ObjKey) -> Res<Option<serde_json::Value>> {
         use big_automata::part_store::PartStoreRead as _;
         Ok(self
-            .store
+            .ns
             .obj_states(&[obj])
             .await?
             .remove(0)
@@ -162,12 +190,12 @@ impl Parts {
 
     pub(crate) async fn member_count(&self, part: &PartKey) -> Res<u64> {
         use big_automata::part_store::PartStoreRead as _;
-        self.store.member_count(part).await
+        self.ns.member_count(part).await
     }
 
     /// Resolves once the store commits past `after`, with the revision it reached.
     pub(crate) async fn wait_past(&self, after: u64) -> u64 {
         use big_automata::rev::RevSource as _;
-        self.store.watch().wait_past(after).await
+        self.ns.watch().wait_past(after).await
     }
 }

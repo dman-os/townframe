@@ -10,7 +10,7 @@ use crate::part_store::laws::set;
 use crate::part_store::oracle::PartWrite;
 
 struct Fixture {
-    store: MemoryPartStore,
+    store: NamespacedMemoryStore,
     server: ReplayServer,
     round: Round,
     read: AuthorizedPage,
@@ -26,7 +26,7 @@ impl Fixture {
             .update(&principal(0), &open, at(0), admit_all)
             .unwrap();
         Self {
-            store: default(),
+            store: crate::part_store::laws::memory_store(),
             server,
             round: default(),
             read: default(),

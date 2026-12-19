@@ -31,8 +31,8 @@
 //!   store needs the sedimentree id (the tree), the keyhive document id (whose key epoch is
 //!   checked) and the frontier object's key.
 //! - **The frontier row** keeps its `if_prior_rev` and names the document's own object, whose
-//!   parts the frontier joins, in the local frontier scope (`executor::frontier_part`: executor
-//!   law 6). The parts themselves are resolved by the executor *inside* its transaction (after
+//!   parts the frontier joins, in the local frontier scope of the heads namespace
+//!   (`executor::frontier_part`: executor law 6). The parts themselves are resolved by the executor *inside* its transaction (after
 //!   the plan's own membership rows), so a membership change that lands between translating a
 //!   plan and running it is followed, not raced.
 //! - **The epoch** the content was encrypted under is carried as [`DocCommit::if_epoch`].

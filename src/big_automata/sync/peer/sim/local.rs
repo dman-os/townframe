@@ -17,7 +17,7 @@ use crate::interlude::*;
 
 use crate::part_store::PartStoreRead;
 use crate::part_store::laws;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use crate::sync::PeerCursor;
 use crate::sync::object_jobs::ObjJob;
@@ -69,7 +69,7 @@ pub(super) enum Step {
 }
 
 pub(super) struct Local {
-    pub store: MemoryPartStore,
+    pub store: NamespacedMemoryStore,
     /// What the embedder persisted per part; survives crashes.
     pub persisted: BTreeMap<PartKey, PeerCursor>,
     pub calls: BTreeMap<CallId, Flight>,
@@ -91,7 +91,7 @@ pub(super) struct Local {
 impl Local {
     pub(super) fn new(objs: u8, seed: u64) -> Self {
         Self {
-            store: default(),
+            store: crate::part_store::laws::memory_store(),
             persisted: default(),
             calls: default(),
             force_settle: None,

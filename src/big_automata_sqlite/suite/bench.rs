@@ -79,6 +79,7 @@ fn bench_commit_and_serve_baseline() -> Res<()> {
         let mut tx = store.begin().await?;
         store
             .policy()
+            .expect("a served namespace has its policy")
             .grant(
                 &mut tx,
                 &[(part.clone(), principal.clone(), AccessLevel::Read)],

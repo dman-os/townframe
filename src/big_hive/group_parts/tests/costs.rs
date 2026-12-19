@@ -87,8 +87,13 @@ async fn fixture<D: SqliteDb>(
 async fn rows<D: SqliteDb>(world: &World<D>, principals: &[Identifier]) -> usize {
     let mut rows = 0;
     for principal in principals {
-        rows += world.rows(&group_part(*principal)).await;
-        rows += world.rows(&frontier_part(&group_part(*principal))).await;
+        rows += world.rows(&world.parts, &group_part(*principal)).await;
+        rows += world
+            .rows(
+                &world.parts.heads(),
+                &frontier_part(&group_part(*principal)),
+            )
+            .await;
     }
     rows
 }

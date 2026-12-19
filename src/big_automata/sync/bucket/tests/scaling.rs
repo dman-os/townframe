@@ -13,7 +13,6 @@ use super::harness::Walk;
 use super::harness::build;
 use super::harness::part;
 use super::harness::payload;
-use crate::part_store::memory::MemoryPartStore;
 use crate::scaling::assert_linear;
 
 /// A part is 16-way bucketed with 1024-member working buckets, so these sizes put the larger
@@ -47,8 +46,8 @@ fn walked(
     let ours: Vec<_> = (0..n)
         .map(|at| if lacks(at) { missing() } else { live() })
         .collect();
-    let responder = MemoryPartStore::default();
-    let requester = MemoryPartStore::default();
+    let responder = crate::part_store::laws::memory_store();
+    let requester = crate::part_store::laws::memory_store();
     block_on(async {
         build(&responder, &theirs, &[part(0)])
             .await

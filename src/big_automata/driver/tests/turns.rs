@@ -21,7 +21,6 @@ use crate::interlude::*;
 use crate::kit::calls::turn::OneTurn;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
 use crate::sync::PeerCursor;
 
 /// A backend whose `record` holds the turn for a second of virtual time, across the polls that
@@ -75,12 +74,17 @@ impl PeerCursors for TakesTheTurn {
 #[tokio::test(start_paused = true)]
 async fn law_9_an_inline_cursor_read_does_not_starve_a_call_that_holds_the_turn() {
     let peer = ScriptedPeer::new();
-    let local = MemoryPartStore::default();
+    let local = crate::part_store::laws::memory_store();
     peer.follow(&local);
     peer.publish(1, &[1], 10).await;
     let turn = OneTurn::default();
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
+        DriverConfig::new(
+            principal(LOCAL_PEER),
+            crate::part_store::laws::NAMESPACE.clone(),
+            "memory",
+            crate::kit::Rng::os(),
+        ),
         clock(),
         Facts::new(),
         HoldsTheTurn {

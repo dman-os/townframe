@@ -8,6 +8,7 @@ use crate::interlude::*;
 
 use crate::Cursor;
 use crate::LogKey;
+use crate::Namespace;
 use crate::Rev;
 use crate::part::Generation;
 use crate::part::ObjPayload;
@@ -69,6 +70,9 @@ pub struct TargetVerdict {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSession {
+    /// The namespace the session belongs to, fixed when it opens: every route added to the session is in it, and
+    /// a later update, page or close of the session must name the same one (replay law 16).
+    pub namespace: Namespace,
     pub session_id: SessionId,
     pub seq: UpdateSeq,
     pub additions: Vec<TargetAddition>,
@@ -99,6 +103,8 @@ pub struct SessionUpdated {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSession {
+    /// The namespace the session was opened in.
+    pub namespace: Namespace,
     pub session_id: SessionId,
     /// Each target's cursor: where the client has consumed the target's route through, which
     /// may be inside a revision (a revision bigger than a page spans several).
@@ -175,6 +181,8 @@ pub enum Verdict {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseSession {
+    /// The namespace the session was opened in.
+    pub namespace: Namespace,
     pub session_id: SessionId,
 }
 

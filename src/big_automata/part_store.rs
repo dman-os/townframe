@@ -2,6 +2,20 @@
 //! each part's members, and peers' cursors, all stamped by one log. Who may read a part is not
 //! here: it is an [`AccessPolicy`] the store asks at read time (see [`policy`]).
 //!
+//! **A store holds namespaces** ([`Namespace`]): hard partitions of its parts, objects,
+//! memberships, buckets and grants, so the same key in two namespaces is two things. The traits
+//! below are implemented by a handle on exactly one namespace (`store.ns(&NAMESPACE)`), which
+//! is why they take no namespace argument and a component handed a namespace cannot touch
+//! another. Transactions are the store's, so one transaction can write through several handles
+//! and commits them at one rev: the rev is one counter per store, shared by its namespaces (a
+//! namespace's log has gaps where another namespace wrote, which no reader notices, every read
+//! going through a part or object range of its own namespace). What is per namespace: the
+//! parts and their [generations](PartStoreWrite::remint_generations), the part-less objects,
+//! the stats, the policy, the log watch and the long-poll hub, so a write in one namespace
+//! wakes no waiter of another. A namespace is held [served or local-only](Holding): a local-only
+//! one refuses every remote read itself, before any policy runs, and so does a name the store
+//! does not hold ([`PartStoreHost`]).
+//!
 //! **The log is the global cursor.** It is an okv-shaped table of [`LogKey`] → [`LogEntry`]:
 //! one row per membership (`Member { obj, part }`), collapsed to the latest write, with removals
 //! kept as tombstones. Every committed write transaction that changes a row stamps all its rows
@@ -127,6 +141,7 @@ use crate::rev::Page;
 use crate::rev::RevWatch;
 use big_automata_rpc_core::Cursor;
 pub use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::part::Generation;
@@ -344,6 +359,25 @@ impl AuthorizedPage {
         self.payloads
             .binary_search_by(|(key, _)| key.cmp(obj))
             .expect("an authorized page carries the payload of every live row's object")
+    }
+
+    /// The page of a read that is refused whole, as a namespace the store does not serve (unknown
+    /// or local-only) refuses every read: every part route `UnknownPart`, every object route
+    /// `Denied`, no row, no payload, and the window consumed to `until`. It is what the normal
+    /// read answers for routes none of which the policy knows, without asking any policy.
+    pub fn refuse(&mut self, routes: &LogRoutes, until: Rev) {
+        self.parts.clear();
+        self.parts
+            .resize(routes.parts.len(), ReadVerdict::UnknownPart);
+        self.generations.clear();
+        self.generations
+            .resize(routes.parts.len(), Generation::default());
+        self.objects.clear();
+        self.objects
+            .resize(routes.objects.len(), ReadVerdict::Denied);
+        self.rows.entries.clear();
+        self.rows.through = Cursor::whole(until);
+        self.payloads.clear();
     }
 }
 
@@ -674,4 +708,29 @@ pub trait PartStoreServe {
         limit: usize,
         byte_budget: usize,
     ) -> impl Future<Output = Res<Option<Vec<LeafPage>>>> + Send;
+}
+
+/// How a store holds one [namespace](Namespace) it was opened with.
+#[derive(Debug, Clone)]
+pub enum Holding<P> {
+    /// Remote peers may read the namespace, as `P` decides.
+    Served(P),
+    /// No remote may read it. The store itself refuses every serving read of it, before any
+    /// policy would run, so a local-only namespace has no policy at all.
+    LocalOnly,
+}
+
+/// A store that holds several [namespaces](Namespace) and answers a serving read of any of them:
+/// what `big_automata_rpc`'s service and the in-process servers are built over, one per
+/// store however many namespaces it holds.
+///
+/// A remote request names the namespace it is about, and the host answers with that namespace's
+/// serving handle. The answer is total, because a refusal never confirms what a store holds: a
+/// namespace the store does not hold, and one it holds local-only, both answer a handle that
+/// refuses every read exactly as the store refuses a part it does not know ([`ReadVerdict::UnknownPart`]
+/// for a part route, `None` from each of the summary and bucket reads), without asking any policy.
+pub trait PartStoreHost: Clone + Send + Sync + 'static {
+    type Serve: PartStoreServe + Clone + Send + Sync + 'static;
+
+    fn serve(&self, namespace: &Namespace) -> Self::Serve;
 }

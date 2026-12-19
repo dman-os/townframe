@@ -18,6 +18,7 @@ use crate::interlude::*;
 
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::Route;
@@ -42,6 +43,8 @@ mod tests;
 strike! {
     #[structstruck::each[derive(Debug)]]
     pub struct ReplayClient {
+        /// The namespace of every session this client opens: its routes are that namespace's.
+        namespace: Namespace,
         session_id: SessionId,
         /// The seq the next new update carries.
         seq: UpdateSeq,
@@ -129,10 +132,11 @@ pub enum TargetOutcome {
 }
 
 impl ReplayClient {
-    /// A client with no wanted routes, on session `session_id`. The id has to be one this
-    /// client has never used with the peer: a fresh random one.
-    pub fn new(session_id: SessionId) -> Self {
+    /// A client with no wanted routes over `namespace`, on session `session_id`. The id has to be
+    /// one this client has never used with the peer: a fresh random one.
+    pub fn new(namespace: Namespace, session_id: SessionId) -> Self {
         Self {
+            namespace,
             session_id,
             seq: 0,
             next_target: 0,
@@ -274,6 +278,7 @@ impl ReplayClient {
                 })
                 .collect();
             let update = UpdateSession {
+                namespace: self.namespace.clone(),
                 session_id: self.session_id,
                 seq: self.seq,
                 additions,
@@ -468,6 +473,7 @@ impl ReplayClient {
             })
             .collect();
         (!targets.is_empty()).then_some(PageSession {
+            namespace: self.namespace.clone(),
             session_id: self.session_id,
             targets,
             limit,

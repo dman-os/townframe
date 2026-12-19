@@ -116,7 +116,6 @@ impl InventoryMirrors {
         // change of it only needs the parked reads of that part to judge again.
         self.projection
             .parts
-            .store()
             .policy_changed(PolicyChange::Parts(vec![crate::workers::inventory_part(
                 inventory,
             )]));

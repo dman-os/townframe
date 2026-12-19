@@ -1,6 +1,8 @@
 -- name: pending_obj_keys :many
+-- param: namespace_id i64
 -- param: part_key Vec<u8>
 -- returns: obj_key Vec<u8>
 SELECT obj_key
   FROM big_automata_pending
- WHERE part_key = :part_key
+ WHERE namespace_id = :namespace_id
+   AND part_key = :part_key

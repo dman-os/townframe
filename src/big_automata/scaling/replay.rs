@@ -12,7 +12,7 @@ use crate::kit::Instant;
 use crate::part_store::AccessLevel;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::replay::responder::Responder;
 use crate::replay::responder::Timer;
 use crate::replay::server::MAX_TARGETS_PER_SESSION;
@@ -45,6 +45,7 @@ fn session() -> Uuid {
 
 fn open(routes: std::ops::Range<usize>) -> UpdateSession {
     UpdateSession {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         session_id: session(),
         seq: 0,
         additions: routes.map(route).collect(),
@@ -76,16 +77,19 @@ impl Timer for NoTimer {
 }
 
 /// A part store with `n` parts of one member each, all readable by principal 0.
-fn crowd(n: usize) -> MemoryPartStore {
-    let store = MemoryPartStore::default();
+fn crowd(n: usize) -> NamespacedMemoryStore {
+    let store = crate::part_store::laws::memory_store();
     block_on(async {
         let mut tx = store.begin();
-        store.policy().grant(
-            &mut tx,
-            &(0..n)
-                .map(|row| (part_of(row), principal(0), AccessLevel::Read))
-                .collect::<Vec<_>>(),
-        );
+        store
+            .policy()
+            .expect("a served namespace has its policy")
+            .grant(
+                &mut tx,
+                &(0..n)
+                    .map(|row| (part_of(row), principal(0), AccessLevel::Read))
+                    .collect::<Vec<_>>(),
+            );
         let objs: Vec<_> = (0..n)
             .map(|row| (ObjKey::new(part_of(row).as_bytes()), part_of(row)))
             .collect();
@@ -120,6 +124,7 @@ fn replay_round_over_every_target_is_linear() {
                 .expect("opens");
         }
         let request = PageSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(),
             targets: (0..n)
                 .map(|row| TargetCursor {

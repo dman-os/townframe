@@ -69,7 +69,10 @@ impl Rig {
     fn new() -> Self {
         Self {
             lanes: Lanes::new(config()),
-            client: ReplayClient::new(Uuid::from_u128(1)),
+            client: ReplayClient::new(
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(1),
+            ),
             now: Instant::now(),
             cursors: default(),
         }

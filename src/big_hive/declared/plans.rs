@@ -71,13 +71,13 @@ fn the_declared_and_feed_cursor_statements_are_served_by_an_index() {
             // The part store's lookups of one part, as `arrivals_head` and `life_of` run them.
             (
                 "part_latest_cursor",
-                "SELECT latest_cursor FROM big_automata_parts WHERE part_key = ?",
-                vec![blob()],
+                queries::PART_LATEST_CURSOR_SQL,
+                vec![int(1), blob()],
             ),
             (
                 "part_generation",
-                "SELECT generation FROM big_automata_parts WHERE part_key = ?",
-                vec![blob()],
+                queries::PART_GENERATION_SQL,
+                vec![int(1), blob()],
             ),
             // The whole table is the answer; its order is the primary key's, so no sort.
             ("declared_all", queries::DECLARED_ALL_SQL, vec![]),

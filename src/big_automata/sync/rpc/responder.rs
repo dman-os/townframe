@@ -108,6 +108,8 @@ impl<S: PartStoreServe> RpcResponder<S> {
         req: GetChangedBucketsRequest,
     ) -> Res<Result<GetChangedBucketsResponse, BucketsError>> {
         let GetChangedBucketsRequest {
+            // The host chose this responder's store by it.
+            namespace: _,
             part_key,
             offset,
             to_level,
@@ -160,6 +162,8 @@ impl<S: PartStoreServe> RpcResponder<S> {
         req: LeafBucketsRequest,
     ) -> Res<Result<LeafBucketsResponse, BucketsError>> {
         let LeafBucketsRequest {
+            // The host chose this responder's store by it.
+            namespace: _,
             part_key,
             since,
             buckets,

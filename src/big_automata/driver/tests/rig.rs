@@ -30,7 +30,7 @@ use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::laws::stage;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use crate::replay::responder::Responder;
 use crate::replay::server::ReplayServer;
@@ -89,8 +89,8 @@ struct PeerLog {
 }
 
 struct PeerInner {
-    store: MemoryPartStore,
-    rpc: RpcResponder<MemoryPartStore>,
+    store: NamespacedMemoryStore,
+    rpc: RpcResponder<NamespacedMemoryStore>,
     server: Mutex<ReplayServer>,
     /// While set, every call fails as a transport failure.
     down: AtomicBool,
@@ -102,7 +102,7 @@ struct PeerInner {
     /// The local stores whose membership source follows this peer's: the simulated local
     /// keyhive stream. A peer's job never changes membership, so a test that expects an
     /// object to land says so here, by making the local store a follower.
-    followers: Mutex<Vec<MemoryPartStore>>,
+    followers: Mutex<Vec<NamespacedMemoryStore>>,
 }
 
 /// A peer's side of the transport: the real replay and sync responders over a memory store, as
@@ -114,7 +114,7 @@ pub(super) struct ScriptedPeer {
 
 impl ScriptedPeer {
     pub(super) fn new() -> Self {
-        let store = MemoryPartStore::default();
+        let store = crate::part_store::laws::memory_store();
         Self {
             inner: Arc::new(PeerInner {
                 rpc: RpcResponder::new(store.clone()),
@@ -129,19 +129,19 @@ impl ScriptedPeer {
         }
     }
 
-    pub(super) fn store(&self) -> &MemoryPartStore {
+    pub(super) fn store(&self) -> &NamespacedMemoryStore {
         &self.inner.store
     }
 
     /// `local`'s membership follows what this peer publishes, from now on and for everything
     /// published so far: the local keyhive stream agrees with the group.
-    pub(super) fn follow(&self, local: &MemoryPartStore) {
+    pub(super) fn follow(&self, local: &NamespacedMemoryStore) {
         let published = self.inner.published.lock().unwrap().clone();
         futures::executor::block_on(Self::deliver(local, &published));
         self.inner.followers.lock().unwrap().push(local.clone());
     }
 
-    async fn deliver(local: &MemoryPartStore, members: &[(u8, u8)]) {
+    async fn deliver(local: &NamespacedMemoryStore, members: &[(u8, u8)]) {
         let mut tx = local.begin();
         for &(at, index) in members {
             stage(
@@ -235,7 +235,7 @@ impl ScriptedPeer {
         Ok(())
     }
 
-    fn responder(&self) -> Responder<MemoryPartStore, RuntimeTimer> {
+    fn responder(&self) -> Responder<NamespacedMemoryStore, RuntimeTimer> {
         Responder::new(self.inner.store.clone(), RuntimeTimer)
     }
 
@@ -416,7 +416,7 @@ impl Drop for Running<'_> {
 }
 
 impl ScriptedBackend {
-    pub(super) fn new(local: MemoryPartStore, source: MemoryPartStore) -> Self {
+    pub(super) fn new(local: NamespacedMemoryStore, source: NamespacedMemoryStore) -> Self {
         Self {
             inner: Arc::new(BackendInner {
                 memory: MemoryBackend::new(local, source),
@@ -506,7 +506,7 @@ pub(super) const LOCAL_PEER: u8 = 9;
 /// One driver over one scripted peer, with everything a test reads back.
 pub(super) struct Rig {
     pub peer: ScriptedPeer,
-    pub local: MemoryPartStore,
+    pub local: NamespacedMemoryStore,
     pub backend: ScriptedBackend,
     pub cursors: MemoryPeerCursors,
     pub facts: Facts,
@@ -522,11 +522,16 @@ impl Rig {
     /// A rig whose peer is key `peer`, publishing to `facts`.
     pub(super) fn with(facts: Facts, peer: u8, tune: impl FnOnce(&mut DriverConfig)) -> Self {
         let scripted = ScriptedPeer::new();
-        let local = MemoryPartStore::default();
+        let local = crate::part_store::laws::memory_store();
         let backend = ScriptedBackend::new(local.clone(), scripted.store().clone());
         scripted.follow(&local);
         let cursors = MemoryPeerCursors::default();
-        let mut config = DriverConfig::new(principal(peer), "memory", crate::kit::Rng::os());
+        let mut config = DriverConfig::new(
+            principal(peer),
+            crate::part_store::laws::NAMESPACE.clone(),
+            "memory",
+            crate::kit::Rng::os(),
+        );
         config.window = 8;
         config.fetch_cap = 2;
         config.min_backoff = Duration::from_secs(2);
@@ -538,7 +543,7 @@ impl Rig {
     pub(super) fn start(
         facts: Facts,
         peer: ScriptedPeer,
-        local: MemoryPartStore,
+        local: NamespacedMemoryStore,
         backend: ScriptedBackend,
         cursors: MemoryPeerCursors,
         config: DriverConfig,
@@ -606,7 +611,7 @@ impl Rig {
 
     /// The live members of `index` in `store` among objects `1..=max`, with their payloads.
     pub(super) async fn members(
-        store: &MemoryPartStore,
+        store: &NamespacedMemoryStore,
         index: u8,
         max: u8,
     ) -> BTreeMap<u8, serde_json::Value> {

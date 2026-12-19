@@ -17,7 +17,7 @@ use super::harness::Responder;
 use super::harness::Scenario;
 use super::*;
 use crate::part_store::PartStoreRead;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
 
 /// A delta as the oracle names it: the object, and whether it is a removal.
@@ -383,8 +383,8 @@ fn walk_cases() -> impl Strategy<Value = WalkCase> {
 /// A live entry is a sync unless the requester holds it live with the same digest; a dead one
 /// is a removal when the requester is a member, live or pending.
 async fn oracle(
-    requester: &MemoryPartStore,
-    responder: &MemoryPartStore,
+    requester: &NamespacedMemoryStore,
+    responder: &NamespacedMemoryStore,
     part: &PartKey,
 ) -> Res<BTreeSet<Delta>> {
     let leaves = harness::leaves(responder, part).await?;
@@ -411,8 +411,8 @@ async fn oracle(
 /// One walk under construction: the machine, its network and what it has emitted.
 struct Rig {
     machine: BucketMachine,
-    responder: Responder<MemoryPartStore>,
-    requester: MemoryPartStore,
+    responder: Responder<NamespacedMemoryStore>,
+    requester: NamespacedMemoryStore,
     part: PartKey,
     working_level: BuckLevel,
     buffer_target: usize,
@@ -471,6 +471,7 @@ impl Rig {
                 let pages = self
                     .responder
                     .leaf_buckets(LeafBucketsRequest {
+                        namespace: crate::part_store::laws::NAMESPACE.clone(),
                         part_key: self.part.clone(),
                         since,
                         buckets,
@@ -547,14 +548,14 @@ impl Rig {
 /// time until `walk_done`. Returns what the walk emitted and what the oracle expected.
 async fn run_case(case: WalkCase) -> Res<(Vec<Delta>, BTreeSet<Delta>)> {
     let part = harness::part(0);
-    let responder_store = MemoryPartStore::default();
+    let responder_store = crate::part_store::laws::memory_store();
     harness::build(
         &responder_store,
         &case.scenario.responder,
         std::slice::from_ref(&part),
     )
     .await?;
-    let requester = MemoryPartStore::default();
+    let requester = crate::part_store::laws::memory_store();
     harness::build(&requester, &case.scenario.requester, &[]).await?;
     let expected = oracle(&requester, &responder_store, &part).await?;
     let mut responder = Responder::new(responder_store, case.scenario.leaf_cap)
@@ -870,7 +871,10 @@ fn walk_between_replicas_with_different_tombstones_reads_leaves_and_applies_noth
     };
     futures::executor::block_on(async {
         let readable = [harness::part(0)];
-        let (a, b) = (MemoryPartStore::default(), MemoryPartStore::default());
+        let (a, b) = (
+            crate::part_store::laws::memory_store(),
+            crate::part_store::laws::memory_store(),
+        );
         harness::build_keyed(&a, &side(LIVE..LIVE + 10), &readable).await?;
         harness::build_keyed(&b, &side(LIVE + 10..LIVE + 20), &readable).await?;
         for (requester, responder) in [(&a, &b), (&b, &a)] {
@@ -908,7 +912,10 @@ fn a_removal_of_a_pending_membership_shows_in_the_dead_fingerprint_alone() -> Re
     };
     futures::executor::block_on(async {
         let readable = [harness::part(0)];
-        let (requester, responder) = (MemoryPartStore::default(), MemoryPartStore::default());
+        let (requester, responder) = (
+            crate::part_store::laws::memory_store(),
+            crate::part_store::laws::memory_store(),
+        );
         let keyed = |at, spec| (harness::obj(at), spec);
         harness::build_keyed(
             &responder,

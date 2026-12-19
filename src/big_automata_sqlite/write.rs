@@ -31,8 +31,9 @@ struct Member {
 }
 
 /// The row changes of one batch, written by [`Flush::run`].
-#[derive(Default)]
 struct Flush {
+    /// The namespace every row below belongs to.
+    ns: i64,
     /// Member rows to write at the batch's rev, last write per key.
     members: BTreeMap<(ObjKey, PartKey), Member>,
     transitions: Vec<Transition>,
@@ -41,6 +42,15 @@ struct Flush {
 }
 
 impl Flush {
+    fn new(ns: i64) -> Self {
+        Self {
+            ns,
+            members: default(),
+            transitions: default(),
+            counts: default(),
+        }
+    }
+
     /// Stamp a member row and move the member between bucket states.
     fn stamp(
         &mut self,
@@ -75,6 +85,7 @@ impl Flush {
     }
 
     async fn run(self, x: &impl Executor, rev: Rev) -> Res<()> {
+        let ns = self.ns;
         let touched_parts = self
             .members
             .keys()
@@ -85,6 +96,7 @@ impl Flush {
             .into_iter()
             .map(|((obj, part), member)| {
                 (
+                    ns,
                     part.blob(),
                     deepest_index(&obj),
                     obj.blob(),
@@ -98,7 +110,8 @@ impl Flush {
             x,
             Sql::new(
                 "INSERT INTO big_automata_members (
-                   part_key
+                   namespace_id
+                 , part_key
                  , buck
                  , obj_key
                  , live
@@ -107,33 +120,34 @@ impl Flush {
              ) ",
             ),
             rows,
-            6,
-            " ON CONFLICT (part_key, buck, obj_key) DO UPDATE SET
+            7,
+            " ON CONFLICT (namespace_id, part_key, buck, obj_key) DO UPDATE SET
                   live = excluded.live
                 , rev = excluded.rev
                 , added_at = excluded.added_at",
         )
         .await?;
-        crate::buckets::apply(x, rev, self.transitions).await?;
+        crate::buckets::apply(x, ns, rev, self.transitions).await?;
         // A part's cursor is the rev of its latest member row. Every stamped row's part exists:
         // a membership ensured it, and its generation is not minted here.
         let touched = touched_parts.len();
         let parts = touched_parts
             .into_iter()
-            .map(|part| (part.blob(), sql::rev_to_sql(rev)))
+            .map(|part| (ns, part.blob(), sql::rev_to_sql(rev)))
             .collect::<Vec<_>>();
         let mut moved = 0;
-        for chunk in sql::chunk_rows(parts, 2, 0) {
-            let mut update = Sql::new("WITH touched (part_key, latest_cursor) AS (");
+        for chunk in sql::chunk_rows(parts, 3, 0) {
+            let mut update = Sql::new("WITH touched (namespace_id, part_key, latest_cursor) AS (");
             sql::push_values(&mut update, chunk);
             update.push(
                 ") UPDATE big_automata_parts
                      SET latest_cursor = (
                          SELECT touched.latest_cursor
                            FROM touched
-                          WHERE touched.part_key = big_automata_parts.part_key
+                          WHERE touched.namespace_id = big_automata_parts.namespace_id
+                            AND touched.part_key = big_automata_parts.part_key
                      )
-                   WHERE part_key IN (SELECT part_key FROM touched)",
+                   WHERE (namespace_id, part_key) IN (SELECT namespace_id, part_key FROM touched)",
             );
             moved += update.execute(x).await?.rows_affected;
         }
@@ -145,20 +159,21 @@ impl Flush {
             .counts
             .into_iter()
             .filter(|(_, delta)| *delta != 0)
-            .map(|(obj, delta)| (obj.blob(), delta))
+            .map(|(obj, delta)| (ns, obj.blob(), delta))
             .collect();
         sql::execute_values(
             x,
-            Sql::new("WITH delta (obj_key, delta) AS ("),
+            Sql::new("WITH delta (namespace_id, obj_key, delta) AS ("),
             counts,
-            2,
+            3,
             ") UPDATE big_automata_objs
                  SET part_count = part_count + (
                      SELECT delta.delta
                        FROM delta
-                      WHERE delta.obj_key = big_automata_objs.obj_key
+                      WHERE delta.namespace_id = big_automata_objs.namespace_id
+                        AND delta.obj_key = big_automata_objs.obj_key
                  )
-               WHERE obj_key IN (SELECT obj_key FROM delta)",
+               WHERE (namespace_id, obj_key) IN (SELECT namespace_id, obj_key FROM delta)",
         )
         .await
     }
@@ -170,11 +185,14 @@ fn digest_from_blob(blob: &[u8]) -> PayloadDigest {
 
 async fn load_digests(
     x: &impl QueryExecutor,
+    ns: i64,
     objs: &BTreeSet<ObjKey>,
 ) -> Res<BTreeMap<ObjKey, PayloadDigest>> {
     let mut digests = BTreeMap::new();
-    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 0) {
-        let mut query = Sql::new("SELECT obj_key, digest FROM big_automata_objs WHERE obj_key IN ");
+    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 1) {
+        let mut query =
+            Sql::new("SELECT obj_key, digest FROM big_automata_objs WHERE namespace_id = ");
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(chunk.iter().map(|obj| obj.blob()));
         for (obj, digest) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
             digests.insert(ObjKey::from_blob(&obj), digest_from_blob(&digest));
@@ -193,23 +211,24 @@ fn member_from_row(live: i64, added_at: i64) -> Member {
 /// The member rows of exactly these `(object, part)` pairs.
 async fn load_members(
     x: &impl QueryExecutor,
+    ns: i64,
     pairs: &BTreeSet<(ObjKey, PartKey)>,
 ) -> Res<BTreeMap<(ObjKey, PartKey), Member>> {
     let mut members = BTreeMap::new();
-    for chunk in sql::chunk_rows(pairs.iter().collect(), 3, 0) {
+    for chunk in sql::chunk_rows(pairs.iter().collect(), 4, 0) {
         let mut query = Sql::new(
             "SELECT part_key
                   , obj_key
                   , live
                   , added_at
                FROM big_automata_members
-              WHERE (part_key, buck, obj_key) IN (",
+              WHERE (namespace_id, part_key, buck, obj_key) IN (",
         );
         sql::push_values(
             &mut query,
             chunk
                 .iter()
-                .map(|(obj, part)| (part.blob(), deepest_index(obj), obj.blob())),
+                .map(|(obj, part)| (ns, part.blob(), deepest_index(obj), obj.blob())),
         );
         query.push(")");
         for (part, obj, live, added_at) in query
@@ -229,18 +248,20 @@ async fn load_members(
 /// Every member row of these objects.
 async fn load_obj_members(
     x: &impl QueryExecutor,
+    ns: i64,
     objs: &BTreeSet<ObjKey>,
 ) -> Res<BTreeMap<ObjKey, BTreeMap<PartKey, Member>>> {
     let mut members = BTreeMap::<_, BTreeMap<_, _>>::new();
-    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 0) {
+    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 1) {
         let mut query = Sql::new(
             "SELECT obj_key
                   , part_key
                   , live
                   , added_at
                FROM big_automata_members
-              WHERE obj_key IN ",
+              WHERE namespace_id = ",
         );
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(chunk.iter().map(|obj| obj.blob()));
         for (obj, part, live, added_at) in query
             .query(x)
@@ -258,12 +279,14 @@ async fn load_obj_members(
 
 async fn load_pending(
     x: &impl QueryExecutor,
+    ns: i64,
     objs: &BTreeSet<ObjKey>,
 ) -> Res<BTreeMap<ObjKey, BTreeSet<PartKey>>> {
     let mut pending = BTreeMap::<_, BTreeSet<_>>::new();
-    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 0) {
+    for chunk in sql::chunk_rows(objs.iter().collect(), 1, 1) {
         let mut query =
-            Sql::new("SELECT obj_key, part_key FROM big_automata_pending WHERE obj_key IN ");
+            Sql::new("SELECT obj_key, part_key FROM big_automata_pending WHERE namespace_id = ");
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(chunk.iter().map(|obj| obj.blob()));
         for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
             pending
@@ -277,19 +300,22 @@ async fn load_pending(
 
 async fn load_pending_pairs(
     x: &impl QueryExecutor,
+    ns: i64,
     pairs: &BTreeSet<(ObjKey, PartKey)>,
 ) -> Res<BTreeSet<(ObjKey, PartKey)>> {
     let mut found = BTreeSet::new();
-    for chunk in sql::chunk_rows(pairs.iter().collect(), 2, 0) {
+    for chunk in sql::chunk_rows(pairs.iter().collect(), 3, 0) {
         let mut query = Sql::new(
             "SELECT obj_key
                   , part_key
                FROM big_automata_pending
-              WHERE (obj_key, part_key) IN (",
+              WHERE (namespace_id, obj_key, part_key) IN (",
         );
         sql::push_values(
             &mut query,
-            chunk.iter().map(|(obj, part)| (obj.blob(), part.blob())),
+            chunk
+                .iter()
+                .map(|(obj, part)| (ns, obj.blob(), part.blob())),
         );
         query.push(")");
         for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
@@ -299,13 +325,14 @@ async fn load_pending_pairs(
     Ok(found)
 }
 
-/// Make the parts exist: each new one gets a generation minted from `rng`, and a part the
-/// store holds keeps the one it has (the minted one is dropped with the ignored row).
-pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Res<()> {
+/// Make the parts exist in namespace `ns`: each new one gets a generation minted from `rng`, and
+/// a part the store holds keeps the one it has (the minted one is dropped with the ignored row).
+pub async fn ensure_parts(x: &impl Executor, ns: i64, rng: &Rng, parts: &[PartKey]) -> Res<()> {
     let rows = parts
         .iter()
         .map(|part| {
             (
+                ns,
                 part.blob(),
                 0_i64,
                 sql::generation_to_sql(Generation::from_random_bytes(rng.bytes())),
@@ -314,9 +341,11 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
         .collect();
     sql::execute_values(
         x,
-        Sql::new("INSERT INTO big_automata_parts (part_key, latest_cursor, generation) "),
+        Sql::new(
+            "INSERT INTO big_automata_parts (namespace_id, part_key, latest_cursor, generation) ",
+        ),
         rows,
-        3,
+        4,
         " ON CONFLICT DO NOTHING",
     )
     .await
@@ -324,6 +353,7 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
 
 pub async fn set_payloads(
     x: &impl Executor,
+    ns: i64,
     rev: Rev,
     payloads: Vec<(ObjKey, ObjPayload, PayloadDigest)>,
 ) -> Res<Vec<LogKey>> {
@@ -331,10 +361,10 @@ pub async fn set_payloads(
         .iter()
         .map(|(obj, _, _)| obj.clone())
         .collect::<BTreeSet<_>>();
-    let mut digests = load_digests(x, &objs).await?;
-    let mut members = load_obj_members(x, &objs).await?;
-    let mut pending = load_pending(x, &objs).await?;
-    let mut flush = Flush::default();
+    let mut digests = load_digests(x, ns, &objs).await?;
+    let mut members = load_obj_members(x, ns, &objs).await?;
+    let mut pending = load_pending(x, ns, &objs).await?;
+    let mut flush = Flush::new(ns);
     // The payloads to write, with the live membership count of an object that has none yet:
     // the pending memberships its first payload promotes.
     let mut written = BTreeMap::<ObjKey, (ObjPayload, PayloadDigest, i64)>::new();
@@ -386,21 +416,24 @@ pub async fn set_payloads(
         .into_iter()
         .map(|(obj, (payload, digest, count))| {
             let text = serde_json::to_string(&payload).expect("a JSON value serializes");
-            (obj.blob(), text, digest.0.to_vec(), count)
+            (ns, obj.blob(), text, digest.0.to_vec(), count)
         })
         .collect();
     sql::execute_values(
         x,
-        Sql::new("INSERT INTO big_automata_objs (obj_key, payload, digest, part_count) "),
+        Sql::new(
+            "INSERT INTO big_automata_objs (namespace_id, obj_key, payload, digest, part_count) ",
+        ),
         rows,
-        4,
-        " ON CONFLICT (obj_key) DO UPDATE SET
+        5,
+        " ON CONFLICT (namespace_id, obj_key) DO UPDATE SET
               payload = excluded.payload
             , digest = excluded.digest",
     )
     .await?;
-    for chunk in sql::chunk_rows(promoted.into_iter().collect(), 1, 0) {
-        let mut delete = Sql::new("DELETE FROM big_automata_pending WHERE obj_key IN ");
+    for chunk in sql::chunk_rows(promoted.into_iter().collect(), 1, 1) {
+        let mut delete = Sql::new("DELETE FROM big_automata_pending WHERE namespace_id = ");
+        delete.bind(ns).push(" AND obj_key IN ");
         delete.bind_list(chunk.iter().map(|obj| obj.blob()));
         delete.execute(x).await?;
     }
@@ -411,6 +444,7 @@ pub async fn set_payloads(
 
 pub async fn add_members(
     x: &impl Executor,
+    ns: i64,
     rng: &Rng,
     rev: Rev,
     members: &[(ObjKey, PartKey)],
@@ -418,6 +452,7 @@ pub async fn add_members(
     // Adding creates the part, live or pending.
     ensure_parts(
         x,
+        ns,
         rng,
         &members
             .iter()
@@ -432,9 +467,9 @@ pub async fn add_members(
         .iter()
         .map(|(obj, _)| obj.clone())
         .collect::<BTreeSet<_>>();
-    let digests = load_digests(x, &objs).await?;
-    let mut rows = load_members(x, &pairs).await?;
-    let mut flush = Flush::default();
+    let digests = load_digests(x, ns, &objs).await?;
+    let mut rows = load_members(x, ns, &pairs).await?;
+    let mut flush = Flush::new(ns);
     let mut new_pending = BTreeSet::new();
     for (obj, part) in members {
         let key = (obj.clone(), part.clone());
@@ -460,13 +495,13 @@ pub async fn add_members(
     }
     let pending = new_pending
         .into_iter()
-        .map(|(obj, part)| (obj.blob(), part.blob()))
+        .map(|(obj, part)| (ns, obj.blob(), part.blob()))
         .collect();
     sql::execute_values(
         x,
-        Sql::new("INSERT INTO big_automata_pending (obj_key, part_key) "),
+        Sql::new("INSERT INTO big_automata_pending (namespace_id, obj_key, part_key) "),
         pending,
-        2,
+        3,
         " ON CONFLICT DO NOTHING",
     )
     .await?;
@@ -477,6 +512,7 @@ pub async fn add_members(
 
 pub async fn remove_members(
     x: &impl Executor,
+    ns: i64,
     rev: Rev,
     members: &[(ObjKey, PartKey)],
 ) -> Res<Vec<LogKey>> {
@@ -485,16 +521,16 @@ pub async fn remove_members(
         .iter()
         .map(|(obj, _)| obj.clone())
         .collect::<BTreeSet<_>>();
-    let digests = load_digests(x, &objs).await?;
-    let mut rows = load_members(x, &pairs).await?;
-    let mut pending = load_pending_pairs(x, &pairs).await?;
-    let mut flush = Flush::default();
+    let digests = load_digests(x, ns, &objs).await?;
+    let mut rows = load_members(x, ns, &pairs).await?;
+    let mut pending = load_pending_pairs(x, ns, &pairs).await?;
+    let mut flush = Flush::new(ns);
     let mut dropped_pending = Vec::new();
     for (obj, part) in members {
         let key = (obj.clone(), part.clone());
         // A pending membership leaves nothing.
         if pending.remove(&key) {
-            dropped_pending.push((obj.blob(), part.blob()));
+            dropped_pending.push((ns, obj.blob(), part.blob()));
             continue;
         }
         let Some(member) = rows.get(&key).copied().filter(|member| member.live) else {
@@ -515,9 +551,10 @@ pub async fn remove_members(
         flush.count(obj, -1);
         rows.insert(key, removed);
     }
-    for chunk in sql::chunk_rows(dropped_pending, 2, 0) {
-        let mut delete =
-            Sql::new("DELETE FROM big_automata_pending WHERE (obj_key, part_key) IN (");
+    for chunk in sql::chunk_rows(dropped_pending, 3, 0) {
+        let mut delete = Sql::new(
+            "DELETE FROM big_automata_pending WHERE (namespace_id, obj_key, part_key) IN (",
+        );
         sql::push_values(&mut delete, chunk);
         delete.push(")");
         delete.execute(x).await?;
@@ -530,11 +567,12 @@ pub async fn remove_members(
 /// Drop the payloads of objects that are members of no part. An object with no payload is
 /// skipped. Holding a payload while a live member of a part is a caller bug and panics, before
 /// anything is deleted; the transaction is then dropped, never committed.
-pub async fn drop_payloads(x: &impl Executor, objs: &[ObjKey]) -> Res<()> {
+pub async fn drop_payloads(x: &impl Executor, ns: i64, objs: &[ObjKey]) -> Res<()> {
     let objs = objs.iter().collect::<BTreeSet<_>>();
-    for chunk in sql::chunk_rows(objs.iter().copied().collect(), 1, 0) {
+    for chunk in sql::chunk_rows(objs.iter().copied().collect(), 1, 1) {
         let mut query =
-            Sql::new("SELECT obj_key, part_count FROM big_automata_objs WHERE obj_key IN ");
+            Sql::new("SELECT obj_key, part_count FROM big_automata_objs WHERE namespace_id = ");
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(chunk.iter().map(|obj| obj.blob()));
         for (obj, parts) in query.query(x).await?.all::<(Vec<u8>, i64)>()? {
             assert!(
@@ -544,31 +582,40 @@ pub async fn drop_payloads(x: &impl Executor, objs: &[ObjKey]) -> Res<()> {
             );
         }
     }
-    for chunk in sql::chunk_rows(objs.into_iter().collect(), 1, 0) {
-        let mut delete = Sql::new("DELETE FROM big_automata_objs WHERE obj_key IN ");
+    for chunk in sql::chunk_rows(objs.into_iter().collect(), 1, 1) {
+        let mut delete = Sql::new("DELETE FROM big_automata_objs WHERE namespace_id = ");
+        delete.bind(ns).push(" AND obj_key IN ");
         delete.bind_list(chunk.iter().map(|obj| obj.blob()));
         delete.execute(x).await?;
     }
     Ok(())
 }
 
-/// Hard-delete every row of `part` (drop law 1), with no rev. The writer is held for the
-/// length of the set-based deletes below, each one an index range over the part's rows.
+/// Hard-delete every row of `part` in namespace `ns` (drop law 1), with no rev. The writer is
+/// held for the length of the set-based deletes below, each one an index range over the part's
+/// rows.
 ///
 /// The live members' objects lose a membership each (`part_count`, in one statement over the
 /// members index before it is deleted), the member rows, bucket rows and pending memberships go,
 /// and the part's own row goes last: its generation ends there.
-pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
+pub async fn drop_part(x: &impl Executor, ns: i64, part: &PartKey) -> Res<()> {
     let mut recount = Sql::new(
         "UPDATE big_automata_objs
             SET part_count = part_count - 1
-          WHERE obj_key IN (
+          WHERE namespace_id = ",
+    );
+    recount.bind(ns).push(
+        " AND obj_key IN (
                 SELECT obj_key
                   FROM big_automata_members
                  WHERE live = 1
-                   AND part_key = ",
+                   AND namespace_id = ",
     );
-    recount.bind(part.blob()).push(")");
+    recount
+        .bind(ns)
+        .push(" AND part_key = ")
+        .bind(part.blob())
+        .push(")");
     recount.execute(x).await?;
     for table in [
         "big_automata_members",
@@ -579,16 +626,19 @@ pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
         let mut delete = Sql::new("DELETE FROM ");
         delete
             .ident(table)
-            .push(" WHERE part_key = ")
+            .push(" WHERE namespace_id = ")
+            .bind(ns)
+            .push(" AND part_key = ")
             .bind(part.blob());
         delete.execute(x).await?;
     }
     Ok(())
 }
 
-/// Give every part a new generation, drawn from `rng`, and change nothing else.
-pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
-    let parts = Sql::new("SELECT part_key FROM big_automata_parts")
+/// Give every part of namespace `ns` a new generation, drawn from `rng`, and change nothing else.
+pub async fn remint_generations(x: &impl Executor, ns: i64, rng: &Rng) -> Res<()> {
+    let parts = Sql::new("SELECT part_key FROM big_automata_parts WHERE namespace_id = ")
+        .bind(ns)
         .query(x)
         .await?
         .all::<Vec<u8>>()?;
@@ -596,6 +646,7 @@ pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
         .into_iter()
         .map(|part| {
             (
+                ns,
                 part,
                 sql::generation_to_sql(Generation::from_random_bytes(rng.bytes())),
             )
@@ -603,16 +654,17 @@ pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
         .collect();
     sql::execute_values(
         x,
-        Sql::new("WITH fresh (part_key, generation) AS ("),
+        Sql::new("WITH fresh (namespace_id, part_key, generation) AS ("),
         rows,
-        2,
+        3,
         ") UPDATE big_automata_parts
              SET generation = (
                  SELECT fresh.generation
                    FROM fresh
-                  WHERE fresh.part_key = big_automata_parts.part_key
+                  WHERE fresh.namespace_id = big_automata_parts.namespace_id
+                    AND fresh.part_key = big_automata_parts.part_key
              )
-           WHERE part_key IN (SELECT part_key FROM fresh)",
+           WHERE (namespace_id, part_key) IN (SELECT namespace_id, part_key FROM fresh)",
     )
     .await
 }

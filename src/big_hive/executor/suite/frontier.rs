@@ -5,16 +5,19 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead as _;
+use big_automata::part_store::PartStoreWrite as _;
 use big_automata_rpc_core::ObjKey;
-use big_automata_sqlite::SqlitePartStore;
+use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
+use sqlite_rs::SqliteDb as _;
 
 use super::Doc;
 use super::Rig;
 use super::fresh_db;
 use super::head;
 use super::tree;
+use crate::HiveNamespaces as _;
 use crate::document::Landed;
 use crate::executor::Frontier;
 use crate::executor::FrontierOutcome;
@@ -111,10 +114,12 @@ fn the_frontier_row_is_written_only_if_the_tree_is_where_the_heads_were_computed
 }
 
 /// Law 6, both halves. The frontier is a member of exactly the frontier-scope parts of the parts
-/// its document's object is in (so a local reader lists frontiers by group part), and of the
-/// group part itself, which a peer is served, it is not.
+/// its document's object is in (so a local reader lists frontiers by group part), in the heads
+/// namespace; the served docs namespace, where the group part a peer is served lives, holds no
+/// row of it.
 #[test]
-fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_in_them() {
+fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_in_the_docs_namespace()
+ {
     block_on(async {
         let rig = Rig::on(fresh_db().await).await;
         rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
@@ -125,7 +130,14 @@ fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_
             [frontier_part(&super::group()), frontier_all_part()].into(),
             "the frontier is in the frontier scope of the group and the hive-wide one, and nowhere else"
         );
-        assert!(!parts.contains(&super::group()));
+        assert!(
+            rig.parts
+                .obj_states(&[super::frontier_obj(0)])
+                .await
+                .unwrap()[0]
+                .is_none(),
+            "the served docs namespace holds no row of the frontier"
+        );
         let object = rig
             .parts
             .obj_states(&[super::doc_obj(0)])
@@ -144,11 +156,10 @@ fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_
 fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
     block_on(async {
         let db = fresh_db().await;
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -426,5 +437,111 @@ fn a_frontier_of_a_document_in_no_group_part_is_listed_by_the_hive_wide_frontier
             [frontier_all_part()].into(),
             "listed by the hive-wide part alone: the lane is no group's"
         );
+    });
+}
+
+/// The docs namespace and the heads namespace are two key spaces: an object of the docs
+/// namespace keyed exactly like a frontier (and one that starts with the `frontier/` the heads
+/// used to be spelled with) is another object than the frontier, whatever a plan says of it.
+/// Before the namespaces split, the first of them *was* the frontier.
+#[test]
+fn an_object_of_the_docs_namespace_keyed_like_a_frontier_is_not_the_frontier() {
+    block_on(async {
+        let rig = Rig::on(fresh_db().await).await;
+        let lookalikes = [
+            super::frontier_obj(0),
+            ObjKey::new(&[b"frontier/".as_slice(), &[0u8; 32]].concat()),
+        ];
+        let mut tx = rig.parts.begin().await.unwrap();
+        rig.parts
+            .set_payloads(
+                &mut tx,
+                lookalikes
+                    .iter()
+                    .map(|key| (key.clone(), serde_json::json!("docs")))
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        rig.parts
+            .add_members(
+                &mut tx,
+                &lookalikes
+                    .iter()
+                    .map(|key| (key.clone(), super::extra_part()))
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+
+        assert_eq!(frontier_of(&rig, 0).await, written(&[1], 1));
+        assert_eq!(
+            rig.frontier(0).await.unwrap().1,
+            [frontier_part(&super::group()), frontier_all_part()].into(),
+            "the frontier is in the heads namespace's parts alone"
+        );
+        for key in &lookalikes {
+            let state = rig
+                .parts
+                .obj_states(std::slice::from_ref(key))
+                .await
+                .unwrap()
+                .remove(0)
+                .expect("the docs namespace still holds its own object");
+            assert_eq!(state.content.unwrap().0, serde_json::json!("docs"));
+            assert_eq!(state.parts, [super::extra_part()].into());
+        }
+    });
+}
+
+/// A write commits a document's tree arrival marker (docs namespace) and its frontier row (heads
+/// namespace) in one transaction, so both rows carry the same rev: the executor's one `Tx` is
+/// passed to two namespace handles, and a rev is the store's, not a namespace's.
+#[test]
+fn a_tree_change_and_its_frontier_row_commit_at_one_rev_across_two_namespaces() {
+    block_on(async {
+        let db = fresh_db().await;
+        let parts = crate::declared::open_parts(
+            db.clone(),
+            Arc::new(web_time::Instant::now),
+            big_automata::kit::Rng::os(),
+        )
+        .await
+        .unwrap();
+        let trees =
+            SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes).publishing(parts);
+        let rig = Rig::over(db, trees, super::fixture_individual()).await;
+        // an earlier commit, so the revs are past the first one and a shared rev is no accident
+        rig.run(vec![Doc::new(1).commits(&[0]).frontier(&[1], 0)])
+            .await;
+        rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+
+        let (docs, heads) = (rig.parts.namespace_id(), rig.parts.heads().namespace_id());
+        assert_ne!(docs, heads, "two namespaces");
+        let x = rig.db.begin_read().await.unwrap();
+        let in_docs = crate::sqlite::queries::member_rev(
+            &x,
+            docs,
+            crate::sedimentree::arrivals_part().blob(),
+            crate::sedimentree::arrival_obj(&tree(0)).blob(),
+        )
+        .await
+        .unwrap();
+        let in_heads = crate::sqlite::queries::member_rev(
+            &x,
+            heads,
+            frontier_all_part().blob(),
+            super::frontier_obj(0).blob(),
+        )
+        .await
+        .unwrap();
+        sqlite_rs::Database::end_read(x).await.unwrap();
+        assert_eq!(in_docs, in_heads, "one commit, one rev");
+        assert!(in_docs > 1, "the second plan's rev");
     });
 }

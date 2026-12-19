@@ -8,6 +8,3 @@
 pub(crate) use sqlite_rs::Database;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub(crate) use sqlite_rs::WebDb as Database;
-
-/// The write transaction of [`Database`].
-pub(crate) type Tx = <Database as sqlite_rs::SqliteDb>::Write;

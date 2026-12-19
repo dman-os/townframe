@@ -16,6 +16,7 @@ test-support = ["big_cartridges_core/test-support"]
 [dependencies]
 #
 # internal
+keyhive_sqlite.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
 big_automata.workspace = true
@@ -57,7 +58,6 @@ serde_json.workspace = true
 data-encoding.workspace = true
 tracing.workspace = true
 ed25519-dalek.workspace = true
-keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }

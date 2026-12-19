@@ -129,7 +129,7 @@ use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata_rpc::PeerRpcClient;
 use big_automata_rpc::serve::ReplayBinding;
-use big_automata::part_store::PartStoreServe;
+use big_automata::part_store::PartStoreHost as HostsParts;
 use big_automata_rpc::serve::SyncRpcBinding;
 use big_automata_rpc::serve::boot;
 use big_automata_rpc_core::PeerKey;
@@ -517,7 +517,7 @@ impl<D: SqliteDb> IrohHive<D> {
     /// names again. What a peer may read of `store` is `store`'s policy's to say, not the hive's.
     pub fn serve_part_store<S>(&self, individual: Identifier, store: S) -> PartStoreHost
     where
-        S: PartStoreServe + Clone + Send + Sync + 'static,
+        S: HostsParts,
     {
         assert!(
             self.shared

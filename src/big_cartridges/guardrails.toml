@@ -22,6 +22,11 @@ features = []
 
 [builds.native]
 
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
+
 [migrations]
 "src/big_cartridges/sqlite/migrations/001_registry.sql" = "8a2480f77b299f20724e539daf8e4f202692952ce57b83b0f1ab601f7bbf0058"
 "src/big_cartridges/sqlite/migrations/002_cartridge_rename.sql" = "c711ce3a8b06f2c5bd0eef7292cae09d5049b922c726253901a306ea5236f752"

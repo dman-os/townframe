@@ -9,7 +9,7 @@
 //! # Nouns
 //!
 //! * **Session**: one target set the server holds for one client, named by a client-chosen
-//!   [`big_automata_rpc_core::replay::SessionId`]. A client keeps one session per peer. A server may forget a session at
+//!   [`big_automata_rpc_core::replay::SessionId`]. A client keeps one session per (peer, namespace). A server may forget a session at
 //!   any time (TTL, restart); the client then opens a new one.
 //! * **Target**: a [`big_automata_rpc_core::replay::Route`] (a part, or a single object) held in a session under a
 //!   client-chosen [`big_automata_rpc_core::replay::TargetId`]. Ids are never reused within a session.
@@ -127,6 +127,21 @@
 //!     this way, and a target that is not permitted is `Refused` as before. This is what lets a
 //!     drop and a recreation that no refusal falls between be seen at all. It is not modelled in
 //!     `spec/session.qnt`, which abstracts the log of a route to a counter.
+//!
+//! **Namespaces**
+//!
+//! 16. *A session is one namespace's.* An update that opens a session names the
+//!     [`Namespace`](big_automata_rpc_core::Namespace) it belongs to, and every route added to it
+//!     is a part or object of that namespace. A later update, a round and a close of the session
+//!     name the same namespace, and one that names another is answered as for a session the
+//!     server does not hold (`UnknownSession`; a close does nothing), so a client can neither
+//!     read another namespace through a session it holds nor learn that one exists. A
+//!     namespace the server does not hold, and one it holds local-only, are refused like an
+//!     unknown part: every addition is refused, every round answers every target `Refused`. The
+//!     client keeps one session per (peer, namespace), which is the driver-per-backend model
+//!     (law 6 of the driver): sessions of different namespaces never touch each other's rounds.
+//!     "Peer" is the remote individual (the principal), and law 14's cap on sessions counts a
+//!     principal's sessions across all namespaces.
 //!
 //! **Limits**
 //!

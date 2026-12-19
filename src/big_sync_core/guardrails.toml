@@ -15,3 +15,8 @@ features = ["schemars", "automerge", "test-support", "uniffi"]
 [builds.wasm32-wasip3]
 default_features = false
 features = ["automerge"]
+
+[builds.wasm32-unknown-unknown]
+features = ["automerge"]
+required_features = []
+default_features = false

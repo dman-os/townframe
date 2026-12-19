@@ -113,7 +113,11 @@ impl Sim {
             self.remote.close(self.sync.client.session_id());
         }
         self.session += 1;
-        self.sync = PeerSync::new(self.shape.config.clone(), Uuid::from_u128(self.session));
+        self.sync = PeerSync::new(
+            self.shape.config.clone(),
+            crate::part_store::laws::NAMESPACE.clone(),
+            Uuid::from_u128(self.session),
+        );
         let parts: Vec<(PartKey, Option<PeerCursor>)> = self
             .wanted_parts
             .iter()

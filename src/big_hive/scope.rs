@@ -33,7 +33,7 @@
 //!   ([`FrontierOutcome::OutOfScope`](crate::executor::FrontierOutcome)), so a publication that
 //!   was in flight when the scope narrowed cannot land after it. The frontier object of a document
 //!   is a member of the frontier-scope part ([`frontier_part`](crate::executor::frontier_part)) of
-//!   its in-scope group parts only.
+//!   its in-scope group parts only, in the local-only heads namespace.
 //!
 //! # Changing the scope
 //!

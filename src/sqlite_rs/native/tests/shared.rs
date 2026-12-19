@@ -5,8 +5,19 @@ fn runtime() -> SqliteRuntime {
     runtime_on(EXECUTION)
 }
 
+/// Native behaviour under `EXECUTION`, so the browser rules stay off whatever the environment
+/// says: several of these tests assert what the mode changes (a snapshot beside the writer).
 fn db(migrations: &[Migration<'static>]) -> test_support::TestDb {
-    test_support::db_on(EXECUTION, migrations).expect("test db")
+    test_support::db_with(
+        RuntimeConfig {
+            execution: EXECUTION,
+            workers: 2,
+            web_rules: false,
+            ..RuntimeConfig::default()
+        },
+        migrations,
+    )
+    .expect("test db")
 }
 
 #[tokio::test]

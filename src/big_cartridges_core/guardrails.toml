@@ -13,3 +13,8 @@ features = ["schemars"]
 features = ["schemars", "test-support"]
 
 [builds.wasm32-wasip3]
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true

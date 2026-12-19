@@ -17,7 +17,7 @@ use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::laws;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::replay::responder::Responder;
@@ -69,11 +69,11 @@ pub(super) struct View {
 }
 
 pub(super) struct Remote {
-    store: MemoryPartStore,
+    store: NamespacedMemoryStore,
     /// The generations every store of this peer mints, in order: a seed replays the same ones.
     mints: Arc<AtomicU64>,
     oracle: PartOracle,
-    responder: Responder<MemoryPartStore, Expired>,
+    responder: Responder<NamespacedMemoryStore, Expired>,
     server: ReplayServer,
     parts: Vec<PartKey>,
     /// The view after each commit that stamped a row; absent revs read as the last one below.
@@ -105,7 +105,7 @@ pub(super) struct Remote {
 
 /// A copy of everything that is the peer's data, as a backup holds it.
 struct Saved {
-    store: MemoryPartStore,
+    store: NamespacedMemoryStore,
     oracle: PartOracle,
     views: BTreeMap<Rev, View>,
     row_rev: BTreeMap<(ObjKey, PartKey), Rev>,
@@ -115,7 +115,11 @@ struct Saved {
 impl Remote {
     pub(super) fn new(parts: &[PartKey], objs: &[ObjKey], summary_cap: usize) -> Self {
         let mints = Arc::<AtomicU64>::default();
-        let store = MemoryPartStore::deterministic(Arc::clone(&mints));
+        let store = crate::part_store::laws::memory_store_with(
+            Arc::new(crate::kit::Instant::now),
+            Some(Arc::clone(&mints)),
+            &crate::part_store::laws::NAMESPACE,
+        );
         Self {
             mints,
             responder: Responder::new(store.clone(), Expired),
@@ -157,7 +161,7 @@ impl Remote {
         Self::generation_in(&self.store, part)
     }
 
-    fn generation_in(store: &MemoryPartStore, part: &PartKey) -> Option<Generation> {
+    fn generation_in(store: &NamespacedMemoryStore, part: &PartKey) -> Option<Generation> {
         block_on(store.part_summaries(&me(), &[(part.clone(), 0)]))
             .unwrap()
             .remove(0)
@@ -166,7 +170,7 @@ impl Remote {
 
     /// The peer's server restarts around `store`: its sessions are gone and its responder
     /// serves the new files.
-    fn serve(&mut self, store: MemoryPartStore) {
+    fn serve(&mut self, store: NamespacedMemoryStore) {
         self.responder = Responder::new(store.clone(), Expired);
         self.store = store;
         self.server = default();
@@ -183,7 +187,11 @@ impl Remote {
     /// the old log.
     pub(super) fn lose_data(&mut self) {
         self.leave_ghosts();
-        let store = MemoryPartStore::deterministic(Arc::clone(&self.mints));
+        let store = crate::part_store::laws::memory_store_with(
+            Arc::new(crate::kit::Instant::now),
+            Some(Arc::clone(&self.mints)),
+            &crate::part_store::laws::NAMESPACE,
+        );
         self.oracle = PartOracle::default();
         self.views = Self::blank_views(&self.parts);
         self.row_rev = default();
@@ -398,7 +406,10 @@ impl Remote {
     pub(super) fn close(&mut self, session_id: big_automata_rpc_core::replay::SessionId) {
         self.server.close(
             &me(),
-            &big_automata_rpc_core::replay::CloseSession { session_id },
+            &big_automata_rpc_core::replay::CloseSession {
+                namespace: crate::part_store::laws::NAMESPACE.clone(),
+                session_id,
+            },
         );
     }
 

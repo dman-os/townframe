@@ -238,7 +238,11 @@ impl Rig {
 
     pub(super) fn with(config: Config) -> Self {
         Self {
-            sync: PeerSync::new(config, Uuid::from_u128(7)),
+            sync: PeerSync::new(
+                config,
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(7),
+            ),
             now: Instant::now(),
         }
     }

@@ -162,8 +162,9 @@ pub(super) fn rev_from_sql(rev: i64) -> Rev {
 /// The local part of the trees this hive holds, equivalent to old `big_repo`'s `/seds`: one marker
 /// object ([`arrival_obj`]) per tree, written in the transaction that first writes the tree. A
 /// worker tails it to learn of arrivals and removals. **Nobody is ever granted it**, so no peer is
-/// served or replayed it (the `frontier_part` precedent: the part store has one namespace of
-/// parts, and a part nobody may read is local by construction).
+/// served or replayed it (it stays in the served docs namespace under a key prefix, and a part nobody
+/// may read is local by construction; the heads and the access feed, which had the same
+/// convention, are local-only namespaces now).
 pub fn arrivals_part() -> PartKey {
     PartKey::new(b"local-scope/trees")
 }

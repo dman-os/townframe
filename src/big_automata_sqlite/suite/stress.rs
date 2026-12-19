@@ -79,6 +79,7 @@ use big_automata::long_poll::Timer;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
 use big_automata::replay::server::MAX_SESSIONS_PER_CLIENT;
@@ -121,17 +122,18 @@ fn node_key(index: usize) -> PeerKey {
 struct Serving {
     store: Store,
     cursors: SqlitePeerCursors<Database>,
-    server: Arc<InProcessServer<Store, Time>>,
+    server: Arc<InProcessServer<SqlitePartStore<Database>, Time>>,
 }
 
 impl Serving {
     /// Open (or reopen) the node's file.
     async fn open(path: &Path, time: &Time) -> Res<Arc<Self>> {
         let db = RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE);
-        let store = Store::open(db.clone(), time.clock(), super::rng(), SqliteAccessRows).await?;
+        let hosted = super::open_store_on(db, time.clock()).await?;
+        let store = hosted.ns(&NAMESPACE);
         Ok(Arc::new(Self {
-            server: Arc::new(InProcessServer::new(store.clone(), time.clone())),
-            cursors: SqlitePeerCursors::new(db),
+            server: Arc::new(InProcessServer::new(hosted, time.clone())),
+            cursors: store.peer_cursors(),
             store,
         }))
     }
@@ -243,7 +245,7 @@ impl Link {
 /// minutes). Drivers that all acted as one shared principal pooled those abandoned sessions of
 /// every node into one cap, and the pairs that reached it were refused with `Limit` until the
 /// TTL passed, which is long after the run's convergence and inside its quiet window.
-type Wire = InProcessClient<Store, Time>;
+type Wire = InProcessClient<SqlitePartStore<Database>, Time>;
 
 // # The backend
 
@@ -471,6 +473,7 @@ impl Cluster {
             serving
                 .store
                 .policy()
+                .expect("a served namespace has its policy")
                 .grant(
                     &mut tx,
                     &parts
@@ -518,8 +521,12 @@ impl Cluster {
         let backend = Arc::new(NodeBackend::new(serving.store.clone()).await?);
         let mut pulls = BTreeMap::new();
         for from in (0..self.plan.nodes).filter(|&from| from != at) {
-            let mut config =
-                DriverConfig::new(node_key(from), BACKEND, big_automata::kit::Rng::os());
+            let mut config = DriverConfig::new(
+                node_key(from),
+                NAMESPACE.clone(),
+                BACKEND,
+                big_automata::kit::Rng::os(),
+            );
             config.min_backoff = Duration::from_millis(100);
             config.max_backoff = Duration::from_secs(2);
             let (driver, driver_loop) = PeerDriver::start(

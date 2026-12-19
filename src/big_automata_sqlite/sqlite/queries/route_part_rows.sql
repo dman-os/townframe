@@ -1,4 +1,5 @@
 -- name: route_part_rows :many
+-- param: namespace_id i64
 -- param: part_key Vec<u8>
 -- param: lo_rev i64
 -- param: lo_obj Vec<u8>
@@ -11,7 +12,8 @@ SELECT obj_key
      , live
      , added_at
   FROM big_automata_members
- WHERE part_key = :part_key
+ WHERE namespace_id = :namespace_id
+   AND part_key = :part_key
    AND (rev, obj_key) >= (:lo_rev, :lo_obj)
    AND (:with_tie OR (rev, obj_key) != (:lo_rev, :lo_obj))
    AND rev <= :hi
