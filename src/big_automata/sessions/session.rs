@@ -50,7 +50,12 @@
 //! After every flush:
 //!
 //! 1. **Caps hold.** At most `per_peer` sessions to one peer and `total` overall are past
-//!    admission (`Dialing`, `Open`, `Idle`, or `Wanted` and admitted).
+//!    admission (`Dialing`, `Open`, `Idle`, or `Wanted` and admitted), **defaults not counted**:
+//!    a default is the connection a peer made to one of our principals. Inbound connections are
+//!    bounded at the embedder's accept, which does not exist yet (C69 in
+//!    `docs/scratch/big-hive-remaining-work.md`), and the caps bound only the sessions dialed on need. A peer connected
+//!    as three principals has three defaults whatever the caps are, and a cap that counted them
+//!    would leave the third principal with no session, and its routes with none to ride.
 //! 2. **Only what is wanted.** A session exists only if it is needed, is a connected peer's
 //!    default, is idle within its grace, or has a dial out.
 //! 3. **Grace.** An idle session is closed at the first flush at or after its deadline, and
@@ -61,7 +66,7 @@
 //!    only if it is still wanted and its peer connected, and a lost one not before its backoff.
 //! 6. **One dial per session**, and none to a peer that is not connected.
 //! 7. **Admitted promptly.** A wanted session whose peer is connected and which fits under
-//!    the caps is admitted at the next flush, defaults first.
+//!    the caps is admitted at the next flush, defaults first; a default always fits.
 //! 8. **No close without an open.** [`Command::Close`] is for sessions that were open or idle.
 
 use std::collections::BTreeMap;
@@ -115,6 +120,11 @@ struct Entry {
     /// Not admitted before this: the backoff of a lost session.
     retry_at: Option<Instant>,
     opened_at: Option<Instant>,
+    /// Admitted as a default: the connection it is the session of was made by the peer, so it takes
+    /// no slot of the caps, which bound only sessions dialed on need. Inbound connections are to be
+    /// bounded at the embedder's accept, which does not exist yet (C69 in
+    /// `docs/scratch/big-hive-remaining-work.md`).
+    exempt: bool,
 }
 
 impl Entry {
@@ -125,6 +135,11 @@ impl Entry {
     /// Past admission: it holds a slot under the caps.
     fn holds_slot(&self) -> bool {
         !matches!(self.phase, Phase::Wanted { admitted: false })
+    }
+
+    /// Past admission and not exempt: it counts against the caps.
+    fn counts(&self) -> bool {
+        self.holds_slot() && !self.exempt
     }
 }
 
@@ -360,6 +375,14 @@ where
         }
     }
 
+    /// Whether the session counts against the caps: it is past admission and was not admitted as a
+    /// default.
+    pub fn counted(&self, peer: &P, principal: &L) -> bool {
+        self.entries
+            .get(&(peer.clone(), principal.clone()))
+            .is_some_and(Entry::counts)
+    }
+
     pub fn phase(&self, peer: &P, principal: &L) -> Option<Phase> {
         self.entries
             .get(&(peer.clone(), principal.clone()))
@@ -381,6 +404,7 @@ where
             lost: 0,
             retry_at: None,
             opened_at: None,
+            exempt: false,
         })
     }
 
@@ -419,10 +443,10 @@ where
 
     /// Admit wanted sessions to the dialing queue while the caps allow, defaults first.
     fn admit(&mut self, now: Instant) {
-        let mut total = self.entries.values().filter(|e| e.holds_slot()).count();
+        let mut total = self.entries.values().filter(|e| e.counts()).count();
         let mut per_peer: BTreeMap<P, usize> = BTreeMap::new();
         for ((peer, _), entry) in &self.entries {
-            if entry.holds_slot() {
+            if entry.counts() {
                 *per_peer.entry(peer.clone()).or_default() += 1;
             }
         }
@@ -439,6 +463,14 @@ where
         candidates.sort();
         let mut admitted = vec![];
         for (_, key) in candidates {
+            // A default is the connection itself, made by the peer: the caps bound only the sessions
+            // dialed on need, and inbound connections are bounded at the embedder's accept (which
+            // does not exist yet, C69 in docs/scratch/big-hive-remaining-work.md), so a cap must not starve it (a peer connected as three
+            // of our principals has three).
+            if self.entries[&key].default {
+                admitted.push((key, true));
+                continue;
+            }
             let held = per_peer.entry(key.0.clone()).or_default();
             let full = total >= self.cfg.total || *held >= self.cfg.per_peer;
             // planted: the caps are not enforced
@@ -449,14 +481,15 @@ where
             }
             total += 1;
             *held += 1;
-            admitted.push(key);
+            admitted.push((key, false));
         }
-        for key in admitted {
+        for (key, exempt) in admitted {
             let task = self.dials.replace(now, key.clone(), ());
             debug_assert!(task.is_some());
             let entry = self.entries.get_mut(&key).expect(ERROR_IMPOSSIBLE);
             entry.phase = Phase::Wanted { admitted: true };
             entry.retry_at = None;
+            entry.exempt = exempt;
         }
     }
 
@@ -465,7 +498,7 @@ where
     fn check(&self) {
         let mut per_peer: BTreeMap<&P, usize> = BTreeMap::new();
         for ((peer, _), entry) in &self.entries {
-            if entry.holds_slot() {
+            if entry.counts() {
                 *per_peer.entry(peer).or_default() += 1;
             }
             assert!(entry.wanted() || !matches!(entry.phase, Phase::Wanted { .. }));
@@ -475,6 +508,6 @@ where
             }
         }
         assert!(per_peer.values().all(|n| *n <= self.cfg.per_peer));
-        assert!(self.entries.values().filter(|e| e.holds_slot()).count() <= self.cfg.total);
+        assert!(self.entries.values().filter(|e| e.counts()).count() <= self.cfg.total);
     }
 }

@@ -232,3 +232,12 @@ ceiling = 2
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_SEND_DISCARDED"
+path = "src/big_hive/facade/plan.rs"
+symbol = "module::BigHive < D >::write_docs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a founding plan's answer goes through a caller's one-shot; a closed receiver means the caller dropped its future before the plan ended, and the plan runs to its end all the same (the directory is settled or released inside the task), so there is nobody to tell"
+reference = "docs/scratch/big-hive-runtime.md"

@@ -200,7 +200,7 @@ impl<D: SqliteDb> World<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            GroupPartPolicy,
+            GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -423,6 +423,14 @@ impl crate::cipher::Cipher for Mine {
 
     fn settle(&self, token: u64, applied: bool) {
         self.handle.settle(token, applied);
+    }
+
+    async fn commit_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        self.handle.commit_plan(op, writes).await
     }
 
     async fn decrypt(

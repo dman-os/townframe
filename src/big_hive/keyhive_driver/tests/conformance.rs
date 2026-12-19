@@ -140,7 +140,7 @@ impl Subject for Strict {
             .rig
             .plan(vec![Doc::new(DOC as u8).if_epoch(prepared.epoch)])
             .await;
-        commit.keyhive = prepared.rows.clone();
+        commit.keyhive = std::collections::BTreeMap::from([(self.rig.who, prepared.rows.clone())]);
         self.rig.exec.execute(commit).await.unwrap()
     }
 

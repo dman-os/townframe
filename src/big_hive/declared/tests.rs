@@ -48,7 +48,7 @@ impl Rig {
             db.clone(),
             std::sync::Arc::new(web_time::Instant::now),
             Rng::os(),
-            GroupPartPolicy,
+            GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -92,7 +92,7 @@ impl Rig {
     /// The policy's verdict, in a snapshot of its own.
     async fn verdict(&self, part: &PartKey, who: Identifier) -> Verdict {
         let snapshot = self.db.begin_read().await.unwrap();
-        let verdict = GroupPartPolicy
+        let verdict = GroupPartPolicy::default()
             .verdict(&snapshot, part, &PeerKey::new(&who.to_bytes()))
             .await
             .unwrap();

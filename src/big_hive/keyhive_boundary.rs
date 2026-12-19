@@ -118,6 +118,13 @@
 //! settle and no law 10 wait), and the transaction commits or rolls back as one like any locked
 //! operation (law 2). The machine's model (`spec/boundary.qnt`) therefore needs no state for it.
 //!
+//! The same holds for a founding that also carries the writes of a plan (the keyhive driver's
+//! docs, "A founding in a plan"): those writes are already encrypted by the shared path and
+//! already settled-or-not by the caller, and the run only adds their rows to the transaction, so
+//! they are inside `Run` and `Commit` as well and the model needs no state for them either. A
+//! write that finds its document's epoch moved refuses the run, which is the refusal path of any
+//! locked operation (rollback, reopen, release).
+//!
 //! # Hydration and eviction
 //!
 //! A document is `NotLoaded`, `Loading` or `Loaded` (`Load`). Before any operation on a
@@ -460,6 +467,11 @@ pub enum Command {
         session: SessionId,
         events: Vec<EventId>,
     },
+    /// These events committed through this machine: the driver tells every *other* individual of
+    /// the hive ([`KeyhiveBoundary::told_by_sibling`]), because the machines share one store and
+    /// an event this individual learned is one every sibling with sessions may owe its peers. No
+    /// answer.
+    Told { events: Vec<EventId> },
     /// Abort a call in flight. Its outcome is still reported.
     Cancel { call: CallId },
     /// The answer to a [`KeyhiveBoundary::prepare_encrypt`].
@@ -822,6 +834,23 @@ impl KeyhiveBoundary {
     /// this holds (see the module docs).
     pub fn has_card(&self, session: SessionId) -> bool {
         self.cards.contains(&session)
+    }
+
+    /// Events committed through a sibling individual's machine (its [`Command::Told`]): they are
+    /// in the one store this machine's instance reads too, so its sessions may owe them to their
+    /// peers. Nothing is sent from here: they join each session's pending set and go through
+    /// the same debounce and [`Command::Eligible`] question as our own, which is what keeps the
+    /// private ones from sessions whose principal or our individual has no standing. Not
+    /// republished (no [`Command::Told`]), so a commit is told once per sibling and never
+    /// echoes back.
+    pub fn told_by_sibling(&mut self, events: &[EventId]) {
+        if self.trapped {
+            return;
+        }
+        for peer in self.peers.values_mut() {
+            peer.pending.extend(events.iter().copied());
+            peer.dirty = true;
+        }
     }
 
     /// The hub saw another process move the document's version row: whatever keyhive holds of it

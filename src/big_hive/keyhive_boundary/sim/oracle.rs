@@ -290,6 +290,7 @@ impl Oracle {
                 );
             }
             Command::Cancel { .. }
+            | Command::Told { .. }
             | Command::Encrypted { .. }
             | Command::Decrypted { .. }
             | Command::EpochKeyed { .. } => {}

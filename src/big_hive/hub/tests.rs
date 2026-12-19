@@ -1364,3 +1364,105 @@ fn a_round_with_no_contact_card_waits_for_the_card_and_not_for_a_backoff() {
     h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
     assert_eq!(h.retries.next_due(), None);
 }
+
+/// **Routed** (audit 142, F2): a peer connected as every principal of a hive has a session as
+/// each, and a hive of more connections than the caps has them all. The caps bound the sessions
+/// the Hub dials on need; a default is the connection the embedder made, so it takes no slot.
+///
+/// Why the models missed it: they had one identity per peer, and the first extension to several
+/// (`p9_a_peer_connected_as_two_principals_...`, and the sessions sim) used two, which is the
+/// default per-peer cap, so a cap that counted defaults was never reached.
+#[test]
+fn a_peer_connected_as_every_principal_of_a_hive_has_a_session_as_each() {
+    let config = Config::default();
+    let (per_peer, total) = (config.sessions.per_peer, config.sessions.total);
+    let mut h = hub_with(config);
+    let now = Instant::now();
+    let principals = u8::try_from(per_peer + 1).unwrap();
+    for principal in 0..principals {
+        h.peer_connected(1, principal, u64::from(principal) + 1);
+    }
+    let dialed = |out: &[Command<u8, u8>]| {
+        let mut dialed: Vec<_> = out
+            .iter()
+            .filter_map(|c| match c {
+                Command::Dial {
+                    peer, principal, ..
+                } => Some((*peer, *principal)),
+                _ => None,
+            })
+            .collect();
+        dialed.sort();
+        dialed
+    };
+    assert_eq!(
+        dialed(&flush(&mut h, now)),
+        (0..principals).map(|p| (1, p)).collect::<Vec<_>>(),
+        "a session per principal the peer is connected as"
+    );
+
+    // more connections than the total
+    let mut h = hub_with(Config::default());
+    let peers = u8::try_from(total / 2 + 1).unwrap();
+    for peer in 0..peers {
+        for principal in 0..2 {
+            h.peer_connected(
+                peer,
+                principal,
+                u64::from(peer) * 2 + u64::from(principal) + 1,
+            );
+        }
+    }
+    assert_eq!(
+        dialed(&flush(&mut h, now)).len(),
+        usize::from(peers) * 2,
+        "every default is dialed, past the total"
+    );
+}
+
+/// **Card fan-out** (audit 142, F6): the contact card of a peer is the hive's, so taking it as one
+/// individual starts the round of every principal the peer is connected as that failed for want
+/// of it, and no round of one that did not.
+///
+/// Why the models missed it: a missing card made a round wait for the card only since the card was
+/// made the retry's replacement, and the test of that
+/// (`a_round_with_no_contact_card_waits_for_the_card_and_not_for_a_backoff`) has one principal; the
+/// stress introduces cards pairwise, so each individual takes its own copy and no sibling is left
+/// waiting on another's.
+#[test]
+fn a_card_taken_as_one_principal_starts_the_rounds_of_the_peer_that_wait_for_it() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    for principal in 0..3 {
+        h.peer_connected(1, principal, u64::from(principal) + 1);
+    }
+    h.keyhive_wanted(&1, &0, None);
+    h.keyhive_wanted(&1, &1, None);
+    let calls = rounds_started(&flush(&mut h, t0));
+    assert_eq!(
+        calls.len(),
+        2,
+        "a round for each of the two principals asked"
+    );
+    for call in calls {
+        h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    }
+    flush(&mut h, t0);
+
+    // the card is taken (as whichever individual)
+    h.card_received(&1);
+    let started = flush(&mut h, t0);
+    let mut principals: Vec<_> = started
+        .iter()
+        .filter_map(|c| match c {
+            Command::StartRound { principal, .. } => Some(*principal),
+            _ => None,
+        })
+        .collect();
+    principals.sort();
+    assert_eq!(
+        principals,
+        vec![0, 1],
+        "both rounds that waited start, and the one that never ran does not"
+    );
+}

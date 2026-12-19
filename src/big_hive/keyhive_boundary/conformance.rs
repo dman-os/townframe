@@ -712,6 +712,8 @@ impl Rig {
         self.m.flush(self.now, &mut out);
         let commands: Vec<Value> = out
             .into_iter()
+            // the model is one individual; telling siblings is the driver's and has no edge in it
+            .filter(|command| !matches!(command, Command::Told { .. }))
             .map(|command| self.record(command))
             .collect();
         if self.m.is_trapped() {
@@ -827,8 +829,10 @@ impl Rig {
                 };
                 json!({"kind": "Trap", "arg": format!("{step:?}")})
             }
-            other
-            @ (Command::Eligible { .. } | Command::Notify { .. } | Command::Cancel { .. }) => {
+            other @ (Command::Eligible { .. }
+            | Command::Notify { .. }
+            | Command::Told { .. }
+            | Command::Cancel { .. }) => {
                 panic!("the model has no peers: {other:?}")
             }
         }

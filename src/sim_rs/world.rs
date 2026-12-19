@@ -30,6 +30,20 @@ impl World {
         let drawn = self.streams.fork("skew").fork(node).rng().next_u64() % span;
         i64::try_from(drawn).expect("a skew is small") - Self::MAX_SKEW_SECS
     }
+
+    /// Write the trace so far to `$SIM_TRACE_DIR/seed-<seed>-<name>.txt`, if that is set. The process
+    /// panic hook ends the process, so a run that fails leaves its trace by calling this before it
+    /// panics: a failing seed can then be diffed against a run that passed.
+    pub fn dump_trace(&self, name: &str) {
+        if let Some(dir) = std::env::var_os("SIM_TRACE_DIR") {
+            dump(
+                std::path::Path::new(&dir),
+                self.seed,
+                name,
+                &self.trace.snapshot(),
+            );
+        }
+    }
 }
 
 /// Run `scenario` to completion on a fresh `current_thread` runtime of `seed`: time is paused
@@ -69,6 +83,18 @@ where
     })
 }
 
+/// Write `trace`, one event a line, to `<dir>/seed-<seed>-<name>.txt`.
+fn dump(dir: &std::path::Path, seed: u64, name: &str, trace: &Trace) {
+    let lines: String = trace
+        .0
+        .iter()
+        .enumerate()
+        .map(|(index, event)| format!("#{index} {event}\n"))
+        .collect();
+    std::fs::write(dir.join(format!("seed-{seed}-{name}.txt")), lines)
+        .expect("the trace dump is writable");
+}
+
 /// Let every other ready task run one step before this one continues: one turn of the runtime's run
 /// queue. `tokio::task::yield_now` is not that: it defers this task until the runtime has run
 /// everything that could run, so a pipeline that crosses several tasks finishes in one yield. A
@@ -100,17 +126,7 @@ where
     // to diff beside a divergence
     if let Some(dir) = std::env::var_os("SIM_TRACE_DIR") {
         for (name, trace) in [("first", &first), ("second", &second)] {
-            let lines: String = trace
-                .0
-                .iter()
-                .enumerate()
-                .map(|(index, event)| format!("#{index} {event}\n"))
-                .collect();
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("seed-{seed}-{name}.txt")),
-                lines,
-            )
-            .expect("the trace dump is writable");
+            dump(std::path::Path::new(&dir), seed, name, trace);
         }
     }
     if let Some(divergence) = first.first_divergence(&second) {
