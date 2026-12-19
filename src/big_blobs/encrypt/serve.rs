@@ -630,13 +630,11 @@ mod tests {
             let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
             let sql = runtime.ephemeral(&[])?;
             let roots = PairRoots::boot(sql.clone()).await?;
-            sql.execute_batch(&format!(
-                "CREATE TRIGGER reject_virtual_provenance BEFORE INSERT ON {rejected_table}
-                 BEGIN
-                     SELECT RAISE(ABORT, 'rejected local provenance');
-                 END;"
-            ))
-            .await?;
+            sqlite_rs::Sql::new("CREATE TRIGGER reject_virtual_provenance BEFORE INSERT ON ")
+                .ident(rejected_table)
+                .push(" BEGIN SELECT RAISE(ABORT, 'rejected local provenance'); END;")
+                .execute(&sql)
+                .await?;
             let (memory, virtuals) =
                 iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
             let store = Store::from(memory);

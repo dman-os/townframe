@@ -88,6 +88,7 @@ pub(super) fn plan(
         }],
         certificates: vec![],
         keyhive: std::collections::BTreeMap::from([(who, change.rows.clone())]),
+        rows: None,
         parts: Default::default(),
     }
 }

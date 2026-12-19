@@ -118,15 +118,18 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     write(&a, doc, "third", "wrote").await;
     until_stores_what_the_owner_does(&relay, &a, doc).await;
 
-    let handle = relay.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let read = handle.with_document_read(|doc| doc.get_heads()).await;
+    let handle = relay.get_doc(&doc).await.unwrap();
+    let read = handle.read(|doc| doc.get_heads()).await;
     assert!(
         matches!(read, Err(Rejected::Unreadable)),
         "a node with only Relay standing does not read the document"
     );
     drop(handle);
     let state = relay.doc_head_state(&doc).await.unwrap();
-    assert_eq!(state.frontier_rev, 0, "a relay never publishes a frontier");
+    assert_eq!(
+        state.automerge_heads_rev, 0,
+        "a relay never publishes a frontier"
+    );
     assert!(state.tree_rev > 0);
     a.shutdown().await;
     relay.shutdown().await;
@@ -189,7 +192,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
     let object = ObjKey::new(&doc.to_bytes());
     for node in [&owner, &relay, &reader] {
-        let store = node.frontier_part_store();
+        let store = node.automerge_heads_part_store();
         let frontier_state = store
             .obj_states(std::slice::from_ref(&frontier))
             .await
@@ -216,9 +219,9 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             let mut wanted: std::collections::BTreeSet<_> = object_parts
                 .iter()
                 .filter(|part| **part != crate::sedimentree::object_lane_part())
-                .map(crate::BigHive::<sqlite_rs::Database>::frontier_part)
+                .map(crate::BigHive::<sqlite_rs::Database>::automerge_heads_part)
                 .collect();
-            wanted.insert(crate::BigHive::<sqlite_rs::Database>::frontier_all_part());
+            wanted.insert(crate::BigHive::<sqlite_rs::Database>::automerge_heads_all_part());
             assert_eq!(listed, wanted, "frontiers are listed by group part");
             assert!(!wanted.is_empty());
         }
@@ -238,7 +241,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         .expect("the request is well formed")
     };
     let group_part: Vec<big_automata_rpc_core::PartKey> = owner
-        .frontier_part_store()
+        .automerge_heads_part_store()
         .obj_states(std::slice::from_ref(&object))
         .await
         .unwrap()
@@ -256,7 +259,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     for node in [&owner, &relay] {
         for asker in [&reader, &relay] {
             for part in &group_part {
-                let local = crate::BigHive::<sqlite_rs::Database>::frontier_part(part);
+                let local = crate::BigHive::<sqlite_rs::Database>::automerge_heads_part(part);
                 assert!(
                     ask(node, asker, local).await.is_empty(),
                     "a peer was told of a frontier-scope part"

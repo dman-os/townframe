@@ -13,7 +13,7 @@
 //! # The laws judged after each quiet phase
 //!
 //! - **Convergence.** Every pair of nodes that may read a document (by the script's own access
-//!   model) agrees on its materialized heads and on its value ([`BigDocHandle::with_document_read`]),
+//!   model) agrees on its materialized heads and on its value ([`BigDocHandle::read`]),
 //!   and every one has caught up to what is stored ([`BigHive::doc_head_state`]: published frontier
 //!   at the tree's revision). Equal heads imply equal values.
 //! - **Tree parity.** Every node that stands on a document and is joined to a reader by a chain
@@ -143,7 +143,6 @@ use super::super::nodes::sim::with_statement_delay;
 use super::super::rounds::Cuttable;
 use crate::Connection;
 use crate::DocEdit;
-use crate::DocLookup;
 use crate::document::Rejected;
 use crate::ephemeral::Filter;
 use futures::FutureExt;
@@ -224,13 +223,13 @@ async fn observe(node: &Acting, doc: DocumentId, with_tokens: bool) -> Result<Ob
     if node.doc_head_state(&doc).await.is_none() {
         return Err(Unready::NotHeld);
     }
-    let handle = match node.get_doc(&doc).await.expect("the hive is not draining") {
-        DocLookup::Missing => return Err(Unready::NotHeld),
-        DocLookup::Ready(handle) => handle,
-    };
+    let handle = node.get_doc(&doc).await.expect("the hive is not draining");
+    if !handle.is_held().await {
+        return Err(Unready::NotHeld);
+    }
     let read = tokio::time::timeout(
         PROBE,
-        handle.with_document_read(move |doc| {
+        handle.read(move |doc| {
             let mut value = String::new();
             for key in doc.keys(ROOT) {
                 for (found, id) in doc.get_all(ROOT, &key).expect("a read of a key") {
@@ -1051,12 +1050,15 @@ impl Cluster {
 
     async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<sqlite_rs::Database> {
         let id = self.ledgers[doc].id;
-        self.who(node)
+        let handle = self
+            .who(node)
             .get_doc(&id)
             .await
-            .expect("the hive is not draining")
-            .into_ready(id)
-            .unwrap_or_else(|error| self.fail(format!("node {node} d{doc}: {error}")))
+            .expect("the hive is not draining");
+        if !handle.is_held().await {
+            self.fail(format!("node {node} d{doc}: not held by this hive"));
+        }
+        handle
     }
 
     async fn change_acl(&mut self, mask: &Mask) {
@@ -1179,7 +1181,7 @@ impl Cluster {
             .who(node)
             .doc_head_state(&self.ledgers[doc].id)
             .await
-            .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev);
+            .is_some_and(|state| state.tree_rev > 0 && state.automerge_heads_rev == state.tree_rev);
         let knows = self
             .who(node)
             .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))
@@ -1713,13 +1715,10 @@ impl Cluster {
         }
         let acting = self.who(node);
         let hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>> = &acting;
-        let DocLookup::Ready(handle) = hive
+        let handle = hive
             .get_doc(acting.me, &id, crate::OpenOptions::interested())
             .await
-            .expect("the hive is not draining")
-        else {
-            return;
-        };
+            .expect("the hive is not draining");
         self.interested.push((node, doc, handle));
         self.ever_interested.insert((node, doc));
         self.note(format!("individual {node} takes interest in d{doc}"));
@@ -2127,7 +2126,7 @@ impl Cluster {
                 match observe(&self.who(node), id, true).await {
                     Ok(obs) => {
                         let state = self.who(node).doc_head_state(&id).await.expect("held");
-                        if state.frontier_rev != state.tree_rev {
+                        if state.automerge_heads_rev != state.tree_rev {
                             pending
                                 .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
                         }

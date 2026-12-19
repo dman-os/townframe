@@ -213,24 +213,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/projection/tests.rs"
-symbol = "module::failed_cursor_write_rolls_back_parking_rows_frontier_and_route_revision"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/projection/tests.rs"
-symbol = "module::failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deletion"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
 path = "src/big_blobs/retention/tests.rs"
 symbol = "module::Harness::drawer"
 ceiling = 4

@@ -58,7 +58,6 @@ use automerge::ReadDoc as _;
 use automerge::transaction::Transactable as _;
 use big_hive::BigHive;
 use big_hive::Config;
-use big_hive::DocLookup;
 use big_hive::NewDoc;
 use big_hive::OpenOptions;
 use big_hive::ServingNode;
@@ -262,23 +261,21 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     ];
     let mut held = Vec::new();
     for doc in docs {
-        let DocLookup::Ready(handle) = hive
+        let handle = hive
             .get_doc(me, &doc, OpenOptions::default())
             .await
-            .expect("the hive runs")
-        else {
-            panic!("a document just founded is ready");
-        };
+            .expect("the hive runs");
         held.push(handle);
     }
     let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
         held.iter().map(move |handle| {
-            handle.with_document(move |tx| tx.put(ROOT, format!("k{i}"), format!("v{i}")))
+            handle.edit(big_hive::DocEdit::plain(move |tx| {
+                tx.put(ROOT, format!("k{i}"), format!("v{i}"))
+            }))
         })
     }));
-    let reads = futures::future::join_all(
-        (0..WRITES).map(|_| held[0].with_document_read(|doc| doc.keys(ROOT).count())),
-    );
+    let reads =
+        futures::future::join_all((0..WRITES).map(|_| held[0].read(|doc| doc.keys(ROOT).count())));
     let founded = futures::future::join_all((0..2).map(|_| hive.create_doc(me, NewDoc::default())));
     let (writes, reads, founded) = futures::join!(writes, reads, founded);
     for write in writes {
@@ -294,7 +291,7 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
         .collect();
     for handle in &held {
         let keys = handle
-            .with_document_read(|doc| doc.keys(ROOT).count())
+            .read(|doc| doc.keys(ROOT).count())
             .await
             .expect("the document reads");
         assert_eq!(keys, WRITES, "every write was read back");
@@ -343,6 +340,13 @@ impl Net {
                 hive.receive_keyhive_contact_card(me, &card)
                     .await
                     .expect("a hive takes a card");
+                // A node pulls the part of its own principal from a peer, which serves it only if it
+                // declared it, and once the group-part worker has derived it: introducing a peer
+                // declares its part, as `big_hive_iroh`'s two-hive e2e does. Without it the peer
+                // never learns the grants made to it, and its pulls are refused for want of a
+                // delegation.
+                hive.declare(&[Identifier::from(card.id())]).await;
+                hive.group_parts_ready().await;
                 Reply::Value { id, value: None }
             }
             NetworkOp::Dial { peer } => {
@@ -493,17 +497,17 @@ async fn answer_storage(
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive
+            let held = hive
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
-                .expect("the hive runs")
-            else {
+                .expect("the hive runs");
+            if held.availability().await == big_hive::Availability::Missing {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
                 };
-            };
-            held.with_document(move |tx| tx.put(ROOT, key, value))
+            }
+            held.edit(big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
                 .await
                 .expect("the write commits");
             Reply::Value { id, value: None }
@@ -513,18 +517,18 @@ async fn answer_storage(
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive
+            let held = hive
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
-                .expect("the hive runs")
-            else {
+                .expect("the hive runs");
+            if held.availability().await == big_hive::Availability::Missing {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
                 };
-            };
+            }
             let value = held
-                .with_document_read(move |doc| {
+                .read(move |doc| {
                     doc.get(ROOT, key)
                         .expect("a read of a key")
                         .map(|(value, _)| value.into_string().expect("a text value"))
@@ -561,6 +565,7 @@ async fn fetch_relay() -> iroh::RelayUrl {
 }
 
 pub async fn serve() {
+    trace_to_console();
     let scope = js_sys::global().unchecked_into::<DedicatedWorkerGlobalScope>();
     lead(&scope).await;
     sqlite_rs::install_opfs_pool(POOL_DIRECTORY, POOL_CAPACITY)
@@ -610,4 +615,41 @@ pub async fn serve() {
             &answer(&hive, &net, me, request.id, request.op).await,
         );
     }
+}
+
+/// The worker's `tracing` events at `INFO` and above, written to the browser console so a spec
+/// reads what the hive did (`page.on("console")`). The worker has no other subscriber.
+struct ConsoleLayer;
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let _ = write!(self.0, " {}={value:?}", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = format!("{} {}", event.metadata().level(), event.metadata().target());
+        event.record(&mut Fields(&mut line));
+        web_sys::console::log_1(&line.into());
+    }
+}
+
+fn trace_to_console() {
+    // The panic hook reports `Error().stack`, which V8 cuts at ten frames: too few to see who
+    // reached a panic through the executor.
+    js_sys::Error::set_stack_trace_limit(&wasm_bindgen::JsValue::from_f64(200.0));
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::registry()
+            .with(ConsoleLayer.with_filter(tracing_subscriber::filter::LevelFilter::INFO)),
+    )
+    .expect("the worker sets its subscriber once");
 }

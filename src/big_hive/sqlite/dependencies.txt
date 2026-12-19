@@ -1,0 +1,3 @@
+../../big_automata_sqlite
+../../keyline_sqlite
+../../keyhive_sqlite

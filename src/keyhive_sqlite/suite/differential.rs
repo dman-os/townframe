@@ -32,6 +32,7 @@ use super::content_key;
 use super::kek;
 use crate::MIGRATION_TABLE;
 use crate::MIGRATIONS;
+use crate::sqlite::queries;
 
 /// One operation of the store's surface, over indexes into [`POOL`]. A write names the pool's
 /// values by index, so a sequence re-adds what it already holds, and adds batches whose members
@@ -404,12 +405,12 @@ fn a_planted_defect_is_caught() {
     ];
     agree(&steps, None).expect("without a defect the stores agree");
 
-    let lose_an_edge = "DELETE FROM kh_cgka_op_pred WHERE (doc_id, digest, predecessor) = (SELECT doc_id, digest, predecessor FROM kh_cgka_op_pred LIMIT 1)";
-    let caught = agree(&steps, Some((0, lose_an_edge))).expect_err("a lost edge differs");
+    let caught =
+        agree(&steps, Some((0, queries::LOSE_A_CGKA_EDGE_SQL))).expect_err("a lost edge differs");
     assert!(caught.starts_with("after step 0"), "{caught}");
 
-    let lose_an_op = "DELETE FROM kh_prekey_op WHERE (individual_id, digest) = (SELECT individual_id, digest FROM kh_prekey_op LIMIT 1)";
-    let caught = agree(&steps, Some((1, lose_an_op))).expect_err("a lost operation differs");
+    let caught = agree(&steps, Some((1, queries::LOSE_A_PREKEY_OP_SQL)))
+        .expect_err("a lost operation differs");
     assert!(caught.starts_with("after step 1"), "{caught}");
 }
 

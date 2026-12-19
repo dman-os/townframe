@@ -69,7 +69,7 @@ impl SqliteAccessRows {
             .collect();
         sql::execute_values(
             tx.executor(),
-            "INSERT INTO big_automata_access (part_key, principal, level) ",
+            Sql::new("INSERT INTO big_automata_access (part_key, principal, level) "),
             rows,
             3,
             " ON CONFLICT (part_key, principal) DO UPDATE SET level = excluded.level",

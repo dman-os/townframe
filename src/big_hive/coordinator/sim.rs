@@ -522,6 +522,12 @@ impl Sim {
             Err(PlanError::AlreadyFounded) => {
                 unreachable!("the facade answers it before a plan is submitted")
             }
+            Err(PlanError::Absent(_)) => {
+                unreachable!("the simulation names no handle")
+            }
+            Err(PlanError::FoundingRefused | PlanError::Rows(_)) => {
+                unreachable!("the simulation submits no operation and no rows")
+            }
             Err(PlanError::Stale { .. }) => {
                 assert_eq!(committed, 0, "plan {plan} was stale and committed (law 7)");
             }

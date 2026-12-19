@@ -31,13 +31,13 @@ use crate::document::driver::Notified;
 type Handle = BigDocHandle<sqlite_rs::Database>;
 
 async fn handle(node: &Node, doc: DocumentId) -> Handle {
-    node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap()
+    node.get_doc(&doc).await.unwrap()
 }
 
 /// The heads of the handle's document now, sorted as a [`Notified`]'s are not promised to be.
 async fn heads(handle: &Handle) -> Vec<ChangeHash> {
     let mut heads = handle
-        .with_document_read(|doc| doc.get_heads())
+        .read(|doc| doc.get_heads())
         .await
         .expect("the node reads its own copy");
     heads.sort();
@@ -57,7 +57,7 @@ async fn next(events: &mut broadcast::Receiver<Notified>) -> Notified {
 /// Write `key` through `handle` and return the heads the document stands at once it commits.
 async fn put(handle: &Handle, key: &'static str) -> Vec<ChangeHash> {
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "value")))
         .await
         .expect("the write commits");
     heads(handle).await
@@ -78,7 +78,7 @@ async fn a_local_write_is_heard_once_in_order_as_local() {
     let a = Node::open(1).await;
     let doc = a.create_doc().await.unwrap();
     let handle = handle(&a, doc).await;
-    let mut events = handle.subscribe();
+    let mut events = handle.subscribe().await;
     let started = put(&handle, "started").await;
     until_heard(&mut events, &started).await;
 
@@ -87,7 +87,7 @@ async fn a_local_write_is_heard_once_in_order_as_local() {
         expected.push(put(&handle, key).await);
     }
     handle
-        .with_document(|_tx| Ok(()))
+        .edit(crate::DocEdit::plain(|_tx| Ok(())))
         .await
         .expect("an empty transaction commits");
     for key in ["four", "five"] {
@@ -117,7 +117,7 @@ async fn each_side_hears_the_others_writes_as_remote_and_its_own_as_local() {
     put(&ours, "started").await;
     assert_eq!(read(&b, &doc, "started").await.as_deref(), Some("value"));
     let theirs = handle(&b, doc).await;
-    let (mut a_events, mut b_events) = (ours.subscribe(), theirs.subscribe());
+    let (mut a_events, mut b_events) = (ours.subscribe().await, theirs.subscribe().await);
     // what was in flight before the subscribers looked is over once this write is heard
     let primed = put(&ours, "primed").await;
     until_heard(&mut b_events, &primed).await;
@@ -165,7 +165,7 @@ async fn concurrent_writes_are_heard_with_their_origins_and_end_at_the_same_head
     put(&ours, "started").await;
     assert_eq!(read(&b, &doc, "started").await.as_deref(), Some("value"));
     let theirs = handle(&b, doc).await;
-    let (mut a_events, mut b_events) = (ours.subscribe(), theirs.subscribe());
+    let (mut a_events, mut b_events) = (ours.subscribe().await, theirs.subscribe().await);
     let primed = put(&ours, "primed").await;
     until_heard(&mut a_events, &primed).await;
     until_heard(&mut b_events, &primed).await;
@@ -190,7 +190,7 @@ async fn a_subscriber_hears_its_document_and_no_other() {
     let a = Node::open(1).await;
     let (one, two) = (a.create_doc().await.unwrap(), a.create_doc().await.unwrap());
     let (first, second) = (handle(&a, one).await, handle(&a, two).await);
-    let mut events = first.subscribe();
+    let mut events = first.subscribe().await;
 
     put(&second, "elsewhere").await;
     put(&second, "elsewhere-again").await;
@@ -219,7 +219,7 @@ async fn a_resync_that_brings_nothing_is_not_heard() {
     put(&ours, "started").await;
     assert_eq!(read(&b, &doc, "started").await.as_deref(), Some("value"));
     let theirs = handle(&b, doc).await;
-    let mut events = theirs.subscribe();
+    let mut events = theirs.subscribe().await;
     let primed = put(&ours, "primed").await;
     until_heard(&mut events, &primed).await;
 

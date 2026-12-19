@@ -155,6 +155,7 @@ use crate::document::Work;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input as DocumentInput;
 use crate::document::driver::Reports;
+use crate::executor::Rows;
 use crate::translate::Directory;
 
 /// How many feed entries a step reads at most. A page may exceed it by one revision.
@@ -711,7 +712,7 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// ([`Catalog::writable`]): one the acting individual may not write refuses the whole plan
     /// with [`PlanError::Denied`], with nothing prepared or stored.
     pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
-        self.submit_with(writes, None).await
+        self.submit_with(writes, None, None).await
     }
 
     /// [`submit`](Self::submit) for a plan that also commits a locked keyhive operation in its
@@ -724,11 +725,13 @@ impl<O, P, L> HubHandle<O, P, L> {
         &self,
         mut writes: Vec<(DocId, Work<O>)>,
         op: Option<PlanOp>,
+        rows: Option<Rows>,
     ) -> Result<Answer<O>, Draining> {
         #[cfg(test)]
-        let delegate = writes.len() == 1 && op.is_none() && !self.through_coordinator;
+        let delegate =
+            writes.len() == 1 && op.is_none() && rows.is_none() && !self.through_coordinator;
         #[cfg(not(test))]
-        let delegate = writes.len() == 1 && op.is_none();
+        let delegate = writes.len() == 1 && op.is_none() && rows.is_none();
         if delegate {
             let (doc, work) = writes.pop().expect("one write");
             let held = self.open(doc).await?;
@@ -762,7 +765,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         if let Some(doc) = self.unwritable(&docs).await {
             return Ok(Err(PlanError::Denied { doc }));
         }
-        let answer = self.plans.submit(writes, op).await;
+        let answer = self.plans.submit(writes, op, rows).await;
         drop(held);
         Ok(answer)
     }

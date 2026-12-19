@@ -109,6 +109,10 @@ mod secret;
 mod session;
 mod store;
 
+#[expect(
+    dead_code,
+    reason = "the suites plant defects and probe rows through queries that nothing else calls, and the plan checks read some only as their SQL text"
+)]
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");

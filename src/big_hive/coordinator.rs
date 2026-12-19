@@ -141,6 +141,7 @@ use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
+use keyhive_core::principal::document::id::DocumentId;
 
 pub mod driver;
 #[cfg(test)]
@@ -170,8 +171,14 @@ impl Default for Config {
 }
 
 /// Why a plan did not commit. Nothing was changed.
+///
+/// `R` is what the caller's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with:
+/// the caller's own error in what [`write_docs`](crate::BigHive::write_docs) answers (`PlanError<E, E>`),
+/// `()` inside the hive, where the coordinator knows only that they refused and the facade holds
+/// the error, and [`Infallible`](std::convert::Infallible) in the answers of a write of one
+/// document, which carries no rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanError<O> {
+pub enum PlanError<O, R = ()> {
     /// A document could not prepare its part.
     Refused { doc: DocId, why: Rejected<O> },
     /// Keyhive refused to encrypt the change of `doc`: the writer may not write it.
@@ -183,12 +190,25 @@ pub enum PlanError<O> {
     /// The plan's founding names a reservation whose document this hive already holds: the plan
     /// that founded it committed.
     AlreadyFounded,
+    /// A document the plan names is not held by the hive (a handle opened before it arrived,
+    /// which [`BigDocHandle::ready`](crate::BigDocHandle::ready) waits for). Refused before the
+    /// plan took any lock, with nothing stored; the plan does not wait for the arrival, since
+    /// it would wait holding the documents it names.
+    Absent(DocumentId),
+    /// Keyhive refused the plan's founding (a parent it does not know, say): the shared leaf
+    /// `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
+    /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
+    /// stored.
+    FoundingRefused,
+    /// The plan's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with the caller's own
+    /// error, given back as it was. Nothing was stored.
+    Rows(R),
 }
 
-impl<O> PlanError<O> {
+impl<O, R> PlanError<O, R> {
     /// The same error with the caller's own failure ([`Rejected::Aborted`]) turned into another
     /// type.
-    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> PlanError<P> {
+    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> PlanError<P, R> {
         match self {
             PlanError::Refused { doc, why } => PlanError::Refused {
                 doc,
@@ -198,8 +218,35 @@ impl<O> PlanError<O> {
             PlanError::Failed => PlanError::Failed,
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::Absent(document) => PlanError::Absent(document),
+            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Rows(rows) => PlanError::Rows(rows),
         }
     }
+
+    /// The same error with what the rows failed with turned into another type.
+    pub fn map_rows<S>(self, convert: impl FnOnce(R) -> S) -> PlanError<O, S> {
+        match self {
+            PlanError::Refused { doc, why } => PlanError::Refused { doc, why },
+            PlanError::Denied { doc } => PlanError::Denied { doc },
+            PlanError::Failed => PlanError::Failed,
+            PlanError::Stale { doc } => PlanError::Stale { doc },
+            PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::Absent(document) => PlanError::Absent(document),
+            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
+        }
+    }
+}
+
+/// Why a plan's commit stopped for a reason of the plan itself (not a failure of the store and
+/// not a stale epoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStop {
+    /// Keyhive refused the plan's founding.
+    FoundingRefused,
+    /// The caller's rows refused.
+    RowsAborted,
 }
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
@@ -468,6 +515,25 @@ impl<O> Coordinator<O> {
                 self.abort(plan, error, None);
             }
         }
+    }
+
+    /// A [`Command::Commit`] stopped for a reason of the plan's own, and wrote nothing.
+    pub fn commit_stopped(&mut self, call: CallId, stop: CommitStop) {
+        let Some(plan) = self
+            .running
+            .iter()
+            .find_map(|(plan, running)| match &running.stage {
+                Stage::Committing { call: c, .. } if *c == call => Some(*plan),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let error = match stop {
+            CommitStop::FoundingRefused => PlanError::FoundingRefused,
+            CommitStop::RowsAborted => PlanError::Rows(()),
+        };
+        self.abort(plan, error, None);
     }
 
     /// The storage's answer to a [`Command::Commit`]: what each document's tree reported.

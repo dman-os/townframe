@@ -311,3 +311,51 @@ pub enum SqlError {
 }
 
 pub type SqlResult<T> = Result<T, SqlError>;
+
+/// The statements over a history table, by the builder because the table is named at runtime
+/// (every unit has its own). Native and the browser's `WebDb` run the same text, so the history
+/// they leave is the same.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "wasi"),
+    expect(
+        dead_code,
+        reason = "the wasip3 host applies migrations, not the guest"
+    )
+)]
+pub(crate) mod history_table {
+    use crate::Sql;
+
+    pub(crate) fn create(table: &str) -> Sql {
+        let mut sql = Sql::new("CREATE TABLE IF NOT EXISTS ");
+        sql.ident(table)
+            .push(" (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)");
+        sql
+    }
+
+    pub(crate) fn select(table: &str) -> Sql {
+        let mut sql = Sql::new("SELECT version, checksum FROM ");
+        sql.ident(table).push(" ORDER BY version");
+        sql
+    }
+
+    /// Binds `(version, name, checksum)` as the positional parameters `?1`, `?2` and `?3`.
+    pub(crate) fn insert(table: &str) -> Sql {
+        let mut sql = Sql::new("INSERT INTO ");
+        sql.ident(table)
+            .push(" (version, name, checksum) VALUES (?1, ?2, ?3)");
+        sql
+    }
+}
+
+/// Whether the history table named `:table_name` exists: one row, one boolean column. Its text is
+/// the checked file of the crate's own query unit, since only the history table's name varies
+/// and that is a bound value here.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "wasi"),
+    expect(
+        dead_code,
+        reason = "the wasip3 host applies migrations, not the guest"
+    )
+)]
+pub(crate) const MIGRATION_TABLE_EXISTS_SQL: &str =
+    include_str!("sqlite/queries/migration_table_exists.sql");

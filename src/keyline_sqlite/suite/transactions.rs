@@ -22,28 +22,22 @@ use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
 
 use super::fresh_db;
+use super::other_store;
 use super::sign;
 use crate::Error;
 use crate::SqliteKeyline;
 use crate::StoredFault;
+use crate::sqlite::queries;
 use sqlite_rs::SqliteDb;
 
 type Store = SqliteKeyline<(), Database>;
 
 async fn count(db: &impl QueryExecutor) -> i64 {
-    db.query("SELECT count(*) FROM keyline_certificates", ())
-        .await
-        .unwrap()
-        .one()
-        .unwrap()
+    queries::certificate_count(db).await.unwrap()
 }
 
 async fn stored_version(db: &impl QueryExecutor) -> i64 {
-    db.query("SELECT version FROM keyline_meta", ())
-        .await
-        .unwrap()
-        .one()
-        .unwrap()
+    queries::stored_version(db).await.unwrap()
 }
 
 async fn members(store: &Store, subject: u8) -> BTreeMap<Identifier, Power> {
@@ -118,20 +112,14 @@ fn a_rolled_back_batch_is_invisible_and_leaves_the_version_alone() {
 fn a_grant_commits_and_rolls_back_with_the_rows_of_other_stores() {
     block_on(async {
         let db = fresh_db();
-        db.execute_batch("CREATE TABLE sedimentree_parts (part TEXT NOT NULL)")
+        db.apply_migrations(other_store::MIGRATION_TABLE, other_store::MIGRATIONS)
             .await
             .unwrap();
         let store = Store::new(db.clone());
-        let other_rows = || async {
-            db.query("SELECT count(*) FROM sedimentree_parts", ())
-                .await
-                .unwrap()
-                .one::<i64>()
-                .unwrap()
-        };
+        let other_rows = || async { other_store::part_count(&db).await.unwrap() };
 
         let tx = db.begin_write().await.unwrap();
-        tx.execute("INSERT INTO sedimentree_parts VALUES ('discarded')", ())
+        other_store::insert_part(&tx, "discarded".to_owned())
             .await
             .unwrap();
         let staged = store.insert_in(&tx, root()).await.unwrap();
@@ -140,7 +128,7 @@ fn a_grant_commits_and_rolls_back_with_the_rows_of_other_stores() {
         assert_eq!((other_rows().await, count(&db).await), (0, 0));
 
         let tx = db.begin_write().await.unwrap();
-        tx.execute("INSERT INTO sedimentree_parts VALUES ('kept')", ())
+        other_store::insert_part(&tx, "kept".to_owned())
             .await
             .unwrap();
         let staged = store.insert_in(&tx, root()).await.unwrap();
@@ -269,15 +257,9 @@ fn a_row_modified_outside_the_backend_fails_the_query_that_reads_it() {
         let store = Store::new(db.clone());
         Keyline::<Local>::insert(&store, root()).await.unwrap();
         // A signature byte flipped on disk.
-        db.execute(
-            "UPDATE keyline_certificates
-                SET signed = CAST(substr(signed, 1, length(signed) - 1)
-                          || CASE substr(signed, -1) WHEN x'00' THEN x'01' ELSE x'00' END AS BLOB)
-              WHERE kind = 0 AND audience = ?",
-            vec![sqlite_rs::SqlValue::Blob(id(OWNERS).to_bytes().to_vec())],
-        )
-        .await
-        .unwrap();
+        queries::flip_signature_byte(&db, id(OWNERS).to_bytes().to_vec())
+            .await
+            .unwrap();
         let reopened = Store::new(db);
         // The materialized evaluation is trusted (it was derived from verified certificates at
         // insert); a query that evaluates certificates it reads, as a subset must, verifies them.

@@ -36,16 +36,16 @@ pub fn push_values<T: BindTuple>(sql: &mut Sql, rows: impl IntoIterator<Item = T
     }
 }
 
-/// Execute `head`, then the rows as `VALUES`, then `tail`, once per batch of rows.
+/// Execute `head` (a builder holding the statement's fixed prefix), then the rows as `VALUES`, then `tail`, once per batch of rows.
 pub async fn execute_values<T: BindTuple>(
     executor: &impl Executor,
-    head: &str,
+    head: Sql,
     rows: Vec<T>,
     width: usize,
     tail: &str,
 ) -> Res<()> {
     for chunk in chunk_rows(rows, width, 0) {
-        let mut sql = Sql::new(head);
+        let mut sql = head.clone();
         push_values(&mut sql, chunk);
         sql.push(tail);
         sql.execute(executor).await?;

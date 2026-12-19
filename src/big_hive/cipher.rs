@@ -200,6 +200,7 @@ use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::Executed;
 use crate::executor::KeyhiveRows;
+use crate::executor::Rows;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::PlanStop;
 use crate::translate::Genesis;
@@ -344,6 +345,7 @@ pub trait Cipher {
         &self,
         op: &PlanOp,
         writes: Vec<Write>,
+        rows: Option<Rows>,
     ) -> impl Future<Output = Result<Executed, PlanStop>> + Send;
 }
 

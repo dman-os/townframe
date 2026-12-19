@@ -1,4 +1,5 @@
 use super::*;
+use crate::portable::history_table;
 
 pub fn migration_status<'sql>(
     connection: &RusConnection,
@@ -11,15 +12,13 @@ pub fn migration_status<'sql>(
     );
     validate_migrations(migrations)?;
     let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        crate::portable::MIGRATION_TABLE_EXISTS_SQL,
         [table],
         |row| row.get(0),
     )?;
     let mut applied = Vec::new();
     if exists {
-        let mut statement = connection.prepare(&format!(
-            "SELECT version, checksum FROM \"{table}\" ORDER BY version"
-        ))?;
+        let mut statement = connection.prepare(history_table::select(table).as_parts().0)?;
         let records = statement.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -58,13 +57,7 @@ fn apply_migrations(
             transaction.commit()?;
             continue;
         }
-        transaction.execute_batch(&format!(
-            "CREATE TABLE IF NOT EXISTS \"{table}\" (
-                 version INTEGER PRIMARY KEY
-               , name TEXT NOT NULL
-               , checksum TEXT NOT NULL
-             )"
-        ))?;
+        transaction.execute_batch(history_table::create(table).as_parts().0)?;
         super::authorize(&transaction, false);
         let applied = transaction.execute_batch(migration.sql);
         transaction.authorizer(
@@ -72,7 +65,7 @@ fn apply_migrations(
         );
         applied?;
         transaction.execute(
-            &format!("INSERT INTO \"{table}\" (version, name, checksum) VALUES (?1, ?2, ?3)"),
+            history_table::insert(table).as_parts().0,
             rusqlite::params![migration.version, migration.name, checksum(migration.sql)],
         )?;
         transaction.commit()?;

@@ -863,16 +863,12 @@ async fn named_metadata_creation_replays_on_both_roots(point: CrashPoint) {
                 matches!(op(error), DrawersError::Storage(message) if message.contains("injected crash")),
                 "{root:?} {point:?}"
             );
-            let doc_id: String = node
-                .sql
-                .query(
-                    "SELECT doc_id FROM big_cabinet_commands WHERE command_id = ?",
-                    (request.command.as_str(),),
-                )
-                .await
-                .unwrap()
-                .one()
-                .unwrap();
+            let doc_id = crate::drawer::sqlite::command_doc_id(
+                &node.sql,
+                request.command.as_str().to_owned(),
+            )
+            .await
+            .unwrap();
             let doc_id: DocId = doc_id.parse().unwrap();
             let slot = meta_doc_key("notes", "archive").unwrap();
             let published = node.roster_datums(&root_doc).await.contains_key(&slot);

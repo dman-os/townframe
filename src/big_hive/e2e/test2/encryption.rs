@@ -95,8 +95,8 @@ async fn a_node_holding_the_tree_without_the_key_cannot_read_it() {
             .is_some_and(|state| state.loose_commits + state.fragments > 0)
     })
     .await;
-    let handle = relay.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let refused = handle.with_document_read(|doc| doc.get_heads().len()).await;
+    let handle = relay.get_doc(&doc).await.unwrap();
+    let refused = handle.read(|doc| doc.get_heads().len()).await;
     assert!(
         matches!(refused, Err(Rejected::Unreadable)),
         "a relay's read is refused: {:?}",

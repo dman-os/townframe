@@ -22,6 +22,7 @@ use crate::Error;
 use crate::Kek;
 use crate::SecretFault;
 use crate::StoredFault;
+use crate::sqlite::queries;
 
 type Fault = Result<(), Error>;
 
@@ -117,11 +118,7 @@ fn a_kek_rotation_rewraps_deks_without_touching_secret_rows() {
         let hive = Reopenable::new();
         fill(&hive.store).await;
         async fn sealed(db: &Database) -> String {
-            db.query("SELECT group_concat(hex(sealed)) FROM kh_key_pair", ())
-                .await
-                .unwrap()
-                .one::<String>()
-                .unwrap()
+            queries::sealed_secrets_hex(db).await.unwrap()
         }
         let before = sealed(&hive.db).await;
 
@@ -164,13 +161,14 @@ fn a_secret_row_moved_to_another_key_does_not_open() {
         // The first key pair's secret, under the second's public key, and a content key moved to
         // another document: each was sealed against the row it was in.
         let (a, b) = (POOL.key_pairs[0].0, POOL.key_pairs[1].0);
-        hive.db
-            .execute(
-                "UPDATE kh_key_pair SET sealed = (SELECT sealed FROM kh_key_pair WHERE public_key = ?), nonce = (SELECT nonce FROM kh_key_pair WHERE public_key = ?) WHERE public_key = ?",
-                (a.as_bytes().to_vec(), a.as_bytes().to_vec(), b.as_bytes().to_vec()),
-            )
-            .await
-            .unwrap();
+        queries::swap_key_pair_secret(
+            &hive.db,
+            a.as_bytes().to_vec(),
+            a.as_bytes().to_vec(),
+            b.as_bytes().to_vec(),
+        )
+        .await
+        .unwrap();
         let Err(Error::Secret { source, .. }) =
             KeyhiveStore::<Local, Ref>::load_key_pairs(&hive.store)
                 .await
@@ -183,23 +181,20 @@ fn a_secret_row_moved_to_another_key_does_not_open() {
         let hive = Reopenable::new();
         fill(&hive.store).await;
         let moved: Ref = [0xAB; 32];
-        hive.db
-            .execute(
-                "UPDATE kh_content_key SET content_ref = ? WHERE doc_id = ? AND content_ref = ?",
-                (
-                    keyhive_codec::traits::Encode::encode(&moved)
-                        .as_bytes()
-                        .to_vec(),
-                    keyhive_crypto::identifier::Identifier::from(POOL.docs[0])
-                        .to_bytes()
-                        .to_vec(),
-                    keyhive_codec::traits::Encode::encode(&POOL.refs[0])
-                        .as_bytes()
-                        .to_vec(),
-                ),
-            )
-            .await
-            .unwrap();
+        queries::move_content_key_ref(
+            &hive.db,
+            keyhive_codec::traits::Encode::encode(&moved)
+                .as_bytes()
+                .to_vec(),
+            keyhive_crypto::identifier::Identifier::from(POOL.docs[0])
+                .to_bytes()
+                .to_vec(),
+            keyhive_codec::traits::Encode::encode(&POOL.refs[0])
+                .as_bytes()
+                .to_vec(),
+        )
+        .await
+        .unwrap();
         let Err(Error::Secret { source, .. }) =
             KeyhiveStore::<Local, Ref>::get_cached_content_key(&hive.store, POOL.docs[0], &moved)
                 .await
@@ -225,11 +220,7 @@ fn a_modified_operation_row_is_an_error() {
             .await
             .unwrap();
         // One operation's frame stored under another's digest: it verifies, and is not that row.
-        hive.db
-            .execute(
-                "UPDATE kh_cgka_op SET signed = (SELECT signed FROM kh_cgka_op WHERE seq = 2) WHERE seq = 1",
-                (),
-            )
+        queries::copy_cgka_frame_over_first_row(&hive.db)
             .await
             .unwrap();
         let Err(Error::Stored { source, .. }) =
@@ -240,10 +231,7 @@ fn a_modified_operation_row_is_an_error() {
         assert!(matches!(source, StoredFault::Identity), "{source}");
 
         // A frame that is not one at all.
-        hive.db
-            .execute("UPDATE kh_cgka_op SET signed = X'00' WHERE seq = 1", ())
-            .await
-            .unwrap();
+        queries::garble_first_cgka_frame(&hive.db).await.unwrap();
         let Err(Error::Stored { source, .. }) =
             KeyhiveStore::<Local, Ref>::load_cgka_ops(&hive.store, pool.docs[0]).await
         else {

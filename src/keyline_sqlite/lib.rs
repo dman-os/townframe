@@ -54,6 +54,10 @@ mod store;
 mod stratum2;
 mod write;
 
+#[expect(
+    dead_code,
+    reason = "the suites probe rows and corrupt them through queries that nothing else calls"
+)]
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");

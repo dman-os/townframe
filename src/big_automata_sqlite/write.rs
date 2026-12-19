@@ -96,7 +96,8 @@ impl Flush {
             .collect();
         sql::execute_values(
             x,
-            "INSERT INTO big_automata_members (
+            Sql::new(
+                "INSERT INTO big_automata_members (
                    part_key
                  , buck
                  , obj_key
@@ -104,6 +105,7 @@ impl Flush {
                  , rev
                  , added_at
              ) ",
+            ),
             rows,
             6,
             " ON CONFLICT (part_key, buck, obj_key) DO UPDATE SET
@@ -147,7 +149,7 @@ impl Flush {
             .collect();
         sql::execute_values(
             x,
-            "WITH delta (obj_key, delta) AS (",
+            Sql::new("WITH delta (obj_key, delta) AS ("),
             counts,
             2,
             ") UPDATE big_automata_objs
@@ -312,7 +314,7 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
         .collect();
     sql::execute_values(
         x,
-        "INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, generation) ",
+        Sql::new("INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, generation) "),
         rows,
         3,
         "",
@@ -389,7 +391,7 @@ pub async fn set_payloads(
         .collect();
     sql::execute_values(
         x,
-        "INSERT INTO big_automata_objs (obj_key, payload, digest, part_count) ",
+        Sql::new("INSERT INTO big_automata_objs (obj_key, payload, digest, part_count) "),
         rows,
         4,
         " ON CONFLICT (obj_key) DO UPDATE SET
@@ -462,7 +464,7 @@ pub async fn add_members(
         .collect();
     sql::execute_values(
         x,
-        "INSERT OR IGNORE INTO big_automata_pending (obj_key, part_key) ",
+        Sql::new("INSERT OR IGNORE INTO big_automata_pending (obj_key, part_key) "),
         pending,
         2,
         "",
@@ -574,8 +576,11 @@ pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
         "big_automata_pending",
         "big_automata_parts",
     ] {
-        let mut delete = Sql::new(format!("DELETE FROM {table} WHERE part_key = "));
-        delete.bind(part.blob());
+        let mut delete = Sql::new("DELETE FROM ");
+        delete
+            .ident(table)
+            .push(" WHERE part_key = ")
+            .bind(part.blob());
         delete.execute(x).await?;
     }
     Ok(())
@@ -598,7 +603,7 @@ pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
         .collect();
     sql::execute_values(
         x,
-        "WITH fresh (part_key, generation) AS (",
+        Sql::new("WITH fresh (part_key, generation) AS ("),
         rows,
         2,
         ") UPDATE big_automata_parts

@@ -29,7 +29,7 @@
 //! A document's interest is an **object route** to each connected peer that stands over the
 //! document in our Keyline (`facade/content.rs`, "Routes"): the document's tree object, which
 //! the peer serves to whoever stands at Relay or above over the document, **whether or not any
-//! declared part of the peer holds it**. So a document granted to us outside every declared part
+//! indexed part of the peer holds it**. So a document granted to us outside every indexed part
 //! arrives through interest alone, and a change the peer makes to it follows for as long as the
 //! interest (and the Hub's grace after it) lasts. The route is asked again after a reconnect, is
 //! refused by a peer that does not serve it (no standing yet, or it does not hold the document),
@@ -37,9 +37,9 @@
 //! routed when a peer's standing over it reaches our Keyline: the node judges the subjects it
 //! wants again whenever a frame ingested keyhive events.
 //!
-//! A document a declared part already carries is fetched by the part's pull as well; the fetch
+//! A document an indexed part already carries is fetched by the part's pull as well; the fetch
 //! is one (a tree already held at the advertised heads settles without a pull), and the object
-//! route is what remains when the part is not declared.
+//! route is what remains when the part is not indexed.
 //!
 //! # When a group is ready
 //!

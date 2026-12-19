@@ -66,6 +66,10 @@ pub enum Reason {
     LegacyDebt,
     Generated,
     ContractTest,
+    /// Test code of a database driver whose subject is the SQL text itself (statement parsing,
+    /// transaction control, batch execution): the statements are the test's input, so they stay
+    /// inline. Only `ERROR_INLINE_SQL` may carry it, and only in test code.
+    DriverTest,
     SingleWriterActor,
     ArchitecturalException,
 }
@@ -97,6 +101,17 @@ impl Policy {
                 exemption.code
             );
             eyre::ensure!(exemption.ceiling > 0, "exemption ceiling must be positive");
+            eyre::ensure!(
+                exemption.class != Reason::DriverTest
+                    || (exemption.code == "ERROR_INLINE_SQL"
+                        && (exemption.symbol.split("::").any(|part| part == "tests")
+                            || exemption.path.split('/').any(|part| {
+                                part == "tests" || part.strip_suffix(".rs") == Some("tests")
+                            }))),
+                "exemption {}:{}: DRIVER_TEST covers only inline SQL in test code",
+                exemption.path,
+                exemption.symbol
+            );
             eyre::ensure!(
                 !exemption.path.contains('*') && !exemption.symbol.contains('*'),
                 "wildcard exemptions are not permitted"

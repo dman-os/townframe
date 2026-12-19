@@ -43,6 +43,13 @@ mod remove_doc;
 mod revoke;
 mod state;
 mod successor;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "generated SQL includes a command probe only the e2e tests call"
+    )
+)]
 pub(crate) mod sqlite {
     include!("drawer/sqlite/gen.rs");
 }

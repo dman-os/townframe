@@ -28,7 +28,6 @@ use super::nodes::Node;
 use super::nodes::until;
 use super::rounds::Cuttable;
 use crate::BigHive;
-use crate::DocLookup;
 use crate::Embedder as _;
 use crate::ServingNode;
 
@@ -154,16 +153,13 @@ impl Site {
     }
 
     pub(super) async fn write(&self, i: usize, doc: DocumentId, key: &'static str) {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
+            .unwrap();
         handle
-            .with_document(move |tx| tx.put(ROOT, key, "v"))
+            .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
             .await
             .expect("the individual writes");
     }
@@ -175,16 +171,17 @@ impl Site {
         doc: DocumentId,
         key: &'static str,
     ) -> Result<Option<String>, ()> {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
+            .unwrap();
+        // not held is `Err`; a held document is waited for while it hydrates
+        if !handle.is_held().await {
             return Err(());
-        };
+        }
         handle
-            .with_document_read(move |doc| {
+            .read(move |doc| {
                 doc.get(ROOT, key)
                     .unwrap()
                     .map(|(value, _)| value.into_string().unwrap())
@@ -199,16 +196,13 @@ impl Site {
 
     /// The actors of every change of `doc` the `i`th individual's view holds.
     async fn actors(&self, i: usize, doc: DocumentId) -> BTreeSet<automerge::ActorId> {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
+            .unwrap();
         handle
-            .with_document_read(|doc| {
+            .read(|doc| {
                 doc.get_changes(&[])
                     .iter()
                     .map(|change| change.actor_id().clone())
@@ -226,8 +220,8 @@ where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
     // each serves the part of the principal that pulls it: the same parts are declared on both
-    a.hive.declare(&[b.id(j)]).await;
-    b.hive.declare(&[a.id(i)]).await;
+    a.hive.index_group_parts(&[b.id(j)]).await;
+    b.hive.index_group_parts(&[a.id(i)]).await;
     connect(a, i, b, j, ours, theirs).await;
 }
 
@@ -330,16 +324,13 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     // b2 holds read only: its write is refused locally, and a change it authored regardless
     // (the refusal lifted for the test) is read by no other view, since a change whose author
     // never held Edit is withheld (backend.rs)
-    let DocLookup::Ready(handle) = h2
+    let handle = h2
         .hive
         .get_doc(h2.who[B2], &d2, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     let refused = handle
-        .with_document(|tx| tx.put(ROOT, "intrusion", "v"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "v")))
         .await;
     assert!(
         matches!(refused, Err(crate::coordinator::PlanError::Denied { .. })),
@@ -477,19 +468,14 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
 
 /// The public keys of every key pair each individual of `site` holds, from the rows.
 async fn key_pairs(site: &Site) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
-    let rows = site
-        .embedder
-        .db()
-        .query("SELECT individual_id, public_key FROM kh_key_pair", ())
+    let rows = crate::sqlite::queries::key_pair_publics(&site.embedder.db())
         .await
         .expect("the key pairs are listed");
     let mut by: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    for row in rows.rows {
-        let (who, public) = (
-            row.get::<Vec<u8>>("individual_id").unwrap(),
-            row.get::<Vec<u8>>("public_key").unwrap(),
-        );
-        by.entry(who).or_default().insert(public);
+    for row in rows {
+        by.entry(row.individual_id)
+            .or_default()
+            .insert(row.public_key);
     }
     by
 }
@@ -578,16 +564,13 @@ async fn law_9_a_burst_of_concurrent_writes_from_two_individuals_uses_distinct_a
             }
         }
     }
-    let DocLookup::Ready(handle) = site
+    let handle = site
         .hive
         .get_doc(site.who[0], &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     let seqs = handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             let mut seqs: BTreeMap<automerge::ActorId, Vec<u64>> = BTreeMap::new();
             for change in doc.get_changes(&[]) {
                 seqs.entry(change.actor_id().clone())
