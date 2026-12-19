@@ -345,7 +345,7 @@ fn every_statement_is_served_by_an_index() {
         let db = fresh_db();
         let lines = plan(
             &db,
-            "SELECT digest FROM kh_cgka_op_pred WHERE doc_id = ? AND predecessor = ?",
+            queries::CGKA_OP_DEPENDENTS_SQL,
             &[SqlValue::Blob(vec![0; 32]), SqlValue::Blob(vec![0; 32])],
         )
         .await

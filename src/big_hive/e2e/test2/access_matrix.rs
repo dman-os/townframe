@@ -19,7 +19,6 @@ use super::peek;
 use super::stored_anywhere;
 use super::try_write;
 use super::write;
-use crate::DocLookup;
 use crate::SyncDocError;
 use crate::coordinator::PlanError;
 
@@ -135,7 +134,7 @@ async fn standing_is_exactly_its_power(
     assert_eq!(read(&b, &doc, "title").await.as_deref(), Some("matrix"));
     // the standing reaches that document and no other
     assert!(
-        matches!(b.get_doc(&unrelated).await.unwrap(), DocLookup::Missing),
+        !b.get_doc(&unrelated).await.unwrap().is_held().await,
         "b is not told of a document it holds nothing of"
     );
 
@@ -170,7 +169,7 @@ async fn standing_is_exactly_its_power(
             "the owner holds b's commit and has caught up with its tree",
             async || {
                 let state = a.doc_head_state(&doc).await.unwrap();
-                state.loose_commits > before && state.frontier_rev >= state.tree_rev
+                state.loose_commits > before && state.automerge_heads_rev >= state.tree_rev
             },
         )
         .await;
@@ -262,11 +261,12 @@ async fn a_stranger_learns_nothing(connected_first: bool) {
         stranger.get_doc(&held).await.unwrap(),
         stranger.get_doc(&absent).await.unwrap(),
     );
-    assert!(matches!(asked_held, DocLookup::Missing));
+    assert!(!asked_held.is_held().await);
     assert!(
-        matches!(asked_absent, DocLookup::Missing),
+        !asked_absent.is_held().await,
         "a document that does not exist is refused exactly as one that is not the stranger's"
     );
+    drop((asked_held, asked_absent));
     assert!(stranger.doc_head_state(&held).await.is_none());
     assert!(stranger.doc_head_state(&absent).await.is_none());
     assert_eq!(stranger.doc_ids(), vec![control]);
@@ -307,7 +307,7 @@ async fn a_stranger_learns_nothing(connected_first: bool) {
     );
     for asked in [held, absent] {
         assert!(
-            matches!(stranger.get_doc(&asked).await.unwrap(), DocLookup::Missing),
+            !stranger.get_doc(&asked).await.unwrap().is_held().await,
             "a refused ask registered the document: {asked:?}"
         );
         assert!(stranger.doc_head_state(&asked).await.is_none(), "{asked:?}");

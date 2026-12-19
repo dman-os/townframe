@@ -26,6 +26,7 @@ mod conformance;
 mod demand;
 mod differential;
 mod direct;
+mod other_store;
 mod plans;
 mod reach;
 mod recording;

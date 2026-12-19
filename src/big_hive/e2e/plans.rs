@@ -29,7 +29,11 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
 
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                None,
+            )
             .await;
         assert_eq!(
             outputs(answer),
@@ -82,7 +86,11 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         world.backend.fail_next(Fail::Before);
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                None,
+            )
             .await;
         assert_eq!(answer, Err(PlanError::Failed));
         assert_eq!(
@@ -108,7 +116,11 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         // and a later plan commits
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                None,
+            )
             .await;
         outputs(answer);
         assert_eq!(world.commits(0).await.len(), 1);
@@ -132,7 +144,11 @@ fn a_stale_plan_encrypts_again_only_the_document_whose_epoch_moved() {
         world.cipher.bump_epoch_after_next_encryption(1);
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                None,
+            )
             .await;
         outputs(answer);
 
@@ -177,7 +193,11 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
         let before = dump(&world.db).await;
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                None,
+            )
             .await;
         assert_eq!(
             answer,
@@ -194,6 +214,177 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
         assert_eq!(world.commits(0).await.len(), 1);
 
         zero.close(h0);
+        drop((zero, one));
+        world.finish().await;
+    });
+}
+
+/// A table of the caller's own, in the hive's database, and the rows a plan writes into it: a
+/// closure that inserts `key`, counts its runs, and fails afterwards if `fail`.
+mod caller {
+    use super::*;
+    use crate::executor::Rows;
+    use sqlite_rs::SqliteDb as _;
+
+    pub(super) async fn table(db: &Database) {
+        db.write(|tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "CREATE TABLE caller_rows (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+                    (),
+                )
+                .await?;
+                Ok::<_, sqlite_rs::SqlError>(())
+            })
+        })
+        .await
+        .expect("the caller's table is made");
+    }
+
+    pub(super) async fn keys(db: &Database) -> Vec<String> {
+        let mut keys: Vec<String> = db
+            .read(|tx| {
+                Box::pin(async move {
+                    Ok::<_, sqlite_rs::SqlError>(
+                        tx.query("SELECT k FROM caller_rows", ())
+                            .await?
+                            .all::<(String,)>()?
+                            .into_iter()
+                            .map(|(key,)| key)
+                            .collect(),
+                    )
+                })
+            })
+            .await
+            .expect("the caller's rows read");
+        keys.sort();
+        keys
+    }
+
+    pub(super) fn rows(key: &'static str, runs: &Arc<AtomicUsize>, fail: bool) -> Rows {
+        let runs = Arc::clone(runs);
+        Rows::new::<Database>(move |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                tx.execute("INSERT INTO caller_rows (k, v) VALUES (?, 'v')", (key,))
+                    .await
+                    .expect("the caller's table takes the row");
+                if fail { Err(()) } else { Ok(()) }
+            })
+        })
+    }
+}
+
+/// **Rows** (C68): the caller's rows commit in the plan's own transaction, with its documents.
+#[test]
+fn a_plans_rows_commit_with_its_documents() {
+    local(async {
+        let mut world = World::real(&[0, 1]).await;
+        let (zero, one) = (world.start(0).await, world.start(1).await);
+        caller::table(&world.db).await;
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        let answer = world
+            .coordinator
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                Some(caller::rows("r", &runs, false)),
+            )
+            .await;
+        outputs(answer);
+
+        assert_eq!(caller::keys(&world.db).await, ["r"]);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(world.commits(0).await.len(), 1);
+        assert_eq!(world.commits(1).await.len(), 1);
+
+        drop((zero, one));
+        world.finish().await;
+    });
+}
+
+/// An error from the rows aborts the whole plan: no document changes and no row of the caller's
+/// remains (the rows were written after the plan's own, in the same transaction, which rolls
+/// back), and the plan answers [`PlanError::Rows`].
+#[test]
+fn a_plans_rows_that_fail_abort_the_whole_plan() {
+    local(async {
+        let mut world = World::real(&[0, 1]).await;
+        let (zero, one) = (world.start(0).await, world.start(1).await);
+        caller::table(&world.db).await;
+        let runs = Arc::new(AtomicUsize::new(0));
+        let before = dump(&world.db).await;
+
+        let answer = world
+            .coordinator
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                Some(caller::rows("r", &runs, true)),
+            )
+            .await;
+
+        assert_eq!(answer, Err(PlanError::Rows(())));
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "it ran, after the plan's rows"
+        );
+        assert_eq!(
+            dump(&world.db).await,
+            before,
+            "neither a document nor a row of the caller's changed"
+        );
+        // the documents were released: the same plan with rows that succeed commits
+        let answer = world
+            .coordinator
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                Some(caller::rows("r", &runs, false)),
+            )
+            .await;
+        outputs(answer);
+        assert_eq!(caller::keys(&world.db).await, ["r"]);
+
+        drop((zero, one));
+        world.finish().await;
+    });
+}
+
+/// A plan whose document's key epoch moved before its commit is encrypted again and committed
+/// again, so its rows are a closure that may be run again. The commit that finds the epoch moved
+/// stops before the rows (they run after the plan's checks), so the closure runs once, in the
+/// attempt that commits, and the caller's table holds one row: the stopped attempt wrote none.
+#[test]
+fn a_plans_rows_run_in_the_attempt_that_commits_after_an_epoch_moved() {
+    local(async {
+        let mut world = World::new().await;
+        let (zero, one) = (world.start(0).await, world.start(1).await);
+        caller::table(&world.db).await;
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        world.cipher.bump_epoch_after_next_encryption(1);
+        let answer = world
+            .coordinator
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                None,
+                Some(caller::rows("r", &runs, false)),
+            )
+            .await;
+        outputs(answer);
+
+        assert_eq!(world.backend.commits.load(Ordering::SeqCst), 2);
+        assert_eq!(world.cipher.encryptions_of(1), 2);
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "the attempt that found the epoch moved stopped before the rows"
+        );
+        assert_eq!(caller::keys(&world.db).await, ["r"]);
+
         drop((zero, one));
         world.finish().await;
     });

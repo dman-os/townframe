@@ -82,6 +82,8 @@ use crate::SqlError;
 use crate::SqlResult;
 use crate::SqlValue;
 use crate::SqliteDb;
+use crate::portable::MIGRATION_TABLE_EXISTS_SQL;
+use crate::portable::history_table;
 use crate::portable::judge_history;
 use crate::portable::validate_migrations;
 use crate::query::valid_identifier;
@@ -505,16 +507,10 @@ impl WebDb {
             if status[index].1 == MigrationState::Applied {
                 continue;
             }
-            tx.execute_batch(&format!(
-                "CREATE TABLE IF NOT EXISTS \"{table}\" (
-                     version INTEGER PRIMARY KEY
-                   , name TEXT NOT NULL
-                   , checksum TEXT NOT NULL
-                 )"
-            ))?;
+            tx.execute_batch(history_table::create(table).as_parts().0)?;
             tx.execute_batch(migration.sql)?;
             tx.execute(
-                &format!("INSERT INTO \"{table}\" (version, name, checksum) VALUES (?1, ?2, ?3)"),
+                history_table::insert(table).as_parts().0,
                 (
                     migration.version,
                     migration.name,
@@ -549,10 +545,7 @@ async fn history<'sql, Q: QueryExecutor>(
     migrations: &[Migration<'sql>],
 ) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
     let exists: bool = queries
-        .query(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-            (table,),
-        )
+        .query(MIGRATION_TABLE_EXISTS_SQL, (table,))
         .await?
         .rows
         .first()
@@ -560,13 +553,7 @@ async fn history<'sql, Q: QueryExecutor>(
         .get_at(0)?;
     let mut applied = Vec::new();
     if exists {
-        let rows = queries
-            .query(
-                &format!("SELECT version, checksum FROM \"{table}\" ORDER BY version"),
-                (),
-            )
-            .await?
-            .rows;
+        let rows = history_table::select(table).query(queries).await?.rows;
         for row in rows {
             applied.push((row.get_at::<i64>(0)?, row.get_at::<String>(1)?));
         }

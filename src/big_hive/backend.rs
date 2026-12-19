@@ -111,6 +111,7 @@ use crate::executor::Executed;
 use crate::executor::Executor;
 use crate::executor::Frontier;
 use crate::executor::PartRows;
+use crate::executor::Rows;
 use crate::executor::Stop;
 use crate::executor::Trap;
 use crate::executor::Verdict;
@@ -356,8 +357,13 @@ pub trait Backend {
     /// the document's Keyline, and only if someone is revoked, one scan of the tree's rows.
     fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = bool>;
 
-    /// Run the writes of one plan in one transaction.
-    fn commit(&self, writes: Vec<Write>) -> impl Future<Output = Result<Verdict, CommitFailed>>;
+    /// Run the writes of one plan in one transaction, and the caller's own `rows` in it after
+    /// them ([`Rows`]).
+    fn commit(
+        &self,
+        writes: Vec<Write>,
+        rows: Option<Rows>,
+    ) -> impl Future<Output = Result<Verdict, CommitFailed>>;
 }
 
 /// The stores of a hive's database behind [`Backend`].
@@ -857,7 +863,11 @@ where
         }
     }
 
-    async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
+    async fn commit(
+        &self,
+        writes: Vec<Write>,
+        rows: Option<Rows>,
+    ) -> Result<Verdict, CommitFailed> {
         // a plan may span views of several individuals: each one's sealed keyhive rows are
         // written under its own keys (the translator keeps them apart)
         let (docs, keyhive) = self.translator.plan(writes).await;
@@ -866,6 +876,7 @@ where
             certificates: Vec::new(),
             keyhive,
             parts: PartRows::default(),
+            rows,
         };
         Ok(self.executor.run_or_trap(plan, &self.trap).await)
     }
@@ -886,6 +897,7 @@ where
         &'a self,
         tx: &'a mut SqlitePartTx<D>,
         writes: Vec<Write>,
+        rows: Option<Rows>,
     ) -> BoxFuture<'a, Result<Written, Stop>> {
         Box::pin(async move {
             let (docs, keyhive) = self.translator.plan(writes).await;
@@ -894,6 +906,7 @@ where
                 certificates: Vec::new(),
                 keyhive,
                 parts: PartRows::default(),
+                rows,
             };
             let written = self.executor.write_into(tx, plan).await?;
             Ok(Box::new(written) as Written)

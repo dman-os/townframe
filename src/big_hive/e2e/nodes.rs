@@ -45,7 +45,6 @@ use crate::BigHive;
 use crate::Config;
 use crate::Connection;
 use crate::CreateError;
-use crate::DocLookup;
 use crate::Embedder as _;
 use crate::NewDoc;
 use crate::PeerRpc;
@@ -211,7 +210,7 @@ impl Acting {
     pub(super) async fn get_doc(
         &self,
         document_id: &DocumentId,
-    ) -> Result<DocLookup<BigDocHandle<Database>>, Draining> {
+    ) -> Result<BigDocHandle<Database>, Draining> {
         self.hive
             .get_doc(self.me, document_id, crate::OpenOptions::default())
             .await
@@ -634,8 +633,8 @@ pub(super) async fn introduce(a: &impl Peer, b: &impl Peer) {
     }
     // A node pulls the part of its own principal from a peer, which serves it only if it
     // declared it: the higher layer declares the same parts on both nodes.
-    a.declare(&[b.local_peer_id()]).await;
-    b.declare(&[a.local_peer_id()]).await;
+    a.index_group_parts(&[b.local_peer_id()]).await;
+    b.index_group_parts(&[a.local_peer_id()]).await;
     // a declared part is served once the worker has derived it (it is `Ready`)
     a.group_parts_ready().await;
     b.group_parts_ready().await;

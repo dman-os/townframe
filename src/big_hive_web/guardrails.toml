@@ -16,20 +16,6 @@ allow_external_api_types = false
 # The page only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]
 
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_hive_web/embedder.rs"
-symbol = "module::secrets"
-ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_hive_web/host.rs"
-symbol = "module::run"
-ceiling = 7
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
+[migrations]
+"src/big_hive_web/smoke/sqlite/migrations/001_smoke.sql" = "5c2dcb9094dfb3cbd686744f73fe8a13f3299a1f643e8b21b2075bd61aa9f9dd"
+"src/big_hive_web/secrets/sqlite/migrations/001_secret.sql" = "8ec7dd25e65cafa03e62e0be2e7580ca8bbc8d3780a2fec432d1f1439a69c435"

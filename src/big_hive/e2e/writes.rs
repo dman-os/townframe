@@ -520,6 +520,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                     certificates: Vec::new(),
                     keyhive,
                     parts: PartRows::default(),
+                    rows: None,
                 })
                 .await
                 .unwrap(),

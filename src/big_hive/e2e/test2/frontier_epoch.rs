@@ -65,7 +65,7 @@ impl Follower {
 
     /// Run the walk until it has nothing outstanding, against `node`'s frontier part store.
     async fn follow(&mut self, node: &Node) {
-        let store = node.frontier_part_store();
+        let store = node.automerge_heads_part_store();
         let object = frontier_key(self.doc);
         loop {
             let head = RevSource::latest_rev(&store).await.expect("the head reads");
@@ -166,8 +166,8 @@ async fn a_grant_with_unchanged_heads_gives_a_walker_a_frontier_of_the_new_epoch
         let state = owner.doc_head_state(&doc).await.unwrap();
         follower.seen.last().is_some_and(|frontier| {
             frontier.rev == state.tree_rev
-                && frontier.epoch == state.frontier_epoch
-                && state.frontier_rev == state.tree_rev
+                && frontier.epoch == state.automerge_heads_epoch
+                && state.automerge_heads_rev == state.tree_rev
         })
     })
     .await;
@@ -208,6 +208,6 @@ async fn a_grant_with_unchanged_heads_gives_a_walker_a_frontier_of_the_new_epoch
         after.tree_rev, before.tree_rev,
         "the grant wrote no content"
     );
-    assert_eq!(after.frontier_rev, before.frontier_rev);
-    assert_eq!(after.frontier_epoch, moved.epoch);
+    assert_eq!(after.automerge_heads_rev, before.automerge_heads_rev);
+    assert_eq!(after.automerge_heads_epoch, moved.epoch);
 }

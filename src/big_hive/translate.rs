@@ -577,6 +577,8 @@ pub(crate) fn landed(verdict: Result<Verdict, CommitFailed>) -> Outcome<Vec<(Doc
     match verdict {
         Ok(Verdict::Committed(executed)) => Outcome::Done(executed.landed()),
         Ok(Verdict::Stale { doc }) => Outcome::Stale { doc },
+        // the coordinator's own commit answers a rows refusal before it gets here
+        Ok(Verdict::RowsAborted) => unreachable!("only a plan's commit carries rows"),
         Err(CommitFailed) => Outcome::Failed,
     }
 }

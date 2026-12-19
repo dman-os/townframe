@@ -290,7 +290,7 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
 /// revision after it.
 pub(crate) async fn commit_remote(backend: &Faulty, write: Write) -> Rev {
     let verdict = backend
-        .commit(vec![write])
+        .commit(vec![write], None)
         .await
         .expect("the backend runs it");
     committed(verdict)

@@ -47,7 +47,6 @@ use super::nodes::Acting;
 use super::nodes::Node;
 use super::nodes::link;
 use super::nodes::until;
-use crate::DocLookup;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata::sync::rpc::RpcError;
 use big_automata_rpc_core::replay::CloseSession;
@@ -268,17 +267,12 @@ struct Scene {
 }
 
 async fn write(owner: &Node, doc: DocumentId, key: &'static str) {
-    let handle = owner
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("the owner holds it");
+    let handle = owner.get_doc(&doc).await.unwrap();
     handle
-        .with_document(move |tx| {
+        .edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, "value")?;
             Ok(())
-        })
+        }))
         .await
         .expect("the owner writes");
 }
@@ -451,16 +445,12 @@ async fn a_revocation_stops_a_relay_serving() {
 async fn one_copy_of_each_tree_serves_every_identity() {
     let scene = Scene::open().await;
     let db = scene.host.db();
-    let rows = async |sql: &str| -> i64 {
-        db.query(sql, ())
-            .await
-            .expect("the host's database answers")
-            .rows[0]
-            .get::<i64>("n")
-            .expect("a count")
-    };
-    let trees = rows("SELECT COUNT(*) AS n FROM sedimentree_trees WHERE live = 1").await;
-    let commits = rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await;
+    let trees = crate::sqlite::queries::live_tree_count(&db)
+        .await
+        .expect("the host's database answers");
+    let commits = crate::sqlite::queries::commit_count(&db)
+        .await
+        .expect("the host's database answers");
     assert_eq!(trees, 2, "D1 and D2 are one tree each, whoever serves them");
 
     // serving D2 through both identities, repeatedly, adds nothing to the store
@@ -470,18 +460,18 @@ async fn one_copy_of_each_tree_serves_every_identity() {
         }
     }
     assert_eq!(
-        rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await,
+        crate::sqlite::queries::commit_count(&db).await.unwrap(),
         commits
     );
     assert_eq!(
-        rows("SELECT COUNT(*) AS n FROM sedimentree_trees WHERE live = 1").await,
+        crate::sqlite::queries::live_tree_count(&db).await.unwrap(),
         2
     );
 
     // an update the host pulls is visible to every identity at once: R2 serves the new write
     write(&scene.u2, scene.d2, "three").await;
     until("the host pulls the write", async || {
-        rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await > commits
+        crate::sqlite::queries::commit_count(&db).await.unwrap() > commits
     })
     .await;
     let via_r2 = scene.prober2.fetch(&scene.r2, scene.tree(scene.d2)).await;
@@ -505,17 +495,12 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
     let hive = Acting::open(&embedder, 5).await;
     let doc = hive.create_doc().await.expect("founds a document");
     {
-        let handle = hive
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("holds it");
+        let handle = hive.get_doc(&doc).await.unwrap();
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("writes with no node");
     }
@@ -527,11 +512,9 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
         [hive.me],
         "the individual is loaded, not made again"
     );
-    let DocLookup::Ready(handle) = hive.get_doc(&doc).await.unwrap() else {
-        panic!("the document survived the restart");
-    };
+    let handle = hive.get_doc(&doc).await.unwrap();
     let read = handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k")
                 .unwrap()
@@ -574,15 +557,12 @@ pub(super) async fn read(
     doc: DocumentId,
     key: &'static str,
 ) -> Option<String> {
-    let DocLookup::Ready(handle) = hive
+    let handle = hive
         .get_doc(by, &doc, crate::OpenOptions::default())
         .await
-        .expect("the hive runs")
-    else {
-        panic!("the hive holds the document");
-    };
+        .expect("the hive runs");
     handle
-        .with_document_read(move |doc| {
+        .read(move |doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, key)
                 .unwrap()
@@ -650,16 +630,13 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 
     // A writes in its view, and B's view reads it: a change of the shared tree reaches every
     // view of the document
-    let DocLookup::Ready(through_a) = hive
+    let through_a = hive
         .get_doc(a, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("A holds the document");
-    };
+        .unwrap();
     assert_eq!(through_a.individual(), a);
     through_a
-        .with_document(|tx| tx.put(ROOT, "from_a", "1"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_a", "1")))
         .await
         .unwrap();
     until("B's view reads A's write", async || {
@@ -668,16 +645,13 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     .await;
 
     // B writes in its own, and A's view reads that
-    let DocLookup::Ready(through_b) = hive
+    let through_b = hive
         .get_doc(b, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("B holds the document");
-    };
+        .unwrap();
     assert_eq!(through_b.individual(), b);
     through_b
-        .with_document(|tx| tx.put(ROOT, "from_b", "2"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "2")))
         .await
         .unwrap();
     until("A's view reads B's write", async || {
@@ -687,7 +661,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 
     // the two views are two writers of one document: each change names the actor of its view
     let actors = through_a
-        .with_document_read(|doc| {
+        .read(|doc| {
             doc.get_changes(&[])
                 .iter()
                 .map(|change| change.actor_id().clone())
@@ -705,29 +679,23 @@ async fn an_individual_without_standing_does_not_read_the_document() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, c] = [who[0], who[1]];
     let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
-    let DocLookup::Ready(through_a) = hive
+    let through_a = hive
         .get_doc(a, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("A holds the document");
-    };
+        .unwrap();
     through_a
-        .with_document(|tx| tx.put(ROOT, "secret", "x"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "secret", "x")))
         .await
         .unwrap();
 
     // C holds the hive's copy of the tree and the Keyline, and has no standing: it is handed a
     // view that refuses it
-    let DocLookup::Ready(through_c) = hive
+    let through_c = hive
         .get_doc(c, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document, whoever asks");
-    };
+        .unwrap();
     let refused = through_c
-        .with_document(|tx| tx.put(ROOT, "intrusion", "y"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "y")))
         .await;
     assert!(refused.is_err(), "C may not write: {refused:?}");
     assert_eq!(
@@ -792,11 +760,9 @@ async fn a_peer_of_a_sibling_reads(link_late: bool) {
 
 /// Whether the individual reads the document's key `k` now.
 async fn reads(who: &Acting, doc: DocumentId) -> bool {
-    let DocLookup::Ready(handle) = who.get_doc(&doc).await.unwrap() else {
-        return false;
-    };
+    let handle = who.get_doc(&doc).await.unwrap();
     handle
-        .with_document_read(|doc| {
+        .try_read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k").unwrap().is_some()
         })
@@ -805,14 +771,9 @@ async fn reads(who: &Acting, doc: DocumentId) -> bool {
 }
 
 async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
-    let handle = who
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("it holds the document");
+    let handle = who.get_doc(&doc).await.unwrap();
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "value")))
         .await
         .expect("writes");
 }

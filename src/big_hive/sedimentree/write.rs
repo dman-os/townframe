@@ -224,20 +224,28 @@ impl Staged {
 
 /// The two item tables, which differ in a name and a column.
 trait Kind: Schema + EncodeFields + DecodeFields + HasBlobMeta + Encode + Clone {
-    const INSERT: &'static str;
-    const DELETE: &'static str;
+    /// The statement up to and including `VALUES `.
+    fn insert() -> Sql;
+    /// The statement up to the tree id it is bound to.
+    fn delete() -> Sql;
     /// The column of the head in the table's primary key.
     const HEAD_COLUMN: &'static str;
     /// Variables one row of the table binds.
     const ROW_WIDTH: usize;
     fn head(&self) -> CommitId;
-    /// Bind `fresh`'s row, in the column order of [`INSERT`](Self::INSERT).
+    /// Bind `fresh`'s row, in the column order of [`insert`](Self::insert).
     fn bind_row(fresh: Fresh<Self>, tree_id: &[u8], sql: &mut Sql);
 }
 
 impl Kind for LooseCommit {
-    const INSERT: &'static str = "INSERT INTO sedimentree_commits\n     ( tree_id\n     , commit_id\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     )\nVALUES ";
-    const DELETE: &'static str = "DELETE FROM sedimentree_commits\n WHERE tree_id = ";
+    fn insert() -> Sql {
+        Sql::new(
+            "INSERT INTO sedimentree_commits\n     ( tree_id\n     , commit_id\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     )\nVALUES ",
+        )
+    }
+    fn delete() -> Sql {
+        Sql::new("DELETE FROM sedimentree_commits\n WHERE tree_id = ")
+    }
     const HEAD_COLUMN: &'static str = "commit_id";
     const ROW_WIDTH: usize = 6;
     fn head(&self) -> CommitId {
@@ -259,8 +267,14 @@ impl Kind for LooseCommit {
 }
 
 impl Kind for Fragment {
-    const INSERT: &'static str = "INSERT INTO sedimentree_fragments\n     ( tree_id\n     , fragment_head\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     , covers\n     )\nVALUES ";
-    const DELETE: &'static str = "DELETE FROM sedimentree_fragments\n WHERE tree_id = ";
+    fn insert() -> Sql {
+        Sql::new(
+            "INSERT INTO sedimentree_fragments\n     ( tree_id\n     , fragment_head\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     , covers\n     )\nVALUES ",
+        )
+    }
+    fn delete() -> Sql {
+        Sql::new("DELETE FROM sedimentree_fragments\n WHERE tree_id = ")
+    }
     const HEAD_COLUMN: &'static str = "fragment_head";
     const ROW_WIDTH: usize = 7;
     fn head(&self) -> CommitId {
@@ -436,7 +450,7 @@ impl<T: Kind> Plan<T> {
     /// Delete before insert: a head whose payload is replaced by a lower digest is in both.
     async fn execute(self, tx: &impl Executor, tree_id: &[u8]) -> Result<usize, Error> {
         for chunk in self.delete.chunks(MAX_PARAMS - 1) {
-            let mut sql = Sql::new(T::DELETE);
+            let mut sql = T::delete();
             sql.bind(tree_id.to_vec());
             sql.push("\n   AND ");
             sql.push(T::HEAD_COLUMN);
@@ -451,7 +465,7 @@ impl<T: Kind> Plan<T> {
             if chunk.is_empty() {
                 return Ok(inserted);
             }
-            let mut sql = Sql::new(T::INSERT);
+            let mut sql = T::insert();
             for (index, fresh) in chunk.into_iter().enumerate() {
                 if index != 0 {
                     sql.push(", ");

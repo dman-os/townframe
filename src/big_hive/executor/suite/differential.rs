@@ -13,7 +13,6 @@ use futures::executor::block_on;
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
-use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 
 use super::Doc;
@@ -284,12 +283,7 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
             );
         }
     }
-    let certificates: i64 = snapshot
-        .query("SELECT count(*) FROM keyline_certificates", ())
-        .await
-        .unwrap()
-        .one()
-        .unwrap();
+    let certificates = queries::keyline_certificate_count(&snapshot).await.unwrap();
     assert_eq!(
         certificates,
         model.certificates.len() as i64,

@@ -518,45 +518,9 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_repo/store/sqlite/events.rs"
-symbol = "module::SqliteBigRepoStore::append_admitted_events"
-ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_repo/store/sqlite/parts_cursors.rs"
-symbol = "module::SqliteBigRepoStore as HostPartStore::get_changed_buckets"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_repo/store/sqlite/parts_cursors.rs"
-symbol = "module::SqliteBigRepoStore as HostPartStore::leaf_buckets"
-ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_repo/store/sqlite/parts_cursors.rs"
-symbol = "module::SqliteBigRepoStore as HostPartStore::summarize_parts"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
 path = "src/big_repo/store/sqlite/tests.rs"
 symbol = "module::sqlite_migrations_are_scope_independent_and_preserve_data"
-ceiling = 2
+ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"

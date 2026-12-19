@@ -129,7 +129,8 @@ pub async fn apply(
         .collect();
     sql::execute_values(
         executor,
-        "INSERT INTO big_automata_buckets (
+        Sql::new(
+            "INSERT INTO big_automata_buckets (
                part_key
              , buck_id
              , changed_at
@@ -138,6 +139,7 @@ pub async fn apply(
              , live_fp
              , dead_fp
          ) ",
+        ),
         rows,
         7,
         " ON CONFLICT (part_key, buck_id) DO UPDATE SET

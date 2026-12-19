@@ -47,7 +47,7 @@
 //! granted those parts, so a peer is never served, replayed or told of one. Automerge heads need a
 //! materialized document, which a relay has none of, so a protocol built on them cannot cross
 //! one. The frontier is the local signal for local consumers (the Hub's catch-up, a cabinet
-//! index following [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store)).
+//! index following [`BigHive::automerge_heads_part_store`](crate::BigHive::automerge_heads_part_store)).
 //!
 //! ## The notification side: [`PeerBackend`] (`SyncBackend`)
 //!

@@ -18,6 +18,12 @@ use crate::memo::Memo;
 /// Bound variables per statement: well under SQLite's default limit of 32766 whatever the row.
 const CHUNK: usize = 500;
 
+/// The read of certificates by identity, up to the list of identities it binds. The plan test
+/// finds the statement it ran by this prefix.
+pub(crate) fn ids_select() -> Sql {
+    Sql::new("SELECT kind, digest, signed FROM keyline_certificates WHERE (kind, digest) IN ")
+}
+
 /// The reference evaluator over the certificates with these identities, which the set may not all
 /// hold.
 pub async fn load_ids<W: Encode + Decode>(
@@ -28,9 +34,7 @@ pub async fn load_ids<W: Encode + Decode>(
     let ids: Vec<(i64, Vec<u8>)> = ids.into_iter().map(crate::rows::kind_and_digest).collect();
     let mut certificates = Vec::new();
     for chunk in ids.chunks(CHUNK / 2) {
-        let mut sql = Sql::new(
-            "SELECT kind, digest, signed FROM keyline_certificates WHERE (kind, digest) IN ",
-        );
+        let mut sql = ids_select();
         sql.bind_tuples(chunk.iter().cloned());
         let rows = sql.query(snapshot).await?.all_with(|row| {
             Ok((

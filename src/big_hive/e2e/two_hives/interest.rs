@@ -12,7 +12,6 @@ use sqlite_rs::Database;
 use super::Site;
 use super::link;
 use crate::BigHive;
-use crate::DocLookup;
 use crate::Interest;
 use crate::OpenOptions;
 use crate::Subject;
@@ -58,33 +57,42 @@ async fn interest_in_a_document_not_yet_held_arrives_and_becomes_ready() {
             .contains(&Subject::Document(doc)),
         "the absent document is in the demand set at once"
     );
-    assert!(
-        matches!(
-            b.hive
-                .get_doc(b.who[0], &doc, OpenOptions::interested())
-                .await
-                .unwrap(),
-            DocLookup::Missing
-        ),
-        "a document nobody holds is missing, and opening it takes no interest"
-    );
+    // a handle on it is absent: it answers the standing of the document, holds nothing of it
+    // yet, and the interest option takes interest at once (the same subject, so the set is one)
+    let mut absent = b
+        .hive
+        .get_doc(b.who[0], &doc, OpenOptions::interested())
+        .await
+        .unwrap();
+    assert_eq!(absent.availability().await, Availability::Missing);
+    assert!(absent.interest().is_some(), "opened with interest");
     assert_eq!(demand(&b.hive, b.who[0]).await, 1);
 
     // the grant reaches B, which pulls the document its part now names
     a.grant(0, doc, b.id(0), Power::Read).await;
     ready(&mut interest).await;
     assert!(b.reads(0, doc, "k").await, "a ready document reads");
+    // the absent handle is bound by the arrival and reads it
+    absent.ready().await.expect("not draining");
+    assert!(
+        absent
+            .read(|doc| {
+                use automerge::ReadDoc as _;
+                doc.get(automerge::ROOT, "k").unwrap().is_some()
+            })
+            .await
+            .unwrap(),
+        "the handle opened before the document arrived reads it"
+    );
+    drop(absent);
 
     // a handle opened with the interest option holds one of its own, which the demand set
     // lists once
-    let DocLookup::Ready(mut held) = b
+    let mut held = b
         .hive
         .get_doc(b.who[0], &doc, OpenOptions::interested())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document now");
-    };
+        .unwrap();
     held.interest()
         .expect("opened with interest")
         .ready()
@@ -205,14 +213,11 @@ async fn dropping_interest_stops_the_demand() {
     assert!(demand_changes.borrow().is_empty());
 
     // a handle that holds the document through the interest option lets it go with the handle
-    let DocLookup::Ready(held) = b
+    let held = b
         .hive
         .get_doc(by, &doc, OpenOptions::interested())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     assert_eq!(demand(&b.hive, by).await, 1);
     drop(held);
     assert_eq!(demand(&b.hive, by).await, 0);
@@ -326,6 +331,151 @@ async fn the_route_of_a_document_interest_survives_a_reconnect() {
     .await;
 
     drop((interest, theirs));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A handle opened before its document arrives is absent, and the arrival binds it: no interest is
+/// needed for that (the part that carries the document pulls it), the default open asks nothing of
+/// anyone, a read that does not wait answers `Absent` until then, and the read that waits is
+/// answered by the document once it is here.
+///
+/// Why missed: `get_doc` answered `Missing` for a document the hive did not hold, so no handle
+/// could exist before the document did, and every caller that wanted to wait for one had to take an
+/// interest and poll it instead of holding the handle it would read through.
+#[tokio::test]
+async fn a_handle_opened_before_its_document_arrives_is_bound_by_the_arrival() {
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    link(&a, 0, &b, 0).await;
+    let doc = a.create(0).await;
+    a.write(0, doc, "k").await;
+
+    let mut handle = b
+        .hive
+        .get_doc(b.who[0], &doc, OpenOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(handle.availability().await, Availability::Missing);
+    assert!(handle.interest().is_none(), "the default open asks nothing");
+    assert_eq!(demand(&b.hive, b.who[0]).await, 0);
+    assert_eq!(
+        handle.try_read(|_| ()).await,
+        Err(crate::ReadError::Absent),
+        "a read that does not wait does not wait"
+    );
+
+    let waiting = tokio::spawn({
+        let hive = Arc::clone(&b.hive);
+        async move {
+            // a second handle, on the same absent document, whose read waits for it
+            let waiter = hive
+                .get_doc(hive.individuals()[0], &doc, OpenOptions::default())
+                .await
+                .unwrap();
+            // arrival binds the handle, which is not the content being here: ready is
+            waiter.ready().await.unwrap();
+            waiter
+                .read(|doc| {
+                    use automerge::ReadDoc as _;
+                    doc.get(automerge::ROOT, "k").unwrap().is_some()
+                })
+                .await
+                .unwrap()
+        }
+    });
+    a.grant(0, doc, b.id(0), Power::Read).await;
+    handle.ready().await.expect("not draining");
+    assert!(
+        waiting.await.unwrap(),
+        "the handle that waited reads the document"
+    );
+    assert!(
+        handle
+            .try_read(|doc| {
+                use automerge::ReadDoc as _;
+                doc.get(automerge::ROOT, "k").unwrap().is_some()
+            })
+            .await
+            .unwrap(),
+        "the handle is bound once the document is here"
+    );
+
+    drop(handle);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A plan that names a handle whose document the hive does not hold is refused with
+/// `PlanError::Absent`, naming it, before anything is locked or stored: the entry of the held
+/// document beside it is not committed, and the plan did not wait for the arrival. Once the
+/// document has arrived, the same handle (never used since, so never bound) is found when the
+/// plan is written, and the plan commits both.
+///
+/// Why missed: a plan could name only documents the hive held, because `get_doc` could answer
+/// nothing else, so no test of a plan had a handle that could be absent or arrive unbound.
+#[tokio::test]
+async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document_has_arrived() {
+    use automerge::transaction::Transactable as _;
+
+    use crate::DocEdit;
+    use crate::Plan;
+    use crate::coordinator::PlanError;
+
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    link(&a, 0, &b, 0).await;
+    let theirs = a.create(0).await;
+    a.write(0, theirs, "k").await;
+    let own = b.create(0).await;
+    let own_handle = b
+        .hive
+        .get_doc(b.who[0], &own, OpenOptions::default())
+        .await
+        .unwrap();
+    let absent = b
+        .hive
+        .get_doc(b.who[0], &theirs, OpenOptions::default())
+        .await
+        .unwrap();
+
+    let plan_of = || {
+        let mut plan = Plan::new(&b.hive);
+        plan.edit(
+            &own_handle,
+            DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "own")),
+        );
+        plan.edit(
+            &absent,
+            DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "theirs")),
+        );
+        plan
+    };
+    assert_eq!(
+        b.hive.write_docs(plan_of()).await.err(),
+        Some(PlanError::Absent(theirs)),
+        "a document not held is named, not waited for"
+    );
+    assert!(
+        !b.reads(0, own, "p").await,
+        "the entry of the held document was not committed"
+    );
+
+    // the document arrives through the part, with no use of the handle
+    a.grant(0, theirs, b.id(0), Power::Edit).await;
+    until("the document has arrived", async || {
+        b.hive
+            .availability(b.who[0], &Subject::Document(theirs))
+            .await
+            == Availability::Ready
+    })
+    .await;
+    b.hive
+        .write_docs(plan_of())
+        .await
+        .expect("the same handle is found when the plan is written");
+    assert!(b.reads(0, own, "p").await);
+    assert!(b.reads(0, theirs, "p").await);
+
+    drop((own_handle, absent));
     a.shutdown().await;
     b.shutdown().await;
 }

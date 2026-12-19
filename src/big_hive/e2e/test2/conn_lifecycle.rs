@@ -21,7 +21,7 @@ async fn a_handle_held_across_a_reconnect_sees_what_arrives_after_it() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
     let mut wire = Wire::open(&a, &b).await;
     let doc = super::shared(&a, &b, Power::Read, "before").await;
-    let held = b.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = b.get_doc(&doc).await.unwrap();
 
     wire.cut().await;
     write(&a, doc, "while-apart", "written").await;
@@ -29,7 +29,7 @@ async fn a_handle_held_across_a_reconnect_sees_what_arrives_after_it() {
     super::super::nodes::until(
         "the handle held across the reconnect reads it",
         async || {
-            held.with_document_read(|doc| {
+            held.read(|doc| {
                 use automerge::ReadDoc as _;
                 doc.get(automerge::ROOT, "while-apart").unwrap().is_some()
             })

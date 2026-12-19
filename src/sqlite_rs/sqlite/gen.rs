@@ -69,6 +69,12 @@ pub async fn list_names(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlR
     set.all()
 }
 
+pub const MIGRATION_TABLE_EXISTS_SQL: &str = include_str!("queries/migration_table_exists.sql");
+pub async fn migration_table_exists(db: &impl crate::sqlite_rs_alias::QueryExecutor, table_name: String) -> SqlResult<bool> {
+    let set = db.query(MIGRATION_TABLE_EXISTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(table_name)]).await?;
+    set.one()
+}
+
 pub const NAMES_BY_IDS_SQL: &str = include_str!("queries/names_by_ids.sql");
 pub async fn names_by_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor, ids: crate::sqlite_rs_alias::Json<Vec<i64>>) -> SqlResult<Vec<String>> {
     let set = db.query(NAMES_BY_IDS_SQL, &[ids.into_value()?]).await?;

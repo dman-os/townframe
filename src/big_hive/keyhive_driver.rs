@@ -396,6 +396,7 @@ use crate::document::CallId;
 use crate::document::Instant;
 use crate::document::Outcome;
 use crate::executor::Executed;
+use crate::executor::Rows;
 use crate::keyhive_boundary::Command;
 use crate::keyhive_boundary::Ended;
 use crate::keyhive_boundary::EventId;
@@ -490,6 +491,8 @@ pub(crate) struct Committed {
 /// Why a locked operation did not commit, as the loop reports it.
 pub(crate) enum Stopped {
     Refused,
+    /// The caller's rows ([`crate::executor::Rows`]) refused: nothing was stored.
+    RowsAborted,
     /// A document of the operation's writes had its key epoch moved since it was encrypted.
     Stale(DocId),
 }
@@ -497,6 +500,7 @@ pub(crate) enum Stopped {
 /// Why a locked operation did not answer, as its caller sees it.
 enum LockedError {
     Refused,
+    RowsAborted,
     Stale(DocId),
     Draining,
 }
@@ -506,6 +510,8 @@ enum LockedError {
 pub enum PlanStop {
     /// Keyhive refused the operation. Nothing changed.
     Refused,
+    /// The caller's rows refused ([`crate::executor::Rows`]). Nothing changed.
+    RowsAborted,
     /// A document of the plan had its key epoch moved since it was encrypted: nothing was
     /// stored, and the document is encrypted again.
     Stale(DocId),
@@ -728,7 +734,7 @@ impl Handle {
             deferred: Vec::new(),
             founding: None,
             executed: None,
-            stale: None,
+            stopped: None,
             attached: BTreeMap::new(),
             next_ask: 0,
             aborts: Aborts::default(),
@@ -837,6 +843,7 @@ impl Handle {
                 Attached {
                     genesis,
                     writes: Vec::new(),
+                    rows: None,
                 },
             )
             .await
@@ -844,6 +851,7 @@ impl Handle {
                 LockedError::Refused => MembershipError::Refused,
                 LockedError::Draining => MembershipError::Draining,
                 LockedError::Stale(_) => unreachable!("a founding with no writes has no epoch"),
+                LockedError::RowsAborted => unreachable!("a founding with no plan has no rows"),
             })?;
         Ok(committed.founded.expect("a founding answers what it made"))
     }
@@ -860,6 +868,7 @@ impl Handle {
         &self,
         op: &crate::cipher::PlanOp,
         writes: Vec<Write>,
+        rows: Option<Rows>,
     ) -> Result<Executed, PlanStop> {
         let crate::cipher::PlanOp::Found(foundation) = op;
         let crate::cipher::Foundation {
@@ -877,11 +886,13 @@ impl Handle {
                     // cloned: a plan that is stale is run again with the same founding
                     genesis: genesis.clone(),
                     writes,
+                    rows,
                 },
             )
             .await
             .map_err(|stopped| match stopped {
                 LockedError::Refused => PlanStop::Refused,
+                LockedError::RowsAborted => PlanStop::RowsAborted,
                 LockedError::Stale(doc) => PlanStop::Stale(doc),
                 LockedError::Draining => PlanStop::Draining,
             })?;
@@ -947,6 +958,7 @@ impl Handle {
                 LockedError::Refused => MembershipError::Refused,
                 LockedError::Draining => MembershipError::Draining,
                 LockedError::Stale(_) => unreachable!("an operation with no writes has no epoch"),
+                LockedError::RowsAborted => unreachable!("an operation with no plan has no rows"),
             })
     }
 
@@ -961,7 +973,8 @@ impl Handle {
     ) -> Result<Committed, LockedError> {
         let (reply, answer) = oneshot::channel();
         let attached =
-            (attached.genesis.is_some() || !attached.writes.is_empty()).then(|| Box::new(attached));
+            (attached.genesis.is_some() || !attached.writes.is_empty() || attached.rows.is_some())
+                .then(|| Box::new(attached));
         if !self.request(Input::Locked {
             by,
             op,
@@ -973,6 +986,7 @@ impl Handle {
         match answer.await {
             Ok(Ok(committed)) => Ok(committed),
             Ok(Err(Stopped::Refused)) => Err(LockedError::Refused),
+            Ok(Err(Stopped::RowsAborted)) => Err(LockedError::RowsAborted),
             Ok(Err(Stopped::Stale(doc))) => Err(LockedError::Stale(doc)),
             // The loop ended with the call unanswered: the hive is shutting down, or the store
             // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
@@ -1123,8 +1137,9 @@ impl Cipher for Handle {
         &self,
         op: &crate::cipher::PlanOp,
         writes: Vec<Write>,
+        rows: Option<Rows>,
     ) -> Result<Executed, PlanStop> {
-        self.found_with_plan(op, writes).await
+        self.found_with_plan(op, writes, rows).await
     }
 
     async fn prepare_encrypt(
@@ -1303,6 +1318,7 @@ impl std::fmt::Debug for Done {
                 Err(Fail::Refused) => "Refused",
                 Err(Fail::Store(_)) => "StoreFailed",
                 Err(Fail::Stale(_)) => "Stale",
+                Err(Fail::RowsAborted) => "RowsAborted",
             }
         }
         let answer = match &self.answer {
@@ -1604,9 +1620,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What the writes of the locked operation that just committed reported, if it carried any,
     /// until its reply.
     executed: Option<Executed>,
-    /// The document whose epoch moved under the locked operation that was refused for it, until
-    /// its reply.
-    stale: Option<DocId>,
+    /// Why the locked operation that was refused was, when it was not keyhive's own rules (a
+    /// document whose epoch moved under it, the caller's rows), until its reply.
+    stopped: Option<Stopped>,
     /// The first histories of the documents being founded, by the name each is founded under,
     /// from the request until the run that takes it.
     attached: BTreeMap<DocId, Attached>,
@@ -2033,7 +2049,7 @@ where
                     Ok(left) => self.lane(who).machine.prekeys_remaining(left),
                     // the individual is not usable now: its first locked operation reports
                     // what it has
-                    Err(Fail::Refused | Fail::Stale(_)) => {}
+                    Err(Fail::Refused | Fail::Stale(_) | Fail::RowsAborted) => {}
                     Err(Fail::Store(cause)) => {
                         self.cause.get_or_insert(cause);
                         self.failed_during = Some(Step::Hydrate);
@@ -2144,7 +2160,11 @@ where
             Ok(value) => Ended::Done(value),
             Err(Fail::Refused) => Ended::Refused,
             Err(Fail::Stale(doc)) => {
-                self.stale = Some(doc);
+                self.stopped = Some(Stopped::Stale(doc));
+                Ended::Refused
+            }
+            Err(Fail::RowsAborted) => {
+                self.stopped = Some(Stopped::RowsAborted);
                 Ended::Refused
             }
             Err(Fail::Store(cause)) => {
@@ -2259,13 +2279,10 @@ where
                 // what a founding made goes to its caller with the verdict, and only with a good one
                 let founded = self.founding.take().map(|(founded, _)| founded);
                 let executed = self.executed.take();
-                let stale = self.stale.take();
+                let stopped = self.stopped.take();
                 let answer = match result {
                     Ok(()) => Ok(Committed { founded, executed }),
-                    Err(Refused) => Err(match stale {
-                        Some(doc) => Stopped::Stale(doc),
-                        None => Stopped::Refused,
-                    }),
+                    Err(Refused) => Err(stopped.unwrap_or(Stopped::Refused)),
                 };
                 // a dropped caller has no use for the verdict
                 if reply.send(answer).is_err() {
