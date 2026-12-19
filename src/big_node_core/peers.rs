@@ -5,9 +5,9 @@
 //! individuals to it and runs the router.
 //!
 //! **One endpoint per node.** Its key is the node's own: generated once and kept in the node's
-//! secrets, never any individual's. The node's individuals are added to the one [`IrohHive`]
-//! (today exactly one), and who a connection is comes from the subduction handshake, which names an
-//! individual on each side, and not from the iroh key.
+//! secrets, never any individual's. The node's individuals are added to the one [`IrohHive`], and
+//! who a connection is comes from the subduction handshake, which names an individual on each side,
+//! and not from the iroh key.
 //!
 //! What a connection carries is not this module's business: the hive decides, from keyhive
 //! standing, which parts and documents a peer is served and pulls what it is admitted to, so there
@@ -15,7 +15,7 @@
 //! targets, redials them with a backoff when a connection ends, answers [`Peers::connect`] and
 //! reports connections as [`PeersEvent`]s.
 //!
-//! **Per-peer state** (the actor's `slots`):
+//! **Per-session state** (the actor's `slots`, keyed by `(ours, peer)`):
 //!
 //! ```text
 //!   (absent) --dial--> Dialing --connected--> Connected { conn } --conn.ended()--> (absent)
@@ -24,23 +24,11 @@
 //!      +---------- (absent), redial due ---------------------------------+ redialed after a backoff
 //! ```
 //!
-//! A peer dialed from the other side arrives through the hive's accept callback and goes straight
-//! to `Connected`. The hive keeps one session per peer; when a redial lands while an older
-//! connection is still standing, the newest connection is the slot and the older one's end is
-//! ignored.
-//!
-//! A peer is an individual: whoever signed the subduction handshake ([`Identifier`]), which a
-//! ticket names by its contact card.
-//!
-//! A dial needs the peer's keyhive contact card to have been received
-//! ([`BigNode::receive_contact_card`](crate::BigNode::receive_contact_card)); how cards travel
-//! between nodes outside tests is not settled.
-//!
-//! **Blob transfer** rides the same endpoint: the iroh-blobs protocol is served from the router so
-//! peers can fetch, the hive's own part-store service answers for the blobs namespace its store
-//! holds, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
-//! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
-//! when that connection ends.
+//! Keying `slots` by `(ours, peer)` allows distinct local individuals on one node (its identity,
+//! realm devices, throwaway invite drawers, ushers, transient invite readers, and unbound proxies)
+//! to hold independent Subduction sessions with peers without colliding. When an individual is
+//! unserved (`Command::Unserve`), every standing connection held as `ours` is closed through
+//! [`IrohHive::close`] *before* [`IrohHive::remove`] removes the individual from the endpoint.
 
 use crate::blob_boot::BlobTransfer;
 use big_cabinet::hive::Hive;
@@ -56,6 +44,7 @@ use keyhive_crypto::identifier::Identifier;
 use n0_future::time::Instant;
 use sqlite_rs::Database;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -130,8 +119,7 @@ enum Command {
         card: ContactCard,
         resp: oneshot::Sender<Res<()>>,
     },
-    /// Dial a realm device at `addr` as one of this node's realm devices (`local`), the pair of devices
-    /// a drawer's sync session is held between.
+    /// Dial a realm device at `addr` as one of this node's individuals (`local`).
     ConnectRealm {
         addr: iroh::EndpointAddr,
         local: IndividualId,
@@ -143,9 +131,12 @@ enum Command {
         card: ContactCard,
         resp: oneshot::Sender<Res<()>>,
     },
-    /// Serve a realm device on the endpoint.
-    Serve { serving: Arc<ServingNode<Database>> },
-    /// Stop serving a realm device on the endpoint.
+    /// Serve an individual on the endpoint.
+    Serve {
+        serving: Arc<ServingNode<Database>>,
+        resp: oneshot::Sender<()>,
+    },
+    /// Close every session held as `individual` and stop serving it on the endpoint.
     Unserve {
         individual: IndividualId,
         resp: oneshot::Sender<()>,
@@ -154,8 +145,8 @@ enum Command {
 
 /// A node's dial ticket: its Iroh address and the keyhive contact card of its individual. The card
 /// is what the hive needs to run a keyhive round with the node, so one string is all a peer holds
-/// to dial it (invites will carry the same ticket). The text form is the endpoint ticket of
-/// `iroh_tickets`, a `~`, and the card's bytes in lowercase base32.
+/// to dial it. The text form is the endpoint ticket of `iroh_tickets`, a `~`, and the card's bytes
+/// in lowercase base32.
 #[derive(Debug, Clone)]
 pub struct NodeTicket {
     pub addr: iroh::EndpointAddr,
@@ -267,9 +258,8 @@ impl Peers {
             .map_err(|_| eyre::eyre!("the peers service stopped while connecting"))?
     }
 
-    /// Dials the realm device named by `card`, at `addr`, as this node's realm device `local` (once, no
-    /// redial). The pair of devices is the sync session of one drawer; the node's identity individual
-    /// is in neither.
+    /// Dials the individual named by `card`, at `addr`, as this node's individual `local` (once,
+    /// no redial).
     pub async fn connect_realm(
         &self,
         addr: iroh::EndpointAddr,
@@ -302,20 +292,24 @@ impl Peers {
             .map_err(|_| eyre::eyre!("the peers service stopped while introducing"))?
     }
 
-    /// Serve a realm device on the endpoint.
-    pub(crate) fn serve(&self, serving: Arc<ServingNode<Database>>) {
-        self.commands
-            .send(Command::Serve { serving })
-            .expect("the peers service outlives the realms");
+    /// Serve an individual on the endpoint.
+    pub(crate) async fn serve(&self, serving: Arc<ServingNode<Database>>) {
+        let (resp, answer) = oneshot::channel();
+        if self.commands.send(Command::Serve { serving, resp }).is_ok() {
+            drop(answer.await);
+        }
     }
 
-    /// Stop serving a realm device on the endpoint.
+    /// Close all connections held as `individual` and stop serving it on the endpoint.
     pub(crate) async fn unserve(&self, individual: IndividualId) {
         let (resp, answer) = oneshot::channel();
-        self.commands
+        if self
+            .commands
             .send(Command::Unserve { individual, resp })
-            .expect("the peers service outlives the realms");
-        answer.await.expect("the peers service answers an unserve");
+            .is_ok()
+        {
+            drop(answer.await);
+        }
     }
 
     /// Takes the node ticket's card without dialing: what a node that is only ever dialed needs
@@ -368,10 +362,6 @@ pub(crate) struct PeersStop {
     tasks: service_utils_rs::StopToken,
     router: iroh::protocol::Router,
     iroh: Arc<IrohHive<Database>>,
-    /// The individual added to `iroh`, removed before it stops.
-    individual: IndividualId,
-    /// The realm devices on `iroh`, removed with it.
-    realms: Arc<crate::realm_serving::RealmServing>,
 }
 
 impl PeersStop {
@@ -380,21 +370,14 @@ impl PeersStop {
             tasks,
             router,
             iroh,
-            individual,
-            realms,
         } = self;
-        // The router first: no connection is accepted (and so no accept holds the serving node)
-        // once it is down. Then the actor, which closes its connections; then the part-store
-        // service of the iroh half, and last the endpoint.
+        // The router first: no connection is accepted once it is down. Then the actor, which
+        // closes every standing connection and removes every served individual from `iroh`; then
+        // the part-store service of the iroh half, and last the endpoint.
         let endpoint = router.endpoint().clone();
         router.shutdown().await?;
         drop(router);
         tasks.stop().await;
-        // the node is out of the endpoint's routing now; the node hive stage shuts it down
-        drop(iroh.remove(Identifier::from(individual)).await);
-        for serving in realms.all().await {
-            drop(iroh.remove(Identifier::from(serving.individual())).await);
-        }
         Arc::into_inner(iroh)
             .expect("the actor stopped before the iroh half")
             .stop()
@@ -410,7 +393,7 @@ pub(crate) struct Node<'a> {
     pub serving: &'a Arc<ServingNode<Database>>,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
-    /// The node's realm devices, each served on the endpoint.
+    /// The node's realm devices and served invite individuals, each served on the endpoint.
     pub realms: &'a Arc<crate::realm_serving::RealmServing>,
 }
 
@@ -502,9 +485,22 @@ pub(crate) async fn boot(
         })),
         RouteLimits::default(),
     );
+    let (events, _) = broadcast::channel(1024);
+    let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+    let peers = Peers {
+        endpoint: endpoint.clone(),
+        card: node.serving.contact_card().clone(),
+        events: events.clone(),
+        commands: commands_tx,
+    };
+    let initial_realms = node.realms.attach(peers.clone()).await;
+    let local = Identifier::from(node.serving.individual());
+    let mut served = HashSet::from([local]);
     iroh.add(Arc::clone(node.serving));
-    for serving in node.realms.all().await {
-        iroh.add(serving);
+    for serving in initial_realms {
+        if served.insert(Identifier::from(serving.individual())) {
+            iroh.add(serving);
+        }
     }
     let iroh = Arc::new(iroh);
     let (stop, tasks) = service_utils_rs::StopToken::new();
@@ -519,19 +515,18 @@ pub(crate) async fn boot(
             )),
         )
         .spawn();
-    let (events, _) = broadcast::channel(1024);
-    let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
     let actor = Actor {
         hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
-        local: Identifier::from(node.serving.individual()),
-        endpoint: endpoint.clone(),
+        local,
+        endpoint,
         blob,
         individual: node.serving.individual(),
-        events: events.clone(),
+        events,
         internal_tx,
         tasks: tasks.clone(),
+        served,
         slots: HashMap::new(),
         redial: HashMap::new(),
         targets: config.dial,
@@ -545,21 +540,12 @@ pub(crate) async fn boot(
                 .unwrap()
         })
         .expect("a fresh stop token accepts tasks");
-    let peers = Peers {
-        endpoint,
-        card: node.serving.contact_card().clone(),
-        events,
-        commands: commands_tx,
-    };
-    node.realms.attach(peers.clone());
     Ok((
         peers,
         PeersStop {
-            realms: Arc::clone(node.realms),
             tasks: stop,
             router,
             iroh,
-            individual: node.serving.individual(),
         },
     ))
 }
@@ -586,6 +572,7 @@ struct Redial {
 
 enum Internal {
     Dialed {
+        ours: Identifier,
         peer: Identifier,
         resp: Option<oneshot::Sender<Res<Identifier>>>,
         result: Result<IrohConnection, DialFailure>,
@@ -607,7 +594,10 @@ struct Actor {
     events: broadcast::Sender<PeersEvent>,
     internal_tx: mpsc::UnboundedSender<Internal>,
     tasks: service_utils_rs::Spawner,
-    slots: HashMap<Identifier, Slot>,
+    /// Every individual currently added to `iroh`.
+    served: HashSet<Identifier>,
+    /// Active or in-flight sessions keyed by `(ours, peer)`.
+    slots: HashMap<(Identifier, Identifier), Slot>,
     /// The backoff state of each configured target that is not connected.
     redial: HashMap<Identifier, Redial>,
     targets: Vec<NodeTicket>,
@@ -624,6 +614,37 @@ impl Actor {
     fn emit(&self, event: PeersEvent) {
         // A broadcast channel has 0..N listeners; no receiver is not a failure.
         drop(self.events.send(event));
+    }
+
+    async fn endpoint_addr_of(&self, remote: iroh::EndpointId) -> iroh::EndpointAddr {
+        match self.endpoint.remote_info(remote).await {
+            Some(info) => iroh::EndpointAddr::from_parts(
+                info.id(),
+                info.into_addrs().map(|info| info.into_addr()),
+            ),
+            None => iroh::EndpointAddr::new(remote),
+        }
+    }
+
+    /// Updates blob session state and emits [`PeersEvent::Disconnected`] once the last session to
+    /// `peer` across all local individuals has ended.
+    async fn settle_peer_after_disconnect(&mut self, peer: Identifier, reason: String) {
+        let surviving = self.slots.iter().find_map(|((_, candidate), slot)| {
+            if *candidate == peer
+                && let Slot::Connected(conn) = slot
+            {
+                Some(conn.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(other) = surviving {
+            let addr = self.endpoint_addr_of(other.remote()).await;
+            self.blob.connected(peer, other.ours(), addr);
+        } else {
+            self.blob.disconnected(peer);
+            self.emit(PeersEvent::Disconnected { peer, reason });
+        }
     }
 
     async fn run(
@@ -644,7 +665,7 @@ impl Actor {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
-                Some(command) = commands.recv() => self.command(command),
+                Some(command) = commands.recv() => self.command(command).await,
                 Some(connection) = incoming.recv() => self.connected(connection, Direction::Incoming).await,
                 Some(message) = internal.recv() => {
                     self.internal(message).await;
@@ -653,10 +674,15 @@ impl Actor {
                 () = due => next_due = self.sweep(),
             }
         }
+        // Close every standing connection before removing served individuals from `iroh`, because
+        // `IrohHive::close` requires `conn.ours()` to still be hosted in `iroh`.
         for (_, slot) in std::mem::take(&mut self.slots) {
             if let Slot::Connected(conn) = slot {
                 self.iroh.close(&conn).await;
             }
+        }
+        for who in std::mem::take(&mut self.served) {
+            drop(self.iroh.remove(who).await);
         }
         Ok(())
     }
@@ -668,7 +694,7 @@ impl Actor {
         let mut next: Option<Instant> = None;
         for ticket in self.targets.clone() {
             let peer = peer_of(&ticket);
-            if peer == self.local || self.slots.contains_key(&peer) {
+            if peer == self.local || self.slots.contains_key(&(self.local, peer)) {
                 continue;
             }
             let state = self.redial.entry(peer).or_insert(Redial {
@@ -684,7 +710,7 @@ impl Actor {
         next
     }
 
-    fn command(&mut self, command: Command) {
+    async fn command(&mut self, command: Command) {
         match command {
             Command::Connect { ticket, resp } => self.dial(ticket, Some(resp)),
             Command::ConnectRealm {
@@ -712,19 +738,41 @@ impl Actor {
                     "a running actor's token accepts tasks"
                 );
             }
-            Command::Serve { serving } => self.iroh.add(serving),
+            Command::Serve { serving, resp } => {
+                let individual = serving.individual();
+                if self.served.insert(Identifier::from(individual)) {
+                    self.iroh.add(serving);
+                }
+                if resp.send(()).is_err() {
+                    tracing::trace!(%individual, "serve caller stopped waiting for its receipt");
+                }
+            }
             Command::Unserve { individual, resp } => {
-                let iroh = Arc::clone(&self.iroh);
-                let spawned = self.tasks.spawn(async move {
-                    drop(iroh.remove(Identifier::from(individual)).await);
-                    if resp.send(()).is_err() {
-                        tracing::debug!("caller dropped unserve waiter");
+                let ours = Identifier::from(individual);
+                if self.served.remove(&ours) {
+                    let keys: Vec<_> = self
+                        .slots
+                        .keys()
+                        .filter(|(local, _)| *local == ours)
+                        .copied()
+                        .collect();
+                    for key in keys {
+                        if let Some(Slot::Connected(conn)) = self.slots.remove(&key) {
+                            // Must close `conn` before `iroh.remove(ours)` so `IrohHive::close`
+                            // resolves `ours` while still hosted and frees the peer's session slot.
+                            self.iroh.close(&conn).await;
+                            self.settle_peer_after_disconnect(
+                                key.1,
+                                "local individual unserved".to_owned(),
+                            )
+                            .await;
+                        }
                     }
-                });
-                assert!(
-                    spawned.is_some() || self.tasks.is_cancelled(),
-                    "a running actor's token accepts tasks"
-                );
+                    drop(self.iroh.remove(ours).await);
+                }
+                if resp.send(()).is_err() {
+                    tracing::trace!(%individual, "unserve caller stopped waiting for its receipt");
+                }
             }
             Command::Introduce { card, resp } => {
                 let hive = Arc::clone(&self.hive);
@@ -739,12 +787,14 @@ impl Actor {
                 );
             }
             Command::Connected { resp } => {
-                let connected = self
+                let mut connected: Vec<Identifier> = self
                     .slots
                     .iter()
                     .filter(|(_, slot)| matches!(slot, Slot::Connected(_)))
-                    .map(|(peer, _)| *peer)
+                    .map(|((_, peer), _)| *peer)
                     .collect();
+                connected.sort();
+                connected.dedup();
                 // The asker may have gone; the answer is for nobody then.
                 drop(resp.send(connected));
             }
@@ -765,78 +815,102 @@ impl Actor {
         local: IndividualId,
         resp: Option<oneshot::Sender<Res<Identifier>>>,
     ) {
+        let ours = Identifier::from(local);
         let peer = Identifier::from(card.id());
-        if peer == self.local {
+        if peer == ours {
             if let Some(resp) = resp {
                 drop(resp.send(Err(eyre::eyre!("a node does not connect to itself"))));
             }
             return;
         }
-        if self.slots.contains_key(&peer) {
+        if !self.served.contains(&ours) {
+            if let Some(resp) = resp {
+                drop(resp.send(Err(eyre::eyre!(
+                    "local individual {ours} is not served on the endpoint"
+                ))));
+            }
+            return;
+        }
+        let key = (ours, peer);
+        if self.slots.contains_key(&key) {
             if let Some(resp) = resp {
                 drop(resp.send(Ok(peer)));
             }
             return;
         }
-        self.slots.insert(peer, Slot::Dialing);
+        self.slots.insert(key, Slot::Dialing);
         let iroh = Arc::clone(&self.iroh);
         let hive = Arc::clone(&self.hive);
-        let individual = local;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();
         let spawned = self.tasks.spawn(async move {
             // the hive runs a keyhive round with a peer only once it holds its card
-            let carded = hive.receive_keyhive_contact_card(individual, &card).await;
+            let carded = hive.receive_keyhive_contact_card(local, &card).await;
             let result = match carded {
                 Ok(()) => tokio::select! {
                     biased;
                     () = cancel.cancelled() => return,
-                    result = iroh.dial(Identifier::from(individual), addr, peer) => result.map_err(DialFailure::Dial),
+                    result = iroh.dial(ours, addr, peer) => result.map_err(DialFailure::Dial),
                 },
                 Err(error) => Err(DialFailure::Card(error)),
             };
-            if let Err(unsent) = internal.send(Internal::Dialed { peer, resp, result }) {
+            if let Err(unsent) = internal.send(Internal::Dialed {
+                ours,
+                peer,
+                resp,
+                result,
+            }) {
                 // The actor left its loop: the service is stopping.
                 assert!(cancel.is_cancelled(), "the actor outlives its dials");
-                if let Internal::Dialed {
-                    result: Ok(connection),
-                    ..
-                } = unsent.0
-                {
-                    iroh.close(&connection).await;
-                }
+                drop(unsent);
             }
         });
         if spawned.is_none() {
             // Stopping: the stop token is closed, the actor is about to leave its loop.
-            self.slots.remove(&peer);
+            self.slots.remove(&key);
         }
     }
 
     async fn internal(&mut self, message: Internal) {
         match message {
-            Internal::Dialed { peer, resp, result } => {
+            Internal::Dialed {
+                ours,
+                peer,
+                resp,
+                result,
+            } => {
+                if !self.served.contains(&ours) {
+                    self.slots.remove(&(ours, peer));
+                    if let Some(resp) = resp {
+                        drop(resp.send(Err(eyre::eyre!(
+                            "local individual {ours} was unserved while dialing"
+                        ))));
+                    }
+                    return;
+                }
                 let answer = match result {
                     Ok(conn) => {
-                        self.redial.remove(&peer);
+                        if ours == self.local {
+                            self.redial.remove(&peer);
+                        }
                         self.connected(conn, Direction::Outgoing).await;
                         Ok(peer)
                     }
                     Err(error) => {
-                        // The network said no: a failed dial is expected and is retried on a
-                        // backoff.
                         tracing::warn!(?error, "dialing the peer failed");
-                        self.slots.remove(&peer);
-                        let (initial, max) = self.backoff;
-                        let state = self.redial.entry(peer).or_insert(Redial {
-                            failures: 0,
-                            due: Instant::now(),
-                        });
-                        state.failures += 1;
-                        let delay = initial
-                            .saturating_mul(2u32.saturating_pow(state.failures - 1))
-                            .min(max);
-                        state.due = Instant::now() + delay;
+                        self.slots.remove(&(ours, peer));
+                        if ours == self.local {
+                            let (initial, max) = self.backoff;
+                            let state = self.redial.entry(peer).or_insert(Redial {
+                                failures: 0,
+                                due: Instant::now(),
+                            });
+                            state.failures += 1;
+                            let delay = initial
+                                .saturating_mul(2u32.saturating_pow(state.failures - 1))
+                                .min(max);
+                            state.due = Instant::now() + delay;
+                        }
                         Err(eyre::Report::new(error))
                     }
                 };
@@ -845,20 +919,21 @@ impl Actor {
                 }
             }
             Internal::Ended { conn, reason } => {
+                let ours = conn.ours();
                 let peer = conn.peer();
-                // Only the end of the peer's current connection counts: a superseded
-                // connection's end is not the peer leaving.
+                let key = (ours, peer);
+                // Only the end of the session's current connection counts: a superseded
+                // connection's end is not the session leaving.
                 let current = matches!(
-                    self.slots.get(&peer),
+                    self.slots.get(&key),
                     Some(Slot::Connected(held)) if held.hive() == conn.hive()
                 );
                 if !current {
                     return;
                 }
                 tracing::info!(%reason, "connection ended");
-                self.slots.remove(&peer);
-                self.blob.disconnected(peer);
-                if self.targets.iter().any(|target| peer_of(target) == peer) {
+                self.slots.remove(&key);
+                if ours == self.local && self.targets.iter().any(|target| peer_of(target) == peer) {
                     self.redial.insert(
                         peer,
                         Redial {
@@ -867,31 +942,22 @@ impl Actor {
                         },
                     );
                 }
-                self.emit(PeersEvent::Disconnected { peer, reason });
+                self.settle_peer_after_disconnect(peer, reason).await;
             }
         }
     }
 
-    /// Makes `conn` the peer's slot and watches for its end.
+    /// Makes `conn` the `(ours, peer)` slot and watches for its end.
     async fn connected(&mut self, conn: IrohConnection, direction: Direction) {
+        let ours = conn.ours();
+        if !self.served.contains(&ours) {
+            return;
+        }
         let peer = conn.peer();
-        self.slots.insert(peer, Slot::Connected(conn.clone()));
-        // The endpoint knows where the connection came from, which is what the blob downloader dials
-        // the peer at; with no record (the connection already died) the bare id is all there is,
-        // and dialing it later is the lookup's job.
-        let remote = conn.remote();
-        let addr = match self.endpoint.remote_info(remote).await {
-            Some(info) => iroh::EndpointAddr::from_parts(
-                info.id(),
-                info.into_addrs().map(|info| info.into_addr()),
-            ),
-            None => iroh::EndpointAddr::new(remote),
-        };
-        self.blob.connected(peer, conn.ours(), addr);
-        // A node pulls the part of its own principal from a peer, which serves it only if it declared
-        // it: the embedder declares the part of every peer it is connected to, as the hive's own
-        // iroh suite does on introducing one. The group-part worker derives it in the background and
-        // it is served once ready.
+        self.slots
+            .insert((ours, peer), Slot::Connected(conn.clone()));
+        let addr = self.endpoint_addr_of(conn.remote()).await;
+        self.blob.connected(peer, ours, addr);
         self.hive.index_group_parts(&[peer]).await;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();

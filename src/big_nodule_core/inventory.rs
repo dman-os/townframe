@@ -322,7 +322,9 @@ impl RoutineScopes {
             .filter_map(|(drawer, access)| {
                 let key = drawer.to_bytes32().ok()?;
                 Some((
-                    big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(key)),
+                    big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey(key),
+                    ),
                     *access,
                 ))
             })

@@ -928,7 +928,6 @@ impl Handler<ReadBlob> for BlobService {
             .is_none()
             && let Some(source) = self.provider.reader_for(&hash)
         {
-            use bao_tree::io::mixed::ReadBytesAt as _;
             let chunks = futures::stream::try_unfold(
                 (source, start, length),
                 |(source, offset, remaining)| async move {

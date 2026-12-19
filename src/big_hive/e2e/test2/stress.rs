@@ -416,7 +416,11 @@ impl Cluster {
         relay: Option<usize>,
         mut sim: Option<Sim>,
     ) -> Self {
-        utils_rs::testing::setup_tracing_once();
+        // The journal and stall report are enough in CI. Opt into the underlying trace only
+        // when replaying a seed and investigating a particular subsystem.
+        if std::env::var_os("DAYB_HIVE_STRESS_TRACE").is_some() {
+            utils_rs::testing::setup_tracing_once();
+        }
         println!("hive stress `{name}`: TEST_SEED={seed}");
         let counts: Vec<usize> = hives.iter().copied().chain(relay).collect();
         let relay_host = relay.map(|_| counts.len() - 1);
@@ -2564,51 +2568,52 @@ mod sim {
         sim_rs::assert_replays(3, |world| scenario(3, world));
     }
 
-    /// Every seed of 0 to 99 in one process, one run each (the replays are of the seeds above), and
-    /// the seeds that fail are reported together: the sweep a change to the generator is judged by.
-    #[test]
-    fn sweep_a_hundred_seeds_run() {
-        // the process's panic hook ends it (a panic is a crash, see `setup_tracing_once`): the sweep
-        // reports the seeds that fail, so it sets one that prints and goes on
-        utils_rs::testing::setup_tracing_once();
-        std::panic::set_hook(Box::new(|info| eprintln!("SWEEP PANIC: {info}")));
-        let failed: Vec<u64> = (0..100)
-            .filter(|&seed| std::panic::catch_unwind(|| run(seed)).is_err())
-            .collect();
-        assert!(failed.is_empty(), "seeds that failed: {failed:?}");
-    }
-
     #[test]
     fn a_seed_of_the_generator_runs_in_the_simulation() {
         run(1);
     }
 
-    /// The fixed corpus of the per-PR check, a test a seed so that a failure names its seed and the
-    /// seeds run side by side.
-    macro_rules! corpus {
-        ($($name:ident: $seed:literal),*) => {
-            $(
-                #[test]
-                fn $name() {
-                    run($seed);
-                }
-            )*
-        };
-    }
+    utils_rs::table_tests!(seeds, seed, {
+        run(seed);
+    });
 
-    // Seed 14 once failed here (a relay that had the older of two connections retired while its
-    // first round was in flight never received the owner's revocation): the Hub now runs such a
-    // round again, pinned narrowly by
-    // `nodes::sim::tests::the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight`.
-
-    corpus!(
+    // Keep the fixed PR corpus; CI selects the extended corpus on scheduled and full runs.
+    // Each case gets its own nextest duration and failure, rather than retrying all 100 seeds.
+    // Seed 14 once lost a revocation after a relay retired the older of two connections;
+    // nodes::sim::tests::the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight
+    // pins that bug separately.
+    seeds! {
         long_test_seed_0: 0, long_test_seed_1: 1, long_test_seed_2: 2, long_test_seed_3: 3,
         long_test_seed_4: 4, long_test_seed_5: 5, long_test_seed_6: 6, long_test_seed_7: 7,
         long_test_seed_8: 8, long_test_seed_9: 9, long_test_seed_10: 10, long_test_seed_11: 11,
-        long_test_seed_12: 12, long_test_seed_13: 13, long_test_seed_14: 14,
-        long_test_seed_15: 15,
+        long_test_seed_12: 12, long_test_seed_13: 13, long_test_seed_14: 14, long_test_seed_15: 15,
         long_test_seed_16: 16, long_test_seed_17: 17, long_test_seed_18: 18, long_test_seed_19: 19,
         long_test_seed_20: 20, long_test_seed_21: 21, long_test_seed_22: 22, long_test_seed_23: 23,
-        long_test_seed_24: 24
-    );
+        long_test_seed_24: 24,
+        long_test_extended_seed_25: 25, long_test_extended_seed_26: 26, long_test_extended_seed_27: 27,
+        long_test_extended_seed_28: 28, long_test_extended_seed_29: 29, long_test_extended_seed_30: 30,
+        long_test_extended_seed_31: 31, long_test_extended_seed_32: 32, long_test_extended_seed_33: 33,
+        long_test_extended_seed_34: 34, long_test_extended_seed_35: 35, long_test_extended_seed_36: 36,
+        long_test_extended_seed_37: 37, long_test_extended_seed_38: 38, long_test_extended_seed_39: 39,
+        long_test_extended_seed_40: 40, long_test_extended_seed_41: 41, long_test_extended_seed_42: 42,
+        long_test_extended_seed_43: 43, long_test_extended_seed_44: 44, long_test_extended_seed_45: 45,
+        long_test_extended_seed_46: 46, long_test_extended_seed_47: 47, long_test_extended_seed_48: 48,
+        long_test_extended_seed_49: 49, long_test_extended_seed_50: 50, long_test_extended_seed_51: 51,
+        long_test_extended_seed_52: 52, long_test_extended_seed_53: 53, long_test_extended_seed_54: 54,
+        long_test_extended_seed_55: 55, long_test_extended_seed_56: 56, long_test_extended_seed_57: 57,
+        long_test_extended_seed_58: 58, long_test_extended_seed_59: 59, long_test_extended_seed_60: 60,
+        long_test_extended_seed_61: 61, long_test_extended_seed_62: 62, long_test_extended_seed_63: 63,
+        long_test_extended_seed_64: 64, long_test_extended_seed_65: 65, long_test_extended_seed_66: 66,
+        long_test_extended_seed_67: 67, long_test_extended_seed_68: 68, long_test_extended_seed_69: 69,
+        long_test_extended_seed_70: 70, long_test_extended_seed_71: 71, long_test_extended_seed_72: 72,
+        long_test_extended_seed_73: 73, long_test_extended_seed_74: 74, long_test_extended_seed_75: 75,
+        long_test_extended_seed_76: 76, long_test_extended_seed_77: 77, long_test_extended_seed_78: 78,
+        long_test_extended_seed_79: 79, long_test_extended_seed_80: 80, long_test_extended_seed_81: 81,
+        long_test_extended_seed_82: 82, long_test_extended_seed_83: 83, long_test_extended_seed_84: 84,
+        long_test_extended_seed_85: 85, long_test_extended_seed_86: 86, long_test_extended_seed_87: 87,
+        long_test_extended_seed_88: 88, long_test_extended_seed_89: 89, long_test_extended_seed_90: 90,
+        long_test_extended_seed_91: 91, long_test_extended_seed_92: 92, long_test_extended_seed_93: 93,
+        long_test_extended_seed_94: 94, long_test_extended_seed_95: 95, long_test_extended_seed_96: 96,
+        long_test_extended_seed_97: 97, long_test_extended_seed_98: 98, long_test_extended_seed_99: 99,
+    }
 }

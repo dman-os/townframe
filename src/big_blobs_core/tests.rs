@@ -587,8 +587,8 @@ fn protocol_requests_results_and_errors_round_trip() {
 #[test]
 fn a_scope_covers_drawer_reaches_only_at_equal_or_lower_access() {
     use big_cabinet_core::drawer::DrawerAccess;
-    let drawer = big_cabinet_core::DocId::new(&[1; 32]);
-    let other = big_cabinet_core::DocId::new(&[2; 32]);
+    let drawer = big_cabinet_core::DocId::new([1; 32]);
+    let other = big_cabinet_core::DocId::new([2; 32]);
     let reach = |drawers: &[(&big_cabinet_core::DocId, DrawerAccess)]| BlobsScope {
         drawers: drawers
             .iter()

@@ -1,4 +1,4 @@
-import { type Page, expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 // The first browser run of big_automata's sync stack: the wasm host dials the native peer by
 // node id through the fixture's relay (relay-only: a browser has no UDP), pulls the published
@@ -46,9 +46,12 @@ test("a browser endpoint accepts dials from native and from another browser", as
   const acceptorFailures = watchFailures(acceptor);
   await acceptor.goto("/?mode=accept");
   const nodeId = await expect
-    .poll(async () => (await acceptor.locator("#node_id").textContent()) ?? "", {
-      timeout: 60_000,
-    })
+    .poll(
+      async () => (await acceptor.locator("#node_id").textContent()) ?? "",
+      {
+        timeout: 60_000,
+      },
+    )
     .toMatch(/^[0-9a-f]{64}$/)
     .then(async () => (await acceptor.locator("#node_id").textContent())!);
 
@@ -65,7 +68,9 @@ test("a browser endpoint accepts dials from native and from another browser", as
     timeout: 60_000,
   });
   await expect(acceptor.locator("#echoed")).toHaveText("2");
-  await expect(acceptor.locator("#closed")).toHaveText("2", { timeout: 30_000 });
+  await expect(acceptor.locator("#closed")).toHaveText("2", {
+    timeout: 30_000,
+  });
 
   expect(acceptorFailures).toEqual([]);
   expect(dialerFailures).toEqual([]);

@@ -10,6 +10,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 3, name: "003_hive_document.sql", sql: include_str!("migrations/003_hive_document.sql") },
     Migration { version: 4, name: "004_fragment_covers.sql", sql: include_str!("migrations/004_fragment_covers.sql") },
     Migration { version: 5, name: "005_declared.sql", sql: include_str!("migrations/005_declared.sql") },
+    Migration { version: 6, name: "006_frozen_individuals.sql", sql: include_str!("migrations/006_frozen_individuals.sql") },
 ];
 
 pub const AUTOMATA_META_REV_SQL: &str = include_str!("queries/automata_meta_rev.sql");
@@ -315,6 +316,17 @@ impl crate::sqlite_rs_alias::FromRow for FragmentVerdictsRow {
 pub const FRAGMENT_VERDICTS_SQL: &str = include_str!("queries/fragment_verdicts.sql");
 pub async fn fragment_verdicts(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<FragmentVerdictsRow>> {
     let set = db.query(FRAGMENT_VERDICTS_SQL, &[]).await?;
+    set.all()
+}
+
+pub const FREEZE_INDIVIDUAL_SQL: &str = include_str!("queries/freeze_individual.sql");
+pub async fn freeze_individual(db: &impl crate::sqlite_rs_alias::Executor, individual_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FREEZE_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await
+}
+
+pub const FROZEN_INDIVIDUALS_SQL: &str = include_str!("queries/frozen_individuals.sql");
+pub async fn frozen_individuals(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(FROZEN_INDIVIDUALS_SQL, &[]).await?;
     set.all()
 }
 

@@ -42,12 +42,9 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     let secrets = secrets().await;
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let sql = runtime.ephemeral(&[]).unwrap();
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(config(Arc::clone(&secrets), sql.clone()))
+        .await
+        .unwrap();
     let config_doc: DocId = sqlite_rs::Sql::new("SELECT doc_id FROM nodule_config_doc")
         .query(&sql)
         .await
@@ -60,7 +57,8 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
 
     let bytes = b"handler component bytes";
     let info = node
-        .core.blobs
+        .core
+        .blobs
         .put(
             RequestContext::root(),
             put_cap(&node).await,
@@ -136,7 +134,8 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     }
 
     // Uninstalling removes the reference, and with it the document's retention.
-    node.core.nodules
+    node.core
+        .nodules
         .client
         .call_with(
             RequestContext::root(),

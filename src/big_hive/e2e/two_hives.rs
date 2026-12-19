@@ -32,6 +32,7 @@ use crate::BigHive;
 use crate::ServingNode;
 
 mod interest;
+mod prekey_bundle;
 mod stranger;
 
 /// One hive on a database of its own, which outlives the hive, with `seeds`' individuals
@@ -270,6 +271,56 @@ where
 pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
     let (ours, theirs) = subduction_core::connection::test_utils::ChannelTransport::pair();
     dial(a, i, b, j, ours, theirs).await;
+}
+
+/// Only the dialer has a card (as when opening a drawer invite). The acceptor must learn the
+/// dialer from the wire. Even if the acceptor's round delivers the grant, the dialer's first
+/// automatic round must not strand the next caller behind an answer that will never come.
+#[tokio::test]
+async fn one_sided_contact_delivers_a_grant_and_allows_another_dialer_round() {
+    use subduction_core::connection::test_utils::ChannelTransport;
+
+    utils_rs::testing::setup_tracing_once();
+    let (dialer, acceptor) = (Site::open(&[160]).await, Site::open(&[161]).await);
+    dialer.take(0, acceptor.nodes[0].contact_card()).await;
+    let doc = dialer.create(0).await;
+    dialer.grant(0, doc, acceptor.id(0), Power::Read).await;
+    eprintln!("one-sided contact: grant created; starting handshake");
+    let (ours, theirs) = ChannelTransport::pair();
+    let (dialed, accepted) = tokio::join!(
+        dialer.nodes[0].connect(
+            ours,
+            Client::to(&acceptor.nodes[0], dialer.id(0)),
+            acceptor.id(0)
+        ),
+        acceptor.nodes[0].accept(
+            acceptor.nodes[0].admit().unwrap(),
+            theirs,
+            Client::to(&dialer.nodes[0], acceptor.id(0))
+        ),
+    );
+    dialed.expect("the dialer connects using the acceptor's card");
+    accepted.expect("the acceptor has not taken the dialer's card");
+    eprintln!("one-sided contact: handshake complete; waiting on grant");
+    until(
+        "the acceptor learns the grant on first contact",
+        async || {
+            acceptor
+                .hive
+                .agent_access_on(acceptor.id(0), doc.into())
+                .await
+                == Some(Power::Read)
+        },
+    )
+    .await;
+    eprintln!("one-sided contact: grant visible; starting explicit reconciliation");
+    dialer.nodes[0]
+        .sync_keyhive_with_peer(acceptor.id(0))
+        .await
+        .expect("a fresh dialer reconciliation completes after first contact");
+    eprintln!("one-sided contact: reconciliation complete; shutting down");
+    acceptor.shutdown().await;
+    dialer.shutdown().await;
 }
 
 /// [`link`] with no part declared on either hive. The connection each side holds, `a`'s then

@@ -637,6 +637,7 @@ where
         // Use the timer's clock, including when a test pauses Tokio time.
         Arc::new(|| tokio::time::Instant::now().into_std()),
         Arc::clone(&world.hive),
+        Arc::default(),
     );
     let mine = Mine {
         handle,
@@ -718,6 +719,7 @@ where
             founder: None,
         },
         partitions(),
+        Arc::default(),
     );
     let mine = Mine {
         handle,

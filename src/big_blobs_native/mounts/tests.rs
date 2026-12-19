@@ -7,11 +7,11 @@ use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
 use bytes::Bytes;
-use service_utils_rs::StopToken;
 use futures::future::BoxFuture;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::InlineRoute;
 use service_client_core_rs::transport::Transport;
+use service_utils_rs::StopToken;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -148,7 +148,7 @@ async fn a_mount_on_another_filesystem_gets_a_copy() {
         std::fs::metadata(elsewhere.path()).unwrap().dev(),
         "the test needs two filesystems"
     );
-    let (blobs, mounts, stop) = node(directory.path()).await;
+    let (blobs, _mounts, stop) = node(directory.path()).await;
     let mount = WorkingMount {
         dir: elsewhere.path().to_owned(),
         store_root: Some(directory.path().join("store")),

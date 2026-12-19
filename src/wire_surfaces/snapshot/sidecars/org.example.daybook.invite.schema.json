@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "Invite": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.invite`: the read-only invite document inside an invite drawer (ADR 077 section 5).",
+      "properties": {
+        "bidAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bidNodeCard": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inboxGroup": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inviteCommitment": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/$defs/InviteNotice"
+        },
+        "status": {
+          "knownValues": [
+            "open",
+            "closed"
+          ],
+          "type": "string"
+        },
+        "usherCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "status",
+        "notice",
+        "usherCard",
+        "bidAddresses",
+        "bidNodeCard",
+        "nonce",
+        "inviteCommitment"
+      ],
+      "title": "Invite",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.invite"
+    },
+    "InviteNotice": {
+      "additionalProperties": true,
+      "description": "Human-readable preview embedded in an [`Invite`] document at the exposure tier chosen by the issuer.",
+      "properties": {
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "knownValues": [
+            "minimal",
+            "titled",
+            "detailed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/Invite",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

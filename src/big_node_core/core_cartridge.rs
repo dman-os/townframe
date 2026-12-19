@@ -77,7 +77,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// The core cartridge version this build carries.
-pub const VERSION: &str = "0.3.1";
+pub const VERSION: &str = "0.3.2";
 
 /// `<publisher>/core`, where `publisher` is the node's publisher DID.
 pub fn id(publisher: &str) -> CartridgeId {
@@ -593,8 +593,8 @@ mod tests {
                 big_cartridges_core::Digest::of(&content).to_string()
             ),
             (
-                "0.3.1",
-                "zBSdXXMertCFHZbzPQSJ2LbfQtEU7m465abrxMmzthLsF".to_owned()
+                "0.3.2",
+                "z4xEpvridNRKx2Zgwv4y8jBf8iqeeib5KxWxSUDMLKyhV".to_owned()
             ),
         );
     }

@@ -375,7 +375,11 @@ impl DocsService {
         let mut current = Self::selected_datums(store, &move_ins, selection).await?;
         for doc_id in &candidates {
             let left_a_drawer = named.contains(doc_id) && !matching.contains(doc_id);
-            if !left_a_drawer && kinds.as_ref().is_some_and(|kinds| !kinds.contains_key(doc_id)) {
+            if !left_a_drawer
+                && kinds
+                    .as_ref()
+                    .is_some_and(|kinds| !kinds.contains_key(doc_id))
+            {
                 continue;
             }
             if moved.contains(doc_id) && !matching.contains(doc_id) {

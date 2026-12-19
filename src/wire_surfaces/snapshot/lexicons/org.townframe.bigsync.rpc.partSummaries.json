@@ -1,0 +1,60 @@
+{
+  "defs": {
+    "Namespace": {
+      "type": "string"
+    },
+    "PartSummariesRequest": {
+      "properties": {
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "parts": {
+          "type": "unknown"
+        }
+      },
+      "required": [
+        "namespace",
+        "parts"
+      ],
+      "type": "object"
+    },
+    "PartSummariesResponse": {
+      "properties": {
+        "summaries": {
+          "type": "unknown"
+        }
+      },
+      "required": [
+        "summaries"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Summaries of `parts`, each as the asker sees it from the cursor it holds for the part. At\nmost [`MAX_SUMMARY_PARTS`](super::MAX_SUMMARY_PARTS) parts.",
+      "errors": [
+        {
+          "description": "the request names more parts than the responder answers at once; no part was answered",
+          "name": "TooManyParts"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#PartSummariesRequest",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#PartSummariesResponse",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.rpc.partSummaries",
+  "lexicon": 1
+}

@@ -21,16 +21,18 @@ async fn two_nodes_connect() {
     let (alice, bob) = (cluster.peer(0).await, cluster.peer(1).await);
     let connected = cluster
         .node(0)
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .unwrap()
         .connected()
         .await
         .unwrap();
-    assert_eq!(connected, vec![bob.clone()]);
+    assert_eq!(connected, vec![bob]);
     let connected = cluster
         .node(1)
-        .core.peers
+        .core
+        .peers
         .as_ref()
         .unwrap()
         .connected()
@@ -191,6 +193,9 @@ async fn branches_made_apart_merge_and_converge() {
     let drawer = cluster.share_drawer(0, &[1]).await;
     let note = cluster.create_note(0, &drawer, "base").await;
     cluster.note_is(1, &note, "main", "base").await;
+    cluster
+        .until(async |cluster| cluster.note_is_writable(1, &note).await)
+        .await;
 
     cluster.stop(1).await;
     let feature_a = cluster.branch_note(0, &note, &drawer, "feature-a").await;
@@ -199,7 +204,15 @@ async fn branches_made_apart_merge_and_converge() {
         .await;
 
     cluster.restart(1).await;
+    assert!(
+        cluster.note_is_writable(1, &note).await,
+        "Bob's observed write access survives an offline restart"
+    );
     let feature_b = cluster.branch_note(1, &note, &drawer, "feature-b").await;
+    assert!(
+        cluster.note_is_writable(1, &feature_b).await,
+        "Bob can edit the branch acknowledged by his node while offline: {feature_b}"
+    );
     cluster
         .update_note(1, &feature_b, "aside", "aside from feature b")
         .await;
@@ -260,9 +273,7 @@ async fn a_member_admitted_by_an_owner_who_has_not_seen_a_note_reads_it() {
     let note = cluster.create_note(bob, &drawer, "written by bob").await;
     cluster.restart(alice).await;
     cluster.reconnect(dave).await;
-    cluster
-        .admit(alice, dave, &drawer, MemberLevel::Edit)
-        .await;
+    cluster.admit(alice, dave, &drawer, MemberLevel::Edit).await;
 
     cluster.reconnect(alice).await;
     cluster

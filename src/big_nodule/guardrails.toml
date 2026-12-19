@@ -33,6 +33,7 @@ default_features = true
 features = []
 
 [builds.native]
+features = ["test-support"]
 
 [builds.wasm32-unknown-unknown]
 features = []
@@ -50,3 +51,4 @@ default_features = true
 "src/big_nodule/sqlite/migrations/008_config_docs.sql" = "10beeb316daa81707733a4e3333c08a69e30d7b85e77b8ad884b522ddc141d35"
 "src/big_nodule/sqlite/migrations/009_applied_settings.sql" = "e50671918abcb1eed09a299173da1f83c44adcc18bff24f7095f230b17863bb2"
 "src/big_nodule/sqlite/migrations/010_service_drawers.sql" = "fae375fca7f3f527ca6469372b2ba29f70c388efdb71502b4838173520881cd9"
+"src/big_nodule/sqlite/migrations/011_drop_drawer_holds.sql" = "7ebdb3a6c2daae6d5e17301e86f02153ae3d7a49170089f67a30bd540ed6b4e1"

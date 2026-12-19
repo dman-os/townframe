@@ -18,12 +18,12 @@ use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use service_client_core_rs::xrpc::XrpcBody;
 use http::HeaderMap;
 use http::StatusCode;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde_json::json;
+use service_client_core_rs::xrpc::XrpcBody;
 
 /// The method's name in a guest's request path.
 pub(crate) const NSID: &str = "org.example.daybook.blobs.materialize";
@@ -203,7 +203,11 @@ mod tests {
         }
     }
 
-    async fn call(mount: Option<&FakeMount>, signer: CapId, body: serde_json::Value) -> (u16, serde_json::Value) {
+    async fn call(
+        mount: Option<&FakeMount>,
+        signer: CapId,
+        body: serde_json::Value,
+    ) -> (u16, serde_json::Value) {
         let (status, body) = serve(
             mount.map(|mount| mount as &dyn Mount),
             signer,
@@ -221,7 +225,11 @@ mod tests {
     /// the workload's own actor (never one the guest names), and the blob is the digest asked.
     #[tokio::test]
     async fn a_digest_is_materialized_under_the_workloads_actor() {
-        let (handle, actor, blob) = (CapId::new_random(), CapId::new_random(), BlobId::new([9; 32]));
+        let (handle, actor, blob) = (
+            CapId::new_random(),
+            CapId::new_random(),
+            BlobId::new([9; 32]),
+        );
         let mount = mount(false);
         let (status, answer) = call(
             Some(&mount),
@@ -237,19 +245,37 @@ mod tests {
 
     #[tokio::test]
     async fn a_blob_datum_is_materialized_by_its_digest() {
-        let (handle, actor, blob) = (CapId::new_random(), CapId::new_random(), BlobId::new([8; 32]));
+        let (handle, actor, blob) = (
+            CapId::new_random(),
+            CapId::new_random(),
+            BlobId::new([8; 32]),
+        );
         let mount = mount(false);
         let datum = datum(blob);
-        let (status, _) = call(Some(&mount), actor, json!({ "capability": handle, "blob": datum })).await;
+        let (status, _) = call(
+            Some(&mount),
+            actor,
+            json!({ "capability": handle, "blob": datum }),
+        )
+        .await;
         assert_eq!(status, 200);
         assert_eq!(mount.asked.lock().unwrap()[0].2, blob);
     }
 
     #[tokio::test]
     async fn a_refused_handle_is_forbidden_and_a_bad_request_is_not_asked() {
-        let (handle, actor, blob) = (CapId::new_random(), CapId::new_random(), BlobId::new([7; 32]));
+        let (handle, actor, blob) = (
+            CapId::new_random(),
+            CapId::new_random(),
+            BlobId::new([7; 32]),
+        );
         let denying = mount(true);
-        let (status, answer) = call(Some(&denying), actor, json!({ "capability": handle, "blobId": blob })).await;
+        let (status, answer) = call(
+            Some(&denying),
+            actor,
+            json!({ "capability": handle, "blobId": blob }),
+        )
+        .await;
         assert_eq!((status, answer["error"].as_str()), (403, Some("Denied")));
         let mount = mount(false);
         let (status, _) = call(
@@ -272,6 +298,9 @@ mod tests {
             json!({ "capability": CapId::new_random(), "blobId": BlobId::new([6; 32]) }),
         )
         .await;
-        assert_eq!((status, answer["error"].as_str()), (501, Some("NotImplemented")));
+        assert_eq!(
+            (status, answer["error"].as_str()),
+            (501, Some("NotImplemented"))
+        );
     }
 }

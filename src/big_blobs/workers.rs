@@ -169,6 +169,15 @@ pub fn inventory_part(document: &DocId) -> PartKey {
     PartKey::new(&digest)
 }
 
+/// The inventory docs the blob workers currently mirror in `sql` for `drawer`, or `None` when the
+/// drawer has not yet been mirrored.
+pub async fn mirrored_inventories(
+    sql: &Database,
+    drawer: &DocId,
+) -> Res<Option<BTreeMap<String, DocId>>> {
+    crate::drawers::inventories_of(sql, drawer).await
+}
+
 /// The retention of the blobs the documents pin: who may write an inventory is the realm device of the
 /// drawer that names it, decided by what the graph says it may do there.
 async fn retention(config: &WorkerConfig, metadata: &MetadataCapabilities) -> Res<Retention> {

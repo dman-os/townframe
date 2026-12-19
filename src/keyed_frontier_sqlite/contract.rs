@@ -1,0 +1,571 @@
+use big_sync_core::keyed_frontier::FrontierEntry;
+use big_sync_core::keyed_frontier::FrontierMutation;
+use big_sync_core::keyed_frontier::FrontierRead;
+use big_sync_core::keyed_frontier::FrontierReadLimits;
+use big_sync_core::keyed_frontier::FrontierRevision;
+use big_sync_core::keyed_frontier::KeyedFrontier;
+use big_sync_core::keyed_frontier::KeyedFrontierReader;
+use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
+use big_sync_core::keyed_frontier::TransactionIsolation;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
+/// Supplies a frontier and selector constructors to the reusable
+/// KeyedFrontier contract suite. Backends can implement this once and run
+/// [`assert_keyed_frontier_contract`] against their own storage.
+pub trait KeyedFrontierContractHarness: Sync {
+    type Key: Ord + Clone + std::fmt::Debug + Send + Sync + 'static;
+    type Value: Clone + std::fmt::Debug + PartialEq + Send + Sync + 'static;
+    type Frontier: KeyedFrontier<Self::Key, Self::Value> + Sync;
+
+    fn frontier(&self) -> &Self::Frontier;
+
+    fn key(&self, index: u64) -> Self::Key;
+
+    fn value(&self, index: u64) -> Self::Value;
+
+    fn values_match(&self, expected: &Self::Value, actual: &Self::Value) -> bool {
+        expected == actual
+    }
+
+    fn all_selector(
+        &self,
+        after: FrontierRevision,
+    ) -> <Self::Frontier as KeyedFrontier<Self::Key, Self::Value>>::Selector;
+
+    fn keys_selector(
+        &self,
+        bounds: BTreeMap<Self::Key, FrontierRevision>,
+    ) -> <Self::Frontier as KeyedFrontier<Self::Key, Self::Value>>::Selector;
+}
+
+async fn replay<R, K, V>(reader: &mut R) -> Vec<FrontierEntry<K, V>>
+where
+    R: KeyedFrontierReader<K, V> + ?Sized,
+    K: Send + Sync,
+    V: Send + Sync,
+{
+    let mut entries = Vec::new();
+    loop {
+        match reader
+            .next(FrontierReadLimits::default())
+            .await
+            .expect("frontier read")
+        {
+            FrontierRead::Entries {
+                entries: page,
+                through: _,
+            } => entries.extend(page),
+            FrontierRead::ReplayComplete { .. } => return entries,
+        }
+    }
+}
+
+async fn commit<K, V>(
+    frontier: &impl KeyedFrontier<K, V>,
+    mutations: impl IntoIterator<Item = FrontierMutation<K, V>>,
+) -> FrontierRevision
+where
+    K: Send + Sync,
+    V: Send + Sync,
+{
+    let mut transaction = frontier.begin().await.expect("begin frontier transaction");
+    let expected_revision = transaction
+        .revision()
+        .await
+        .expect("reserve frontier revision");
+    assert_eq!(
+        transaction
+            .revision()
+            .await
+            .expect("read reserved frontier revision"),
+        expected_revision
+    );
+    for mutation in mutations {
+        match mutation {
+            FrontierMutation::Put { key, value } => transaction
+                .put(key, value)
+                .await
+                .expect("stage frontier put"),
+            FrontierMutation::Delete { key } => transaction
+                .delete(key)
+                .await
+                .expect("stage frontier delete"),
+        }
+    }
+    let revision = transaction
+        .commit()
+        .await
+        .expect("commit frontier transaction");
+    assert_eq!(revision, expected_revision);
+    revision
+}
+
+fn assert_entry<H>(
+    harness: &H,
+    entry: &FrontierEntry<H::Key, H::Value>,
+    key: &H::Key,
+    revision: FrontierRevision,
+    value: Option<&H::Value>,
+) where
+    H: KeyedFrontierContractHarness,
+{
+    assert_eq!(&entry.key, key);
+    assert_eq!(entry.revision, revision);
+    match (value, entry.value.as_ref()) {
+        (Some(expected), Some(actual)) => assert!(harness.values_match(expected, actual)),
+        (None, None) => {}
+        (Some(_), None) => panic!("expected a frontier value"),
+        (None, Some(_)) => panic!("expected a frontier tombstone"),
+    }
+}
+
+async fn assert_transactions_and_uncommitted_isolation<H>(harness: &H) -> FrontierRevision
+where
+    H: KeyedFrontierContractHarness,
+{
+    let frontier = harness.frontier();
+    let key1 = harness.key(1);
+    let key2 = harness.key(2);
+    let key3 = harness.key(3);
+    let key9 = harness.key(9);
+    let value10 = harness.value(10);
+    let value20 = harness.value(20);
+    let value30 = harness.value(30);
+    let value90 = harness.value(90);
+
+    let mut transaction = frontier.begin().await.expect("begin transaction");
+    assert!(matches!(
+        transaction.isolation(),
+        TransactionIsolation::ReadCommitted | TransactionIsolation::Serializable
+    ));
+    let rolled_back_revision = transaction
+        .revision()
+        .await
+        .expect("reserve rollback revision");
+    assert_eq!(
+        transaction
+            .revision()
+            .await
+            .expect("read rollback revision"),
+        rolled_back_revision
+    );
+    transaction
+        .put(key1.clone(), value10.clone())
+        .await
+        .expect("stage put");
+    assert_eq!(
+        transaction.get(&key1).await.expect("read your write"),
+        Some(value10.clone())
+    );
+    transaction
+        .delete(key1.clone())
+        .await
+        .expect("stage delete");
+    assert_eq!(
+        transaction.get(&key1).await.expect("read your tombstone"),
+        None
+    );
+    transaction.rollback().await.expect("rollback transaction");
+
+    let mut transaction = frontier.begin().await.expect("begin after rollback");
+    assert_eq!(
+        transaction
+            .get(&key1)
+            .await
+            .expect("read rolled back value"),
+        None
+    );
+    assert_eq!(transaction.commit().await.expect("empty commit"), 0);
+
+    let revision = commit(
+        frontier,
+        [
+            FrontierMutation::Put {
+                key: key1,
+                value: value10,
+            },
+            FrontierMutation::Put {
+                key: key2,
+                value: value20,
+            },
+            FrontierMutation::Put {
+                key: key3,
+                value: value30,
+            },
+        ],
+    )
+    .await;
+    assert_eq!(revision, 1);
+
+    let mut precommit_reader = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open pre-commit reader");
+    let mut uncommitted = frontier
+        .begin()
+        .await
+        .expect("begin uncommitted transaction");
+    uncommitted
+        .put(key9.clone(), value90)
+        .await
+        .expect("stage uncommitted put");
+    assert!(
+        replay(&mut *precommit_reader)
+            .await
+            .iter()
+            .all(|entry| entry.key != key9)
+    );
+    uncommitted
+        .rollback()
+        .await
+        .expect("rollback uncommitted put");
+
+    revision
+}
+
+async fn assert_bounded_replay_and_key_selection<H>(harness: &H, initial_revision: FrontierRevision)
+where
+    H: KeyedFrontierContractHarness,
+{
+    let frontier = harness.frontier();
+    let key4 = harness.key(4);
+    let key5 = harness.key(5);
+    let value40 = harness.value(40);
+    let value50 = harness.value(50);
+
+    let mut reader = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open bounded replay");
+    let mut pages = Vec::new();
+    let mut replay_markers = 0;
+    loop {
+        match reader
+            .next(FrontierReadLimits {
+                max_entries: NonZeroUsize::new(2).expect("literal is non-zero"),
+            })
+            .await
+            .expect("bounded replay read")
+        {
+            FrontierRead::Entries { entries, through } => pages.push((entries, through)),
+            FrontierRead::ReplayComplete { through } => {
+                assert_eq!(through, initial_revision);
+                replay_markers += 1;
+                break;
+            }
+        }
+    }
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        pages[0].0.len(),
+        3,
+        "an atomic revision may exceed the soft limit"
+    );
+    assert_eq!(pages[0].1, initial_revision);
+    assert!(
+        pages[0]
+            .0
+            .iter()
+            .all(|entry| entry.revision == initial_revision)
+    );
+    assert_eq!(replay_markers, 1);
+
+    let following_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key4.clone(),
+            value: value40.clone(),
+        }],
+    )
+    .await;
+    let FrontierRead::Entries { entries, through } = reader
+        .next(FrontierReadLimits::default())
+        .await
+        .expect("following entry after replay")
+    else {
+        panic!("expected following entry")
+    };
+    assert_eq!(through, following_revision);
+    assert_eq!(entries.len(), 1);
+    assert_entry(
+        harness,
+        &entries[0],
+        &key4,
+        following_revision,
+        Some(&value40),
+    );
+
+    let selector_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key5.clone(),
+            value: value50,
+        }],
+    )
+    .await;
+    let mut selected = frontier
+        .open(harness.keys_selector(BTreeMap::from([
+            (key4.clone(), 0),
+            (key5, selector_revision),
+        ])))
+        .await
+        .expect("open selected replay");
+    let selected_entries = replay(&mut *selected).await;
+    assert_eq!(selected_entries.len(), 1);
+    assert_entry(
+        harness,
+        &selected_entries[0],
+        &key4,
+        following_revision,
+        Some(&value40),
+    );
+}
+
+async fn assert_collapse_and_tombstones<H>(harness: &H)
+where
+    H: KeyedFrontierContractHarness,
+{
+    let frontier = harness.frontier();
+    let key1 = harness.key(1);
+    let key2 = harness.key(2);
+    let key3 = harness.key(3);
+
+    let overwrite_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key1.clone(),
+            value: harness.value(11),
+        }],
+    )
+    .await;
+    let mut collapsed = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open collapsed replay");
+    let collapsed_entries = replay(&mut *collapsed).await;
+    let collapsed_key1 = collapsed_entries
+        .iter()
+        .filter(|entry| entry.key == key1)
+        .collect::<Vec<_>>();
+    assert_eq!(collapsed_key1.len(), 1);
+    let value11 = harness.value(11);
+    assert_entry(
+        harness,
+        collapsed_key1[0],
+        &key1,
+        overwrite_revision,
+        Some(&value11),
+    );
+
+    let repeated_revision = commit(
+        frontier,
+        [
+            FrontierMutation::Put {
+                key: key3.clone(),
+                value: harness.value(31),
+            },
+            FrontierMutation::Delete { key: key3.clone() },
+            FrontierMutation::Put {
+                key: key3.clone(),
+                value: harness.value(32),
+            },
+        ],
+    )
+    .await;
+    let mut repeated = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open repeated-write replay");
+    let repeated_entries = replay(&mut *repeated)
+        .await
+        .into_iter()
+        .filter(|entry| entry.key == key3)
+        .collect::<Vec<_>>();
+    assert_eq!(repeated_entries.len(), 1);
+    let value32 = harness.value(32);
+    assert_entry(
+        harness,
+        &repeated_entries[0],
+        &key3,
+        repeated_revision,
+        Some(&value32),
+    );
+
+    let tombstone_revision =
+        commit(frontier, [FrontierMutation::Delete { key: key2.clone() }]).await;
+    let mut tombstones = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open tombstone replay");
+    assert_eq!(
+        replay(&mut *tombstones)
+            .await
+            .into_iter()
+            .find(|entry| entry.key == key2),
+        Some(FrontierEntry {
+            key: key2,
+            revision: tombstone_revision,
+            value: None,
+        })
+    );
+}
+
+async fn assert_boundary_and_live_handoff<H>(harness: &H)
+where
+    H: KeyedFrontierContractHarness,
+{
+    let frontier = harness.frontier();
+    let key1 = harness.key(1);
+    let key6 = harness.key(6);
+    let key7 = harness.key(7);
+    let key8 = harness.key(8);
+    let key9 = harness.key(9);
+    let value60 = harness.value(60);
+    let value61 = harness.value(61);
+    let value70 = harness.value(70);
+    let value80 = harness.value(80);
+    let value90 = harness.value(90);
+
+    let boundary_value_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key6.clone(),
+            value: value60,
+        }],
+    )
+    .await;
+    let mut boundary = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open boundary replay");
+    let overwritten_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key6.clone(),
+            value: value61.clone(),
+        }],
+    )
+    .await;
+    let replayed = replay(&mut *boundary).await;
+    assert!(
+        replayed
+            .iter()
+            .all(|entry| entry.revision <= boundary_value_revision)
+    );
+    let FrontierRead::Entries { entries, through } = boundary
+        .next(FrontierReadLimits::default())
+        .await
+        .expect("following overwritten value")
+    else {
+        panic!("expected following overwritten value")
+    };
+    assert_eq!(through, overwritten_revision);
+    assert_eq!(entries.len(), 1);
+    assert_entry(
+        harness,
+        &entries[0],
+        &key6,
+        overwritten_revision,
+        Some(&value61),
+    );
+
+    let mut idle = frontier
+        .open(harness.all_selector(0))
+        .await
+        .expect("open idle reader");
+    replay(&mut *idle).await;
+    let (read, committed) = tokio::join!(
+        idle.next(FrontierReadLimits::default()),
+        commit(
+            frontier,
+            [FrontierMutation::Put {
+                key: key7,
+                value: value70,
+            }],
+        )
+    );
+    let idle_revision = committed;
+    let FrontierRead::Entries { entries, through } = read.expect("woken reader") else {
+        panic!("expected woken entry")
+    };
+    assert_eq!(through, idle_revision);
+    let key7 = harness.key(7);
+    let value70 = harness.value(70);
+    assert_entry(harness, &entries[0], &key7, idle_revision, Some(&value70));
+
+    let handoff_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key8,
+            value: value80,
+        }],
+    )
+    .await;
+    let FrontierRead::Entries { entries, through } = idle
+        .next(FrontierReadLimits::default())
+        .await
+        .expect("entry after replay-to-live handoff")
+    else {
+        panic!("expected handoff entry")
+    };
+    assert_eq!(through, handoff_revision);
+    let key8 = harness.key(8);
+    let value80 = harness.value(80);
+    assert_entry(
+        harness,
+        &entries[0],
+        &key8,
+        handoff_revision,
+        Some(&value80),
+    );
+
+    let mut selected_live = frontier
+        .open(harness.keys_selector(BTreeMap::from([(key1.clone(), 0)])))
+        .await
+        .expect("open selected live reader");
+    replay(&mut *selected_live).await;
+    let _nonmatching_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key9,
+            value: value90,
+        }],
+    )
+    .await;
+    let matching_revision = commit(
+        frontier,
+        [FrontierMutation::Put {
+            key: key1.clone(),
+            value: harness.value(12),
+        }],
+    )
+    .await;
+    let FrontierRead::Entries { entries, through } = selected_live
+        .next(FrontierReadLimits::default())
+        .await
+        .expect("selected reader crossed nonmatching revision")
+    else {
+        panic!("expected selected live entry")
+    };
+    assert_eq!(through, matching_revision);
+    let value12 = harness.value(12);
+    assert_entry(
+        harness,
+        &entries[0],
+        &key1,
+        matching_revision,
+        Some(&value12),
+    );
+}
+
+/// Runs the portable transaction, replay and live-handoff guarantees.
+pub async fn assert_keyed_frontier_contract<H>(harness: &H)
+where
+    H: KeyedFrontierContractHarness,
+{
+    let initial_revision = assert_transactions_and_uncommitted_isolation(harness).await;
+    assert_bounded_replay_and_key_selection(harness, initial_revision).await;
+    assert_collapse_and_tombstones(harness).await;
+    assert_boundary_and_live_handoff(harness).await;
+}

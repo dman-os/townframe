@@ -2,6 +2,8 @@
 //! test guest) are invoked through the same `Client<DispatchProtocol>`, under the same admission.
 //! Parked until the nodule migration makes the guest cartridge bootable: not in the module list.
 
+use super::dispatch::narrowed;
+use super::dispatch::operations;
 use super::nodule_wasm::admit;
 use super::nodule_wasm::boot_node;
 use super::nodule_wasm::caller;
@@ -11,8 +13,6 @@ use super::nodule_wasm::invoke;
 use super::nodule_wasm::put;
 use super::nodule_wasm::set_enabled;
 use super::*;
-use super::dispatch::narrowed;
-use super::dispatch::operations;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::WriteReceipt;
 use big_dispatch_core::DispatchError;
@@ -23,15 +23,14 @@ use method_core::ByteBody;
 use method_core::Method;
 use service_utils_rs::ClientError;
 
-
-
 async fn call(
     node: &BigNode,
     authorization: Authorization,
     operation: &str,
     input: Value,
 ) -> Result<Value, DispatchError> {
-    node.core.dispatch
+    node.core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -188,7 +187,8 @@ async fn second_caller(
     operations: &[&str],
 ) -> (big_cabinet_core::dmeta::Uuid7, Authorization) {
     let opened = node
-        .core.authority
+        .core
+        .authority
         .client
         .call(
             RequestContext::root(),
@@ -202,7 +202,8 @@ async fn second_caller(
         .unwrap();
     let operator = Authorization::identity(node.core.authority.root);
     let handle = node
-        .core.dispatch
+        .core
+        .dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -244,7 +245,8 @@ async fn raw(
         },
         None => big_dispatch_core::Invoke::json(operation, parameters, Default::default()),
     };
-    node.core.dispatch
+    node.core
+        .dispatch
         .client
         .call_with(RequestContext::root(), authorization.metadata(), invoke)
         .await
@@ -376,7 +378,8 @@ async fn a_body_capability_presented_by_an_actor_it_is_not_bound_to_is_refused()
     // Controls: the same operations succeed under handles bound to the second actor, so the
     // refusals above are the holder check and nothing else.
     let own_doc_read = node
-        .core.docs
+        .core
+        .docs
         .client
         .call_with(
             RequestContext::root(),

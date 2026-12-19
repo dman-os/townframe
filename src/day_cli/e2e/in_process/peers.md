@@ -9,7 +9,7 @@ initialized node [..] at [..]/node
 
 $ day peers add nonsense
 ? 1
-Error: `nonsense` is not an endpoint ticket[..]
+Error: `nonsense` is not a node ticket: no contact card
 ...
 
 $ day peers ls

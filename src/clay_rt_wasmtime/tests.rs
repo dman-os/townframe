@@ -8,8 +8,10 @@ use wasmtime::component::Resource;
 pub(super) fn shared() -> &'static WasmEngine {
     static SHARED: OnceLock<WasmEngine> = OnceLock::new();
     SHARED.get_or_init(|| {
-        WasmEngine::new(Engine::new(&wasm_rt_wasmtime::engine_config()).expect("the node's config is valid"))
-            .expect("the node's engine can host micros")
+        WasmEngine::new(
+            Engine::new(&wasm_rt_wasmtime::engine_config()).expect("the node's config is valid"),
+        )
+        .expect("the node's engine can host micros")
     })
 }
 

@@ -11,7 +11,6 @@ allowed_dependencies = [
     "big_node",
     "big_node_core",
     "big_nodule_core",
-    "big_repo",
     "method_core",
     "secret_utils_rs",
     "service_utils_rs",

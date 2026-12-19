@@ -65,26 +65,18 @@ pub(crate) struct TestHive {
     pub(crate) sql: Database,
     pub(crate) acting: Acting,
     pub(crate) who: IndividualId,
-    /// Every individual the hive serves, `who` first.
-    pub(crate) individuals: Vec<IndividualId>,
 }
 
 impl TestHive {
     pub(crate) async fn open(runtime: &SqliteRuntime, seed: u8) -> Self {
-        Self::open_as(runtime, &[seed]).await
-    }
-
-    /// A hive serving several individuals, one per seed: the first acts (`who`, `acting`), the
-    /// others are [`individuals`](Self::individuals), standing in for peers without a transport.
-    pub(crate) async fn open_as(runtime: &SqliteRuntime, seeds: &[u8]) -> Self {
         Self::open_in(
             runtime.ephemeral(&[]).expect("an in-memory database"),
-            seeds,
+            &[seed],
         )
         .await
     }
 
-    /// [`open_as`](Self::open_as) on `db`, which a test that reopens its node keeps.
+    /// Open a hive on `db`, which a test that reopens its node keeps.
     pub(crate) async fn open_in(db: Database, seeds: &[u8]) -> Self {
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations)
@@ -124,7 +116,6 @@ impl TestHive {
             sql: db,
             acting: Acting::node(who),
             who,
-            individuals: individuals.into_iter().map(|(who, _)| who).collect(),
         }
     }
 

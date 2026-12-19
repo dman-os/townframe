@@ -42,8 +42,8 @@ tracing.workspace = true
 # the fork's fix that makes `subduction_iroh`'s tokio a dev-dependency, without which tokio/net
 # (and mio) is unified into the wasm32-unknown-unknown build.
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
-subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", default-features = false }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f", default-features = false }
 
 [dev-dependencies]
 #
@@ -62,7 +62,7 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41f
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 automerge.workspace = true
 # the e2e builds a challenge frame by hand, to test the endpoint's routing bounds
-subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
+subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f" }
 ed25519-dalek.workspace = true
 web-time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

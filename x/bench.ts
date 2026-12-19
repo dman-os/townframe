@@ -211,17 +211,25 @@ function select(
 }
 
 /** The gungraun runner must match the library's version, which Cargo.lock pins. */
-async function ensureGungraunRunner(selection: Selection) {
+async function ensureGungraunRunner(targetDirectory: string) {
   const lock = await Deno.readTextFile("Cargo.lock");
   const version = /name = "gungraun"\nversion = "([^"]+)"/.exec(lock)?.[1];
   if (!version) throw new Error("Cargo.lock has no gungraun");
-  const root = `${selection.targetDirectory}/gungraun-tools`;
-  const have = await new Deno.Command(`${root}/bin/gungraun-runner`, {
-    args: ["--version"],
-    stdout: "piped",
-    stderr: "null",
-  })
-    .output().then((out) => new TextDecoder().decode(out.stdout), () => "");
+  const root = `${targetDirectory}/gungraun-tools`;
+  // `Deno.Command.output()` throws when the program does not exist (the spawn is synchronous
+  // for a missing path), so a runner that was never installed must be caught here: the
+  // `cargo install` below is the bootstrap, not an error path.
+  let have = "";
+  try {
+    const out = await new Deno.Command(`${root}/bin/gungraun-runner`, {
+      args: ["--version"],
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    have = new TextDecoder().decode(out.stdout);
+  } catch {
+    // Not installed yet.
+  }
   if (!have.includes(version)) {
     await run([
       "cargo",
@@ -278,7 +286,7 @@ async function runTier(
       };
     }
     case "instr": {
-      await ensureGungraunRunner(selection);
+      await ensureGungraunRunner(selection.targetDirectory);
       const started = Date.now();
       const bench = String(spec.bench);
       await run([

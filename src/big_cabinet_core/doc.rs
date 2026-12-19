@@ -1,5 +1,4 @@
 use crate::DatumKey;
-use crate::drawer::node::DrawerId;
 use crate::DatumTag;
 use crate::authority::AuthorityServiceError;
 use crate::authority::CapId;
@@ -9,6 +8,7 @@ use crate::dmeta::DocId;
 use crate::dmeta::ResourceLimit;
 use crate::dmeta::Uuid7;
 use crate::drawer::DrawerAccess;
+use crate::drawer::node::DrawerId;
 use crate::query::DatumSelection;
 use crate::query::Predicate;
 pub use automerge::ChangeHash;

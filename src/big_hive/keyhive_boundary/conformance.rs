@@ -774,7 +774,7 @@ impl Rig {
             }
             Command::Evict { doc } => json!({"kind": "Evict", "doc": doc}),
             Command::AcquireLock { call } => self.locked("lock", call, "AcquireLock"),
-            Command::Begin { call } => self.locked("begin", call, "Begin"),
+            Command::Begin { call, .. } => self.locked("begin", call, "Begin"),
             Command::Run { call, op, refill } => {
                 assert!(op.is_some() && !refill, "a membership run, no refill");
                 self.locked("run", call, "Run")

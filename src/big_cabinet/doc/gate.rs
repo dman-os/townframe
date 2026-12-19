@@ -90,16 +90,29 @@ pub(crate) const ENTRIES_CURRENT: usize = 13; // INSTR
 pub(crate) const HYDRATE_READ: usize = 14; // INSTR
 pub(crate) const VERSION: usize = 15; // INSTR
 pub(crate) const VERIFIES: usize = 16; // INSTR
-pub(crate) static INSTR_NS: [std::sync::atomic::AtomicU64; 17] = [const { std::sync::atomic::AtomicU64::new(0) }; 17]; // INSTR
-pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T { // INSTR
+pub(crate) static INSTR_NS: [std::sync::atomic::AtomicU64; 17] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 17]; // INSTR
+pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T {
+    // INSTR
     let started = web_time::Instant::now(); // INSTR
     let out = body(); // INSTR
-    INSTR_NS[slot].fetch_add(u64::try_from(started.elapsed().as_nanos()).unwrap(), std::sync::atomic::Ordering::Relaxed); // INSTR
+    INSTR_NS[slot].fetch_add(
+        u64::try_from(started.elapsed().as_nanos()).unwrap(),
+        std::sync::atomic::Ordering::Relaxed,
+    ); // INSTR
     out // INSTR
 } // INSTR
 #[cfg(test)] // INSTR: only the e2e cost harness reads the counters
-pub(crate) fn instr_snapshot() -> Vec<u64> { // INSTR
-    INSTR_NS.iter().map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed)).collect() // INSTR
+#[expect(
+    dead_code,
+    reason = "INSTR: retained for the cost harness even when no in-tree caller samples it"
+)]
+pub(crate) fn instr_snapshot() -> Vec<u64> {
+    // INSTR
+    INSTR_NS
+        .iter()
+        .map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed))
+        .collect() // INSTR
 } // INSTR
 
 pub(crate) struct Gate<'a> {
@@ -156,10 +169,14 @@ impl<'a> Gate<'a> {
         instr(GATE_TOTAL, || self.verify_inner(key)) // INSTR
     } // INSTR
 
-    fn verify_inner(&self, key: &DatumKey) -> Verdict { // INSTR
+    fn verify_inner(&self, key: &DatumKey) -> Verdict {
+        // INSTR
         assert_ne!(key.tag().as_str(), Dmeta::ID, "dmeta is not a signed datum");
         let mut pending: Option<String> = None;
-        let entries = match instr(RECONSTRUCT, || reconstruct_current_claims(self.doc, key, self.heads, self.budget)) { // INSTR
+        let entries = match instr(RECONSTRUCT, || {
+            reconstruct_current_claims(self.doc, key, self.heads, self.budget)
+        }) {
+            // INSTR
             Ok(entries) => entries,
             Err(error) => return unreadable(error),
         };
@@ -187,7 +204,8 @@ impl<'a> Gate<'a> {
                     .map(|url| (claim.claim.actor_uuid, url.clone())),
                 _ => None,
             };
-            match instr(CLAIM_STATUS, || self.claim_status(entry.result)) { // INSTR
+            match instr(CLAIM_STATUS, || self.claim_status(entry.result)) {
+                // INSTR
                 Status::Valid => {
                     datum_heads.insert(introduction);
                     authors.extend(author);
@@ -211,7 +229,8 @@ impl<'a> Gate<'a> {
         {
             native
         } else {
-            match instr(NATIVE_SIGNED, || self.native(key, &datum_heads)) { // INSTR
+            match instr(NATIVE_SIGNED, || self.native(key, &datum_heads)) {
+                // INSTR
                 Ok(native) => native,
                 Err(error) => return unreadable(error),
             }
@@ -219,7 +238,8 @@ impl<'a> Gate<'a> {
         let current = if self.heads == datum_heads.as_slice() {
             signed.clone()
         } else {
-            match instr(NATIVE_CURRENT, || self.native(key, self.heads)) { // INSTR
+            match instr(NATIVE_CURRENT, || self.native(key, self.heads)) {
+                // INSTR
                 Ok(native) => native,
                 Err(error) => return unreadable(error),
             }
@@ -334,7 +354,10 @@ fn attribution(claim: &ReconstructedClaim) -> Status {
         actor_url: actor_url.clone(),
         delegation: Some(certificate.clone()),
     };
-    match instr(ATTRIBUTION, || Attribution::verify(certificate, &issuer, claim.claim.actor_uuid, &actor)) { // INSTR
+    match instr(ATTRIBUTION, || {
+        Attribution::verify(certificate, &issuer, claim.claim.actor_uuid, &actor)
+    }) {
+        // INSTR
         Ok(_) => Status::Valid,
         Err(error @ (AttributionError::Unsupported(_) | AttributionError::ResourceLimit)) => {
             Status::Pending(format!("attribution: {error}"))

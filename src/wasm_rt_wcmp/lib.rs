@@ -2,9 +2,9 @@
 //!
 //! A `wcmp` store is not thread-safe, and in a browser the engine is the context's own, so every
 //! guest runs inside one future, the [`Driver`], that owns the engine. [`runtime`] (or `web` in a
-//! browser) returns the `Send + Sync` runtime handle and the driver; the composition root spawns
+//! browser) returns the runtime handle and the driver; the composition root spawns
 //! the driver where the engine belongs (`tokio::spawn` natively, `spawn_local` in a browser) and
-//! hands the runtime to everything that hosts components.
+//! hands the runtime to everything that hosts components. Only native handles are `Send + Sync`.
 //!
 //! A [`Fault`](wasm_rt::Fault) from this backend carries no `stdout_tail` or `stderr_tail`: `wcmp_wasi`
 //! prints a guest's stdio straight to the host's stdout and stderr or browser console (`wcmp_wasi::io::Console`)
@@ -32,6 +32,13 @@ use wasm_rt::LoadError;
 use wasm_rt::Runtime;
 
 /// The runtime over `engine`, and the future that runs its guests.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::arc_with_non_send_sync,
+        reason = "node composition shares a single Arc handle shape with native, but the browser engine stays in its own worker"
+    )
+)]
 pub fn runtime(engine: wcmp::Engine) -> (Arc<WcmpRuntime>, Driver) {
     let (commands, receiver) = mpsc::unbounded_channel();
     (
@@ -103,10 +110,18 @@ impl Runtime for WcmpRuntime {
             .await
             .expect("the driver answers every load")
             .map_err(LoadError::Failed)?;
-        Ok(Arc::new(WcmpWorkload {
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(
+                clippy::arc_with_non_send_sync,
+                reason = "the engine-neutral Runtime trait returns an Arc workload on both targets; its browser commands stay on one worker"
+            )
+        )]
+        let workload = Arc::new(WcmpWorkload {
             id,
             commands: self.commands.clone(),
-        }))
+        });
+        Ok(workload)
     }
 }
 

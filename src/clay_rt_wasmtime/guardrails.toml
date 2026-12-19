@@ -7,17 +7,9 @@ allowed_dependencies = [
     "clay_guest_session",
     "clay_host",
     "clay_surface",
+    "wasm_rt_wasmtime", # Engine conformance tests reuse the node's engine configuration.
 ]
 allow_external_api_types = false
-
-[[exemptions]]
-code = "ERROR_DEPENDENCY_GROUP"
-path = "src/clay_rt_wasmtime/Cargo.toml"
-symbol = "dependency-groups"
-ceiling = 6
-class = "LEGACY_DEBT"
-reason = "internal crates are not yet grouped under a `#` / `# internal` comment header: move them into one group at the top of each dependency table"
-reference = "docs/scratch/nodule-runtime-ledger.md"
 
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"

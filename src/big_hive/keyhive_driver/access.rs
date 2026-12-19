@@ -263,6 +263,9 @@ pub struct Access {
     sessions: Sessions,
     /// The individual of ours whose keyhive instance this node's reads and operations are of.
     who: IndividualId,
+    /// Wakes a [`HubHandle`](crate::hub::driver::HubHandle) whose keyhive round with an unacquainted peer parked
+    /// in `NoContactCard` once that peer's wire contact card commits.
+    on_card: Option<Arc<dyn Fn([u8; 32]) + Send + Sync>>,
 }
 
 impl Dupe for Access {}
@@ -274,7 +277,15 @@ impl Access {
             handle,
             sessions,
             who,
+            on_card: None,
         }
+    }
+
+    /// Register a callback invoked with the peer's verifying-key bytes after an incoming wire
+    /// [`ContactCard`] durably commits.
+    pub fn on_card(mut self, on_card: impl Fn([u8; 32]) + Send + Sync + 'static) -> Self {
+        self.on_card = Some(Arc::new(on_card));
+        self
     }
 
     /// Our own contact card, as it is now (nothing is rotated).
@@ -440,12 +451,17 @@ impl KeyhiveAccess<Sendable> for Access {
         Box::pin(async move {
             let card = ContactCard::from_bytes(card)?;
             // the card's individual is the peer that sent it (see "The hive's keyhive identity")
-            let session = self.sessions.of(&card.id().to_bytes()).ok_or_else(|| {
-                AccessError::NoSession(KeyhivePeerId::from_bytes(card.id().to_bytes()))
-            })?;
+            let peer = card.id().to_bytes();
+            let session = self
+                .sessions
+                .of(&peer)
+                .ok_or_else(|| AccessError::NoSession(KeyhivePeerId::from_bytes(peer)))?;
             self.handle
                 .receive_contact_card(self.who, session, &card)
                 .await?;
+            if let Some(on_card) = &self.on_card {
+                on_card(peer);
+            }
             Ok(StaticEvent::from(Event::<Ref>::from(card.op().clone()))
                 .encode()
                 .into_bytes())

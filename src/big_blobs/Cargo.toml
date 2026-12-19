@@ -66,6 +66,7 @@ send_wrapper = { workspace = true, features = ["futures"] }
 [dev-dependencies]
 #
 # internal
+big_hive = { workspace = true, features = ["test-support"] }
 keyhive_sqlite.workspace = true
 
 #

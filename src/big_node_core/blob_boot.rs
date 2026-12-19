@@ -44,6 +44,8 @@ use big_hive_iroh::IrohHive;
 use big_hive_iroh::PartStoreClient;
 use keyhive_crypto::identifier::Identifier;
 use std::collections::HashMap;
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 
 /// The mint the workers hold: the node's blobs actor mints docs capabilities for the scopes it
 /// asks, which the docs service checks against the node individual's own standing (Keyline), so
@@ -108,41 +110,44 @@ pub(super) async fn boot(
     Ok(workers)
 }
 
-/// The session with each connected peer, as the blob sync needs it: the individual of ours that
-/// holds it, which is who the peer is called as, and where the peer's node is.
-type Sessions = Arc<std::sync::Mutex<HashMap<PeerKey, (Identifier, iroh::EndpointAddr)>>>;
+enum RouteCommand {
+    Connected {
+        peer: PeerKey,
+        ours: Identifier,
+        addr: iroh::EndpointAddr,
+    },
+    Disconnected {
+        peer: PeerKey,
+    },
+    Update {
+        peer: PeerKey,
+        update: RouteUpdate,
+        resp: oneshot::Sender<Res<()>>,
+    },
+    RemovePeer {
+        peer: PeerKey,
+        resp: oneshot::Sender<Res<()>>,
+    },
+}
 
-/// The sync drivers of the blobs namespace, one per connected peer: the sink of
-/// [`InventoryMirrors::drive_routes`].
-pub(crate) struct BlobRoutes {
+/// Single-owner actor holding peer session endpoints and blob `PeerDriver`s.
+struct RouteActor {
     iroh: Arc<IrohHive<Database>>,
     backend: BlobSyncBackend,
     parts: Parts,
-    sessions: Sessions,
     facts: Facts,
     tasks: service_utils_rs::Spawner,
-    /// Each peer's driver, with the individual of ours it calls the peer as.
-    drivers: tokio::sync::Mutex<HashMap<PeerKey, (Identifier, PeerDriver<PartStoreClient>)>>,
+    sessions: HashMap<PeerKey, (Identifier, iroh::EndpointAddr)>,
+    drivers: HashMap<PeerKey, (Identifier, PeerDriver<PartStoreClient>)>,
 }
 
-impl BlobRoutes {
-    /// The driver of `peer`, started on first use and calling the peer as the individual of ours
-    /// that holds the session with it. `None` if the peer left since its routes were computed:
-    /// the routes are computed from a snapshot of the connected peers, and the peer's removal
-    /// follows ([`big_blobs::RouteSink::remove_peer`]).
-    async fn driver(&self, peer: &PeerKey) -> Res<Option<PeerDriver<PartStoreClient>>> {
-        let Some((ours, addr)) = self
-            .sessions
-            .lock()
-            .expect("never held across a panic")
-            .get(peer)
-            .cloned()
-        else {
+impl RouteActor {
+    fn driver(&mut self, peer: &PeerKey) -> Res<Option<PeerDriver<PartStoreClient>>> {
+        let Some((ours, addr)) = self.sessions.get(peer).cloned() else {
             return Ok(None);
         };
         let theirs = Identifier::from_bytes(peer.as_bytes().try_into()?)?;
-        let mut drivers = self.drivers.lock().await;
-        if let Some((called_as, driver)) = drivers.get_mut(peer) {
+        if let Some((called_as, driver)) = self.drivers.get_mut(peer) {
             if *called_as != ours {
                 // A newer connection to the peer is held by another individual of ours: the
                 // driver pulls its routes again through that pair's session.
@@ -170,23 +175,74 @@ impl BlobRoutes {
             .spawn(run)
             .expect("a blob driver starts before the peers service stops");
         driver.connect(self.iroh.part_store_rpc(addr, ours, theirs));
-        drivers.insert(peer.clone(), (ours, driver.clone()));
+        self.drivers.insert(peer.clone(), (ours, driver.clone()));
         Ok(Some(driver))
     }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<RouteCommand>) {
+        let cancelled = self.tasks.clone();
+        loop {
+            tokio::select! {
+                biased;
+                () = cancelled.cancelled() => break,
+                Some(command) = rx.recv() => match command {
+                    RouteCommand::Connected { peer, ours, addr } => {
+                        self.sessions.insert(peer, (ours, addr));
+                    }
+                    RouteCommand::Disconnected { peer } => {
+                        self.sessions.remove(&peer);
+                    }
+                    RouteCommand::Update { peer, update, resp } => {
+                        let result = match self.driver(&peer) {
+                            Ok(Some(driver)) => {
+                                driver.update_routes(update).await;
+                                Ok(())
+                            }
+                            Ok(None) => Ok(()),
+                            Err(error) => Err(error),
+                        };
+                        drop(resp.send(result));
+                    }
+                    RouteCommand::RemovePeer { peer, resp } => {
+                        self.drivers.remove(&peer);
+                        drop(resp.send(Ok(())));
+                    }
+                },
+                else => break,
+            }
+        }
+    }
+}
+
+/// The sync drivers of the blobs namespace, one per connected peer: the sink of
+/// [`InventoryMirrors::drive_routes`].
+pub(crate) struct BlobRoutes {
+    commands: mpsc::UnboundedSender<RouteCommand>,
 }
 
 impl big_blobs::RouteSink for BlobRoutes {
     async fn update(&self, peer: PeerKey, update: RouteUpdate) -> Res<()> {
-        if let Some(driver) = self.driver(&peer).await? {
-            driver.update_routes(update).await;
+        let (resp, answer) = oneshot::channel();
+        if self
+            .commands
+            .send(RouteCommand::Update { peer, update, resp })
+            .is_err()
+        {
+            return Ok(());
         }
-        Ok(())
+        answer.await.unwrap_or(Ok(()))
     }
 
     async fn remove_peer(&self, peer: PeerKey) -> Res<()> {
-        // The driver ends with its last handle.
-        self.drivers.lock().await.remove(&peer);
-        Ok(())
+        let (resp, answer) = oneshot::channel();
+        if self
+            .commands
+            .send(RouteCommand::RemovePeer { peer, resp })
+            .is_err()
+        {
+            return Ok(());
+        }
+        answer.await.unwrap_or(Ok(()))
     }
 }
 
@@ -196,8 +252,7 @@ pub(crate) struct BlobTransfer {
     /// How the blob downloader reaches the connected peers, and what says which peers the routes
     /// are driven for.
     backend: BlobSyncBackend,
-    /// What the sync drivers call each connected peer through.
-    sessions: Sessions,
+    commands: mpsc::UnboundedSender<RouteCommand>,
 }
 
 impl BlobTransfer {
@@ -211,15 +266,21 @@ impl BlobTransfer {
         tasks: &service_utils_rs::Spawner,
     ) -> Self {
         let backend = BlobSyncBackend::new(workers.mirrors.clone(), endpoint, lookup);
-        let sessions = Sessions::default();
-        let routes = BlobRoutes {
+        let (commands, rx) = mpsc::unbounded_channel();
+        let actor = RouteActor {
             iroh: Arc::clone(iroh),
             backend: backend.clone(),
             parts: workers.parts.clone(),
-            sessions: Arc::clone(&sessions),
             facts: Facts::new(),
             tasks: tasks.clone(),
-            drivers: tokio::sync::Mutex::default(),
+            sessions: HashMap::new(),
+            drivers: HashMap::new(),
+        };
+        tasks
+            .spawn(actor.run(rx))
+            .expect("the blob route actor starts before the peers service stops");
+        let routes = BlobRoutes {
+            commands: commands.clone(),
         };
         let mirrors: InventoryMirrors = workers.mirrors.clone();
         let cancelled = tasks.clone();
@@ -232,7 +293,7 @@ impl BlobTransfer {
                 }
             })
             .expect("the blob routes start before the peers service stops");
-        Self { backend, sessions }
+        Self { backend, commands }
     }
 
     /// A session with `peer` stands, held by `ours` (an individual served here), at the node
@@ -241,11 +302,13 @@ impl BlobTransfer {
     /// was known of it.
     pub(crate) fn connected(&self, peer: Identifier, ours: Identifier, addr: iroh::EndpointAddr) {
         let peer = PeerKey::new(&peer.to_bytes());
-        // The session is known before the routes hear of the peer, which is what starts its driver.
-        self.sessions
-            .lock()
-            .expect("never held across a panic")
-            .insert(peer.clone(), (ours, addr.clone()));
+        // Sent on `commands` before `register_peer_addr` wakes `drive_routes`, so the actor holds
+        // the session before any `Update` for it arrives.
+        drop(self.commands.send(RouteCommand::Connected {
+            peer: peer.clone(),
+            ours,
+            addr: addr.clone(),
+        }));
         self.backend.register_peer_addr(peer, addr);
     }
 
@@ -253,9 +316,6 @@ impl BlobTransfer {
     pub(crate) fn disconnected(&self, peer: Identifier) {
         let peer = PeerKey::new(&peer.to_bytes());
         self.backend.unregister_peer_addr(peer.clone());
-        self.sessions
-            .lock()
-            .expect("never held across a panic")
-            .remove(&peer);
+        drop(self.commands.send(RouteCommand::Disconnected { peer }));
     }
 }

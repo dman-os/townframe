@@ -1,0 +1,288 @@
+use std::sync::Arc;
+
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::views::AddDoc;
+use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::drawer::views::EntryKind;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
+use big_hive::NewDoc;
+use keyhive_crypto::identifier::Identifier;
+
+use super::HostError;
+use super::KeylineDrawers;
+use crate::keyline_drawers::descriptor_doc;
+use crate::keyline_drawers::found::NewDrawer;
+use crate::keyline_drawers::found::Reserved;
+use crate::keyline_drawers::found::found_drawer;
+use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::test_hive::NODE;
+use crate::keyline_drawers::test_hive::TestNode;
+use crate::keyline_drawers::test_hive::node;
+
+async fn service(test: &TestNode) -> KeylineDrawers {
+    KeylineDrawers::open(
+        &test.hive,
+        test.db.clone(),
+        crate::keyline_drawers::test_hive::index(&test.db).await,
+        Arc::clone(&test.secrets),
+        NODE,
+        Arc::new(NoopInviteNetwork),
+    )
+    .await
+    .unwrap()
+}
+
+/// A drawer founded by `test.people[founder]`, which this node is not in yet: its reference and
+/// the founder opened on it.
+async fn founded_by_a_person(test: &TestNode, founder: usize) -> (DrawerRef, OpenDrawer) {
+    let reserved = Reserved::new(&test.hive);
+    let realm = test.people[founder].founder(&reserved);
+    let founded = found_drawer(
+        &test.hive,
+        reserved,
+        &realm,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    let open = OpenDrawer::open(&test.hive, realm, founded.reference.clone())
+        .await
+        .unwrap();
+    (founded.reference, open)
+}
+
+fn group_id(group: GroupKey) -> Identifier {
+    Identifier::from_bytes(group.0).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_found_again() {
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let first = drawers.default_drawer().await.unwrap();
+    assert_eq!(drawers.default_drawer().await.unwrap(), first, "stable");
+    let entry = drawers
+        .realms()
+        .realm_entry(first.drawer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(entry.realm_default, "the realm row says it is the default");
+    assert_eq!(entry.reference(), first);
+    let views = drawers.list_drawers().await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].realm_default);
+    assert_eq!(views[0].standing, Standing::Owner);
+    let plain = drawers.create(DocKind::everything(), false).await.unwrap();
+    assert_eq!(drawers.default_drawer().await.unwrap(), first);
+    assert_ne!(
+        drawers.realm(plain.drawer).await.unwrap().group,
+        drawers.realm(first.drawer).await.unwrap().group,
+        "one realm per drawer"
+    );
+    assert_eq!(drawers.list_drawers().await.unwrap().len(), 2);
+    let stranger = DrawerRef {
+        drawer: DrawerId::new(GroupKey([5; 32])),
+        descriptor: first.descriptor.clone(),
+    };
+    assert!(matches!(
+        drawers.get(stranger).await,
+        Err(HostError::NoRealm(_))
+    ));
+    let again = service(&test).await;
+    assert_eq!(again.default_drawer().await.unwrap(), first);
+    drop((drawers, again));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dismissed() {
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let group = drawers
+        .prepare_admission(reference.clone())
+        .await
+        .unwrap()
+        .group;
+    assert!(drawers.list_drawers().await.unwrap().is_empty());
+    assert!(drawers.held_drawers().await.unwrap().is_empty());
+
+    owner
+        .add_member(group_id(group), MemberLevel::Read)
+        .await
+        .unwrap();
+    let view = |views: Vec<DrawerView>| views.into_iter().next().unwrap().standing;
+    assert_eq!(
+        view(drawers.list_drawers().await.unwrap()),
+        Standing::Member {
+            level: MemberLevel::Read
+        }
+    );
+    assert_eq!(
+        drawers.held_drawers().await.unwrap(),
+        vec![reference.clone()]
+    );
+    drawers.dismiss(reference.drawer).await.unwrap();
+    assert_eq!(drawers.list_drawers().await.unwrap().len(), 1);
+
+    owner.remove_member(group_id(group)).await.unwrap();
+    let lapsed = view(drawers.list_drawers().await.unwrap());
+    assert!(matches!(lapsed, Standing::Lapsed { .. }), "{lapsed:?}");
+    assert_eq!(
+        view(drawers.list_drawers().await.unwrap()),
+        lapsed,
+        "kept, with its position"
+    );
+    assert!(drawers.held_drawers().await.unwrap().is_empty());
+    drawers.dismiss(reference.drawer).await.unwrap();
+    assert!(drawers.list_drawers().await.unwrap().is_empty());
+    assert!(
+        drawers
+            .realms()
+            .get(reference.drawer)
+            .await
+            .unwrap()
+            .is_none(),
+        "the realm was given up"
+    );
+    drop((owner, drawers));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_admission_is_followed_by_the_driver_once_the_group_is_admitted() {
+    let test = node(1).await;
+    let drawers = Arc::new(service(&test).await);
+    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let group = drawers
+        .prepare_admission(reference.clone())
+        .await
+        .unwrap()
+        .group;
+    let mut moved = drawers.listing().subscribe();
+    let mut batches = drawers.listing().subscribe_moves();
+    drawers.follow_admitted().await.unwrap();
+    assert!(
+        !drawers
+            .listing()
+            .is_tracked(reference.drawer)
+            .await
+            .unwrap()
+    );
+    assert!(!moved.has_changed().unwrap());
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let driver = tokio::spawn(crate::keyline_drawers::follow::follow(
+        Arc::clone(&drawers),
+        Arc::clone(&test.hive),
+        async move {
+            stopped.await.expect("the test stops the driver");
+        },
+    ));
+    owner
+        .add_member(group_id(group), MemberLevel::Read)
+        .await
+        .unwrap();
+    while !drawers
+        .listing()
+        .is_tracked(reference.drawer)
+        .await
+        .unwrap()
+    {
+        moved.changed().await.unwrap();
+    }
+    assert!(
+        batches.recv().await.unwrap().is_empty(),
+        "a drawer that lists nothing is announced by a batch that names no doc"
+    );
+    stop.send(()).unwrap();
+    driver.await.unwrap().unwrap();
+    drop((owner, drawers));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exists_elsewhere() {
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let hive = &test.hive;
+
+    let (curated, owner) = founded_by_a_person(&test, 0).await;
+    let group = drawers
+        .prepare_admission(curated.clone())
+        .await
+        .unwrap()
+        .group;
+    owner.add_curator(group_id(group)).await.unwrap();
+    owner
+        .add_member(group_id(group), MemberLevel::Edit)
+        .await
+        .unwrap();
+    let by_curator = drawers
+        .add_doc(AddDoc {
+            drawer: curated.clone(),
+            doc: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (by_curator.kind, by_curator.listed),
+        (EntryKind::Owned, true)
+    );
+
+    let device = drawers.realm(curated.drawer).await.unwrap().device;
+    let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
+    let shared = drawers
+        .add_doc(AddDoc {
+            drawer: curated.clone(),
+            doc: Some(crate::hive::doc_id(elsewhere)),
+        })
+        .await
+        .unwrap();
+    assert_eq!((shared.kind, shared.listed), (EntryKind::Shared, true));
+    let listed: Vec<_> = drawers
+        .list_drawers()
+        .await
+        .unwrap()
+        .remove(0)
+        .docs
+        .into_iter()
+        .map(|doc| (doc.doc, doc.kind))
+        .collect();
+    assert!(listed.contains(&(by_curator.doc.clone(), EntryKind::Owned)));
+    assert!(listed.contains(&(shared.doc.clone(), EntryKind::Shared)));
+
+    let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
+    let group = drawers
+        .prepare_admission(plain.clone())
+        .await
+        .unwrap()
+        .group;
+    owner_of_plain
+        .add_member(group_id(group), MemberLevel::Edit)
+        .await
+        .unwrap();
+    let by_member = drawers
+        .add_doc(AddDoc {
+            drawer: plain.clone(),
+            doc: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (by_member.kind, by_member.listed),
+        (EntryKind::Owned, false)
+    );
+    drop((owner, owner_of_plain, drawers));
+    test.hive.shutdown().await;
+}

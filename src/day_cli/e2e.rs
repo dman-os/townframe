@@ -218,6 +218,16 @@ mod library {
         over_socket.stop().await.unwrap();
         server.stop().await;
 
+        // These are two boots, not two transports to the same live node. The reconciliation
+        // heads describe the particular boot's observations, not the RPC response semantics.
+        for reply in [&mut local[0], &mut remote[0]] {
+            for nodule in reply.body["nodules"].as_array_mut().expect("nodule list") {
+                let record = nodule.as_object_mut().expect("nodule record");
+                for field in ["appliedHeads", "observedHeads"] {
+                    assert!(record.remove(field).is_some_and(|heads| heads.is_array()));
+                }
+            }
+        }
         assert_eq!(local, remote);
         assert_eq!(local[0].status, 200);
         assert_eq!(local[1].status, 404, "{:?}", local[1]);
@@ -577,8 +587,16 @@ mod library {
         for dir in [&first, &second] {
             let seed = dir.settings().unwrap().seed(&secrets).await.unwrap();
             let removed = dir.delete_secrets(&secrets).await.unwrap();
-            assert!(removed >= 2, "the identity seed and the authority's wrapping key go at least: {removed}");
-            assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
+            assert!(
+                removed >= 2,
+                "the identity seed and the authority's wrapping key go at least: {removed}"
+            );
+            assert_eq!(
+                big_node_core::delete_secrets(&secrets, &seed, None)
+                    .await
+                    .unwrap(),
+                0
+            );
         }
         secrets.stop().await.unwrap();
     }
@@ -600,9 +618,12 @@ mod library {
             .tcp
             .expect("the server binds its configured TCP address");
         assert_ne!(address.port(), 0, "the bound address names the picked port");
-        let response = reqwest::get(format!("http://{address}/xrpc/{}", big_node_core::GET_NODE_INFO))
-            .await
-            .unwrap();
+        let response = reqwest::get(format!(
+            "http://{address}/xrpc/{}",
+            big_node_core::GET_NODE_INFO
+        ))
+        .await
+        .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         server.stop().await;
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
@@ -707,7 +728,7 @@ mod library {
             })
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("not an endpoint ticket"));
+        assert!(format!("{error:#}").contains("is not a node ticket"));
         assert!(
             dir.settings().unwrap().peers.is_none(),
             "nothing was written"
@@ -836,17 +857,25 @@ mod blackbox {
         fn drop(&mut self) {
             // A node whose settings do not parse (a case that corrupts them on purpose) never
             // booted, so it owns no keyring entries.
-            let Ok(settings) = crate::context::NodeDir::new(self.node()).settings() else {
+            if crate::context::NodeDir::new(self.node())
+                .settings()
+                .is_err()
+            {
                 return;
-            };
+            }
             // The test process's `SecretStore::boot` is the in-memory mock (the dev-dependency
             // turns `test-support` on); the binary used the platform keyring.
+            // `enable_all`: the secret store's sqlite pool spawns its idle-eviction task on the
+            // current runtime, and that task needs the timer driver a bare builder leaves off.
             let cleaned = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .unwrap()
                 .block_on(async {
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    crate::context::NodeDir::new(self.node()).delete_secrets(&secrets).await?;
+                    crate::context::NodeDir::new(self.node())
+                        .delete_secrets(&secrets)
+                        .await?;
                     secrets.stop().await
                 });
             match cleaned {

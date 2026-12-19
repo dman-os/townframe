@@ -116,6 +116,46 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
     hive.shutdown().await;
 }
 
+/// A sibling's write is the plan's predecessor. The embedder resolves sibling KEKs through a
+/// database snapshot, which must not be opened while the membership plan owns the writer.
+#[tokio::test]
+async fn a_membership_plan_adopts_sibling_keys_on_a_single_connection() {
+    use super::super::hub_keyhive::TestEmbedder;
+    use super::super::nodes::Node;
+
+    let embedder = TestEmbedder::strict_with_db_keks().await;
+    assert!(!embedder.database().supports_concurrent_readers());
+    let [owner, writer, invited] = [1, 2, 3].map(|seed| embedder.individual(seed));
+    let hive = BigHive::open(embedder, Node::config()).await;
+    for who in [owner, writer, invited] {
+        hive.register_individual(who).await.unwrap();
+    }
+    introduce(&hive, owner, writer).await;
+    introduce(&hive, owner, invited).await;
+    let doc = hive.create_doc(owner, NewDoc::default()).await.unwrap();
+    hive.grant_doc_access(owner, doc, writer.into(), Power::Edit)
+        .await
+        .unwrap();
+    let handle = open(&hive, doc).await;
+    handle.edit(writer, put("k", "sibling")).await.unwrap();
+
+    let mut batch = MembershipBatch::new();
+    batch.add(invited, doc, Power::Read);
+    let mut plan = Plan::new(&hive);
+    plan.edit(&handle, owner, put("k", "admitted"));
+    plan.memberships(owner, batch);
+    hive.write_docs(plan)
+        .await
+        .expect("the plan seals and commits");
+    assert_eq!(read(&hive, doc, "k").await.as_deref(), Some("admitted"));
+    assert_eq!(
+        hive.agent_access_on(invited.into(), doc.into()).await,
+        Some(Power::Read)
+    );
+    drop(handle);
+    hive.shutdown().await;
+}
+
 /// A step keyhive refuses in the middle of the batch undoes the whole plan: no group, no grants,
 /// no document write. The refusal names the step.
 #[tokio::test]

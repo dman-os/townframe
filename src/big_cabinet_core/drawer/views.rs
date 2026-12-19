@@ -53,7 +53,9 @@ pub enum EntryState {
     /// A current curator hides it from the listing. Members still reach it.
     Delisted,
     /// Its signer stopped standing in Curators, at this certificate position.
-    Lapsed { at: u64 },
+    Lapsed {
+        at: u64,
+    },
 }
 
 /// One doc of a drawer's listing.

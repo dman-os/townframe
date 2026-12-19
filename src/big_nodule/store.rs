@@ -472,4 +472,3 @@ pub(crate) async fn upsert_config_doc(
         .map_err(storage)?;
     transaction.commit().await.map_err(storage)
 }
-

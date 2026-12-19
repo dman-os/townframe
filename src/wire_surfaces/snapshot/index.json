@@ -749,6 +749,15 @@
   {
     "crate": "big_cabinet",
     "kind": "object",
+    "nsid": "org.example.daybook.drawer.descriptor",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
     "nsid": "org.example.daybook.drawer.docEntry",
     "revision": null,
     "sidecar": true,
@@ -812,7 +821,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.addChild",
+    "nsid": "org.example.daybook.drawers.addInventory",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -821,7 +830,25 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.addDoc",
+    "nsid": "org.example.daybook.drawers.changeLinks",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet_core",
+    "kind": "procedure",
+    "nsid": "org.example.daybook.drawers.changeListing",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet_core",
+    "kind": "procedure",
+    "nsid": "org.example.daybook.drawers.changeMembers",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -839,7 +866,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.createMetaDoc",
+    "nsid": "org.example.daybook.drawers.defaultDrawer",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -848,16 +875,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.forgetDrawer",
-    "revision": null,
-    "sidecar": false,
-    "stability": "unstable",
-    "stableItems": {}
-  },
-  {
-    "crate": "big_cabinet_core",
-    "kind": "query",
-    "nsid": "org.example.daybook.drawers.getDrawer",
+    "nsid": "org.example.daybook.drawers.describeDrawer",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -866,7 +884,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.grantDrawer",
+    "nsid": "org.example.daybook.drawers.dismissDrawer",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -875,25 +893,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.invitePrincipal",
-    "revision": null,
-    "sidecar": false,
-    "stability": "unstable",
-    "stableItems": {}
-  },
-  {
-    "crate": "big_cabinet_core",
-    "kind": "query",
-    "nsid": "org.example.daybook.drawers.listDocDrawers",
-    "revision": null,
-    "sidecar": false,
-    "stability": "unstable",
-    "stableItems": {}
-  },
-  {
-    "crate": "big_cabinet_core",
-    "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.listDocs",
+    "nsid": "org.example.daybook.drawers.issueInvite",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -911,7 +911,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "query",
-    "nsid": "org.example.daybook.drawers.listKnownDrawers",
+    "nsid": "org.example.daybook.drawers.listInvites",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -920,7 +920,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.mintDrawerCapability",
+    "nsid": "org.example.daybook.drawers.manageInvite",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -929,7 +929,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.rememberDrawer",
+    "nsid": "org.example.daybook.drawers.mintHostCapability",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -938,7 +938,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.removeChild",
+    "nsid": "org.example.daybook.drawers.openInvite",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -947,16 +947,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.removeDoc",
-    "revision": null,
-    "sidecar": false,
-    "stability": "unstable",
-    "stableItems": {}
-  },
-  {
-    "crate": "big_cabinet_core",
-    "kind": "query",
-    "nsid": "org.example.daybook.drawers.resolveDrawerSuccessor",
+    "nsid": "org.example.daybook.drawers.prepareAdmission",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -965,7 +956,7 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.revokeDrawer",
+    "nsid": "org.example.daybook.drawers.putDoc",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
@@ -974,27 +965,45 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.revokePrincipal",
+    "nsid": "org.example.daybook.drawers.submitInviteBid",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
     "stableItems": {}
   },
   {
-    "crate": "big_cabinet_core",
-    "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.setDrawerPolicy",
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.invite",
     "revision": null,
-    "sidecar": false,
+    "sidecar": true,
     "stability": "unstable",
     "stableItems": {}
   },
   {
-    "crate": "big_cabinet_core",
-    "kind": "procedure",
-    "nsid": "org.example.daybook.drawers.setDrawerSuccessor",
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.invite.admission",
     "revision": null,
-    "sidecar": false,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.invite.bid",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.invite.record",
+    "revision": null,
+    "sidecar": true,
     "stability": "unstable",
     "stableItems": {}
   },
@@ -1083,6 +1092,60 @@
     "crate": "big_nodule_core",
     "kind": "procedure",
     "nsid": "org.example.daybook.nodules.setNoduleDevTakeover",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.replay.closeSession",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.replay.pageSession",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.replay.updateSession",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.rpc.changedBuckets",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.rpc.leafBuckets",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_automata_rpc_core",
+    "kind": "procedure",
+    "nsid": "org.townframe.bigsync.rpc.partSummaries",
     "revision": null,
     "sidecar": false,
     "stability": "unstable",
