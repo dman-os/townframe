@@ -725,33 +725,42 @@ async fn a_connection_as_one_individual_sends_and_notifies_only_what_both_may_se
     .await;
 }
 
-/// The one internal choice of whose key acts for a document ([`Hive::acting`]): a checkpoint's
-/// author is the registered individual that stands over the document and holds a leaf of its CGKA
-/// tree, with the highest standing, ties broken by the lowest individual id. A founder holds a
-/// leaf at once (as do the members of its founding) and a member admitted after it only once a
-/// write adds it, so such a member never writes the checkpoint, whatever its id; equal standing with
-/// a leaf each goes to the lower id.
+/// A grant reconciles readers into the grantor's CGKA tree, but the delegation and the CGKA
+/// operation can reach another replica separately. Checkpoint authorship needs both.
 #[tokio::test]
 async fn checkpoint_authorship_goes_to_the_highest_standing_with_a_leaf_and_ties_to_the_lowest_id()
 {
     use crate::keyhive_driver::hive::author::Acting;
+    use keyhive_crypto::signer::memory::MemorySigner;
 
     let world = World::on(fresh_db().await).await;
-    let b = world.add_individual().await;
-    driven(&world, quick(), async |a_handle, _| {
-        let b_handle = a_handle.as_(b);
-        let a = world.us;
-        // B is an editor, A the founding admin: A has the higher standing
-        let doc = shared_by(&a_handle, b).await;
+    let a = world.us;
+    let b = world
+        .add_individual_with(MemorySigner([8; 32].into()))
+        .await;
+    let c = world
+        .add_individual_with(MemorySigner([12; 32].into()))
+        .await;
+    assert!(
+        c < b && b < a,
+        "make the lower ID lose to standing and to a missing leaf"
+    );
+    let (scene, _) = world.founded_with_sibling(b).await;
+    let doc = scene.doc;
+    world.introduce_to(c, &scene.founder).await;
+    let grant = scene
+        .founder
+        .add_member(c, doc, Power::Admin)
+        .await
+        .unwrap();
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &scene.events).await.unwrap();
         assert_eq!(
             world.hive.acting(doc, Acting::Author).await.unwrap(),
             Some(a),
-            "the admin that founded the document writes its checkpoint"
+            "admin A outranks editor B despite B's lower ID"
         );
-
-        // B made an admin too: equal standing, both with a leaf (a member of the founding has
-        // one), so the lowest individual id
-        a_handle
+        handle
             .membership(Membership::Add {
                 who: b.into(),
                 resource: MemberedId::DocumentId(doc),
@@ -761,37 +770,41 @@ async fn checkpoint_authorship_goes_to_the_highest_standing_with_a_leaf_and_ties
             .unwrap();
         assert_eq!(
             world.hive.acting(doc, Acting::Author).await.unwrap(),
-            Some(a.min(b)),
-            "equal standing, both with a leaf: the lowest individual id"
+            Some(b),
+            "B wins the tie between admins with leaves"
         );
 
-        // C admitted as an admin after the founding holds no leaf until a write adds it: it
-        // stands, yet never writes the checkpoint, whatever its id
-        let c = world.add_individual().await;
-        a_handle
-            .membership(Membership::Add {
-                who: c.into(),
-                resource: MemberedId::DocumentId(doc),
-                can: Power::Admin,
-            })
-            .await
-            .unwrap();
+        let certificate = StaticEvent::Delegated(grant.delegation.signed().as_ref().clone());
+        handle.ingest(SOURCE, &[certificate]).await.unwrap();
+        let inst = world.hive.inst(a).await.unwrap();
+        let document = inst.keyhive.get_document(doc).await.unwrap();
+        assert_eq!(
+            document.transitive_members().await.unwrap().get(&c.into()),
+            Some(&Power::Admin)
+        );
+        assert!(!document.cgka_members().await.unwrap().contains(&c));
         assert_eq!(
             world.hive.acting(doc, Acting::Author).await.unwrap(),
-            Some(a.min(b)),
-            "an admin with no leaf does not write the checkpoint"
-        );
-        assert!(
-            world
-                .hive
-                .acting(doc, Acting::Reader)
-                .await
-                .unwrap()
-                .is_some(),
-            "a decryption is asked of an individual that stands"
+            Some(b),
+            "C's admin standing and lower ID cannot substitute for a leaf"
         );
 
-        drop(b_handle);
+        let adds: Vec<_> = grant
+            .cgka_ops
+            .iter()
+            .map(|op| StaticEvent::CgkaOperation(Box::new(op.signed().as_ref().clone())))
+            .collect();
+        handle.ingest(SOURCE, &adds).await.unwrap();
+        assert!(document.cgka_members().await.unwrap().contains(&c));
+        assert_eq!(
+            world.hive.acting(doc, Acting::Author).await.unwrap(),
+            Some(c),
+            "C wins the same tie once the grant's CGKA add arrives"
+        );
+        assert_eq!(
+            world.hive.acting(doc, Acting::Reader).await.unwrap(),
+            Some(c)
+        );
     })
     .await;
 }

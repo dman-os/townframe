@@ -51,8 +51,8 @@ method_core = { path = "../method_core", default-features = false }
 service_core_rs = { path = "../service_core_rs", default-features = false }
 service_client_core_rs = { path = "../service_client_core_rs", default-features = false }
 clay_rt_wcmp = { path = "../clay_rt_wcmp" }
-wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
-wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
+wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
+wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "b22bfcfbfafa8897076cbd4cbcb1fdc09037c4c0" }
 utils_rs = { path = "../utils_rs", default-features = false }
 am_utils_rs = { path = "../am_utils_rs", default-features = false }
 wflow_sdk = { path = "../wflow_sdk", default-features = false }

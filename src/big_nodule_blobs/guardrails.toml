@@ -1,13 +1,17 @@
 version = 1
 role = "runtime"
-dependency_reason = "The adapter between the nodule executor's working-mount seam and the blob service: a workload's directory is a blob-service working mount, and `materialize` is the native blob composition's (`big_blobs_native`), so neither the executor nor the blob service depends on the other."
+dependency_reason = "The adapters between the nodule executor (`big_nodule_rt`) and the blob service (`big_blobs`), so neither depends on the other: `BlobHandlers` reads handler components and follows the blob availability feed on every target, and `BlobMounts` binds native workloads to `big_blobs_native` working mounts."
 allowed_dependencies = [
     "big_blobs",
     "big_blobs_core",
     "big_blobs_native",
     "big_cabinet_core",
+    "big_cartridges_core",
+    "big_nodule_exec",
     "big_nodule_rt",
+    "big_sync_core",
     "service_utils_rs",
+    "utils_rs",
 ]
 allow_external_api_types = false
 
@@ -17,3 +21,5 @@ default_features = true
 features = []
 
 [builds.native]
+
+[builds.wasm32-unknown-unknown]

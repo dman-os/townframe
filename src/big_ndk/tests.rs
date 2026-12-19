@@ -251,6 +251,7 @@ fn cx_with(transport: &Recording, nodule: Option<&str>, budget: Option<Duration>
         actor_capability: None,
         idempotency_key: Some("outer-key".to_owned()),
         config_doc: None,
+        config_drawer: None,
         config_capability: None,
         transport: HttpHandle::new(transport.clone()),
     }
@@ -355,4 +356,33 @@ fn a_routine_matches_missing_authority_and_reads_the_request() {
         request.as_deref(),
         Some("018f0000-0000-7000-8000-000000000001")
     );
+}
+
+#[test]
+fn write_config_includes_delivered_drawer_and_doc_id() {
+    let transport = Recording::default();
+    let mut cx = cx_with(&transport, Some("own-cap"), None);
+    cx.config_doc = Some("doc-123".to_owned());
+    cx.config_drawer = Some("drawer-456".to_owned());
+    cx.config_capability = Some("cfg-cap".to_owned());
+
+    let mut set = std::collections::BTreeMap::new();
+    set.insert(
+        "org.example.test.settings/main".to_owned(),
+        json!({ "enabled": true }),
+    );
+    futures::executor::block_on(cx.write_config(set, Default::default())).unwrap();
+
+    let sent = transport.0.borrow();
+    let [request] = sent.as_slice() else {
+        panic!("one request, got {}", sent.len());
+    };
+    assert_eq!(request.path, "xrpc/org.example.daybook.docs.writeDatums");
+    let XrpcBody::Json(body) = &request.body else {
+        panic!("expected JSON body");
+    };
+    let payload: Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(payload["capability"], "cfg-cap");
+    assert_eq!(payload["drawer"], "drawer-456");
+    assert_eq!(payload["docId"], "doc-123");
 }

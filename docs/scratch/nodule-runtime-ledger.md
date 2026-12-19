@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-11-24
+Updated: 2026-12-04
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -136,6 +136,25 @@ D-numbers are stable names; the archive holds each one's original text.
   - **Nodule routines the way daybook_core ran them** (processors triggered by changes, on wflow). Initializers are routines.
   - **The web runtime** is wcmp (claytxt's) for components, and big_automata's iroh-on-web for the network.
 
+### Webnode runtime seam (operator, 2026-12-04)
+
+Settles "port wcmp `wasi:filesystem` + wash workloads + host plugins, strip wash further, or abstract". The answer is none of those as a port, because the abstraction already exists at the right level.
+
+- **Own the web host; wash stays the native engine's host.** No wash port to wcmp, no further stripping, no new abstraction beyond `wasm_rt` (engine seam), `big_nodule_rt` (host logic) and `NodeComposition` (platform seam). wash's residual value (workload lifecycle and pooling, quotas, volume preopens over `std::fs`, an inbound HTTP server, plugins, OCI, OTEL) is native-only by construction and typed against a wasmtime store; the browser's equivalent is already ours. Our fork's delta stays exactly: in-process `Ingress::dispatch_request`, `EngineBuilder::with_guest_stdio`, the P3 trap backtrace.
+- **`wasi:filesystem` over OPFS is opportunistic and upstreamable, not on the prize path.** It is the one host function genuinely missing on the web; it belongs in the wcmp ecosystem, not in townframe. Until it exists a spec carrying a mount is refused and a nodule that needs `/work` cannot run in the browser.
+- **`#net` on the web: refuse for now.** If a cartridge needs it, copy wash's `allowed_hosts` matcher and address policy (`egress_policy.rs`, engine-free) into the existing `authorize_net` path and put `fetch` behind it. That is the one place a copy is worth taking; a pluggable runtime would not reach it, because the browser cannot pin addresses and its client is `fetch`, not wash's hyper pool.
+- **wash's workload layer and host plugins are not webnode concerns.** Workloads/pools/quotas are things the node already provides for its own nodules and a browser node has one tenant; plugins exist so a guest reaches named host services, while our services are in-process through `dispatch.local` (`big_nodule_rt::egress`). They belong to the wasmCloud-as-server ambition, which is deferred below.
+- **wasmCloud as the server-side host is deferred until there are paying customers** (operator: "aspirational and might be a bad idea"). If ever, move *execution* behind `ExecutorDeps`/`wasm_rt` (control plane/data plane seam); never move the node into wash, because the node is a host, not a workload.
+- **Documented aspiration, not scheduled:** the node itself compiles to a wasi target, so there are no per-platform node crates; the only platform-specific part is what launches new wasm units for nodules (a native executor, or the page's polyfill engine) plus the ordinary platform capabilities (clock, random, sockets). Same shape as `wasm_rt` today, widened until the node is a guest of a wasi host.
+
+What the code says, at this date (so the decisions above are checked against facts, not memory):
+
+- **There are no volume mounts beyond `/work`.** The native executor starts each workload with one wash `HostPath` volume mounted at `WORKING_MOUNT` (`/work`), made by `WorkingMounts` beside the blob store and removed with the workload (`big_nodule_wasm`, `big_nodule_blobs`). `localState` in the manifest is today a declared kind (`Sqlite`) that admission accepts and nothing in the big runtime provisions; the daybook runtime had that via the wash sqlite plugin.
+- **Blobs reach a guest two ways.** `blobs.read`/`stat`/`put` over `dispatch.local` return bytes with no filesystem (body cap `MAX_BODY_OCTETS`, 64 MiB); `materialize` (ADR 051 §2) puts a blob into the workload's own `/work` as a file, waiting until the call's deadline and following the handle while the mount lives.
+- **The blob-in-mount tests are native-only.** `big_node/e2e/nodule_wasm.rs::a_wasm_guest_materializes_blobs_into_its_working_mount` runs on the wash executor with `big_blobs_native::filesystem`; `big_nodule_rt`'s own suite boots with `mounts: None` and unit-tests `materialize` only against a fake mount. Deferring `wasi:filesystem` therefore breaks nothing today, but that e2e stays native, and a web executor booted without `Mounts` answers materialize `501` (and `wasm_rt_wcmp` refuses any `HttpSpec` carrying a mount). The core cartridge's guest imports only `wasi:http`, so the prize path is unaffected.
+- **No scheduler and no resource API yet.** Dispatch routes an operation to the executor's provider, which calls the component; every call is a fresh instance (`pool_size: 0`). Nothing caps concurrency per cartridge, queues a call, or bounds it beyond the XRPC deadline header; `HttpSpec` carries only `max_body_octets` and `working_mount`. `wasm_rt::Limits` (fuel, memory) is declared but unenforced: both backends return the all-false default, wash runs stores at unlimited fuel, and only wasmtime's 64 MiB pooling memory cap applies; wcmp enforces nothing, so a looping guest wedges the page's worker until a watchdog exists.
+- **wash host plugins are in use, but not in `big_node`.** The daybook runtime registers `DaybookPlugin`, `StatelessViewPlugin` and `wash_plugin_sqlite::SqlPlugin` (`daybook_core/rt.rs`), and `daybook_cli` adds `townframe:api-utils/http-service`; `wash_plugin_wflow` is the wflow host. `big_nodule_wasm` registers none: nodule guests reach the node through `dispatch.local`, served in-process by `big_nodule_exec::egress`.
+
 ### Shelved to this week (D50/D56)
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
@@ -161,6 +180,12 @@ D-numbers are stable names; the archive holds each one's original text.
 Items are open unless noted; verify against the stack before starting.
 
 - Done 2026-11-24: `getNodeInfo` drawer ids and `day dump node` (node-79, #326); `openActor` unprivileged and `attenuateCapability { subject }` (node-78, #325); `node.json` `listen.tcp` (node-80, intxt C15).
+- **Webnode and the executor (2026-12-04; the prize is the browser executor, in this order):**
+  - Done 2026-12-04: browser executor (`big_nodule_rt` + `wasm_rt_wcmp::web()`, avoiding `clay_*`, with `micros_nodule_guest.wasm` and `test_nodule_guest.wasm` served as fetched web assets) plus `blobs.put`/`blobs.read` over `MessagePort`, proven end to end in `src/big_node_web/e2e/node.spec.ts`.
+  - **A resource and scheduling API is owed soon** (see the seam section above): a per-routine or per-cartridge statement of what a call may consume, enforced as fuel/deadline/memory where the backend can and as a watchdog where it cannot (wcmp enforces nothing today), plus the concurrency policy dispatch applies. Long-running work should end up as routines on wflow, not as another bespoke queue.
+  - **A real-mount test for `big_nodule_rt`** (`BlobMounts` over a filesystem store) so the engine-neutral executor proves `materialize` end to end, then re-point `big_node`'s blob-in-mount e2e at it; the web node follows once OPFS `wasi:filesystem` exists.
+  - Next: relay-only peers in `big_node_web` with the endpoint key in the sealed store.
+  - Then the native tidy-up: one native executor (`big_nodule_rt` + `wasm_rt_wasmtime`) and `big_nodule_wasm`'s direct wash host deleted once working mounts carry over.
 - intxt citizenship C16-C18 (2026-11-24, from the web viewer #310 reading a node over TCP XRPC):
   - C16: there is no operator path to mint a dispatch capability (`dispatch.mintCapability` is not on XRPC), so the viewer carries three shared-secret handles per node.
   - C17: anonymous XRPC reads (readDatums/pollDatums/blobs.read) of drawers granted Read to keyhive's Public agent, with no bearer. Folded into C11.
@@ -213,7 +238,8 @@ Items are open unless noted; verify against the stack before starting.
 - Drawer keyhive architecture (D26): revisit against upstream keyline patterns with the Keyline migration (roles at Edit, flat vs nested child drawers, rotating roles, steward pattern).
 - Cabinet read/write options (2026-11-06): a gate-verdict cache keyed by datum heads, `readDatums` patch mode and splice input for Text, client-held Automerge, Automerge 0.12 authors, two-phase write. None is a pure win yet; no caches before the low-hanging costs. Details in the archive's Deferred block.
 - Draft (unsigned) branches (parked by the operator); signatures in Automerge `extra_bytes`; node-attested attribution instead of datum signatures (needs an ADR 020 amendment).
-- A virtual `wasi:filesystem` for guests (ADR 051).
+- A virtual `wasi:filesystem` for guests (ADR 051). On the web this becomes a real `wasi:filesystem` over OPFS in the wcmp ecosystem (upstreamable), built when a cartridge needs `/work`; see the webnode seam section.
+- **The node as a wasi target (aspiration, 2026-12-04).** One node codebase with no per-platform node crates: the node runs under a wasi host, and only the executor that launches nodules' wasm units (native wasmtime, the page's polyfill engine) plus clock/random/sockets stay platform-specific. Not scheduled; the wasmCloud question waits for paying customers, and then only execution moves behind `ExecutorDeps`/`wasm_rt`.
 - Not offering node-local methods to other nodes at all (ADR 042 §3 only refuses at call time): mount them only on local transports' routers vs one router filtering by origin; ties into a "list providers/methods" operation and network exposure.
 - Shelved to this week: the atmosphere border and dpaths (above).
 - **Index frontiers (parked by the operator, 2026-11-26).** Several cabinet indexes are derived from the same change stream, and a read that combines them can see one ahead of another. That's the drawer-membership lost wakeup: the datum-set revision moved before `big_cabinet_drawer_docs` did.

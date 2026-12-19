@@ -18,7 +18,10 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "deno run --allow-all ../../x/big-node-web.ts",
+    // BIG_NODE_WEB_DEV=1 serves the lighter wasm-dev build, for debug cycles.
+    command: `deno run --allow-all ../../x/big-node-web.ts${
+      process.env.BIG_NODE_WEB_DEV ? " --dev" : ""
+    }${process.env.BIG_NODE_WEB_SERVE_ONLY ? " --serve-only" : ""}`,
     env: { HOST: "127.0.0.1", PORT: String(port) },
     url: `http://127.0.0.1:${port}/`,
     reuseExistingServer: !process.env.CI,

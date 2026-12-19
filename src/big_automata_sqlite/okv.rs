@@ -87,7 +87,7 @@ impl<D: SqliteDb> Clone for SqliteOkv<D> {
 impl<D: SqliteDb> SqliteOkv<D> {
     /// The table called `name` in `store`'s database, created empty if there is none. Its
     /// transactions are `store`'s.
-    pub async fn open<P>(store: &SqlitePartStore<D, P>, name: &str) -> Res<Self> {
+    pub async fn open(store: &SqlitePartStore<D>, name: &str) -> Res<Self> {
         let tx = store.db.begin_write().await?;
         queries::okv_namespace_open(&tx, name.to_owned()).await?;
         let namespace = queries::okv_namespace_by_name(&tx, name.to_owned()).await?;

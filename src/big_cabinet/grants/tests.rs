@@ -307,23 +307,41 @@ async fn grant_changes_retract_before_waiting_for_the_shared_writer() {
             }
         };
         tokio::pin!(change);
-        tokio::select! {
-            result = &mut change => panic!("grant change completed while writer was leased: {result:?}"),
-            event = events.next() => assert_eq!(event, Some(Ok(CapabilityChange { status: CapabilityStatus::Retracted }))),
+        if fixture.sql.supports_concurrent_readers() {
+            tokio::select! {
+                result = &mut change => panic!("grant change completed while writer was leased: {result:?}"),
+                event = events.next() => assert_eq!(event, Some(Ok(CapabilityChange { status: CapabilityStatus::Retracted }))),
+            }
+            assert_eq!(
+                sqlite::get_grant(
+                    &writer,
+                    fixture.namespace.namespace_id.to_string(),
+                    subject.to_string(),
+                    "document".into(),
+                )
+                .await
+                .unwrap(),
+                Some(Rights::USE.bits_i64()),
+            );
+            writer.rollback().await.unwrap();
+        } else {
+            // A one-connection database (the browser's) queues the retraction's reads behind the
+            // leased writer like any statement, so the retraction cannot overtake it: the
+            // guarantee is that it precedes the grant change's own write, which waits for the
+            // writer too. Releasing the writer lets both proceed, the retraction first.
+            writer.rollback().await.unwrap();
+            let (event, done) = tokio::join!(events.next(), &mut change);
+            assert_eq!(
+                event,
+                Some(Ok(CapabilityChange {
+                    status: CapabilityStatus::Retracted
+                })),
+            );
+            done.unwrap();
         }
-        assert_eq!(
-            sqlite::get_grant(
-                &fixture.sql,
-                fixture.namespace.namespace_id.to_string(),
-                subject.to_string(),
-                "document".into(),
-            )
-            .await
-            .unwrap(),
-            Some(Rights::USE.bits_i64()),
-        );
-        writer.rollback().await.unwrap();
-        change.await.unwrap();
+        if fixture.sql.supports_concurrent_readers() {
+            change.await.unwrap();
+        }
         assert_eq!(
             fixture.proof(subject, "document").await.rights,
             replacement.unwrap_or_else(Rights::empty),
@@ -485,9 +503,10 @@ async fn restart_preserves_standing_grants_without_adopting_live_handles() {
         .mint(fixture.proof(subject, "durable").await.dependencies)
         .await
         .unwrap();
-    let (other, stop) = authority::boot(&fixture.secrets, "test-node", [7; 32], fixture.sql.clone())
-        .await
-        .unwrap();
+    let (other, stop) =
+        authority::boot(&fixture.secrets, "test-node", [7; 32], fixture.sql.clone())
+            .await
+            .unwrap();
     let namespace = other
         .service
         .open_namespace(fixture.namespace.namespace_id)

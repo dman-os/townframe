@@ -57,6 +57,7 @@ use sqlite_rs as sqlite_rs_alias;
 
 pub use declared::GroupPartPolicy;
 pub use declared::HIVE_ACCESS;
+pub use declared::HIVE_ARRIVALS;
 pub use declared::HIVE_DOCS;
 pub use declared::HIVE_HEADS;
 pub use declared::HiveNamespaces;

@@ -93,6 +93,57 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
     );
 }
 
+/// Once a locked membership change finishes, a decrypt queued behind it needs no input or timer
+/// to choose its reader. Inline SQLite has no worker wakeups, and paused time advances only if
+/// the driver actually runs out of work and waits for a timer.
+#[tokio::test(start_paused = true)]
+async fn a_queued_decrypt_runs_on_lock_release_without_another_wake() {
+    use crate::cipher::Cipher;
+    use crate::cipher::Opened;
+    use sqlite_rs::Execution;
+    use sqlite_rs::RuntimeConfig;
+    use sqlite_rs::SqliteRuntime;
+
+    let runtime = SqliteRuntime::new(RuntimeConfig {
+        execution: Execution::Inline,
+        ..RuntimeConfig::default()
+    });
+    let db = runtime.ephemeral(crate::MIGRATIONS).unwrap();
+    crate::executor::suite::migrate(&db).await;
+    let world = World::on(db).await;
+    let (scene, _, plain, _, sealed) = super::keys::concurrent_epoch_pair(&world).await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let ((), exit) = driven(&world, quick(), async |handle, _| {
+        super::keys::joined(&handle, &scene).await;
+        handle.ingest(SOURCE, &intro).await.unwrap();
+
+        // The membership operation acquires the hive lock but cannot begin its transaction.
+        let writer = world.db.begin_write().await.unwrap();
+        let mut add = std::pin::pin!(handle.membership(Membership::Add {
+            who: third.id().into(),
+            resource: MemberedId::DocumentId(scene.doc),
+            can: Power::Read,
+        }));
+        let mut decrypt = std::pin::pin!(handle.decrypt(DOC, vec![sealed]));
+        assert!(futures::poll!(&mut add).is_pending());
+        assert!(futures::poll!(&mut decrypt).is_pending());
+        // Acknowledgement of the next FIFO input means the driver has taken both requests.
+        handle.name_doc(DOC, scene.doc).await;
+        let released = tokio::time::Instant::now();
+        writer.rollback().await.unwrap();
+        add.await.unwrap();
+        assert_eq!(decrypt.await.unwrap(), [Opened::Plain(plain.bytes)]);
+        assert_eq!(
+            released.elapsed(),
+            std::time::Duration::ZERO,
+            "routing waited for a timer"
+        );
+    })
+    .await;
+    assert!(matches!(exit, Exit::Closed));
+}
+
 #[tokio::test]
 async fn a_refused_membership_change_leaves_nothing_and_the_instance_reopens() {
     let world = World::on(fresh_db().await).await;

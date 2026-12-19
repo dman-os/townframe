@@ -5,9 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata::part_store::AccessPolicy as _;
+use crate::HiveNamespaces as _;
 use big_automata::part_store::PartStoreRead as _;
-use big_automata::part_store::Verdict;
 use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
@@ -63,13 +62,7 @@ async fn arrivals(
         trees.into_iter().collect(),
         markers
             .into_iter()
-            .map(|marker| {
-                ObjKey::from_blob(&marker)
-                    .as_bytes()
-                    .strip_prefix(b"arrival/")
-                    .expect("a marker key")
-                    .to_vec()
-            })
+            .map(|marker| ObjKey::from_blob(&marker).as_bytes().to_vec())
             .collect(),
         pending,
     )
@@ -89,10 +82,16 @@ fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_o
         let rig = publishing_rig(db.clone()).await;
         rig.run(vec![Doc::new(0).commits(&[0]), Doc::new(1).commits(&[1])])
             .await;
-        assert_paired(&db, rig.parts.namespace_id(), "after the first plan").await;
+        assert_paired(
+            &db,
+            rig.parts.arrivals().namespace_id(),
+            "after the first plan",
+        )
+        .await;
 
         let marker = rig
             .parts
+            .arrivals()
             .obj_states(&[arrival_obj(&tree(0))])
             .await
             .unwrap()
@@ -103,7 +102,7 @@ fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_o
 
         // A later write of the same tree changes its heads, not its arrival: the marker's member
         // row keeps the revision it was stamped at.
-        let namespace_id = rig.parts.namespace_id();
+        let namespace_id = rig.parts.arrivals().namespace_id();
         let stamped = |db: Database| async move {
             crate::sqlite::queries::member_rev(
                 &db,
@@ -121,29 +120,48 @@ fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_o
             before,
             "a hot tree is not an arrival"
         );
-        assert_paired(&db, rig.parts.namespace_id(), "after the second plan").await;
+        assert_paired(
+            &db,
+            rig.parts.arrivals().namespace_id(),
+            "after the second plan",
+        )
+        .await;
     });
 }
 
 #[test]
-fn the_arrivals_part_is_no_declared_principals_so_no_peer_is_served_it() {
+fn arrival_markers_belong_only_to_the_local_log() {
     block_on(async {
         let db = fresh_db().await;
         let rig = publishing_rig(db.clone()).await;
         rig.run(vec![Doc::new(0).commits(&[0])]).await;
-        // the part is keyed by no principal, so the policy refuses it to every peer, whatever
-        // standing the peer holds: it is `UnknownPart`, never `Granted`
-        for peer in [[7u8; 32], [0; 32]] {
-            let verdict = crate::GroupPartPolicy::default()
-                .verdict(
-                    &db,
-                    &arrivals_part(),
-                    &big_automata_rpc_core::PeerKey::new(&peer),
-                )
-                .await
-                .unwrap();
-            assert_eq!(verdict, Verdict::UnknownPart);
-        }
+        let key = arrival_obj(&tree(0));
+        assert!(
+            arrivals(&db, rig.parts.namespace_id()).await.1.is_empty(),
+            "the served docs namespace must not hold arrival markers"
+        );
+        let served = rig
+            .parts
+            .obj_states(&[key])
+            .await
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        assert!(
+            served
+                .parts
+                .contains(&crate::sedimentree::object_lane_part())
+        );
+        assert!(
+            served.content.unwrap().0["heads"].is_array(),
+            "peers replay tree heads, not a marker"
+        );
+        assert_paired(
+            &db,
+            rig.parts.arrivals().namespace_id(),
+            "in the local feed",
+        )
+        .await;
     });
 }
 
@@ -175,23 +193,32 @@ fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
                 .expect_err("the armed write fails the plan");
             assert_paired(
                 &db,
-                rig.parts.namespace_id(),
+                rig.parts.arrivals().namespace_id(),
                 &format!("after a fault at write {at}"),
             )
             .await;
             assert!(
-                arrivals(&db, rig.parts.namespace_id()).await.0.is_empty(),
+                arrivals(&db, rig.parts.arrivals().namespace_id())
+                    .await
+                    .0
+                    .is_empty(),
                 "a tree survived the fault at {at}"
             );
             flaky.disarm();
             super::committed(rig.exec.execute(two_trees().await).await.unwrap());
             assert_paired(
                 &db,
-                rig.parts.namespace_id(),
+                rig.parts.arrivals().namespace_id(),
                 &format!("after the plan retried past a fault at write {at}"),
             )
             .await;
-            assert_eq!(arrivals(&db, rig.parts.namespace_id()).await.0.len(), 2);
+            assert_eq!(
+                arrivals(&db, rig.parts.arrivals().namespace_id())
+                    .await
+                    .0
+                    .len(),
+                2
+            );
         }
     });
 }
@@ -228,7 +255,7 @@ fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
             let flaky = FaultyDb::new(db.clone());
             let store = flaky_store(flaky.clone()).await;
             // registering a namespace is idempotent: this handle names the id the store writes under
-            let namespace_id = parts_over(db.clone()).await.namespace_id();
+            let namespace_id = parts_over(db.clone()).await.arrivals().namespace_id();
             flaky.arm_statement(at, Statement::Fail);
             ingest(store.clone())
                 .await
@@ -258,13 +285,40 @@ fn a_retired_tree_takes_its_marker_and_a_returning_one_gets_it_back() {
         let db = fresh_db().await;
         let rig = publishing_rig(db.clone()).await;
         rig.run(vec![Doc::new(0).commits(&[0])]).await;
-        assert_eq!(arrivals(&db, rig.parts.namespace_id()).await.1.len(), 1);
+        assert_eq!(
+            arrivals(&db, rig.parts.arrivals().namespace_id())
+                .await
+                .1
+                .len(),
+            1
+        );
         rig.trees.apply(tree(0), Mutation::Retire).await.unwrap();
-        assert_paired(&db, rig.parts.namespace_id(), "after the retirement").await;
-        assert!(arrivals(&db, rig.parts.namespace_id()).await.1.is_empty());
+        assert_paired(
+            &db,
+            rig.parts.arrivals().namespace_id(),
+            "after the retirement",
+        )
+        .await;
+        assert!(
+            arrivals(&db, rig.parts.arrivals().namespace_id())
+                .await
+                .1
+                .is_empty()
+        );
         rig.run(vec![Doc::new(0).commits(&[3])]).await;
-        assert_paired(&db, rig.parts.namespace_id(), "after it returned").await;
-        assert_eq!(arrivals(&db, rig.parts.namespace_id()).await.1.len(), 1);
+        assert_paired(
+            &db,
+            rig.parts.arrivals().namespace_id(),
+            "after it returned",
+        )
+        .await;
+        assert_eq!(
+            arrivals(&db, rig.parts.arrivals().namespace_id())
+                .await
+                .1
+                .len(),
+            1
+        );
     });
 }
 

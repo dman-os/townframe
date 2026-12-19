@@ -174,9 +174,9 @@ impl State {
     /// state. A member row passes when the policy grants its part *now*, and it rides a
     /// permitted route: its part's route (permitted exactly when its part is granted), or its
     /// object's route when that route is permitted.
-    pub(super) fn read_authorized<P: for<'a> AccessPolicy<MemoryRead<'a>>>(
+    pub(super) fn read_authorized<'s, P: AccessPolicy<MemoryRead<'s>> + ?Sized>(
         &self,
-        judge: &mut Judge<'_, P, MemoryRead<'_>>,
+        judge: &mut Judge<'_, P, MemoryRead<'s>>,
         routes: &LogRoutes,
         after: &Cursor<LogKey>,
         until: Rev,

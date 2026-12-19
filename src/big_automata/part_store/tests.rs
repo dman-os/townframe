@@ -328,7 +328,7 @@ fn bucket_leaves_page_without_loss() -> Res<()> {
     ))?;
     let (part, peer) = (laws::part(0), laws::principal(0));
     store
-        .policy()
+        .policy::<super::memory::MemoryAccessRows>()
         .expect("a served namespace has its policy")
         .grant(&mut tx, &[(part.clone(), peer.clone(), AccessLevel::Read)]);
     tx.commit();
@@ -366,11 +366,14 @@ struct MemoryPolicy;
 
 #[async_trait]
 impl laws::PolicyBackend for MemoryPolicy {
-    type Store = NamespacedMemoryStore<laws::MapPolicy>;
+    type Store = NamespacedMemoryStore;
 
     async fn open(&self, policy: laws::MapPolicy) -> Res<Self::Store> {
         Ok(MemoryPartStore::open([
-            (laws::NAMESPACE.clone(), Holding::Served(policy)),
+            (
+                laws::NAMESPACE.clone(),
+                Holding::Served(Arc::new(policy) as super::memory::MemoryPolicy),
+            ),
             (laws::OTHER_NAMESPACE.clone(), Holding::LocalOnly),
         ])
         .ns(&laws::NAMESPACE))
@@ -434,9 +437,9 @@ impl laws::NamespaceBackend for MemoryNamespaces {
         let store = MemoryPartStore::open([
             (
                 laws::NAMESPACE.clone(),
-                Holding::Served(super::memory::MemoryAccessRows::new(
+                Holding::Served(Arc::new(super::memory::MemoryAccessRows::new(
                     laws::NAMESPACE.clone(),
-                )),
+                )) as super::memory::MemoryPolicy),
             ),
             (laws::OTHER_NAMESPACE.clone(), Holding::LocalOnly),
         ]);

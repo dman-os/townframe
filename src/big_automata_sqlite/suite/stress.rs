@@ -472,7 +472,7 @@ impl Cluster {
             serving.store.ensure_parts(&mut tx, &parts).await?;
             serving
                 .store
-                .policy()
+                .policy::<SqliteAccessRows>()
                 .expect("a served namespace has its policy")
                 .grant(
                     &mut tx,

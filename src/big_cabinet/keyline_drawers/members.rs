@@ -129,13 +129,13 @@ impl OpenDrawer {
     ) -> Result<Self, DrawerError> {
         let document = crate::hive::document_id(&reference.descriptor)
             .map_err(|_| DrawerError::NotADescriptor)?;
-        let handle = hive
-            .get_doc(&document, OpenOptions::default())
-            .await
-            .map_err(|_| DrawerError::Draining)?;
-        if !handle.is_held().await {
+        // Check directory presence, standing, and stored content before `get_doc` (which binds the
+        // handle immediately): while only keyhive admission events have arrived (`tree_rev == 0`),
+        // opening and dropping a `BigDocHandle` starts/opens the Document machine for a guaranteed
+        // `Absent` read.
+        let Some(head_state) = hive.doc_head_state(&document).await else {
             return Err(DrawerError::Absent);
-        }
+        };
         // A read is of no individual (the hive has one machine per document, readable when any
         // individual of it reads), so who may open the drawer is asked of the graph: the realm that
         // opens it must itself stand over the descriptor, or it is not a reader of the drawer
@@ -150,6 +150,13 @@ impl OpenDrawer {
         {
             return Err(DrawerError::Unreadable);
         }
+        if head_state.tree_rev == 0 {
+            return Err(DrawerError::Absent);
+        }
+        let handle = hive
+            .get_doc(&document, OpenOptions::default())
+            .await
+            .map_err(|_| DrawerError::Draining)?;
         let descriptor = handle
             .read(descriptor_doc::read)
             .await

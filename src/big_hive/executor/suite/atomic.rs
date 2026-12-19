@@ -88,6 +88,54 @@ fn a_failure_at_every_write_of_a_plan_leaves_nothing_behind() {
 }
 
 #[test]
+fn only_a_committed_new_certificate_wakes_docs_policy() {
+    use big_automata::long_poll::Linger;
+    use big_automata::long_poll::Outcome;
+    use big_automata::part_store::LogInterest;
+
+    block_on(async {
+        let rig = Rig::on(fresh_db().await).await;
+        let cert = super::certificate(3);
+        let certificate_only = || crate::executor::CommitPlan {
+            certificates: vec![cert.clone()],
+            ..Default::default()
+        };
+        let hub = rig.parts.long_poll();
+        let rev = rig.parts.latest_rev().await.unwrap();
+        let park = || {
+            hub.park(
+                &[LogInterest::Policy],
+                rev,
+                hub.now() + std::time::Duration::from_secs(3600),
+                Linger::NONE,
+            )
+        };
+        let waiting = park();
+        let mut aborted = certificate_only();
+        aborted.rows = Some(crate::executor::Rows::new::<Database>(|_| {
+            Box::pin(async { Err(()) })
+        }));
+        assert_eq!(
+            rig.exec.execute(aborted).await.unwrap(),
+            crate::executor::Verdict::RowsAborted
+        );
+        assert_eq!(waiting.outcome(), None, "a rollback must not wake policy");
+
+        let written = committed(rig.exec.execute(certificate_only()).await.unwrap());
+        assert_eq!(written.parts_rev, None, "no part-store row was stamped");
+        assert_eq!(
+            waiting.outcome(),
+            Some(Outcome::Ready { through_rev: rev }),
+            "a new certificate must wake docs policy even without a tree arrival"
+        );
+
+        let waiting = park();
+        committed(rig.exec.execute(certificate_only()).await.unwrap());
+        assert_eq!(waiting.outcome(), None, "a duplicate did not change policy");
+    });
+}
+
+#[test]
 fn a_dropped_connection_mid_plan_leaves_nothing_and_the_file_reopens_clean() {
     block_on(async {
         let writes = rich_writes().await;

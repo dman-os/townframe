@@ -40,7 +40,8 @@
 //!
 //! # Plugging one in
 //!
-//! A store is built over its policy. `AccessRows` (one per store, `MemoryAccessRows` and
+//! Each served namespace of a store has a policy of its own, of its own type, held as a
+//! [`DynAccessPolicy`] (the object-safe form every [`AccessPolicy`] is). `AccessRows` (one per namespace, `MemoryAccessRows` and
 //! `SqliteAccessRows`) is the stock one: grants stored in a table of its own, written in the
 //! store's write transactions. An embedder with another source of truth (certificates, say)
 //! implements [`AccessPolicy`] over the store's snapshot type and never writes a row.
@@ -49,6 +50,7 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::LogInterest;
 use crate::part_store::ReadVerdict;
+use futures::future::BoxFuture;
 
 /// What a policy says of one principal and one part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,93 @@ pub trait AccessPolicy<Tx: ?Sized>: Send + Sync {
     ) -> impl Future<Output = Res<bool>> + Send {
         async { Ok(true) }
     }
+}
+
+/// The object-safe form of [`AccessPolicy`]: what a registry of namespaces holds, one policy per
+/// namespace, each of its own type. [`AccessPolicy`] cannot be a trait object (its methods return
+/// `impl Future`), so this one boxes the futures, and every [`AccessPolicy`] is one by the blanket
+/// impl below. A `dyn DynAccessPolicy<Tx>` is itself an [`AccessPolicy`], so the serving paths
+/// ([`Judge`]) take either.
+///
+/// The methods are named apart from [`AccessPolicy`]'s so a call on a concrete policy never
+/// finds both.
+pub trait DynAccessPolicy<Tx: ?Sized>: Send + Sync {
+    fn verdict_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        part: &'a PartKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<Verdict>>;
+
+    fn object_verdict_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        obj: &'a ObjKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<Verdict>>;
+
+    fn lists_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        obj: &'a ObjKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<bool>>;
+
+    /// The policy as `Any`, for an embedder that wrote its own policy and needs the concrete
+    /// type back (to write its grants, say): see [`downcast_policy`].
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+impl<Tx: ?Sized, P: AccessPolicy<Tx> + 'static> DynAccessPolicy<Tx> for P {
+    fn verdict_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        part: &'a PartKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<Verdict>> {
+        Box::pin(self.verdict(tx, part, principal))
+    }
+
+    fn object_verdict_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        obj: &'a ObjKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<Verdict>> {
+        Box::pin(self.object_verdict(tx, obj, principal))
+    }
+
+    fn lists_boxed<'a>(
+        &'a self,
+        tx: &'a Tx,
+        obj: &'a ObjKey,
+        principal: &'a PeerKey,
+    ) -> BoxFuture<'a, Res<bool>> {
+        Box::pin(self.lists(tx, obj, principal))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl<'p, Tx: ?Sized + Sync> AccessPolicy<Tx> for dyn DynAccessPolicy<Tx> + 'p {
+    async fn verdict(&self, tx: &Tx, part: &PartKey, principal: &PeerKey) -> Res<Verdict> {
+        self.verdict_boxed(tx, part, principal).await
+    }
+
+    async fn object_verdict(&self, tx: &Tx, obj: &ObjKey, principal: &PeerKey) -> Res<Verdict> {
+        self.object_verdict_boxed(tx, obj, principal).await
+    }
+
+    async fn lists(&self, tx: &Tx, obj: &ObjKey, principal: &PeerKey) -> Res<bool> {
+        self.lists_boxed(tx, obj, principal).await
+    }
+}
+
+/// The concrete policy `T` behind a registered one, or `None` when it is of another type.
+pub fn downcast_policy<Tx: ?Sized, T: 'static>(policy: &dyn DynAccessPolicy<Tx>) -> Option<&T> {
+    policy.as_any().downcast_ref()
 }
 
 /// What a policy change may have moved, for the polls it can wake

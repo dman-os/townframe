@@ -2276,6 +2276,7 @@ impl State {
             actor: actor.clone(),
             routine_capabilities: routine_capabilities.clone(),
             config_doc: installed.config_doc.clone(),
+            config_drawer: self.stores.placement.reference().drawer,
 
             reensure: self.reensure.handle(cartridge_id.clone()),
             missing_authority: self.missing_authority(&cartridge_id),

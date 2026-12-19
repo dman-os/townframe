@@ -186,7 +186,7 @@ pub(crate) async fn trees_candidates<D: SqliteDb>(
             .expect("the arrivals read");
         for entry in &read.entries {
             let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
-            documents.insert(document_of_marker(obj));
+            documents.insert(document_of_bytes(obj.as_bytes()));
         }
         cursor = read.through.clone();
     }
@@ -199,15 +199,6 @@ pub(crate) fn arrivals_selector() -> LogSelector {
         parts: [(arrivals_part(), Cursor::whole(0))].into_iter().collect(),
         objects: Default::default(),
     })
-}
-
-/// The document a marker names: the tree's bytes are the keyhive document's.
-pub(crate) fn document_of_marker(marker: &ObjKey) -> DocumentId {
-    let tree = marker
-        .as_bytes()
-        .strip_prefix(b"arrival/")
-        .expect("the arrivals part holds only markers");
-    document_of_bytes(tree)
 }
 
 pub(crate) fn document_of_bytes(bytes: &[u8]) -> DocumentId {

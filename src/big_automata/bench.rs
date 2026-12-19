@@ -26,6 +26,7 @@ use crate::kit::Instant;
 use crate::part_store::AccessLevel;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreWrite;
+use crate::part_store::memory::MemoryAccessRows;
 use crate::part_store::memory::NamespacedMemoryStore;
 use crate::replay::responder::Responder;
 use crate::replay::responder::Timer;
@@ -269,7 +270,7 @@ async fn serving_store(objects: usize) -> NamespacedMemoryStore {
     let store = crate::part_store::laws::memory_store();
     let mut tx = store.begin();
     store
-        .policy()
+        .policy::<MemoryAccessRows>()
         .expect("a served namespace has its policy")
         .grant(&mut tx, &[(part(), me(), AccessLevel::Read)]);
     tx.commit();

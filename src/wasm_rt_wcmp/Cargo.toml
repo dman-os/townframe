@@ -22,6 +22,9 @@ futures.workspace = true
 http.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies]
+wcmp-wasm-core-web.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 wcmp-wasm-core-wasmi.workspace = true

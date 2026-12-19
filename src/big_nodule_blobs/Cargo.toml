@@ -13,15 +13,26 @@ path = "lib.rs"
 #
 # internal
 big_blobs.workspace = true
-big_blobs_native.workspace = true
 big_blobs_core.workspace = true
 big_cabinet_core.workspace = true
+big_cartridges_core.workspace = true
+big_nodule_exec.workspace = true
 big_nodule_rt.workspace = true
+big_sync_core.workspace = true
 service_utils_rs.workspace = true
+utils_rs.workspace = true
 
 #
 # misc
 async-trait.workspace = true
+futures.workspace = true
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+#
+# internal
+big_blobs_native.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+#
+# misc
 tokio = { workspace = true, features = ["macros", "rt"] }

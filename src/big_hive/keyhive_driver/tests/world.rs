@@ -288,7 +288,11 @@ impl<D: SqliteDb> World<D> {
     /// Another individual of ours: its identity written to the database and its key handed to
     /// the hive, which opens its instance when it is first asked for it.
     pub(crate) async fn add_individual(&self) -> IndividualId {
-        let signer = MemorySigner::generate(&mut OsRng);
+        self.add_individual_with(MemorySigner::generate(&mut OsRng))
+            .await
+    }
+
+    pub(crate) async fn add_individual_with(&self, signer: MemorySigner) -> IndividualId {
         let who = provision(&self.db, &signer).await;
         self.keys
             .0
@@ -630,7 +634,8 @@ where
         config,
         idle,
         crate::Observer::default(),
-        Arc::new(web_time::Instant::now),
+        // Use the timer's clock, including when a test pauses Tokio time.
+        Arc::new(|| tokio::time::Instant::now().into_std()),
         Arc::clone(&world.hive),
     );
     let mine = Mine {

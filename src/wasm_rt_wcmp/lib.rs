@@ -1,13 +1,13 @@
 //! The wcmp backend of [`wasm_rt`]: [`WcmpRuntime`] runs components on a `wcmp::Engine`.
 //!
-//! A `wcmp` store is not thread-safe, and in a browser the engine is the page's own, so every
-//! guest runs inside one future, the [`Driver`], that owns the engine. [`runtime`] returns the
-//! `Send + Sync` runtime handle and the driver; the composition root spawns the driver where the
-//! engine belongs (`tokio::spawn` natively, `spawn_local` in a browser) and hands the runtime to
-//! everything that hosts components.
+//! A `wcmp` store is not thread-safe, and in a browser the engine is the context's own, so every
+//! guest runs inside one future, the [`Driver`], that owns the engine. [`runtime`] (or `web` in a
+//! browser) returns the `Send + Sync` runtime handle and the driver; the composition root spawns
+//! the driver where the engine belongs (`tokio::spawn` natively, `spawn_local` in a browser) and
+//! hands the runtime to everything that hosts components.
 //!
 //! A [`Fault`](wasm_rt::Fault) from this backend carries no `stdout_tail` or `stderr_tail`: `wcmp_wasi`
-//! prints a guest's stdio straight to the process's own stdout and stderr (`wcmp_wasi::io::Console`)
+//! prints a guest's stdio straight to the host's stdout and stderr or browser console (`wcmp_wasi::io::Console`)
 //! with no sink to hook, so a capture would first need that crate to take a writer per workload.
 //! The wasmtime backend fills them (`wasm_rt_wasmtime`'s stdio capture).
 
@@ -44,10 +44,27 @@ pub fn runtime(engine: wcmp::Engine) -> (Arc<WcmpRuntime>, Driver) {
     )
 }
 
+/// The runtime over this browser context's `WebAssembly` engine, and the future that runs its
+/// guests.
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+pub fn web() -> Result<(Arc<WcmpRuntime>, Driver), String> {
+    let engine = wcmp::Engine::with_backend(wcmp_wasm_core_web::Web::new())
+        .map_err(|error| error.to_string())?;
+    Ok(runtime(engine))
+}
+
 pub struct WcmpRuntime {
     engine: wcmp::Engine,
     commands: mpsc::UnboundedSender<driver::Command>,
     next: AtomicU64,
+}
+
+impl WcmpRuntime {
+    /// Stop accepting new commands, drop loaded workloads, and let [`Driver::run`] exit once
+    /// in-flight calls finish, even if an `Arc<WcmpRuntime>` is still held.
+    pub fn shutdown(&self) {
+        drop(self.commands.send(driver::Command::Shutdown));
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -117,15 +134,18 @@ impl HttpWorkload for WcmpWorkload {
                 reply,
             })
             .expect("the driver outlives the workloads it runs");
-        answered.await.expect("the driver answers every call").map_err(|error| Fault {
-            kind: match error {
-                wcmp_wasi::http::CallError::TooLarge => FaultKind::TooLarge,
-                _ => FaultKind::Trap,
-            },
-            message: error.to_string(),
-            frames: Vec::new(),
-            stdout_tail: String::new(),
-            stderr_tail: String::new(),
-        })
+        answered
+            .await
+            .expect("the driver answers every call")
+            .map_err(|error| Fault {
+                kind: match error {
+                    wcmp_wasi::http::CallError::TooLarge => FaultKind::TooLarge,
+                    _ => FaultKind::Trap,
+                },
+                message: error.to_string(),
+                frames: Vec::new(),
+                stdout_tail: String::new(),
+                stderr_tail: String::new(),
+            })
     }
 }
