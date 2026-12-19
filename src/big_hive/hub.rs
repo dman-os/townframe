@@ -96,6 +96,12 @@
 //! encryption's own rotation is committed by the executor, not a locked operation, and is not
 //! reported: the writer's document is running and readable already.
 //!
+//! Only a document the keyhive driver has been told of is reported, and the production
+//! [`Catalog`](driver::Catalog) ([`KeylineCatalog`](catalog::KeylineCatalog)) tells it: it names every
+//! document it is asked the readability of, and waits for the driver to hold the name, before it
+//! reads Keyline. The Hub meets a document only through that question, so a document is named before
+//! the first move that the Hub could miss.
+//!
 //! # Windows
 //!
 //! Each machine bounds what it has outstanding toward each other actor, so each mailbox has a
@@ -158,6 +164,7 @@
 //! - Interest to the Document: the Document keeps an interest count of its own (it hydrates for
 //!   an interest); the Hub forwards the lease as a notice and counts it as demand.
 
+pub mod catalog;
 pub mod driver;
 mod peers;
 mod rounds;

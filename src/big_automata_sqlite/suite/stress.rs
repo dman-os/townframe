@@ -86,6 +86,8 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
+use big_automata::replay::server::MAX_HOLD;
+use big_automata::replay::server::MAX_SESSIONS_PER_CLIENT;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -115,11 +117,6 @@ fn part(index: usize) -> PartKey {
 
 fn node_key(index: usize) -> PeerKey {
     PeerKey::new(&[10 + index as u8])
-}
-
-/// The principal every driver acts as at every responder: each node grants it every part.
-fn reader() -> PeerKey {
-    PeerKey::new(&[0])
 }
 
 // # The node's serving half
@@ -248,6 +245,13 @@ impl Link {
 
 /// A driver's connection to a node: the real responders, called in process, reaching whatever
 /// the node's link serves at the time of each call.
+///
+/// The reader is the node the driver runs on, and every node grants every node's key. A
+/// responder keeps at most `MAX_SESSIONS_PER_CLIENT` sessions per principal, and a session
+/// that a restarted node's aborted drivers abandoned lives on until `SESSION_TTL` (ten
+/// minutes). Drivers that all acted as one shared principal pooled those abandoned sessions of
+/// every node into one cap, and the pairs that reached it were refused with `Limit` until the
+/// TTL passed, which is long after the run's convergence and inside its quiet window.
 type Wire = InProcessClient<Store, Time>;
 
 // # The backend
@@ -556,7 +560,10 @@ impl Cluster {
                     &mut tx,
                     &parts
                         .iter()
-                        .map(|part| (part.clone(), reader(), AccessLevel::Read))
+                        .flat_map(|part| {
+                            (0..plan.nodes)
+                                .map(|node| (part.clone(), node_key(node), AccessLevel::Read))
+                        })
                         .collect::<Vec<_>>(),
                 )
                 .await?;
@@ -635,7 +642,7 @@ impl Cluster {
         let link = Arc::clone(&self.nodes[from].link);
         self.nodes[at].pulls[&from].driver.connect(Wire::through(
             move || link.gate().map(|serving| Arc::clone(&serving.server)),
-            reader(),
+            node_key(at),
             self.time.clock(),
         ));
     }
@@ -956,7 +963,7 @@ impl Cluster {
     }
 
     /// The stores agree beyond their members: each part's member count and root bucket (live
-    /// count and fingerprint) are the same everywhere.
+    /// count and live fingerprint) are the same everywhere.
     async fn assert_aligned(&self) -> Res<()> {
         let mut per_node = vec![];
         for at in 0..self.plan.nodes {
@@ -969,7 +976,17 @@ impl Cluster {
                     .await?
                     .remove(0);
                 assert_eq!(counted, u64::from(root.live_count), "node {at} part {of}");
-                parts.push((counted, root.fp));
+                // the live fingerprint only: the dead one is over tombstones, which are a node's own (a
+                // removal leaves one only where the member was live, and a membership removed
+                // while still pending, or never seen, leaves none), so nodes that hold the same
+                // members still differ there
+                parts.push((counted, root.fp.0));
+                eprintln!(
+                    "INSTR aligned node {at} part {of}: live {} dead {} fp {:?}",
+                    root.live_count,
+                    root.len - root.live_count,
+                    root.fp
+                );
             }
             per_node.push(parts);
         }
@@ -1032,10 +1049,13 @@ impl Cluster {
 async fn run(plan: Plan) -> Res<()> {
     utils_rs::testing::setup_tracing_once();
     let mut cluster = Cluster::start(plan).await?;
+    let began = std::time::Instant::now();
+    let phase = |name: &str| eprintln!("INSTR phase {name} at {:?}", began.elapsed());
     for round in 0..=plan.rounds {
         for at in 0..plan.nodes {
             cluster.write_round(at, round).await?;
         }
+        phase(&format!("round {round}"));
         if round == 0 {
             continue;
         }
@@ -1057,8 +1077,11 @@ async fn run(plan: Plan) -> Res<()> {
     }
     // Removals and re-adds interleave with the sync all along: a peer's stale echo of an old
     // add is only a notification, and cannot resurrect what the node's own keyhive removed.
+    phase("rounds done");
     cluster.converge().await?;
+    phase("converged");
     cluster.assert_aligned().await?;
+    phase("aligned");
     cluster.assert_cursors_persisted().await?;
     cluster.assert_quiet().await?;
 
@@ -1127,16 +1150,51 @@ async fn stress_four_nodes_converge_and_go_quiet() -> Res<()> {
     Ok(())
 }
 
-/// The same run, larger and longer: six nodes, thousands of objects, many seeds.
+/// A node restarted more often than a responder allows sessions per client still syncs after
+/// the last restart.
+///
+/// Every restart aborts the node's drivers where they stand, which abandons the session each
+/// held at the other responder; the responder keeps those until `SESSION_TTL`, and the node's
+/// next session counts against the same per-client cap. Past the cap an opening update is
+/// refused, so the node would sync nothing for ten minutes.
+#[tokio::test(start_paused = true)]
+async fn a_node_restarted_past_the_session_cap_still_syncs() -> Res<()> {
+    utils_rs::testing::setup_tracing_once();
+    let mut cluster = Cluster::start(Plan {
+        nodes: 2,
+        parts: 1,
+        objects: 20,
+        rounds: 0,
+        writes: 5,
+        restart_every: 0,
+        seed: 0,
+    })
+    .await?;
+    cluster.write_round(0, 0).await?;
+    for _ in 0..MAX_SESSIONS_PER_CLIENT + 2 {
+        cluster.restart(1).await?;
+        // long enough for the new drivers to open their sessions before the next restart
+        for _ in 0..20 {
+            cluster.look().await;
+        }
+    }
+    // written after the last restart, so only a live session at node 0 can bring it
+    cluster.write_round(0, 1).await?;
+    cluster.converge().await?;
+    Ok(())
+}
+
+/// The same run, larger and longer: six nodes, thousands of objects, one seed (a seed takes
+/// tens of minutes, so a sweep is several processes over seed ranges, not one long test).
 ///
 /// Not part of the default run. Run it with
 /// `cargo nextest run -p big_automata_sqlite --run-ignored only stress_heavy`; set
 /// `AUTOMATA_SQLITE_STRESS_SEED` (and `AUTOMATA_SQLITE_STRESS_SEEDS`, the count) to replay
-/// or sweep seeds.
+/// or sweep seeds, a few at a time per process.
 #[tokio::test(start_paused = true)]
 #[ignore = "heavy: run with --run-ignored only stress_heavy"]
-async fn stress_heavy_six_nodes_many_seeds() -> Res<()> {
-    for seed in seeds(8) {
+async fn stress_heavy_six_nodes() -> Res<()> {
+    for seed in seeds(1) {
         run(Plan {
             nodes: 6,
             parts: 4,

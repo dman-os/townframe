@@ -23,7 +23,6 @@ use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use nonempty::nonempty;
 use rand08::rngs::OsRng;
-use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 
 use crate::cipher::Plain;
@@ -166,8 +165,9 @@ impl<D: SqliteDb> World<D> {
         self.us.into()
     }
 
-    /// A peer founds a document and makes us an admin of it, and says so.
-    pub(crate) async fn founded(&self) -> Scene {
+    /// A peer founds a document, knowing us but not having made us a member: nothing of it is
+    /// ours to see yet ([`Scene::events`] is empty; [`World::grant`] and [`World::events_for_us`] are what a grant does and sends).
+    pub(crate) async fn unshared(&self) -> Scene {
         let founder = peer().await;
         let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), kek());
         let reader = self.db.begin_read().await.unwrap();
@@ -184,22 +184,40 @@ impl<D: SqliteDb> World<D> {
             .generate_doc(vec![], nonempty![[0; 32]])
             .await
             .expect("the founder founds a document");
-        founder
-            .add_member(self.identifier(), doc, Power::Admin)
+        Scene {
+            founder,
+            doc,
+            events: Vec::new(),
+        }
+    }
+
+    /// The founder makes us a member of its document with `can`.
+    pub(crate) async fn grant(&self, scene: &Scene, can: Power) {
+        scene
+            .founder
+            .add_member(self.identifier(), scene.doc, can)
             .await
-            .expect("the founder makes us an admin");
-        let events = founder
+            .expect("the founder adds us");
+    }
+
+    /// Everything the founder would send us of its document now.
+    pub(crate) async fn events_for_us(&self, scene: &Scene) -> Vec<StaticEvent<Ref>> {
+        scene
+            .founder
             .events_for_agent(self.identifier())
             .await
             .expect("the founder serves us")
             .into_values()
             .map(StaticEvent::from)
-            .collect();
-        Scene {
-            founder,
-            doc,
-            events,
-        }
+            .collect()
+    }
+
+    /// A peer founds a document and makes us an admin of it, and says so.
+    pub(crate) async fn founded(&self) -> Scene {
+        let scene = self.unshared().await;
+        self.grant(&scene, Power::Admin).await;
+        let events = self.events_for_us(&scene).await;
+        Scene { events, ..scene }
     }
 }
 
@@ -252,14 +270,6 @@ impl Author {
             .0
             .get_last_local_change()
             .expect("the change just made");
-        Plain {
-            head: CommitId::new(change.hash().0),
-            parents: change
-                .deps()
-                .iter()
-                .map(|dep| CommitId::new(dep.0))
-                .collect(),
-            bytes: change.raw_bytes().to_vec(),
-        }
+        super::conformance::plain_of(&change)
     }
 }

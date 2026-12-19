@@ -380,7 +380,9 @@ fn a_stale_epoch_encrypts_again_and_commits_once() {
             "the first wrote nothing"
         );
         assert_eq!(world.commits(0).await.len(), 1);
-        assert_eq!(world.rig.epoch(0).await, 1);
+        // the membership change, and the rotation the write after it makes (keyhive rotates the
+        // writer's leaf when a membership change left no root secret to derive)
+        assert_eq!(world.rig.epoch(0).await, 2);
         assert_eq!(
             value(doc.read(handle, get("k")).await).as_deref(),
             Some("v")

@@ -114,8 +114,12 @@
 //! **Limits**
 //!
 //! 14. The server caps targets per session, sessions per client, the page `limit` and
-//!     `hold_ms`. A request over a cap on targets or sessions is refused whole with
-//!     [`wire::SessionError::Limit`]; `limit` and `hold_ms` are silently capped.
+//!     `hold_ms`. A request over the cap on targets is refused whole with
+//!     [`wire::SessionError::Limit`]; `limit` and `hold_ms` are silently capped. An update
+//!     that opens a session at the cap on sessions evicts the client's least recently touched
+//!     one instead: the sessions a client abandons are the idlest, and a live one that is
+//!     evicted is [`wire::SessionError::UnknownSession`] at its next request, which its client
+//!     answers by opening a new session.
 
 pub mod client;
 pub(crate) mod lanes;
