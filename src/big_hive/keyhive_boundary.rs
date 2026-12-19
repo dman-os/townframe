@@ -351,6 +351,38 @@ pub struct Report {
     pub prekeys: usize,
 }
 
+/// The encoded founding of a locked operation: it may carry a document's reserved signing key (a
+/// reservation's seed), so it is wiped when dropped and never printed ([`Debug`] shows its length
+/// only). The machine does not look inside it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Secret({} bytes)", self.0.len())
+    }
+}
+
 /// A locked operation the caller asks for. The machine does not look inside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockedOp {
@@ -375,7 +407,15 @@ pub enum LockedOp {
     /// holds it loaded (law 13).
     Found {
         doc: Option<DocId>,
-        spec: Vec<u8>,
+        spec: Secret,
+    },
+    /// A plan's keyhive steps: the groups to found, the documents to found (`docs`, in founding
+    /// order, each named as for [`Found`](Self::Found)), and the membership changes, run as one
+    /// operation. The machine does not look at `spec`; once it commits every founded document is
+    /// held loaded (law 13).
+    Batch {
+        docs: Vec<DocId>,
+        spec: Secret,
     },
     /// Replay this instance's waiting events against what the rows hold now, handing in nothing:
     /// the driver asks it of a sibling that holds waiting events when another individual's commit
@@ -621,8 +661,9 @@ struct Active {
     refill: bool,
     /// The session whose contact card this operation takes, if it is one.
     card: Option<SessionId>,
-    /// The document this operation founds, if it is a founding of one.
-    founds: Option<DocId>,
+    /// The documents this operation founds: one for a founding of a document, any number for a
+    /// plan's batch.
+    founds: Vec<DocId>,
     phase: Phase,
 }
 

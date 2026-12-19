@@ -22,6 +22,7 @@ use keyhive_codec::traits::Decode;
 use keyhive_core::event::static_event::StaticEvent;
 use sedimentree_core::codec::encode::Encode;
 use sqlite_rs::Database;
+use sqlite_rs::Sql;
 use subduction_keyhive::KeyhivePeerId;
 use subduction_keyhive::message::Message;
 
@@ -32,7 +33,9 @@ use crate::keyhive_driver::Ref;
 /// What a node's keyhive has stored: `(CGKA operations, Keyline certificates, pending events)`.
 async fn stored(db: &Database) -> (i64, i64, i64) {
     let count = async |table: &str| -> i64 {
-        db.query(&format!("SELECT count(*) FROM {table}"), ())
+        Sql::new("SELECT count(*) FROM ")
+            .ident(table)
+            .query(db)
             .await
             .unwrap()
             .one()

@@ -9,6 +9,7 @@ use futures::executor::block_on;
 use sqlite_rs::Executor;
 use sqlite_rs::IntoValue;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::Sql;
 use sqlite_rs::SqlValue;
 
 use super::POOL;
@@ -19,7 +20,8 @@ use crate::session::UPSERT_PENDING_EVENT;
 use crate::session::UPSERT_PREKEY_OP;
 
 async fn total_changes(tx: &impl QueryExecutor) -> i64 {
-    tx.query("SELECT total_changes()", ())
+    Sql::new("SELECT total_changes()")
+        .query(tx)
         .await
         .unwrap()
         .one()
@@ -30,39 +32,53 @@ fn blobs<const N: usize>(values: [Vec<u8>; N]) -> Vec<SqlValue> {
     values.into_iter().map(IntoValue::into_value).collect()
 }
 
-/// Keep `values` under the statement of a store site, as a caller whose digest does not identify
-/// its bytes would.
+/// The statement of a store site that keeps `values` under `upsert`, as a caller whose digest
+/// does not identify its bytes would.
+fn keep(table: &str, columns: &[&str], upsert: &str, values: Vec<SqlValue>) -> Sql {
+    let mut sql = Sql::new("INSERT INTO ");
+    sql.ident(table).push(" (");
+    for (index, column) in columns.iter().enumerate() {
+        if index != 0 {
+            sql.push(", ");
+        }
+        sql.ident(column);
+    }
+    sql.push(") VALUES ").bind_list(values).push(upsert);
+    sql
+}
+
 async fn forge(
     tx: &impl Executor,
     table: &str,
-    columns: &str,
+    columns: &[&str],
     upsert: &str,
     values: Vec<SqlValue>,
 ) {
-    let marks = (1..=values.len())
-        .map(|n| format!("?{n}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!("INSERT INTO {table} ({columns}) VALUES ({marks}){upsert}");
-    tx.execute(&sql, values.as_slice()).await.unwrap();
+    keep(table, columns, upsert, values)
+        .execute(tx)
+        .await
+        .unwrap();
 }
 
 async fn forged_conflict_fails(
     tx: &impl Executor,
     table: &str,
-    columns: &str,
+    columns: &[&str],
     upsert: &str,
     held: (Vec<u8>, Vec<u8>, Vec<u8>),
 ) {
     let (key, digest, bytes) = held;
-    let marks = "?1, ?2, ?3";
     let mut other = bytes.clone();
     other.push(0);
-    let sql = format!("INSERT INTO {table} ({columns}) VALUES ({marks}){upsert}");
-    let err = tx
-        .execute(&sql, blobs([key.clone(), digest.clone(), other]).as_slice())
-        .await
-        .expect_err("a digest kept again with different bytes is refused");
+    let err = keep(
+        table,
+        columns,
+        upsert,
+        blobs([key.clone(), digest.clone(), other]),
+    )
+    .execute(tx)
+    .await
+    .expect_err("a digest kept again with different bytes is refused");
     assert!(
         err.to_string().contains("different bytes"),
         "{table}: {err}"
@@ -118,36 +134,41 @@ fn a_digest_kept_again_with_different_bytes_is_refused() {
             .unwrap();
         s.put_pending_events(&pool.events[..1]).await.unwrap();
 
-        let held = |sql: &'static str| {
+        let held = |sql: Sql| {
             let tx = &tx;
             async move {
-                let row: (Vec<u8>, Vec<u8>, Vec<u8>) =
-                    tx.query(sql, ()).await.unwrap().one().unwrap();
+                let row: (Vec<u8>, Vec<u8>, Vec<u8>) = sql.query(tx).await.unwrap().one().unwrap();
                 row
             }
         };
         forged_conflict_fails(
             &tx,
             "kh_prekey_op",
-            "individual_id, digest, signed",
+            &["individual_id", "digest", "signed"],
             UPSERT_PREKEY_OP,
-            held("SELECT individual_id, digest, signed FROM kh_prekey_op").await,
+            held(Sql::new(
+                "SELECT individual_id, digest, signed FROM kh_prekey_op",
+            ))
+            .await,
         )
         .await;
         forged_conflict_fails(
             &tx,
             "kh_cgka_op",
-            "doc_id, digest, signed",
+            &["doc_id", "digest", "signed"],
             UPSERT_CGKA_OP,
-            held("SELECT doc_id, digest, signed FROM kh_cgka_op").await,
+            held(Sql::new("SELECT doc_id, digest, signed FROM kh_cgka_op")).await,
         )
         .await;
         forged_conflict_fails(
             &tx,
             "kh_pending_event",
-            "individual_id, digest, event",
+            &["individual_id", "digest", "event"],
             UPSERT_PENDING_EVENT,
-            held("SELECT individual_id, digest, event FROM kh_pending_event").await,
+            held(Sql::new(
+                "SELECT individual_id, digest, event FROM kh_pending_event",
+            ))
+            .await,
         )
         .await;
     });
@@ -161,16 +182,16 @@ fn a_key_pair_kept_again_keeps_the_held_row_and_reads_back() {
         let tx = db.begin_write().await.unwrap();
         let s = store.session(&tx);
         s.put_key_pairs(&pool.key_pairs).await.unwrap();
-        let held: Vec<Vec<u8>> = tx
-            .query("SELECT nonce FROM kh_key_pair ORDER BY public_key", ())
+        let held: Vec<Vec<u8>> = Sql::new("SELECT nonce FROM kh_key_pair ORDER BY public_key")
+            .query(&tx)
             .await
             .unwrap()
             .all()
             .unwrap();
         // Sealing draws a fresh nonce, so the second put's rows differ in bytes and are ignored.
         s.put_key_pairs(&pool.key_pairs).await.unwrap();
-        let after: Vec<Vec<u8>> = tx
-            .query("SELECT nonce FROM kh_key_pair ORDER BY public_key", ())
+        let after: Vec<Vec<u8>> = Sql::new("SELECT nonce FROM kh_key_pair ORDER BY public_key")
+            .query(&tx)
             .await
             .unwrap()
             .all()

@@ -63,7 +63,7 @@ impl Sim {
                         _ => Part::Bad,
                     })
                     .collect();
-                self.submit(mask, &parts, false);
+                self.submit(mask, &parts, PlanKind::Documents);
             }
             Op::Complete { pick, mode } => {
                 let mode = match mode % 16 {

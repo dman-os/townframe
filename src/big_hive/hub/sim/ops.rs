@@ -1,5 +1,6 @@
 //! The simulation's ops and how each one acts.
 
+use crate::coordinator::PlanKind;
 use proptest::prelude::*;
 
 use super::*;
@@ -298,7 +299,7 @@ impl Sim {
             self.deferred.retain(|t| *t != ticket);
             let docs = self.plans[&ticket].clone();
             let writes = docs.iter().map(|&d| (d as u64, self.plan_work())).collect();
-            self.coordinator.submit(ticket, writes, false);
+            self.coordinator.submit(ticket, writes, PlanKind::Documents);
             self.pump_coordinator();
         }
     }

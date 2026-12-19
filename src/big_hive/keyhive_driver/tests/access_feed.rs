@@ -2,6 +2,7 @@
 //! the admission or not at all, that a consumer's own cursor walks it exactly once across a
 //! restart, and that no principal is served it.
 
+use crate::keyhive_driver::Roots;
 use std::collections::BTreeMap;
 
 use big_automata::part_store::LogKey;
@@ -339,7 +340,7 @@ async fn a_founding_writes_the_entry_of_what_it_founds() {
             .unwrap();
         let group = handle
             .found_group(&crate::keyhive_driver::Founding {
-                coparents: vec![],
+                roots: Roots::Admins(vec![]),
                 members: vec![(third.id().into(), Power::Edit)],
             })
             .await
