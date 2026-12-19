@@ -614,6 +614,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         retention,
         adapter,
         projection,
+        tracing::Span::none(),
     );
 
     // The member doc exists in the repo (the drawer lists it) but its datums are not readable.

@@ -52,6 +52,7 @@ impl InventoryMirrors {
                     }
                 };
                 if !update.added_parts.is_empty() || !update.removed_parts.is_empty() {
+                    tracing::info!(target: "instr", ?peer, added = update.added_parts.len(), removed = update.removed_parts.len(), "INSTR inventory part routes of a peer"); // INSTR
                     sink.update(peer.clone(), update).await?;
                 }
             }
