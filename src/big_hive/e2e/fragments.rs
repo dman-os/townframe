@@ -271,7 +271,7 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
     });
 }
 
-fn value(out: Result<Out, crate::document::Rejected>) -> Option<String> {
+fn value(out: Result<Out, crate::document::Rejected<Out>>) -> Option<String> {
     out.expect("the read is answered")
 }
 

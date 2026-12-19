@@ -82,7 +82,7 @@ pub enum Input<O> {
     Prepared {
         doc: DocId,
         plan: crate::document::PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     },
 }
 
@@ -142,7 +142,7 @@ impl<O> CoordinatorHandle<O> {
         &self,
         doc: DocId,
         plan: crate::document::PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     ) {
         self.send(Input::Prepared { doc, plan, result });
     }
@@ -250,6 +250,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                     }
                     Outcome::Failed => Outcome::Failed,
                     Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Denied => Outcome::Denied,
                     Outcome::Stale { doc } => Outcome::Stale { doc },
                 };
                 self.machine.encrypted(call, outcome);

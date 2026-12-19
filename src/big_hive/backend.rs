@@ -17,7 +17,7 @@
 //! - **[`Backend::trees`]** is the change feed the Hub follows, and **[`Backend::load_cursor`]** and
 //!   **[`Backend::save_cursor`]** are where it keeps its place.
 //!
-//! [`Hive`] is the production implementation over the real stores. A storage failure that is not
+//! [`SqliteBackend`] is the production implementation over the real stores. A storage failure that is not
 //! contention is the executor's trap (the commit never answers); one in a read panics the loop,
 //! as in the other drivers (a store error is a bug or a dead database, and the embedder's spawn
 //! surfaces it).
@@ -144,7 +144,7 @@ pub trait Backend {
 }
 
 /// The stores of a hive's database behind [`Backend`].
-pub struct Hive<D: SqliteDb, M, W, S, N, K> {
+pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     db: D,
     executor: Executor<D, M, Ref, W>,
     trees: SedimentreeStore<D, M>,
@@ -153,7 +153,7 @@ pub struct Hive<D: SqliteDb, M, W, S, N, K> {
     trap: Trap,
 }
 
-impl<D: SqliteDb, M, W, S, N, K> Hive<D, M, W, S, N, K> {
+impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
     /// `trees` and `parts` are the stores `executor` writes through (clones of its own).
     pub fn new(
         db: D,
@@ -174,7 +174,7 @@ impl<D: SqliteDb, M, W, S, N, K> Hive<D, M, W, S, N, K> {
     }
 }
 
-impl<D, M, W, S, N, K> Backend for Hive<D, M, W, S, N, K>
+impl<D, M, W, S, N, K> Backend for SqliteBackend<D, M, W, S, N, K>
 where
     D: SqliteDb,
     M: DepthMetric + Send + Sync + 'static,

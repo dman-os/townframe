@@ -15,13 +15,20 @@
 //! The Keyhive boundary, the storage and the Hub are other pieces; their interface here is the
 //! commands and inputs below, kept abstract.
 //!
-//! A single-document write does not come through here. The Document machine runs that itself,
-//! as the same protocol with n = 1. This machine is for n >= 1 when the caller wants one commit
-//! across documents, and it is the back end for every multi-document shape: a caller that locks
+//! Every write enters the hive through one API,
+//! [`HubHandle::submit`](crate::hub::driver::HubHandle::submit), which takes `(document, work)` for
+//! N documents. A plan of one document is delegated by `submit` to the Document machine, which runs
+//! the same protocol with n = 1 itself and batches a burst of writes to one document, so a
+//! single-document write never pays this machine's extra round trips (the prepare, the prepared
+//! answer, the apply and the reply), and it cannot join a deadlock cycle (one lock, and commits
+//! serialize in SQLite regardless: `docs/scratch/big-hive-runtime.md`, line 470). This machine runs
+//! the plans of two or more documents, and it
+//! is the back end for every multi-document shape: a caller that locks
 //! several documents on its own side (a `BigDocHandle`-level lock, not in any machine) and mutates
 //! their live docs submits a plan of closures; a client that holds its own automerge document
 //! and sends change bytes for several documents submits a plan of ingests. Both go down the same
-//! path with the same laws. A plan carries one change per document, never a chain: every
+//! path with the same laws, and the laws hold for n = 1 as well, which is how the machine is
+//! simulated. A plan carries one change per document, never a chain: every
 //! encryption of a plan is prepared before any of its commits lands, so a second change of one
 //! document could not name the first as a predecessor with a stored key (see the Document
 //! machine's notes on one change per write). A chain of an author's changes is the Document
@@ -154,9 +161,11 @@ impl Default for Config {
 
 /// Why a plan did not commit. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanError {
+pub enum PlanError<O> {
     /// A document could not prepare its part.
-    Refused { doc: DocId, why: Rejected },
+    Refused { doc: DocId, why: Rejected<O> },
+    /// Keyhive refused to encrypt the change of `doc`: the writer may not write it.
+    Denied { doc: DocId },
     /// Encrypting or committing failed.
     Failed,
     /// The key epoch of `doc` kept moving between encryption and commit, past the retry limit.
@@ -165,7 +174,7 @@ pub enum PlanError {
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
-pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError>;
+pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
 
 /// One document's rows of a plan's commit, by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,7 +345,7 @@ impl<O> Coordinator<O> {
         &mut self,
         doc: DocId,
         plan: PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     ) {
         let Some(running) = self.running.get_mut(&plan) else {
             return;
@@ -401,7 +410,7 @@ impl<O> Coordinator<O> {
                 }
             }
             // (an encryption is never stale: only a commit checks an epoch)
-            Outcome::Failed | Outcome::Cancelled | Outcome::Stale { .. } => {
+            Outcome::Failed | Outcome::Denied | Outcome::Cancelled | Outcome::Stale { .. } => {
                 #[cfg(test)]
                 if self.plant == Some(Plant::CommitDespiteFailure) {
                     if all_in && !encrypted.is_empty() {
@@ -409,7 +418,13 @@ impl<O> Coordinator<O> {
                     }
                     return;
                 }
-                self.abort(plan, PlanError::Failed, None);
+                // keyhive saying the writer may not write the document is the plan refused for it
+                let error = if matches!(outcome, Outcome::Denied) {
+                    PlanError::Denied { doc }
+                } else {
+                    PlanError::Failed
+                };
+                self.abort(plan, error, None);
             }
         }
     }
@@ -429,6 +444,7 @@ impl<O> Coordinator<O> {
         match outcome {
             Outcome::Done(landed) => self.release(plan, landed),
             Outcome::Failed | Outcome::Cancelled => self.abort(plan, PlanError::Failed, None),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { doc } => self.stale(plan, doc as DocId),
         }
     }
@@ -716,7 +732,7 @@ impl<O> Coordinator<O> {
     /// The plan did not commit: release every Document that holds something, settle every
     /// encryption, cancel the calls still out and answer the caller. `refused` is the document
     /// that refused, which holds nothing.
-    fn abort(&mut self, plan: PlanId, error: PlanError, refused: Option<DocId>) {
+    fn abort(&mut self, plan: PlanId, error: PlanError<O>, refused: Option<DocId>) {
         let running = self.running.remove(&plan).expect("a plan in flight");
         // (a commit that failed has reported, and an encryption that failed was removed)
         let (calls, encrypted) = match running.stage {

@@ -149,7 +149,9 @@
 //!     principal the caller named eligible for the document (the laws of `Interest`, through
 //!     the wiring).
 //! 12. **A fresh actor.** No two starts, and no two actor requests, get the same actor, across
-//!     restarts of the Hub too (the driver supplies a nonce per process).
+//!     restarts of the Hub too (the driver supplies a nonce per process). Every actor starts with
+//!     [`Config::actor_prefix`], which is how an embedder puts its own claim into the actor
+//!     without being able to repeat one.
 //! 13. **A Document a coordinator plan holds or is owed a prepare by is never stopped.** Callers
 //!     are served only by a machine that runs and is not being asked to stop ([`Hub::serving`]),
 //!     and a plan keeps its documents demanded until its reply, so the Hub does not ask for a
@@ -164,8 +166,10 @@
 //! - Interest to the Document: the Document keeps an interest count of its own (it hydrates for
 //!   an interest); the Hub forwards the lease as a notice and counts it as demand.
 
+mod availability;
 pub mod catalog;
 pub mod driver;
+pub use availability::Availability;
 mod peers;
 mod rounds;
 #[cfg(test)]
@@ -203,7 +207,19 @@ pub struct Config {
     /// How long a document stays routed after its last interest lease.
     pub interest_grace: Duration,
     pub sessions: session::Config,
+    /// The bytes every automerge actor the Hub mints starts with: the embedder's claim on the
+    /// actor, which a consumer reads back out of a change (big_cabinet's attribution gate reads
+    /// the node key this way). What follows the prefix is the Hub's own and is what keeps actors
+    /// unique (law 12): the process nonce, then a counter. The embedder cannot choose the whole
+    /// actor, so it cannot hand two live writers the same one, and a prefix that is the same for
+    /// every document of the hive is safe for that reason. A consumer recovers its claim by
+    /// dropping the [`ACTOR_SUFFIX`] bytes at the end of the actor.
+    pub actor_prefix: Vec<u8>,
 }
+
+/// The length of what the Hub appends to [`Config::actor_prefix`]: the 16-byte nonce and the
+/// 8-byte counter.
+pub const ACTOR_SUFFIX: usize = 24;
 
 impl Default for Config {
     fn default() -> Self {
@@ -211,6 +227,7 @@ impl Default for Config {
             catch_up: 8,
             window: 4,
             interest_grace: Duration::from_secs(30),
+            actor_prefix: Vec::new(),
             sessions: session::Config {
                 grace: Duration::from_secs(60),
                 per_peer: 2,
@@ -956,7 +973,9 @@ where
         } else {
             self.next_actor
         };
-        let mut bytes = self.nonce.to_vec();
+        let mut bytes = Vec::with_capacity(self.config.actor_prefix.len() + ACTOR_SUFFIX);
+        bytes.extend_from_slice(&self.config.actor_prefix);
+        bytes.extend(self.nonce);
         bytes.extend(counter.to_be_bytes());
         ActorId::from(bytes)
     }

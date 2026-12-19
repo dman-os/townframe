@@ -35,6 +35,36 @@ proptest! {
     }
 }
 
+/// A refusal is forgotten with the released object: the lease taken again routes on the default
+/// session once more, and the on-demand candidate that opened meanwhile is not routed until the
+/// default refuses again. (The oracle used to keep the refusal and expect the candidate routed.)
+#[test]
+fn a_released_object_forgets_its_refusals() {
+    use Op::*;
+    run(
+        &[
+            PeerStanding(2, 0, true),
+            Acquire(0),
+            LocalStanding(0, 0, true),
+            Connect(2),
+            LocalStanding(2, 0, true),
+            Dial(0, true),
+            Refuse(0, 0),
+            Drop(0),
+            LocalStanding(1, 0, false),
+            Advance(2),
+            Connect(0),
+            Advance(1),
+            Acquire(0),
+            Acquire(0),
+            Acquire(0),
+            Acquire(0),
+            Acquire(0),
+        ],
+        None,
+    );
+}
+
 /// A fixed seed replays: the same cases give the same outcome.
 #[test]
 fn a_seed_replays() {

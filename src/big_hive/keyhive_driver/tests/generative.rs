@@ -473,7 +473,7 @@ impl Run<'_> {
                 machine
                     .write(
                         handle,
-                        Box::new(move |tx| {
+                        crate::document::Edit::new(move |tx| {
                             edit.apply(tx)?;
                             Ok(None)
                         }),

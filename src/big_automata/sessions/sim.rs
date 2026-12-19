@@ -7,7 +7,7 @@
 //! principal 0 is our own (the default tier) and the others are shared (on demand). A session
 //! `(peer, principal)` may serve an object when the peer's standing on it and the principal's
 //! both hold. Remotes refuse objects on sessions, and a refusal lasts until the object's standing
-//! changes or the session closes.
+//! changes, the session closes or the object is released (the machine forgets a released object).
 //!
 //! The checks, after every step: a leased object is routed on every open default session that may
 //! serve it, and on one on-demand session (an open one if there is one) only when every default
@@ -258,6 +258,15 @@ impl Sim {
             }
         }
         self.settle();
+        // A released object is forgotten by the machine, refusals included (a lease taken again
+        // starts from nothing, and a remote that still refuses is heard from again), so the
+        // oracle forgets them at the same moment.
+        for object in 0..OBJECTS {
+            if self.interest.phase(&object).is_none() {
+                self.refused.retain(|(o, _)| *o != object);
+                self.told.remove(&object);
+            }
+        }
         self.check();
     }
 
