@@ -36,7 +36,6 @@ impl Fixture {
             priority,
             identity: identity(identity_n),
             version,
-            parts: default(),
         };
         let recorded = block_on(self.wants.record(&mut tx, &obj(n), advert, now_ms)).unwrap();
         tx.commit().unwrap();
@@ -60,6 +59,23 @@ impl Fixture {
         landed
     }
 
+    pub(in crate::durable_outbox) fn drop_provider(
+        &self,
+        n: u8,
+        version: u64,
+        provider: u8,
+    ) -> bool {
+        let mut tx = self.db.begin();
+        let dropped =
+            block_on(
+                self.wants
+                    .drop_provider(&mut tx, &obj(n), version, &peer(provider)),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        dropped
+    }
+
     pub(in crate::durable_outbox) fn withdraw(&self, n: u8) -> bool {
         let mut tx = self.db.begin();
         let withdrawn = block_on(self.wants.withdraw(&mut tx, &obj(n))).unwrap();
@@ -80,7 +96,6 @@ fn law_1_a_want_is_atomic_with_the_callers_writes() {
             priority: 0,
             identity: identity(1),
             version: 1,
-            parts: default(),
         };
         block_on(fixture.wants.record(&mut tx, &obj(1), advert, 0)).unwrap();
         block_on(crate::okv::OkvStore::apply(
@@ -179,6 +194,27 @@ fn law_3_a_withdrawal_is_a_tombstone_written_only_for_a_live_want() {
     assert_eq!(fixture.latest_rev(), rev + 1);
     assert_eq!(fixture.row(1), None);
     assert!(!fixture.withdraw(1), "a tombstone is not a want");
+}
+
+/// Law 3 and 16: a drop takes one provider out of the row at the version named, keeps the
+/// version and identity, withdraws on the last, and leaves a row that has moved on.
+#[test]
+fn law_3_dropping_a_provider_keeps_the_row_and_withdraws_on_the_last() {
+    let fixture = Fixture::new();
+    fixture.record(1, 1, 0, 1, 10, 0);
+    // the same identity from a second provider: the row keeps its version
+    fixture.record(1, 2, 0, 1, 99, 0);
+    assert!(!fixture.drop_provider(1, 11, 1), "not the version fetched");
+    assert!(!fixture.drop_provider(1, 10, 9), "not a provider");
+    assert!(fixture.drop_provider(1, 10, 1));
+    let row = fixture.row(1).expect("the other provider keeps it");
+    assert_eq!((row.version, row.providers.len()), (10, 1));
+    assert!(fixture.drop_provider(1, 10, 2), "the last provider's drop");
+    assert_eq!(fixture.row(1), None, "is a withdrawal");
+    assert!(
+        !fixture.drop_provider(1, 10, 2),
+        "a tombstone has no providers"
+    );
 }
 
 #[test]

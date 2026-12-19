@@ -120,7 +120,6 @@ impl World {
             priority,
             identity: identity(id),
             version,
-            parts: default(),
         };
         block_on(self.wants.record(&mut tx, &obj(n), advert, now_ms)).unwrap();
         block_on(self.membership.apply(
@@ -310,6 +309,13 @@ impl OutboxBackend for WorldBackend {
             std::future::pending::<()>().await;
         }
         Ok(Fetched::Durable)
+    }
+
+    async fn refuse(&self, obj: &ObjKey, version: Version, provider: &PeerKey) -> Res<bool> {
+        let world = &self.0;
+        Ok(self.transact(|tx| {
+            block_on(world.wants.drop_provider(tx, obj, version, provider)).unwrap()
+        }))
     }
 
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {

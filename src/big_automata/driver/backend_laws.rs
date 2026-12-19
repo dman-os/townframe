@@ -33,14 +33,14 @@
 //!    set (the rig's `member_added` and `member_removed`); a stale echo of an old add cannot
 //!    resurrect a removed member. Laws 1 to 7 deliver a job's membership through the source
 //!    first.
-//! 9. **A notification before the membership is not lost.** A job for an object that is not
-//!    yet a member of its parts changes no membership (a downloading backend has not even
-//!    fetched it); the source's addition then leaves the object fetched, and an object nobody
-//!    advertised is not.
+//! 9. **A notification is fetched at once, membership or not.** A job for an object that is
+//!    not yet a member of its parts changes no membership, and a downloading backend fetches it
+//!    anyway: the peer replayed the part to us by its own authorization, and the fetch is
+//!    authorized by the same, so waiting for the node's own source adds nothing. The source's
+//!    later addition changes the membership and nothing else, and an object nobody advertised
+//!    is not fetched by anything.
 //! 10. **A member that was away catches up.** A removed member whose peer advertised a newer
-//!     payload meanwhile ends with it once the source re-adds it.
-//! 11. **Release is by part.** A membership added to a part the notification did not name
-//!     fetches nothing; the addition to a named part does.
+//!     payload meanwhile ends with it, and still has it once the source re-adds it.
 //!
 //! A rig supplies a fresh backend per law and the handful of operations the laws need that the
 //! trait cannot express: what the peer holds, what the backend holds, and how to make its next
@@ -81,9 +81,8 @@ pub trait BackendRig {
     ) -> impl Future<Output = Res<()>>;
 
     /// The backend's own membership source says `obj` is now a member of `part`: the
-    /// simulated local keyhive stream, the only way membership changes. The call also does what
-    /// the source's hook owes the outbox (see law 9): a notification parked while `obj` was not
-    /// a member becomes fetchable and is fetched.
+    /// simulated local keyhive stream, the only way membership changes. Only the membership
+    /// moves: a notification was fetched when it arrived (see law 9).
     fn member_added(
         &self,
         backend: &Self::Backend,
@@ -390,35 +389,7 @@ pub async fn sync_backend_laws<R: BackendRig>(rig: &R) -> Res<()> {
     // 8 to 10: membership is the backend's own
     a_peer_never_changes_membership(rig).await?;
     notification_before_membership(rig).await?;
-    a_notification_while_away_is_caught_up(rig).await?;
-    a_membership_elsewhere_releases_nothing(rig).await
-}
-
-/// Law 11: the notification names part 1; the source adds the object to part 2, which is not
-/// its release, and then to part 1, which is.
-async fn a_membership_elsewhere_releases_nothing<R: BackendRig>(rig: &R) -> Res<()> {
-    let p = Probe {
-        rig,
-        backend: rig.fresh(),
-    };
-    p.peer(1, Some(10)).await?;
-    p.pass(&Probe::<R>::job(1, &[1], &[], 10)).await?;
-    rig.member_added(&p.backend, &obj(1), &part(2)).await?;
-    if R::DOWNLOADS {
-        assert_eq!(
-            p.held(&obj(1)).await?.0,
-            None,
-            "a membership to a part the notification did not name fetched it"
-        );
-    }
-    rig.member_added(&p.backend, &obj(1), &part(1)).await?;
-    p.expect(
-        1,
-        Some(10),
-        &[1, 2],
-        "the named part did not release the want",
-    )
-    .await
+    a_notification_while_away_is_caught_up(rig).await
 }
 
 /// Law 8: a job's `add` and `remove` change nothing about membership, whatever they name and
@@ -465,8 +436,9 @@ async fn a_peer_never_changes_membership<R: BackendRig>(rig: &R) -> Res<()> {
 }
 
 /// Law 9: the notification of an object arrives before the source makes the object a member.
-/// Nothing is applied while it is not a member (a downloading backend has not even fetched
-/// it), and the source's addition then leaves the object fetched.
+/// It is fetched at once: the peer replayed the part to us by its own authorization, so the
+/// object is applied without waiting for the node's own membership, which a notification never
+/// makes (law 8). The source's later addition then changes the membership and nothing else.
 async fn notification_before_membership<R: BackendRig>(rig: &R) -> Res<()> {
     let p = Probe {
         rig,
@@ -474,7 +446,7 @@ async fn notification_before_membership<R: BackendRig>(rig: &R) -> Res<()> {
     };
     p.peer(1, Some(10)).await?;
     let job = Probe::<R>::job(1, &[1], &[], 10);
-    // the same notification twice: a replay of a parked want is the same want
+    // the same notification twice: a replay of a want is the same want
     p.pass(&job).await?;
     p.pass(&job).await?;
     p.expect_parts(1, &[], "a notification made a non-member a member")
@@ -482,18 +454,13 @@ async fn notification_before_membership<R: BackendRig>(rig: &R) -> Res<()> {
     if R::DOWNLOADS {
         assert_eq!(
             p.held(&obj(1)).await?.0,
-            None,
-            "a downloading backend fetched an object that is not a member"
+            Some(R::payload(10)),
+            "a notification before membership was not fetched"
         );
     }
     rig.member_added(&p.backend, &obj(1), &part(1)).await?;
-    p.expect(
-        1,
-        Some(10),
-        &[1],
-        "the membership did not fetch what was parked",
-    )
-    .await?;
+    p.expect(1, Some(10), &[1], "the membership changed what was fetched")
+        .await?;
     // an object the notification never named is not fetched by another's membership
     rig.member_added(&p.backend, &obj(2), &part(1)).await?;
     assert_eq!(

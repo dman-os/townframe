@@ -48,6 +48,8 @@ pub(super) enum Plant {
     EveryoneCovers,
     /// A hit is served from the cache without checking its `rev` against the database.
     StaleCache,
+    /// A rejudge finds nothing to promote: a verdict is made once, at store time.
+    NeverRejudge,
 }
 
 #[cfg(test)]
@@ -109,6 +111,18 @@ pub enum Mutation {
     DeleteCommits,
     DeleteFragment(CommitId),
     DeleteFragments,
+    /// Judge the tree's non-covering fragments again against the Keyline as the transaction sees
+    /// it, promote the ones whose author now holds `Edit`, and minimize: what a newly covering
+    /// fragment covers is deleted. Moves the `rev` only if a fragment was promoted. The Keyline
+    /// grant that makes it happen may arrive after the fragment; this is how storage catches up.
+    Rejudge,
+}
+
+/// What the rows of a tree should be: the surviving keys of each table, and the tree they make.
+struct Minimal {
+    commits: BTreeSet<Key>,
+    fragments: BTreeSet<Key>,
+    served: MinimizedSedimentree,
 }
 
 /// One atomic revision of the hive under construction: every tree its mutations change gets the
@@ -474,6 +488,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                     queries::delete_fragment(tx, tree_id.clone(), head.as_bytes().to_vec()).await?;
                 Self::touched(tx, rev, id, tree_id, deleted.rows_affected).await
             }
+            Mutation::Rejudge => self.rejudge_in(tx, rev, id, tree_id).await,
             Mutation::DeleteFragments => {
                 let deleted = queries::delete_fragments(tx, tree_id.clone()).await?;
                 Self::touched(tx, rev, id, tree_id, deleted.rows_affected).await
@@ -529,8 +544,31 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             .map(|(save, covers)| Fresh::of(save, covers))
             .collect();
 
-        // The tree as it would be with the new items, minimized: what survives is what the rows
-        // should be. `Sedimentree` breaks a tie between payloads of one head by lowest digest.
+        let kept = self.minimal(&stored, &commits, &fragments);
+        let commit_plan = plan(&stored.commits, commits, &kept.commits);
+        let fragment_plan = plan(&stored.fragments, fragments, &kept.fragments);
+        if live && commit_plan.is_empty() && fragment_plan.is_empty() {
+            return Ok(Staged::unchanged(id));
+        }
+        let rev = queries::touch_tree(tx, tree_id.clone(), rev).await?;
+        let saved =
+            commit_plan.execute(tx, &tree_id).await? + fragment_plan.execute(tx, &tree_id).await?;
+        Ok(Staged {
+            tree_id: id,
+            tree: Some(kept.served),
+            saved,
+            rev: Some(rev),
+        })
+    }
+
+    /// The tree as it would be with the new items, minimized: what survives is what the rows
+    /// should be. `Sedimentree` breaks a tie between payloads of one head by lowest digest.
+    fn minimal(
+        &self,
+        stored: &Stored,
+        commits: &[Fresh<LooseCommit>],
+        fragments: &[Fresh<Fragment>],
+    ) -> Minimal {
         // Only covering fragments take part: a fragment that does not cover must not delete
         // anything, now or on any later save, so it is kept out of the minimization and
         // re-admitted below.
@@ -595,49 +633,121 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 .collect(),
             tree.loose_commits().cloned().collect(),
         ));
+        Minimal {
+            commits: kept_commits,
+            fragments: kept_fragments,
+            served,
+        }
+    }
 
-        let commit_plan = plan(&stored.commits, commits, &kept_commits);
-        let fragment_plan = plan(&stored.fragments, fragments, &kept_fragments);
-        if live && commit_plan.is_empty() && fragment_plan.is_empty() {
+    /// Judge the fragments a tree holds that do not cover again, against the Keyline as `tx`
+    /// sees it now, and promote the ones whose author now holds `Edit`: then minimize, which
+    /// deletes what the newly covering fragments cover, under the same rules a save follows.
+    ///
+    /// Only the tree's non-covering rows are read at first (an index prefix on the tree), and
+    /// the whole tree only when one is promoted. A covering fragment is never judged again: a
+    /// verdict goes from "does not cover" to "covers" and never back (law 1).
+    async fn rejudge_in(
+        &self,
+        tx: &impl Executor,
+        rev: Option<i64>,
+        id: SedimentreeId,
+        tree_id: Vec<u8>,
+    ) -> Result<Staged, Error> {
+        if planted(Plant::NeverRejudge) {
             return Ok(Staged::unchanged(id));
         }
+        let inert = queries::inert_fragments(tx, tree_id.clone()).await?;
+        if inert.is_empty() {
+            return Ok(Staged::unchanged(id));
+        }
+        let mut authors = Vec::with_capacity(inert.len());
+        for row in &inert {
+            authors.push(
+                *Signed::<Fragment>::try_decode(&row.signed)?
+                    .issuer()
+                    .as_bytes(),
+            );
+        }
+        let verdicts = self.judge(tx, id, &authors).await?;
+        let promoted: BTreeSet<(Vec<u8>, Vec<u8>)> = inert
+            .into_iter()
+            .zip(verdicts)
+            .filter(|(_, covers)| *covers)
+            .map(|(row, _)| (row.head, row.digest))
+            .collect();
+        if promoted.is_empty() {
+            return Ok(Staged::unchanged(id));
+        }
+        let mut stored = Stored::read(tx, &tree_id).await?;
+        for held in &mut stored.fragments {
+            if promoted.contains(&(held.head.as_bytes().to_vec(), held.digest.to_vec())) {
+                held.covers = true;
+                queries::promote_fragment(
+                    tx,
+                    tree_id.clone(),
+                    held.head.as_bytes().to_vec(),
+                    held.digest.to_vec(),
+                )
+                .await?;
+            }
+        }
+        let kept = self.minimal(&stored, &[], &[]);
+        let commit_plan = plan(&stored.commits, Vec::new(), &kept.commits);
+        let fragment_plan = plan(&stored.fragments, Vec::new(), &kept.fragments);
         let rev = queries::touch_tree(tx, tree_id.clone(), rev).await?;
-        let saved =
-            commit_plan.execute(tx, &tree_id).await? + fragment_plan.execute(tx, &tree_id).await?;
+        commit_plan.execute(tx, &tree_id).await?;
+        fragment_plan.execute(tx, &tree_id).await?;
         Ok(Staged {
             tree_id: id,
-            tree: Some(served),
-            saved,
+            tree: Some(kept.served),
+            saved: 0,
             rev: Some(rev),
         })
     }
 
     /// Whether each of `fragments` covers: its author holds `Edit` or more over the tree's
     /// keyhive document, as `tx` sees the Keyline now, so the verdict is of the same snapshot
-    /// the save writes into. One Keyline read per distinct author.
+    /// the save writes into.
     async fn covering(
         &self,
         tx: &impl Executor,
         id: SedimentreeId,
         fragments: &[Save<Fragment>],
     ) -> Result<Vec<bool>, Error> {
+        let authors: Vec<[u8; 32]> = fragments
+            .iter()
+            .map(|save| *save.verified.verified_author().verifying_key().as_bytes())
+            .collect();
+        self.judge(tx, id, &authors).await
+    }
+
+    /// Whether each of `authors` holds `Edit` or more over the tree's keyhive document in the
+    /// Keyline `tx` sees: `effective_power_in`, the standing **now**, so a revoked writer's
+    /// verdict is "no". One Keyline read per distinct author.
+    async fn judge(
+        &self,
+        tx: &impl Executor,
+        id: SedimentreeId,
+        authors: &[[u8; 32]],
+    ) -> Result<Vec<bool>, Error> {
+        let n = authors.len();
         #[cfg(test)]
         if self.shared.unauthored {
-            return Ok(vec![true; fragments.len()]);
+            return Ok(vec![true; n]);
         }
         if planted(Plant::EveryoneCovers) {
-            return Ok(vec![true; fragments.len()]);
+            return Ok(vec![true; n]);
         }
-        if fragments.is_empty() {
+        if n == 0 {
             return Ok(Vec::new());
         }
         let Some(document) = (self.shared.keyhive_of)(id) else {
-            return Ok(vec![false; fragments.len()]);
+            return Ok(vec![false; n]);
         };
         let mut asked: BTreeMap<[u8; 32], bool> = BTreeMap::new();
-        let mut verdicts = Vec::with_capacity(fragments.len());
-        for save in fragments {
-            let author = *save.verified.verified_author().verifying_key().as_bytes();
+        let mut verdicts = Vec::with_capacity(n);
+        for &author in authors {
             let covers = match asked.get(&author) {
                 Some(covers) => *covers,
                 None => {
@@ -743,18 +853,47 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         Ok(payloads)
     }
 
+    /// Promote the fragments of `id` whose authors have become writers since they were stored,
+    /// and minimize ([`Mutation::Rejudge`]), in one transaction of its own. Call it when the
+    /// Keyline's standing over the tree's document moved. Whether anything was promoted.
+    ///
+    /// A tree with no non-covering fragment (nearly all of them) costs one indexed read and no
+    /// write transaction.
+    pub async fn rejudge(&self, id: SedimentreeId) -> Result<bool, Error> {
+        let tx = self.db.begin_read().await?;
+        let inert = queries::inert_fragments(&tx, id.as_bytes().to_vec()).await;
+        D::end_read(tx).await?;
+        if inert?.is_empty() {
+            return Ok(false);
+        }
+        let mut batch = self.batch();
+        let applied = self.apply_batch(&mut batch, id, Mutation::Rejudge).await?;
+        self.committed(batch);
+        Ok(applied.changed)
+    }
+
     /// Do `mutation` in a transaction of its own and commit it. Returns the number of rows a
     /// save inserted. A store that [`publishes`](Self::publishing) writes the tree's heads in the
     /// same transaction.
     pub async fn apply(&self, id: SedimentreeId, mutation: Mutation) -> Result<usize, Error> {
         let mut batch = self.batch();
-        let applied = if let Some(parts) = &self.shared.parts {
+        let applied = self.apply_batch(&mut batch, id, mutation).await?;
+        self.committed(batch);
+        Ok(applied.saved)
+    }
+
+    /// [`apply`](Self::apply) up to the commit: `batch` is for [`committed`](Self::committed).
+    async fn apply_batch(
+        &self,
+        batch: &mut Batch,
+        id: SedimentreeId,
+        mutation: Mutation,
+    ) -> Result<Applied, Error> {
+        if let Some(parts) = &self.shared.parts {
             // An error drops `tx`, which rolls it back.
             let mut tx = parts.begin().await.map_err(Error::Parts)?;
-            let applied = self
-                .apply_in(tx.executor(), &mut batch, id, mutation)
-                .await?;
-            let payloads = self.head_payloads(tx.executor(), &batch).await?;
+            let applied = self.apply_in(tx.executor(), batch, id, mutation).await?;
+            let payloads = self.head_payloads(tx.executor(), batch).await?;
             if !payloads.is_empty() {
                 parts
                     .set_payloads(&mut tx, payloads)
@@ -762,14 +901,12 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                     .map_err(Error::Parts)?;
             }
             tx.commit().await.map_err(Error::Parts)?;
-            applied
+            Ok(applied)
         } else {
             let tx = self.db.begin_write().await?;
-            let applied = self.apply_in(&tx, &mut batch, id, mutation).await?;
+            let applied = self.apply_in(&tx, batch, id, mutation).await?;
             D::commit(tx).await?;
-            applied
-        };
-        self.committed(batch);
-        Ok(applied.saved)
+            Ok(applied)
+        }
     }
 }

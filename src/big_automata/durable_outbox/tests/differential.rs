@@ -120,7 +120,6 @@ impl Harness {
                     priority,
                     identity: identity(id),
                     version: self.next_version,
-                    parts: default(),
                 };
                 self.next_version += 1;
                 if let Some((row, _)) = Want::record(self.table.get(&n), advert, self.ms) {
@@ -206,6 +205,8 @@ impl Harness {
                 }
                 Command::Cancel { call } => self.calls.get_mut(&call).unwrap().2 = true,
                 Command::Land { obj, version } => self.lands.push((obj.as_bytes()[0], version)),
+                // the generator never refuses a fetch: law 16 has its own tests
+                Command::Refuse { .. } => unreachable!("no fetch of the differential is refused"),
             }
         }
         let phases = self.oracle.phases();

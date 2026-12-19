@@ -224,7 +224,6 @@ pub fn wants(rows: usize) -> (usize, Outbox) {
             priority: (row % 5) as u8,
             identity: obj.0.clone(),
             providers: [provider.clone()].into(),
-            named: Default::default(),
         };
         (obj, Some(want))
     }));
@@ -249,6 +248,7 @@ pub fn outbox_machine_fetches_every_want((rows, mut outbox): (usize, Outbox)) ->
                     landed += 1;
                 }
                 Command::Cancel { .. } => unreachable!("nothing is superseded"),
+                Command::Refuse { .. } => unreachable!("nothing is refused"),
             }
         }
         outbox.flush(now, &mut commands);

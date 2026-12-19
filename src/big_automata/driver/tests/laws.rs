@@ -288,11 +288,7 @@ async fn law_1_the_loop_runs_locally_over_a_backend_that_is_not_send() {
                 config.clone(),
                 clock(),
                 facts.clone(),
-                LocalBackend(MemoryBackend::new(
-                    PeerKey::new(&[1]),
-                    local.clone(),
-                    peer.store().clone(),
-                )),
+                LocalBackend(MemoryBackend::new(local.clone(), peer.store().clone())),
                 MemoryPeerCursors::default(),
                 local.clone(),
             );

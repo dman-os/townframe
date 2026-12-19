@@ -405,6 +405,10 @@ pub struct Config {
     /// simulation, which has no store, can make boundaries common. It is the value the hive
     /// hands its sedimentree store too, so the two cannot differ.
     pub depth: fn(CommitId) -> Depth,
+    /// A bug planted on purpose in the machines this config starts, for the suites that run the
+    /// real drivers (the simulations set the machine's own field).
+    #[cfg(test)]
+    pub(crate) plant: Option<Plant>,
 }
 
 impl Default for Config {
@@ -415,6 +419,8 @@ impl Default for Config {
             max_backoff: Duration::from_secs(60),
             max_stale_retries: 3,
             depth: |id| CountLeadingZeroBytes.to_depth(id),
+            #[cfg(test)]
+            plant: None,
         }
     }
 }
@@ -565,6 +571,12 @@ pub enum Rejected<O> {
     /// changed. They may arrive later (remote content not yet applied), which is the caller's to
     /// retry on.
     UnknownHeads(Vec<ChangeHash>),
+    /// An ingested change depends on changes that neither the live document nor the burst before
+    /// it holds (they may be unmaterialized here, or not have arrived). Nothing was changed. The
+    /// change cannot be encrypted, since keyhive names its predecessors and holds no key for
+    /// them, which is not a refusal of the writer ([`Rejected::Denied`]): the document is not ready
+    /// for this burst, and the caller may send it again once the dependencies are here.
+    MissingDependencies(Vec<ChangeHash>),
     /// Keyhive refused to encrypt the change: the writer may not write this document. Not a
     /// failure of the hive, and retrying does not help until membership changes.
     Denied,
@@ -585,6 +597,7 @@ impl<O> Rejected<O> {
             Rejected::Op(message) => Rejected::Op(message),
             Rejected::Aborted(output) => Rejected::Aborted(convert(output)),
             Rejected::UnknownHeads(heads) => Rejected::UnknownHeads(heads),
+            Rejected::MissingDependencies(deps) => Rejected::MissingDependencies(deps),
             Rejected::Denied => Rejected::Denied,
             Rejected::Failed => Rejected::Failed,
             Rejected::Stale => Rejected::Stale,
@@ -882,6 +895,8 @@ impl<O> Document<O> {
             start.frontier_rev <= start.known_rev,
             "a frontier cannot be ahead of the tree"
         );
+        #[cfg(test)]
+        let plant = config.plant;
         Self {
             config,
             generation: start.generation,
@@ -909,7 +924,7 @@ impl<O> Document<O> {
             awaiting_actor: None,
             told: Vec::new(),
             #[cfg(test)]
-            plant: None,
+            plant,
         }
     }
 

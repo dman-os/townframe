@@ -323,6 +323,11 @@ enum Input<O, P, L> {
 pub struct HubHandle<O, P, L> {
     inputs: async_channel::Sender<Input<O, P, L>>,
     plans: CoordinatorHandle<O>,
+    /// Test-only routing: a plan of one document goes through the Write coordinator too, which
+    /// is how the equivalence suite (`e2e::write_equiv`) runs the two implementations of the
+    /// write protocol against each other.
+    #[cfg(test)]
+    through_coordinator: bool,
 }
 
 impl<O, P, L> Clone for HubHandle<O, P, L> {
@@ -330,6 +335,8 @@ impl<O, P, L> Clone for HubHandle<O, P, L> {
         Self {
             inputs: self.inputs.clone(),
             plans: self.plans.clone(),
+            #[cfg(test)]
+            through_coordinator: self.through_coordinator,
         }
     }
 }
@@ -478,7 +485,22 @@ impl<O, P, L> HubHandle<O, P, L> {
             ready: Vec::new(),
             touched: BTreeSet::new(),
         };
-        (Self { inputs, plans }, driver.run(receiver, report_inbox))
+        (
+            Self {
+                inputs,
+                plans,
+                #[cfg(test)]
+                through_coordinator: false,
+            },
+            driver.run(receiver, report_inbox),
+        )
+    }
+
+    /// This handle, with a plan of one document going through the Write coordinator as well.
+    #[cfg(test)]
+    pub(crate) fn through_coordinator(mut self) -> Self {
+        self.through_coordinator = true;
+        self
     }
 
     fn send(&self, input: Input<O, P, L>) {
@@ -525,7 +547,11 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// SQLite regardless). The answer is the same either way
     /// ([`PlanError`] names what the Document's [`Rejected`] meant).
     pub async fn submit(&self, mut writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
-        if writes.len() == 1 {
+        #[cfg(test)]
+        let delegate = writes.len() == 1 && !self.through_coordinator;
+        #[cfg(not(test))]
+        let delegate = writes.len() == 1;
+        if delegate {
             let (doc, work) = writes.pop().expect("one write");
             let held = self.open(doc).await?;
             let document = held.document();
@@ -863,22 +889,39 @@ where
         report_inbox: async_channel::Receiver<(DocId, u64, super::Report)>,
     ) {
         let mut calls = Pool::default();
+        // Outcomes of calls that ended while the loop awaited a read inline, to be fed after its
+        // next flush (see `Pool::drive`).
+        let mut ended = Vec::new();
         loop {
             // serving a demand can undemand (the caller left), which owes commands again
             loop {
-                calls.extend(self.flush().await);
-                if !self.serve() {
+                let (issued, done) = calls.drive(self.flush()).await;
+                calls.extend(issued);
+                ended.extend(done);
+                let fed = !ended.is_empty();
+                for done in ended.drain(..) {
+                    self.feed_done((self.clock)(), done);
+                }
+                if !self.serve() && !fed {
                     break;
                 }
             }
-            self.settle_ready().await;
+            let ((), done) = calls.drive(self.settle_ready()).await;
+            if !done.is_empty() {
+                // the machine owes its flush before it hears of them
+                ended = done;
+                continue;
+            }
             let now = (self.clock)();
             match calls
                 .wait(&inputs, report_inbox.recv(), now, self.hub.next_due())
                 .await
             {
                 Event::Done(done) => self.feed_done(now, done),
-                Event::Input(Some(input)) => self.input(input).await,
+                Event::Input(Some(input)) => {
+                    let ((), done) = calls.drive(self.input(input)).await;
+                    ended = done;
+                }
                 Event::Input(None) => break,
                 Event::Extra(report) => {
                     let (doc, generation, report) = report.expect("the loop holds a sender");
@@ -1005,6 +1048,9 @@ where
     /// Where each of `docs` stands now, as the Hub's [`EpochMove`]s. Read inline, in the order the
     /// moves arrived, so a later move never lands before an earlier one.
     async fn epoch_moves(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
+        // A move may be a grant that makes the author of a stored fragment a writer: promote and
+        // prune before the revisions are read, so the move carries the tree's revision after it.
+        self.backend.rejudge_covering(&docs).await;
         // the frontier before the tree, so it can only be older than the tree
         let frontier_revs = self.backend.frontier_revs(&docs).await;
         assert_eq!(

@@ -7,18 +7,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
 use super::ObjJob;
 use super::PeerCursors;
 use super::Settle;
 use super::SyncBackend;
-use crate::durable_outbox::Advert;
-use crate::durable_outbox::HeldConfig;
-use crate::durable_outbox::HeldTable;
-use crate::okv::memory::MemoryDb;
-use crate::okv::memory::MemoryOkv;
 use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreRead;
 use crate::part_store::laws;
@@ -190,106 +184,63 @@ enum Payloads {
     Hint,
 }
 
-type HeldWants = HeldTable<MemoryOkv<Vec<u8>, Vec<u8>>>;
-
-/// What the backends of one node share: its store, its held wants, its clock and the stores
-/// that stand in for its peers.
+/// What the backends of one node share: its store.
 struct Node {
     local: MemoryPartStore,
-    db: MemoryDb,
-    held: HeldWants,
-    /// The stores a parked want is fetched from once its object is a member, by peer.
-    sources: Mutex<BTreeMap<PeerKey, MemoryPartStore>>,
-    /// The clock that stamps held wants, in milliseconds: moved by the test alone.
-    now_ms: AtomicU64,
 }
 
 /// A [`SyncBackend`] over a local [`MemoryPartStore`], in one of two modes. A backend serves
-/// one peer, the provider of what it parks.
+/// one peer.
 ///
 /// **Membership is the backend's own** (see [`SyncBackend`]): `record` never touches it, and
 /// the test stands in for the node's membership source by calling
 /// [`member_added`](Self::member_added) and [`member_removed`](Self::member_removed), the
 /// simulated local keyhive stream.
 ///
-/// [`new`](Self::new) **downloads**: `record` answers `Fetch` for a job that needs a payload
-/// and names a part the object is a member of, `Done` for one that needs none; a job whose
-/// object is a member of none of its parts is parked in the held wants and answers `Done` (a
-/// notification before membership). `fetch` copies the payload from a second store standing
-/// in for the peer, and errors when that store no longer has it (the peer dropped the
-/// content). [`member_added`](Self::member_added) fetches what was parked.
+/// [`new`](Self::new) **downloads**: `record` answers `Fetch` for a job that needs a payload,
+/// whether or not the object is a member of any part yet (a notification is fetched at once:
+/// the peer replayed the part to us by its own authorization, and the fetch is authorized
+/// by the same), `Done` for one that needs none. `fetch` copies the payload from a second
+/// store standing in for the peer, and errors when that store no longer has it (the peer
+/// dropped the content).
 ///
 /// [`hinted`](Self::hinted) **takes the payload from the job**: `record` merges the job's
 /// payload hint and answers `Done`, whether or not the object is a member (the bytes are
 /// here; a payload is not membership, and a partless payload is the store's own to collect);
-/// `fetch` has nothing to do, and nothing is ever parked.
+/// `fetch` has nothing to do.
 ///
 /// Both merge a peer's payload instead of overwriting with it: see [`LwwPayload`].
 ///
 /// Both run [`backend_laws`](super::backend_laws).
 pub struct MemoryBackend {
     node: Arc<Node>,
-    peer: PeerKey,
     payloads: Payloads,
     fail_next_write: AtomicBool,
 }
 
 impl MemoryBackend {
-    /// A backend of the node whose store is `local`, pulling from the peer `peer`, whose store
-    /// is `source`.
-    pub fn new(peer: PeerKey, local: MemoryPartStore, source: MemoryPartStore) -> Self {
-        let db = MemoryDb::default();
-        let node = Node {
-            held: HeldTable::new(db.table(), HeldConfig::default()),
-            sources: Mutex::new([(peer.clone(), source.clone())].into()),
-            local,
-            db,
-            now_ms: AtomicU64::new(0),
-        };
+    /// A backend of the node whose store is `local`, pulling from a peer whose store is `source`.
+    pub fn new(local: MemoryPartStore, source: MemoryPartStore) -> Self {
         Self {
-            node: Arc::new(node),
-            peer,
+            node: Arc::new(Node { local }),
             payloads: Payloads::Download(source),
             fail_next_write: AtomicBool::new(false),
         }
     }
 
     pub fn hinted(local: MemoryPartStore) -> Self {
-        let db = MemoryDb::default();
-        let node = Node {
-            held: HeldTable::new(db.table(), HeldConfig::default()),
-            sources: default(),
-            local,
-            db,
-            now_ms: AtomicU64::new(0),
-        };
         Self {
-            node: Arc::new(node),
-            peer: PeerKey::new(&[]),
+            node: Arc::new(Node { local }),
             payloads: Payloads::Hint,
             fail_next_write: AtomicBool::new(false),
         }
     }
 
-    /// Bound the held wants. Called before the backend is shared with a sibling.
-    pub fn with_held_config(mut self, config: HeldConfig) -> Self {
-        let node = Arc::get_mut(&mut self.node).expect("configured before it is shared");
-        node.held = HeldTable::new(node.db.table(), config);
-        self
-    }
-
-    /// A backend of the same node for another peer, `peer`, whose store is `source`: one
-    /// store, one set of held wants and one clock, so a want advertised by either peer is
-    /// released by one membership.
-    pub fn sibling(&self, peer: PeerKey, source: MemoryPartStore) -> Self {
-        self.node
-            .sources
-            .lock()
-            .expect("sources lock poisoned")
-            .insert(peer.clone(), source.clone());
+    /// A backend of the same node for another peer, whose store is `source`: one store, so what
+    /// either peer's notifications fetch lands in it.
+    pub fn sibling(&self, source: MemoryPartStore) -> Self {
         Self {
             node: Arc::clone(&self.node),
-            peer,
             payloads: Payloads::Download(source),
             fail_next_write: AtomicBool::new(false),
         }
@@ -313,30 +264,14 @@ impl MemoryBackend {
         self.fail_next_write.store(true, AtomicOrdering::SeqCst);
     }
 
-    /// Move the clock that stamps held wants (their first-seen time, and so their TTL).
-    pub fn advance_clock(&self, by: Duration) {
-        let by = u64::try_from(by.as_millis()).expect("a short step");
-        self.node.now_ms.fetch_add(by, AtomicOrdering::SeqCst);
-    }
-
-    /// How many wants `peer` has parked.
-    pub async fn parked_by(&self, peer: &PeerKey) -> Res<usize> {
-        self.node.held.held_by(peer).await
-    }
-
-    /// The membership source says `obj` is now a member of `part`; a notification that was
-    /// parked for the object is fetched from the peers that advertised it (law 9).
-    ///
-    /// The want is released only once its payload is durable: when the peer is gone, the
-    /// error reaches the source, which retries, and the want stays parked. A want no known
-    /// peer advertised stays parked too.
+    /// The membership source says `obj` is now a member of `part`. Only the membership moves:
+    /// what a notification of the object fetched was fetched when it arrived (law 9).
     pub async fn member_added(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
         self.write(vec![PartWrite::AddMembers(vec![(
             obj.clone(),
             part.clone(),
         )])])
-        .await?;
-        self.fetch_parked(obj, part).await
+        .await
     }
 
     /// The membership source says `obj` is no longer a member of `part`.
@@ -346,78 +281,6 @@ impl MemoryBackend {
             part.clone(),
         )])])
         .await
-    }
-
-    /// A membership was added to `part`: if a notification named it for `obj`, fetch the want
-    /// parked for `obj` from its providers and release it. A want nobody named `part` for
-    /// stays parked.
-    async fn fetch_parked(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
-        let held = &self.node.held;
-        let Some(want) = held.get(&mut self.node.db.begin(), obj).await? else {
-            return Ok(());
-        };
-        if !want.named.values().any(|named| named.contains(part)) {
-            return Ok(());
-        }
-        let sources = want
-            .providers
-            .iter()
-            .filter_map(|provider| {
-                self.node
-                    .sources
-                    .lock()
-                    .expect("sources lock poisoned")
-                    .get(provider)
-                    .cloned()
-            })
-            .collect::<Vec<_>>();
-        // Every provider's payload is merged, not the first that answers: the want says the
-        // object changed, and a provider that is behind another must not hide the newer
-        // payload the other advertised (the payloads merge, so the order is free). One that
-        // fails leaves the want parked for a retry.
-        for source in sources {
-            self.download(&source, obj).await?;
-        }
-        let mut tx = self.node.db.begin();
-        held.release(&mut tx, obj, part).await?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// The first of `parts` that `obj` is a member of, pending memberships included.
-    async fn member_part(&self, obj: &ObjKey, parts: &[PartKey]) -> Res<Option<PartKey>> {
-        Ok(self
-            .node
-            .local
-            .obj_states(std::slice::from_ref(obj))
-            .await?
-            .remove(0)
-            .and_then(|state| {
-                parts
-                    .iter()
-                    .find(|part| state.parts.contains(*part))
-                    .cloned()
-            }))
-    }
-
-    /// Park a notification for an object that is not a member (law 9).
-    async fn park(&self, job: &ObjJob) -> Res<()> {
-        // What a parked want is for is the object's current payload, whichever peer holds it:
-        // one identity for every advert of an object, so the providers union.
-        let advert =
-            Advert::new(self.peer.clone(), 0, ByteKey::new(&[])).naming(job.add.iter().cloned());
-        let now_ms = self.node.now_ms.load(AtomicOrdering::SeqCst);
-        let mut tx = self.node.db.begin();
-        let held = self
-            .node
-            .held
-            .hold(&mut tx, &job.obj, advert, now_ms)
-            .await?;
-        tx.commit()?;
-        if !held.dropped.is_empty() {
-            tracing::debug!(dropped = ?held.dropped, "held wants were dropped");
-        }
-        Ok(())
     }
 
     /// Whether a peer's payload for `obj` replaces what the backend holds: when it holds none,
@@ -487,16 +350,8 @@ impl SyncBackend for MemoryBackend {
                 Settle::Done
             });
         }
-        if self.member_part(&job.obj, &job.add).await?.is_some() {
-            return Ok(Settle::Fetch);
-        }
-        self.park(&job).await?;
-        // The source may have added the object between the check and the park, and its hook
-        // found nothing to release: look again, now that the want is visible to it.
-        if let Some(part) = self.member_part(&job.obj, &job.add).await? {
-            self.fetch_parked(&job.obj, &part).await?;
-        }
-        Ok(Settle::Done)
+        // Membership is not asked: a notification is fetched at once (law 9).
+        Ok(Settle::Fetch)
     }
 
     async fn fetch(&self, job: ObjJob) -> Res<()> {

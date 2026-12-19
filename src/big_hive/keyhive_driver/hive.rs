@@ -164,52 +164,6 @@ pub struct Partitions {
     pub peer: fn(Identifier) -> PeerKey,
 }
 
-/// What the embedder does in the transaction that adds a document's object to a principal's part:
-/// release the sync wants that were held for that membership (law 19 of the sync backend: the
-/// membership and the want it releases commit together or not at all).
-pub trait OnMember<D: SqliteDb>: Send + Sync {
-    fn added<'a>(
-        &'a self,
-        tx: &'a mut SqlitePartTx<D>,
-        doc: DocumentId,
-        part: &'a PartKey,
-    ) -> futures::future::BoxFuture<'a, utils_rs::prelude::Res<()>>;
-}
-
-/// The [`OnMember`] hooks, one per node serving the hive, each bound once its owner exists: the
-/// sync backend needs the node, which needs the keyhive driver these hooks are given to, so they
-/// cannot be given at construction. Each node serves its own principal's part and holds the
-/// wants released for it, so a membership that lands is offered to every node's hook and only
-/// the one holding a want for that part finds one.
-pub struct MemberHook<D: SqliteDb>(Mutex<BTreeMap<[u8; 32], Arc<dyn OnMember<D>>>>);
-
-impl<D: SqliteDb> MemberHook<D> {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(BTreeMap::new())))
-    }
-
-    /// Bind the hook of the node that serves as `owner`, once.
-    pub fn bind(&self, owner: [u8; 32], hook: Arc<dyn OnMember<D>>) {
-        let previous = self
-            .0
-            .lock()
-            .expect("never held across a panic")
-            .insert(owner, hook);
-        assert!(previous.is_none(), "a node's member hook is bound once");
-    }
-
-    /// Let the hook of `owner` go. What it holds reaches this driver (the sync backend holds the
-    /// node, which holds a handle to the driver), so the owner unbinds it when it stops, or the
-    /// driver never ends.
-    pub fn unbind(&self, owner: &[u8; 32]) {
-        self.0
-            .lock()
-            .expect("never held across a panic")
-            .remove(owner)
-            .expect("the node that unbinds its hook bound it");
-    }
-}
-
 /// What keyhive announces to its listener: the events [`Deque`] queues, and the secret half of
 /// every prekey this replica generated, which the events leave out. A locked operation persists
 /// exactly these new secrets, so it never has to read the identity's whole key set to find them.
@@ -386,7 +340,6 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     signer: S,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
-    members: Arc<MemberHook<D>>,
     state: Mutex<State<D, S, R>>,
     /// Keyhive calls of the shared kind in flight, and whether the exclusive lock is held: the
     /// machine promises these never overlap, and the driver checks the promise.
@@ -430,7 +383,6 @@ where
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     /// Open the instance over `db`, which holds the hive's identity.
-    #[expect(clippy::too_many_arguments, reason = "the pieces of one hive")]
     pub(crate) async fn open(
         db: D,
         parts: SqlitePartStore<D>,
@@ -438,7 +390,6 @@ where
         signer: S,
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
-        members: Arc<MemberHook<D>>,
         event_memory: usize,
     ) -> Result<Self, Fail> {
         let keyline = SqliteKeyline::new(db.clone());
@@ -459,7 +410,6 @@ where
             signer,
             make_rng,
             partitions,
-            members,
             state: Mutex::new(State {
                 keyhive,
                 capture,
@@ -1191,8 +1141,8 @@ where
     ///
     /// A principal's access to its own part is written with its first membership and removed
     /// with its last, so what the part store lets it read follows what keyhive lets it read, in
-    /// one transaction. A membership that lands releases the sync wants held for it
-    /// ([`OnMember`]).
+    /// one transaction. A membership that lands waits for nothing and releases nothing: a
+    /// notification of the object was fetched when it arrived.
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
@@ -1224,7 +1174,6 @@ where
         };
 
         let mut rows = PartRows::default();
-        let mut added: Vec<(DocumentId, PartKey)> = Vec::new();
         // the net change of each principal's part, in members, to know when it gains its first
         // member or loses its last
         let mut net: BTreeMap<Identifier, i64> = BTreeMap::new();
@@ -1252,7 +1201,6 @@ where
                     rows.add
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }
-                added.push((*doc, part));
                 // the principal's part counts the tree object; the frontier is in the local scope
                 *net.entry(*gained).or_default() += 1;
             }
@@ -1296,19 +1244,6 @@ where
                 .revoke_access(tx, &revokes)
                 .await
                 .map_err(fault)?;
-        }
-        let hooks: Vec<_> = self
-            .members
-            .0
-            .lock()
-            .expect("never held across a panic")
-            .values()
-            .cloned()
-            .collect();
-        for hook in hooks {
-            for (doc, part) in &added {
-                hook.added(tx, *doc, part).await.map_err(fault)?;
-            }
         }
         Ok(())
     }
