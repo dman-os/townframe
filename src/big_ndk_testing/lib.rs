@@ -50,10 +50,10 @@ use big_dispatch_core::Invoke;
 use big_node::BigNode;
 use big_node::Config;
 use big_node::StopToken;
-use big_nodule_exec::executor::NoduleExecutor;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesProtocol;
+use big_nodule_exec::executor::NoduleExecutor;
 pub use executor::CartridgeHandles;
 use executor::CoreHost;
 use executor::Hosting;
@@ -126,8 +126,7 @@ impl TestNodeBuilder {
                 // The core cartridge's nodule is the production wasm one, hosted by the production
                 // executor; only the authors' nodules are native.
                 let (wasm, wasm_stop) =
-                    big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch.clone(), false)
-                        .await?;
+                    big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch.clone(), false).await?;
                 let executor = NativeExecutor::new(
                     CoreHost {
                         cartridge_id: deps.core_cartridge,
@@ -255,7 +254,9 @@ impl TestNode {
         NodeCaller(
             big_dispatch::xrpc_router(
                 self.node.core.dispatch.client.clone(),
-                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.core.authority.root)),
+                big_dispatch::Anonymous::Acts(Authorization::identity(
+                    self.node.core.authority.root,
+                )),
                 big_dispatch::Edge::Embedded,
             )
             .into_router(),
@@ -308,7 +309,8 @@ impl TestNode {
         request: RequestContext,
     ) -> Result<Value, DispatchError> {
         self.node
-            .core.dispatch
+            .core
+            .dispatch
             .client
             .call_with(
                 request,
@@ -401,7 +403,8 @@ impl TestNode {
             service_client_core_rs::UnaryTransport<M>,
     {
         self.node
-            .core.nodules
+            .core
+            .nodules
             .client
             .call_with(
                 RequestContext::root(),
@@ -430,9 +433,6 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: Arc::new(SchemaRepo::open([]).expect("an empty schema repo")),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
-        blob_parts: sqlite_rs::SqliteRuntime::new(Default::default())
-            .ephemeral(&[])
-            .expect("an in-memory database"),
         blob_storage: big_blobs_native::memory().unwrap(),
         listeners: Default::default(),
         peers: None,

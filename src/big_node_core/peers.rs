@@ -37,34 +37,32 @@
 //! between nodes outside tests is not settled.
 //!
 //! **Blob transfer** rides the same endpoint: the iroh-blobs protocol is served from the router so
-//! peers can fetch, the blob part store is a second part-store service on the router under its own
-//! ALPN, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
+//! peers can fetch, the hive's own part-store service answers for the blobs namespace its store
+//! holds, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
 //! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
 //! when that connection ends.
 
-use crate::blob_boot::BLOB_PARTS_ALPN;
 use crate::blob_boot::BlobTransfer;
 use big_automata_rpc_core::PeerKey;
 use big_blobs::sync::BlobSyncBackend;
-use big_hive_iroh::PartStoreHost;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
-use keyhive_core::contact_card::ContactCard;
 use big_hive_iroh::IrohConnection;
 use big_hive_iroh::IrohHive;
 use big_hive_iroh::RouteLimits;
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
+use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use n0_future::time::Instant;
+use sqlite_rs::Database;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use n0_future::time::Instant;
-use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
@@ -143,9 +141,7 @@ enum Command {
         resp: oneshot::Sender<Res<()>>,
     },
     /// Serve a realm device on the endpoint.
-    Serve {
-        serving: Arc<ServingNode<Database>>,
-    },
+    Serve { serving: Arc<ServingNode<Database>> },
     /// Stop serving a realm device on the endpoint.
     Unserve {
         individual: IndividualId,
@@ -260,7 +256,12 @@ impl Peers {
     ) -> Res<Identifier> {
         let (resp, answer) = oneshot::channel();
         self.commands
-            .send(Command::ConnectRealm { addr, local, card, resp })
+            .send(Command::ConnectRealm {
+                addr,
+                local,
+                card,
+                resp,
+            })
             .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
         answer
             .await
@@ -349,8 +350,6 @@ pub(crate) struct PeersStop {
     individual: IndividualId,
     /// The realm devices on `iroh`, removed with it.
     realms: Arc<crate::realm_serving::RealmServing>,
-    /// The blob part store's service, which stops with the router and before the iroh half.
-    blob_parts: PartStoreHost,
 }
 
 impl PeersStop {
@@ -361,7 +360,6 @@ impl PeersStop {
             iroh,
             individual,
             realms,
-            blob_parts,
         } = self;
         // The router first: no connection is accepted (and so no accept holds the serving node)
         // once it is down. Then the actor, which closes its connections; then the part-store
@@ -375,7 +373,6 @@ impl PeersStop {
         for serving in realms.all().await {
             drop(iroh.remove(Identifier::from(serving.individual())).await);
         }
-        blob_parts.stop().await;
         Arc::into_inner(iroh)
             .expect("the actor stopped before the iroh half")
             .stop()
@@ -413,7 +410,10 @@ pub(crate) fn endpoint_key_name(node_id: &str) -> String {
 
 /// The node's endpoint key: 32 random bytes made on first use and kept in the node's secrets. It is
 /// the node's own, no individual's.
-pub(crate) async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str) -> Res<[u8; 32]> {
+pub(crate) async fn endpoint_key(
+    secrets: &secret_utils_rs::SecretStore,
+    node_id: &str,
+) -> Res<[u8; 32]> {
     secrets
         .get_or_create_secret(ENDPOINT_KEY_SERVICE, &endpoint_key_name(node_id), 32)
         .await?
@@ -445,15 +445,15 @@ async fn bind_endpoint(
     {
         let port = config.listen_port.unwrap_or(0);
         if config.loopback_only {
-        builder = builder
-            .clear_ip_transports()
-            .bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?
-            .relay_mode(iroh::RelayMode::Disabled);
-    } else if config.listen_port.is_some() {
-        builder = builder
-            .clear_ip_transports()
-            .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?
-            .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
+            builder = builder
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?
+                .relay_mode(iroh::RelayMode::Disabled);
+        } else if config.listen_port.is_some() {
+            builder = builder
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?
+                .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
         }
     }
     Ok(builder.bind().await?)
@@ -500,7 +500,6 @@ pub(crate) async fn boot(
                 None,
             )),
         )
-        .accept(BLOB_PARTS_ALPN, blob.host.handler())
         .spawn();
     let (events, _) = broadcast::channel(1024);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
@@ -543,7 +542,6 @@ pub(crate) async fn boot(
             router,
             iroh,
             individual: node.serving.individual(),
-            blob_parts: blob.host,
         },
     ))
 }
@@ -671,7 +669,12 @@ impl Actor {
     fn command(&mut self, command: Command) {
         match command {
             Command::Connect { ticket, resp } => self.dial(ticket, Some(resp)),
-            Command::ConnectRealm { addr, local, card, resp } => {
+            Command::ConnectRealm {
+                addr,
+                local,
+                card,
+                resp,
+            } => {
                 self.dial_as(addr, card, local, Some(resp));
             }
             Command::IntroduceRealm { card, resp } => {
@@ -836,11 +839,7 @@ impl Actor {
                 self.slots.remove(&peer);
                 self.blob
                     .unregister_peer_addr(PeerKey::new(&peer.to_bytes()));
-                if self
-                    .targets
-                    .iter()
-                    .any(|target| peer_of(target) == peer)
-                {
+                if self.targets.iter().any(|target| peer_of(target) == peer) {
                     self.redial.insert(
                         peer,
                         Redial {

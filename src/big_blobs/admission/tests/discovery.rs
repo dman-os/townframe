@@ -715,7 +715,7 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
             .await?;
         let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
         let hive = crate::test_hive::TestHive::open(&runtime, 90).await;
-        let parts = hive.parts(&runtime, runtime.ephemeral(&[])?).await;
+        let parts = hive.parts().await;
         let part = crate::workers::inventory_part(&doc(20));
         let (started, entered) = tokio::sync::oneshot::channel();
         let (release, resume) = tokio::sync::oneshot::channel();
@@ -731,13 +731,16 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
                         assert_eq!(length, Some(42));
                         started.send(()).unwrap();
                         resume.await?;
+                        let mut tx = effects.begin().await?;
                         effects
                             .publish(
+                                &mut tx,
                                 digest.into(),
                                 serde_json::json!({"lengthOctets": 42}),
                                 target,
                             )
                             .await?;
+                        tx.commit().await?;
                         Ok(true)
                     })
                 })
