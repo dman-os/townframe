@@ -21,7 +21,7 @@
 //! **The encryption path** (shared lock). A Document or the coordinator asks
 //! [`KeyhiveBoundary::prepare_encrypt`]; the machine hydrates the document if it is not loaded,
 //! issues [`Command::Encrypt`] and answers [`Command::Encrypted`]. Encrypting changes no memory
-//! in keyhive. The asker commits the change with its other rows and then reports the result with
+//! in keyhive. The caller commits the change with its other rows and then reports the result with
 //! [`KeyhiveBoundary::settle_encrypt`]: `applied` (the commit landed, so keyhive applies the
 //! preparation) or dropped. Encryptions for different documents run at the same time.
 //!
@@ -208,13 +208,6 @@ impl Default for Config {
     }
 }
 
-/// Who asked for an encryption, echoed in the answer so the driver routes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asker {
-    Document(DocId),
-    Coordinator,
-}
-
 /// How a call to the driver ended. Which cases a call may report is in each input's docs;
 /// anything else is a bug in the driver and panics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,13 +329,11 @@ pub enum Command {
     Cancel { call: CallId },
     /// The answer to a [`KeyhiveBoundary::prepare_encrypt`].
     Encrypted {
-        to: Asker,
         call: CallId,
         outcome: Outcome<EncryptedChange>,
     },
     /// The answer to a [`KeyhiveBoundary::decrypt`].
     Decrypted {
-        to: Asker,
         call: CallId,
         outcome: Outcome<Vec<u8>>,
     },
@@ -397,8 +388,8 @@ enum Load {
 }
 
 enum TokenState {
-    /// `Encrypt` is out for `asker`'s `call`.
-    Encrypting { asker: Asker, call: CallId },
+    /// `Encrypt` is out for the request's `call`, which the answer echoes.
+    Encrypting { call: CallId },
     /// Answered, waiting for the commit's verdict. Holds no lock.
     Prepared { events: Vec<EventId> },
     /// Settled as applied: its apply waits for the lock to be free.
@@ -421,7 +412,6 @@ enum Work {
 }
 
 struct Request {
-    asker: Asker,
     call: CallId,
     doc: DocId,
     work: Work,
@@ -471,8 +461,9 @@ pub struct KeyhiveBoundary {
     evict_wanted: BTreeSet<DocId>,
     tokens: BTreeMap<u64, Token>,
     held: VecDeque<Request>,
-    /// Decryptions out, by their call: who asked, under which call, for which document.
-    decrypting: BTreeMap<CallId, (Asker, CallId, DocId)>,
+    /// Decryptions out, by their call: the request's call (which the answer echoes) and the
+    /// document.
+    decrypting: BTreeMap<CallId, (CallId, DocId)>,
     queue: VecDeque<Queued>,
     active: Option<Active>,
     /// Our prekeys left, as last reported.
@@ -519,26 +510,26 @@ impl KeyhiveBoundary {
 
     // ── inputs: requests ────────────────────────────────────────────────────────────────────
 
-    /// Encrypt `change` of `doc` for `asker`, whose `call` the [`Command::Encrypted`] echoes.
-    pub fn prepare_encrypt(&mut self, asker: Asker, call: CallId, doc: DocId, change: Vec<u8>) {
+    /// Encrypt `change` of `doc`. The caller's `call` is echoed by the [`Command::Encrypted`]
+    /// answer, which is all the answer is routed by, so the caller keeps its calls unique.
+    pub fn prepare_encrypt(&mut self, call: CallId, doc: DocId, change: Vec<u8>) {
         if self.trapped {
             return;
         }
         self.held.push_back(Request {
-            asker,
             call,
             doc,
             work: Work::Encrypt(change),
         });
     }
 
-    /// Decrypt `payload` of `doc` for `asker`, whose `call` the [`Command::Decrypted`] echoes.
-    pub fn decrypt(&mut self, asker: Asker, call: CallId, doc: DocId, payload: Vec<u8>) {
+    /// Decrypt `payload` of `doc`. The caller's `call` is echoed by the [`Command::Decrypted`]
+    /// answer, which is all the answer is routed by, so the caller keeps its calls unique.
+    pub fn decrypt(&mut self, call: CallId, doc: DocId, payload: Vec<u8>) {
         if self.trapped {
             return;
         }
         self.held.push_back(Request {
-            asker,
             call,
             doc,
             work: Work::Decrypt(payload),

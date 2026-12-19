@@ -24,6 +24,7 @@ use big_automata::PartKey;
 use big_automata::part_store::PartStoreWrite;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
+use future_form::FutureForm;
 use future_form::Sendable;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
@@ -36,17 +37,25 @@ use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::keyhive::EncryptContentError;
 use keyhive_core::keyhive::Keyhive;
 use keyhive_core::keyhive::PreparedContent;
+use keyhive_core::listener::cgka::CgkaListener;
 use keyhive_core::listener::deque::Deque;
+use keyhive_core::listener::membership::MembershipListener;
+use keyhive_core::listener::prekey::PrekeyListener;
+use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
+use keyhive_core::principal::individual::op::add_key::AddKeyOp;
+use keyhive_core::principal::individual::op::rotate_key::RotateKeyOp;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_core::store::HydrateError;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::share_key::ShareKey;
+use keyhive_crypto::share_key::ShareSecretKey;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::verified::Signed;
 use keyhive_crypto::verified::Verified;
 use keyhive_sqlite::KekSource;
 use keyhive_sqlite::SqliteKeyhiveStore;
@@ -78,7 +87,7 @@ type Kh<D, S, R> = Keyhive<
     Ref,
     Vec<u8>,
     MemoryCiphertextStore<Ref, Vec<u8>>,
-    Deque<Ref>,
+    Capture,
     R,
     SqliteKeyline<ContentHeads<Ref>, D>,
     SqliteKeyhiveStore<Ref, D>,
@@ -122,6 +131,89 @@ fn hydrate_fault(error: HydrateError) -> Fail {
 pub struct Partitions {
     pub object: fn(DocumentId) -> ObjKey,
     pub part: fn(Identifier) -> PartKey,
+}
+
+/// What keyhive announces to its listener: the events [`Deque`] queues, and the secret half of
+/// every prekey this replica generated, which the events leave out. A locked operation persists
+/// exactly these new secrets, so it never has to read the identity's whole key set to find them.
+#[derive(Clone, Default)]
+pub(crate) struct Capture {
+    events: Deque<Ref>,
+    secrets: Arc<Mutex<Vec<(ShareKey, ShareSecretKey)>>>,
+}
+
+impl Capture {
+    async fn pop_earliest(&self) -> Option<Event<Ref>> {
+        self.events.pop_earliest().await
+    }
+
+    async fn clear(&self) {
+        self.events.clear().await;
+    }
+
+    fn take_secrets(&self) -> Vec<(ShareKey, ShareSecretKey)> {
+        std::mem::take(&mut *self.secrets.lock().expect("never held across a panic"))
+    }
+
+    fn keep(&self, secret: Option<&LocalPrekeySecret>) {
+        if let Some(secret) = secret {
+            self.secrets
+                .lock()
+                .expect("never held across a panic")
+                .push((secret.share_key(), secret.share_secret_key().clone()));
+        }
+    }
+}
+
+impl PrekeyListener<Sendable> for Capture {
+    fn on_prekeys_expanded<'a>(
+        &'a self,
+        new_prekey: &'a Arc<Signed<AddKeyOp>>,
+        local_secret: Option<&'a LocalPrekeySecret>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        Sendable::from_future(async move {
+            self.keep(local_secret);
+            PrekeyListener::<Sendable>::on_prekeys_expanded(&self.events, new_prekey, local_secret)
+                .await
+        })
+    }
+
+    fn on_prekey_rotated<'a>(
+        &'a self,
+        rotate_key: &'a Arc<Signed<RotateKeyOp>>,
+        local_secret: Option<&'a LocalPrekeySecret>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        Sendable::from_future(async move {
+            self.keep(local_secret);
+            PrekeyListener::<Sendable>::on_prekey_rotated(&self.events, rotate_key, local_secret)
+                .await
+        })
+    }
+}
+
+impl CgkaListener<Sendable> for Capture {
+    fn on_cgka_op<'a>(
+        &'a self,
+        data: &'a Arc<keyhive_crypto::verified::Verified<CgkaOperation>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        CgkaListener::<Sendable>::on_cgka_op(&self.events, data)
+    }
+}
+
+impl MembershipListener<Sendable, Ref> for Capture {
+    fn on_delegation<'a>(
+        &'a self,
+        data: &'a Arc<Verified<Delegation>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        MembershipListener::<Sendable, Ref>::on_delegation(&self.events, data)
+    }
+
+    fn on_revocation<'a>(
+        &'a self,
+        data: &'a Arc<Verified<keyline::revocation::Revocation<ContentHeads<Ref>>>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        MembershipListener::<Sendable, Ref>::on_revocation(&self.events, data)
+    }
 }
 
 /// A preparation that has not settled.
@@ -172,18 +264,15 @@ impl Events {
 /// What a locked operation has written and not yet committed.
 struct Locked<D: SqliteDb> {
     tx: SqlitePartTx<D>,
-    /// What the persisted sets become when the commit lands.
-    key_pairs: BTreeSet<ShareKey>,
+    /// What the persisted set becomes when the commit lands.
     pending: HashSet<Digest<StaticEvent<Ref>>>,
 }
 
 struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     keyhive: Kh<D, S, R>,
-    capture: Deque<Ref>,
+    capture: Capture,
     prepared: BTreeMap<u64, Preparation>,
-    /// The key pairs and waiting events the store holds, so a locked operation writes only what
-    /// is new.
-    persisted_keys: BTreeSet<ShareKey>,
+    /// The waiting events the store holds, so a locked operation writes only what is new.
     persisted_pending: HashSet<Digest<StaticEvent<Ref>>>,
     events: Events,
     locked: Option<Locked<D>>,
@@ -209,6 +298,16 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// machine promises these never overlap, and the driver checks the promise.
     pub(crate) shared_calls: AtomicUsize,
     exclusive: AtomicBool,
+    /// Key pairs the locked operations have written, for a test to see the cost follow what each
+    /// did.
+    #[cfg(test)]
+    pub(crate) key_pairs_put: AtomicUsize,
+    /// The readers each document's part rows add up to, by the deltas the locked operations wrote.
+    #[cfg(test)]
+    pub(crate) written_readers: Mutex<BTreeMap<DocumentId, BTreeSet<Identifier>>>,
+    /// Documents whose readers the locked operations have worked out.
+    #[cfg(test)]
+    pub(crate) readers_computed: AtomicUsize,
     #[cfg(test)]
     pub(crate) trace: Mutex<Vec<&'static str>>,
     /// Makes every run refuse after it has written everything, to see what a refusal leaves.
@@ -246,7 +345,7 @@ where
         let shared = SharedTx::new();
         let routed_keyline = keyline.routed(shared.clone());
         let routed_store = store.routed(shared.clone());
-        let (keyhive, capture, persisted_keys, persisted_pending) =
+        let (keyhive, capture, persisted_pending) =
             Self::instance(&signer, &make_rng, &routed_keyline, &routed_store).await?;
         Ok(Self {
             keyline,
@@ -263,7 +362,6 @@ where
                 keyhive,
                 capture,
                 prepared: BTreeMap::new(),
-                persisted_keys,
                 persisted_pending,
                 events: Events {
                     next: 0,
@@ -278,6 +376,12 @@ where
             #[cfg(test)]
             trace: Mutex::new(Vec::new()),
             #[cfg(test)]
+            key_pairs_put: AtomicUsize::new(0),
+            #[cfg(test)]
+            readers_computed: AtomicUsize::new(0),
+            #[cfg(test)]
+            written_readers: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
         })
     }
@@ -288,16 +392,8 @@ where
         make_rng: &Arc<dyn Fn() -> R + Send + Sync>,
         keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
         store: &SqliteKeyhiveStore<Ref, D>,
-    ) -> Result<
-        (
-            Kh<D, S, R>,
-            Deque<Ref>,
-            BTreeSet<ShareKey>,
-            HashSet<Digest<StaticEvent<Ref>>>,
-        ),
-        Fail,
-    > {
-        let capture = Deque::new();
+    ) -> Result<(Kh<D, S, R>, Capture, HashSet<Digest<StaticEvent<Ref>>>), Fail> {
+        let capture = Capture::default();
         let keyhive = Keyhive::open(
             signer.clone(),
             MemoryCiphertextStore::new(),
@@ -308,9 +404,8 @@ where
         )
         .await
         .map_err(fault)?;
-        let persisted_keys = keyhive.identity().await.key_pairs.into_keys().collect();
         let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
-        Ok((keyhive, capture, persisted_keys, persisted_pending))
+        Ok((keyhive, capture, persisted_pending))
     }
 
     fn keyhive(&self) -> Kh<D, S, R> {
@@ -620,31 +715,60 @@ where
             .expect("never held across a panic")
             .capture
             .clone();
+        // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
+        // what it announced before it ends, so there is nothing left from before. A secret found
+        // here was announced outside one, or by a run that was cut off (the loop ending drops
+        // the call) on an instance that was kept: its prekey is not in the store, and starting
+        // over from it would publish a key whose secret is lost. That is a bug, not a state.
+        assert!(
+            capture.take_secrets().is_empty(),
+            "a prekey secret was announced outside a locked run and never persisted"
+        );
         capture.clear().await;
 
         let version_before = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
-        let readers_before = if op.is_some() {
-            self.readers(named.values().copied()).await?
-        } else {
-            BTreeMap::new()
+        let membership = match &op {
+            Some(LockedOp::Membership(bytes)) => Some(Membership::decode(bytes)),
+            _ => None,
         };
+        let ingest = match &op {
+            Some(LockedOp::Ingest { from, events }) => Some((*from, codec::decode_events(events))),
+            _ => None,
+        };
+
+        // The documents whose readers this operation can change, decided before it runs: the
+        // "before" of the diff can only be read now. A delegation or revocation changes who
+        // reads a document only if its subject has standing over the document in the positive
+        // graph (which counts the document itself), and any new route to a document starts
+        // with a new delegation whose subject already has that standing, so the subjects of what
+        // the operation brings, and of the events waiting that it may release, are enough.
+        let mut subjects: BTreeSet<Identifier> = BTreeSet::new();
+        if let Some(change) = membership {
+            let (Membership::Add { resource, .. } | Membership::Revoke { resource, .. }) = change;
+            subjects.insert(resource.into());
+        }
+        if let Some((_, events)) = &ingest {
+            for event in events.iter().chain(&keyhive.pending_events().await) {
+                subjects.extend(self.event_subject(event).await?);
+            }
+        }
+        let affected = self.affected(named, subjects).await?;
+        let readers_before = self.readers(affected.iter().copied()).await?;
 
         let mut handed: Vec<Event<Ref>> = Vec::new();
         let mut handed_digests: HashSet<Digest<Event<Ref>>> = HashSet::new();
-        let source = match op {
-            None => None,
-            Some(LockedOp::Membership(bytes)) => {
-                self.membership(&keyhive, Membership::decode(&bytes))
-                    .await?;
+        let source = match (membership, ingest) {
+            (Some(change), _) => {
+                self.membership(&keyhive, change).await?;
                 None
             }
-            Some(LockedOp::Ingest { from, events }) => {
-                (handed, handed_digests) =
-                    self.ingest(&keyhive, codec::decode_events(&events)).await?;
+            (None, Some((from, events))) => {
+                (handed, handed_digests) = self.ingest(&keyhive, events).await?;
                 Some(from)
             }
+            (None, None) => None,
         };
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
@@ -657,14 +781,13 @@ where
         }
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
-        let identity = keyhive.identity().await;
         let pending_events = keyhive.pending_events().await;
 
         let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
         let readers_after = if version_after != version_before {
-            self.readers(named.values().copied()).await?
+            self.readers(affected.iter().copied()).await?
         } else {
             readers_before.clone()
         };
@@ -684,15 +807,13 @@ where
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
         let durable = {
             let session = self.store.session(tx.executor());
-            let new_keys: Vec<_> = {
-                let held = self.persisted(|state| state.persisted_keys.clone());
-                identity
-                    .key_pairs
-                    .iter()
-                    .filter(|(key, _)| !held.contains(*key))
-                    .map(|(key, secret)| (*key, secret.clone()))
-                    .collect()
-            };
+            // The secrets keyhive made during this run, as it announced them: the cost follows what
+            // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
+            // encryption path travel in that preparation's rows.)
+            let new_keys = capture.take_secrets();
+            #[cfg(test)]
+            self.key_pairs_put
+                .fetch_add(new_keys.len(), Ordering::SeqCst);
             session.put_key_pairs(&new_keys).await.map_err(fault)?;
             let durable = self
                 .write_events(
@@ -720,7 +841,6 @@ where
         let mut state = self.state.lock().expect("never held across a panic");
         state.locked = Some(Locked {
             tx,
-            key_pairs: identity.key_pairs.into_keys().collect(),
             pending: pending_now,
         });
         Ok(Report {
@@ -824,6 +944,19 @@ where
         let mut rows = PartRows::default();
         for (doc, readers) in after {
             let was = before.get(doc).cloned().unwrap_or_default();
+            #[cfg(test)]
+            {
+                // what the rows written so far add up to, for a test to hold against the readers
+                let mut written = self
+                    .written_readers
+                    .lock()
+                    .expect("never held across a panic");
+                let held = written.entry(*doc).or_default();
+                held.extend(readers.difference(&was));
+                for lost in was.difference(readers) {
+                    held.remove(lost);
+                }
+            }
             let object = (self.partitions.object)(*doc);
             for gained in readers.difference(&was) {
                 rows.add
@@ -972,13 +1105,91 @@ where
         Ok((applied, digests))
     }
 
+    /// The resource a delegation or revocation concerns, as keyline will see it: a delegation's
+    /// subject, and a revocation's target's subject (none if the target is not in the set, which
+    /// then has nothing to take away).
+    async fn event_subject(&self, event: &StaticEvent<Ref>) -> Result<Option<Identifier>, Fail> {
+        Ok(match event {
+            StaticEvent::Delegated(signed) => {
+                let delegation: Delegation = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in delegation decodes");
+                Some(delegation.subject)
+            }
+            StaticEvent::Revoked(signed) => {
+                let revocation: keyline::revocation::Revocation<ContentHeads<Ref>> = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in revocation decodes");
+                match Keyline::<Sendable>::get(
+                    &self.routed_keyline,
+                    CertificateId::Delegation(revocation.revoke),
+                )
+                .await
+                .map_err(fault)?
+                .value
+                {
+                    Some(Certificate::Delegation(delegation)) => {
+                        let (_, delegation): (Identifier, Delegation) =
+                            decode_stored::<_, std::convert::Infallible>(&delegation)
+                                .expect("the set holds delegations it can decode");
+                        Some(delegation.subject)
+                    }
+                    _ => None,
+                }
+            }
+            StaticEvent::PrekeysExpanded(_)
+            | StaticEvent::PrekeyRotated(_)
+            | StaticEvent::CgkaOperation(_) => None,
+        })
+    }
+
+    /// The named documents whose readers an operation concerning `subjects` can change. A subject
+    /// that is a named document affects it with no query; any other subject (a group) is probed
+    /// against each named document, which costs a query each, so an operation that concerns only
+    /// documents queries nothing here.
+    async fn affected(
+        &self,
+        named: &BTreeMap<DocId, DocumentId>,
+        mut subjects: BTreeSet<Identifier>,
+    ) -> Result<BTreeSet<DocumentId>, Fail> {
+        let mut affected = BTreeSet::new();
+        for doc in named.values() {
+            if subjects.remove(&Identifier::from(*doc)) {
+                affected.insert(*doc);
+            }
+        }
+        if !subjects.is_empty() {
+            for doc in named.values() {
+                for subject in &subjects {
+                    let standing = Keyline::<Sendable>::positive_power(
+                        &self.routed_keyline,
+                        (*doc).into(),
+                        *subject,
+                    )
+                    .await
+                    .map_err(fault)?
+                    .value;
+                    if standing.is_some() {
+                        affected.insert(*doc);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(affected)
+    }
+
     /// The principals that may read each document, as of the open transaction.
-    async fn readers(
+    pub(crate) async fn readers(
         &self,
         docs: impl Iterator<Item = DocumentId>,
     ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
         let mut readers = BTreeMap::new();
         for doc in docs {
+            #[cfg(test)]
+            self.readers_computed.fetch_add(1, Ordering::SeqCst);
             let members = Keyline::<Sendable>::members(&self.routed_keyline, doc.into())
                 .await
                 .map_err(fault)?
@@ -1062,15 +1273,10 @@ where
             .locked
             .take()
             .expect("a commit follows a run");
-        let Locked {
-            tx,
-            key_pairs,
-            pending,
-        } = locked;
+        let Locked { tx, pending } = locked;
         tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
         let mut state = self.state.lock().expect("never held across a panic");
-        state.persisted_keys = key_pairs;
         state.persisted_pending = pending;
         drop(state);
         // after the commit is durable, so a test that waits for it waits for the rows
@@ -1101,7 +1307,7 @@ where
     /// and nothing else. Whatever was prepared on the old one is gone with it.
     pub(crate) async fn reopen(&self) -> Result<(), Fail> {
         self.note("reopen");
-        let (keyhive, capture, persisted_keys, persisted_pending) = Self::instance(
+        let (keyhive, capture, persisted_pending) = Self::instance(
             &self.signer,
             &self.make_rng,
             &self.routed_keyline,
@@ -1112,7 +1318,6 @@ where
         state.keyhive = keyhive;
         state.capture = capture;
         state.prepared.clear();
-        state.persisted_keys = persisted_keys;
         state.persisted_pending = persisted_pending;
         Ok(())
     }

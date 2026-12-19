@@ -39,7 +39,8 @@ impl Sim {
         self.check_drain();
     }
 
-    /// Law 3: a document the Hub was told is readable and stale is running, queued or parked.
+    /// Law 3: a document the Hub was told is readable and stale is running, queued or parked,
+    /// unless an epoch move for it is still in flight.
     fn check_stale(&self) {
         if self.draining {
             return;
@@ -48,6 +49,16 @@ impl Sim {
             let told_tree = self.delivered_tree.get(&doc).copied().unwrap_or(0);
             let readable = self.told_readable.get(&doc).copied().unwrap_or(false);
             if !readable || self.world.frontier_rev(doc) >= told_tree {
+                continue;
+            }
+            // The world can move ahead of what the Hub was told: a machine reads the catalog when
+            // it starts, so one started while its document is unreadable says it has nothing to
+            // catch up and the Hub ends the task, while the epoch move that tells the Hub is still
+            // in flight (`epoch_mail`). That holds even if the document has turned readable again
+            // since (two moves in flight), and the delivered move then re-queues it. The law is
+            // about what the Hub was told, so it is checked once the document's moves are
+            // delivered, which `quiesce` does before the drain checks.
+            if self.epoch_mail.contains(&doc) {
                 continue;
             }
             let catch = self.hub.doc(doc as u64).catch;

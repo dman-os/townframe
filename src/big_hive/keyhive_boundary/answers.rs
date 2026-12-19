@@ -38,7 +38,7 @@ impl KeyhiveBoundary {
             .tokens
             .get_mut(&call)
             .expect("an answer to an encryption in flight");
-        let TokenState::Encrypting { asker, call: ask } = token.state else {
+        let TokenState::Encrypting { call: ask } = token.state else {
             panic!("an encryption is answered once");
         };
         match ended {
@@ -55,7 +55,6 @@ impl KeyhiveBoundary {
                     events: prepared.events,
                 };
                 self.pending.push(Command::Encrypted {
-                    to: asker,
                     call: ask,
                     outcome: Outcome::Done(EncryptedChange {
                         token: call,
@@ -67,7 +66,6 @@ impl KeyhiveBoundary {
             Ended::Refused => {
                 self.tokens.remove(&call);
                 self.pending.push(Command::Encrypted {
-                    to: asker,
                     call: ask,
                     outcome: Outcome::Failed,
                 });
@@ -82,7 +80,7 @@ impl KeyhiveBoundary {
         if self.trapped {
             return;
         }
-        let (to, ask, _) = self
+        let (ask, _) = self
             .decrypting
             .remove(&call)
             .expect("an answer to a decryption in flight");
@@ -92,11 +90,7 @@ impl KeyhiveBoundary {
             Ended::StoreFailed => return self.trap(Step::Decrypt),
             Ended::Cancelled => panic!("a decryption is not cancelled"),
         };
-        self.pending.push(Command::Decrypted {
-            to,
-            call: ask,
-            outcome,
-        });
+        self.pending.push(Command::Decrypted { call: ask, outcome });
     }
 
     /// A [`Command::ApplyEncrypt`] ended. It reports `Done`, `Refused` (a locked operation ran

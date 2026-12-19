@@ -8,7 +8,8 @@
 //! Like every machine in this crate the Hub is sans-IO: no awaits, no clock reads, no IO, no
 //! channels, no locks and no randomness. Every input is a method on [`Hub`]; everything the Hub
 //! wants done leaves as a [`Command`] from the next [`Hub::flush`], which is also where the clock
-//! is read. Its driver executes the commands and reports what happened through the inputs.
+//! is read. Its driver ([`driver`]) executes the commands and reports what happened through the
+//! inputs.
 //!
 //! The Hub does not hold the [Document machines](crate::document). It decides that one starts or
 //! stops ([`Command::StartDocument`], [`Command::StopDocument`]) and tells it what it needs to
@@ -143,6 +144,7 @@
 //! - Interest to the Document: the Document keeps an interest count of its own (it hydrates for
 //!   an interest); the Hub forwards the lease as a notice and counts it as demand.
 
+pub mod driver;
 mod peers;
 mod rounds;
 #[cfg(test)]

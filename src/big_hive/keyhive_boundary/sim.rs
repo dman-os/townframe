@@ -7,7 +7,7 @@
 //!
 //! - **Decryptions**, which hold the shared lock while out, and refills that are refused and
 //!   retried on a backoff deadline.
-//! - **Encryptions** from three documents and the coordinator, which finish in any order, fail
+//! - **Encryptions** of three documents, which finish in any order, fail
 //!   (refused by keyhive, or the store failing), and are then settled: the commit landed and the
 //!   preparation is applied, the commit failed and it is dropped, or the commit landed and the
 //!   answer was lost, so it is dropped though the rows are there.
@@ -236,30 +236,18 @@ impl Sim {
 
     // ── ops ─────────────────────────────────────────────────────────────────────────────────
 
-    /// An encryption asked by document `doc` (the coordinator when `doc >= DOCS`).
+    /// An encryption of document `doc`.
     pub fn encrypt(&mut self, doc: u64) -> CallId {
         self.next_ask += 1;
-        let asker = if doc < DOCS {
-            Asker::Document(doc)
-        } else {
-            Asker::Coordinator
-        };
-        self.m
-            .prepare_encrypt(asker, self.next_ask, doc % DOCS, vec![1, 2, 3]);
+        self.m.prepare_encrypt(self.next_ask, doc, vec![1, 2, 3]);
         self.pump();
         self.next_ask
     }
 
-    /// A decryption asked by document `doc` (the coordinator when `doc >= DOCS`).
+    /// A decryption of document `doc`.
     pub fn decrypt(&mut self, doc: u64) -> CallId {
         self.next_ask += 1;
-        let asker = if doc < DOCS {
-            Asker::Document(doc)
-        } else {
-            Asker::Coordinator
-        };
-        self.m
-            .decrypt(asker, self.next_ask, doc % DOCS, vec![4, 5, 6]);
+        self.m.decrypt(self.next_ask, doc, vec![4, 5, 6]);
         self.pump();
         self.next_ask
     }
