@@ -19,6 +19,8 @@ use super::peek;
 use super::stored_anywhere;
 use super::write;
 use crate::DocLookup;
+use crate::SyncDocError;
+use crate::document::Rejected;
 
 /// How `b` comes by its power over the document of `a` that is read.
 #[derive(Debug, Clone, Copy)]
@@ -247,6 +249,59 @@ async fn a_stranger_learns_nothing(connected_first: bool) {
     assert!(stranger.doc_head_state(&held).await.is_none());
     assert!(stranger.doc_head_state(&absent).await.is_none());
     assert_eq!(stranger.doc_ids(), vec![control]);
+    assert!(!stored_anywhere(&stranger, SECRET.as_bytes()).await);
+
+    // The checks above can pass before the owner's write has had a round to cross (the stranger
+    // was connected before it), so here is a barrier that cannot: the stranger runs a keyhive
+    // round with the owner and then **asks** for the owner's document and for one that does not
+    // exist, which only returns once the ask was refused, and both are refused as the same kind
+    // (old `tier9_missing_doc_sync_returns_unauthorized`: no existence oracle). A pull names a
+    // document, so the ask registers its name with the stranger's hive (a refused ask leaves an
+    // empty document it was asked about: no tree, no revision); after it the stranger still
+    // holds nothing of what the owner wrote.
+    stranger
+        .node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .expect("the stranger reconciles keyhive with the owner");
+    let (stranger_node, owner_id) = (stranger.node(), a.local_peer_id());
+    let refusal_held = stranger_node
+        .sync_doc_with_peer(held, owner_id)
+        .await
+        .expect_err("a peer with no standing is refused");
+    let refusal_absent = stranger_node
+        .sync_doc_with_peer(absent, owner_id)
+        .await
+        .expect_err("a document that does not exist is refused");
+    assert_eq!(
+        std::mem::discriminant(&refusal_held),
+        std::mem::discriminant(&refusal_absent),
+        "{refusal_held:?} against {refusal_absent:?}"
+    );
+    assert!(
+        matches!(
+            refusal_held,
+            SyncDocError::Policy { .. } | SyncDocError::Unauthorized | SyncDocError::NotFound
+        ),
+        "{refusal_held:?}"
+    );
+    for asked in [held, absent] {
+        let state = stranger
+            .doc_head_state(&asked)
+            .await
+            .expect("the ask named the document");
+        assert_eq!(
+            (state.loose_commits, state.fragments),
+            (0, 0),
+            "the refused ask brought no tree"
+        );
+        let handle = stranger.get_doc(&asked).await.unwrap().into_ready(asked);
+        let read = handle
+            .expect("the ask named the document")
+            .with_document_read(|doc| doc.get_heads())
+            .await;
+        assert!(matches!(read, Err(Rejected::Unreadable)), "{asked:?}");
+    }
     assert!(!stored_anywhere(&stranger, SECRET.as_bytes()).await);
     a.shutdown().await;
     stranger.shutdown().await;

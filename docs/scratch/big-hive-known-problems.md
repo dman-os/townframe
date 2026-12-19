@@ -46,7 +46,13 @@ Keyline's answer to writes after a revocation is the `retain` map (`design/keyli
 
 ### P4. A concurrent epoch versus an invite (GAP4)
 
-An epoch concurrent with an invitation is not covered by the invitation's wrapping, so the invitee can't read changes encrypted under it. The planned answer is a write-path checkpoint (`big-hive-design.md:185`). Unbuilt.
+An epoch concurrent with an invitation is not covered by the invitation's wrapping, so the invitee can't read changes encrypted under it until a member who holds both writes again (an update after both wraps the earlier secret, and a write names its predecessors' keys).
+
+Closed (lane 84) by a checkpoint: a commit under the current epoch whose parents are the covered heads, its id a hash of the group's operation heads and what it covers, its plaintext a marker Automerge never sees (`cipher::checkpoint_of`, `translate::checkpoint`, `translate::materialize`). **Where the decision lives:** `Cipher::checkpoint` decides whether one is due (the rule is `uncovered_heads` over keyhive's operation graph: a member's add concurrent with a head's epoch, no update after both by a member who held it), and the **Document's driver** (`document/driver.rs`, `cover`) asks it after a read applied what it found and after a local write's commit, and executes by writing the commit itself. The Document machine does not see it. **Why there:** a checkpoint is no change of the document: it adds nothing to the live document, moves neither the heads nor the frontier, and answers nobody, so no state of the machine depends on it and the model has nothing to say about it; and it needs the operation graph and the stored epochs, which only the drivers hold. The cost of this placement is the one the operator's rule names (machines decide, drivers execute): the *deciding* is the cipher's and the driver's here. If the rule is held to, the alternative is a cover request in the machine (a call slot and a ticketless write kind in the model, graphs regenerated), with the driver still executing the cipher's question and the write.
+
+**Scope, not wired.** Lane 89's `scope.rs` says the checkpoint takes its scope from a second `ScopeCell` read through the `Catalog` (old big_repo's `causal_checkpoint_group_scope`): a document outside it should not be checked or checkpointed. The driver's `cover` does not read one yet, so it asks for every document it runs. Wiring it is a second cell on the hive (`BigHive::set_checkpoint_scope`), a `Catalog` question the Document driver asks before `cover`, and the Hub's scope move telling a running driver; it is not done.
+
+A reader or relay cannot write a checkpoint, so a new reader stays stuck until an editor that holds the heads is online (as in old big_repo). The rule is conservative (removals are ignored), so a checkpoint may be written that nobody needed; it is asked once per change of the tree's heads.
 
 ### P5. The frontier carries no epoch (GAP6)
 

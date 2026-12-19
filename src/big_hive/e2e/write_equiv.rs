@@ -300,6 +300,14 @@ impl Cipher for Gated {
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
         self.inner.decrypt(doc, sealed).await
     }
+
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
+    ) -> Result<Option<Plain>, Refused> {
+        self.inner.checkpoint(doc, heads).await
+    }
 }
 
 type World = HubWorld<Gated>;

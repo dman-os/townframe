@@ -262,6 +262,62 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
     });
 }
 
+/// A checkpoint the cipher says is due is a commit of its own, written by the document's driver
+/// after a write: its parent is the head it covers, its id says it is a checkpoint, the document
+/// does not see it (no change, no new heads), and it is not written again for the same heads.
+#[test]
+fn a_checkpoint_that_is_due_is_committed_beside_the_document_and_only_once_per_heads() {
+    local(async {
+        let mut world = World::new().await;
+        world.cipher.due.lock().unwrap().insert(0);
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("k", "1")).await.unwrap();
+        let first = world.commits(0).await[0].payload().head();
+        // the driver checks after the commit, in a call of its own
+        let commits = loop {
+            let commits = world.commits(0).await;
+            if commits.len() == 2 {
+                break commits;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        };
+        let checkpoint = commits
+            .iter()
+            .map(|commit| commit.payload())
+            .find(|payload| payload.head() != first)
+            .expect("the checkpoint");
+        assert!(
+            checkpoint.head().as_bytes().starts_with(b"ckpt"),
+            "a checkpoint's id says so"
+        );
+        assert_eq!(
+            checkpoint.parents(),
+            &BTreeSet::from([first]),
+            "it covers the head"
+        );
+        // the document is as it was: the checkpoint is delivered, never given to Automerge
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("1")
+        );
+        // a second write moves the heads, which is a new question: it is covered again, and no more
+        doc.write(handle, put("k", "2")).await.unwrap();
+        loop {
+            if world.commits(0).await.len() == 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(world.commits(0).await.len(), 4, "once per heads");
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
 #[test]
 fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
     local(async {

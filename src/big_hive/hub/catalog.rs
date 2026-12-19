@@ -46,6 +46,8 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+use big_automata::part_store::PartStoreRead as _;
+use big_automata_sqlite::SqlitePartStore;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -56,6 +58,7 @@ use super::driver::Catalog;
 use crate::coordinator::DocId;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Ref;
+use crate::scope::ScopeWatch;
 use crate::translate::Directory;
 use crate::translate::DocNames;
 
@@ -67,15 +70,33 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     /// database), not the keyhive driver's routed one.
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     keyhive: Handle,
+    /// The part store, whose group-part rows say which scope a document is in.
+    parts: SqlitePartStore<D>,
+    /// Which group parts' documents owe the node a frontier ([`crate::scope`]).
+    heads: ScopeWatch,
+    /// The documents already named. `readable` takes `&self` and the Hub driver issues its calls
+    /// as futures that overlap (the feed's and an epoch move's), so the memo is shared; it is
+    /// read and extended in a few non-await statements, so a `std` mutex. A document named twice
+    /// by two overlapping calls is harmless (naming is idempotent). The same fact is memoized by
+    /// `Naming` for the content path (`facade/content.rs`); the old runtime had no such memo,
+    /// its keyhive actor named nothing.
     named: Mutex<BTreeSet<DocId>>,
 }
 
 impl<N, D: SqliteDb> KeylineCatalog<N, D> {
-    pub fn new(docs: N, keyline: SqliteKeyline<ContentHeads<Ref>, D>, keyhive: Handle) -> Self {
+    pub fn new(
+        docs: N,
+        keyline: SqliteKeyline<ContentHeads<Ref>, D>,
+        keyhive: Handle,
+        parts: SqlitePartStore<D>,
+        heads: ScopeWatch,
+    ) -> Self {
         Self {
             docs,
             keyline,
             keyhive,
+            parts,
+            heads,
             named: Mutex::default(),
         }
     }
@@ -132,6 +153,25 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
             .expect("Keyline answers an effective power")
             .into_iter()
             .map(|power| power.is_some_and(Power::is_reader))
+            .collect()
+    }
+
+    async fn heads(&self, docs: &[DocId]) -> Vec<bool> {
+        if self.heads.is_all() {
+            return vec![true; docs.len()];
+        }
+        let objects: Vec<_> = docs
+            .iter()
+            .map(|doc| self.docs.names(*doc).object)
+            .collect();
+        // The group parts of each document's tree object, committed: the keyhive driver writes
+        // them in the transaction of the membership change, so this is the live membership.
+        self.parts
+            .obj_states(&objects)
+            .await
+            .expect("the part store failed a read")
+            .into_iter()
+            .map(|state| state.is_some_and(|state| self.heads.admits(&state.parts)))
             .collect()
     }
 }

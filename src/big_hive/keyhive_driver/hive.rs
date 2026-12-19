@@ -92,6 +92,7 @@ use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
+use crate::scope::ScopeWatch;
 
 pub(super) mod ops;
 use ops::Applied;
@@ -137,6 +138,61 @@ pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
 
 /// A signature that cannot be made is keyhive saying no; any other failure of a served read is the
 /// store's.
+/// Instrumentation: what a decryption left closed, and whether the CGKA operation each closed
+/// item's group secret came from is in this instance's graph of the document (`origin_known`:
+/// false means the operation never reached us, a keyhive pull gap; true with the item still closed
+/// means the operation is here and the secret cannot be derived, GAP4's shape).
+async fn report_closed<D, S, R>(
+    inst: &Inst<D, S, R>,
+    doc: DocumentId,
+    items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
+    plains: &[Option<Vec<u8>>],
+    (closed_after_cgka, start): (usize, usize),
+    listed: &BTreeMap<Ref, SymmetricKey>,
+) where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let still: Vec<&Arc<EncryptedContent<Vec<u8>, Ref>>> = items
+        .iter()
+        .zip(plains)
+        .filter(|(_, plain)| plain.is_none())
+        .map(|(item, _)| item)
+        .collect();
+    if still.is_empty() {
+        return;
+    }
+    let hex_prefix = |bytes: &[u8]| {
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3]
+        )
+    };
+    let known: BTreeSet<[u8; 32]> = inst
+        .keyhive
+        .cgka_ops_for_doc(&doc)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|op| *op.digest().raw.as_bytes())
+        .collect();
+    tracing::info!(
+        ?doc,
+        items = items.len(),
+        closed_after_cgka,
+        start,
+        still_closed = still.len(),
+        closed_refs = ?still.iter().map(|item| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
+        origin_known = ?still
+            .iter()
+            .map(|item| known.contains(item.group_secret_origin_hash.raw.as_bytes()))
+            .collect::<Vec<_>>(),
+        listed_but_absent = ?listed.keys().map(|content_ref| hex_prefix(content_ref)).collect::<Vec<_>>(),
+        "INSTR decrypt left items closed"
+    );
+}
+
 /// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
 /// what each opened item lists as its ancestors to `listed`. Answers the references it opened,
 /// with the key. A key that does not open its item leaves it closed.
@@ -217,6 +273,11 @@ pub struct Partitions {
 #[derive(Clone, Default)]
 pub(crate) struct Capture {
     events: Deque<Ref>,
+    /// Pushed by keyhive's own listener callbacks (`&self`, from inside a keyhive call) and taken
+    /// by the locked operation that made them: a few non-await statements over a plain `Vec`,
+    /// between keyhive's callback and this driver's call, which no loop owns. Kept a `std` mutex.
+    /// (The old runtime's keyhive listener held its storage the same way,
+    /// `big_repo/keyhive_listener.rs:38`.)
     secrets: Arc<Mutex<Vec<(ShareKey, ShareSecretKey)>>>,
 }
 
@@ -372,13 +433,19 @@ pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// The individual's own handle on the stores, which the driver reads committed state through
     /// (epochs, cached keys) and writes through a transaction it owns.
     store: SqliteKeyhiveStore<Ref, D>,
-    /// The waiting events the store holds, so a locked operation writes only what is new.
+    /// The waiting events the store holds, so a locked operation writes only what is new. Read
+    /// and replaced only by the exclusive operation (the one writer), at its write and at its
+    /// commit, so nothing contends; the mutex is what lets an `Arc<Inst>` shared with the
+    /// concurrent shared-lock calls be updated through `&self`. A `std` mutex, cloned out and
+    /// never held across an await.
     persisted_pending: Mutex<HashSet<Digest<StaticEvent<Ref>>>>,
     /// The keys opened items listed for content whose key we do not hold: it is in no batch yet,
     /// and the batch it arrives in may hold nothing that names it (its descendant was read
     /// earlier). Memory only: a restart starts a document's reading over from the whole tree, so
     /// a batch then holds both. An entry leaves when its content is opened, and only content with
-    /// no key of ours is kept, so what stays is what has not arrived.
+    /// no key of ours is kept, so what stays is what has not arrived. A `std` mutex: the
+    /// hydrations of different documents overlap under the shared lock and each holds this for a
+    /// few non-await statements over a plain map.
     ///
     /// Not the key cache of the store: that one holds the keys of content we wrote (opened
     /// before its rotation is applied) and read, and opening from it would make a write's own
@@ -433,6 +500,14 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
+    /// Which group parts' frontier objects are members of the frontier scope ([`crate::scope`]).
+    heads: ScopeWatch,
+    /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
+    /// driver's calls are futures in one pool of the loop, and the shared-lock ones run
+    /// concurrently (see the module docs of [`super`]), so each reaches this through `&self`:
+    /// a single `&mut` owner would serialize calls the machine lets overlap. Held for a few
+    /// non-await statements only, so a `std` mutex. The old runtime kept the same kind of state
+    /// inside its keyhive actor (`big_repo/runtime2/keyhive_dispatcher.rs:49`).
     state: Mutex<State<D, S, R>>,
     /// Keyhive calls of the shared kind in flight, and whether the exclusive lock is held: the
     /// machine promises these never overlap, and the driver checks the promise.
@@ -484,6 +559,7 @@ where
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
         event_memory: usize,
+        heads: ScopeWatch,
     ) -> Self {
         let keyline = SqliteKeyline::new(db.clone());
         let shared = SharedTx::new();
@@ -497,6 +573,7 @@ where
             individuals,
             make_rng,
             partitions,
+            heads,
             state: Mutex::new(State {
                 instances: BTreeMap::new(),
                 prepared: BTreeMap::new(),
@@ -872,12 +949,12 @@ where
         &self,
         who: IndividualId,
         doc: DocumentId,
-        payload: Vec<u8>,
+        blobs: Vec<Vec<u8>>,
     ) -> Result<Vec<Decrypted>, Fail> {
         let _call = self.shared();
         self.note("decrypt");
         let mut items = Vec::new();
-        for blob in codec::decode_batch(payload) {
+        for blob in blobs {
             let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&blob) else {
                 return Err(Fail::Refused);
             };
@@ -985,25 +1062,15 @@ where
             // the walk's ancestors that no batch has
             listed.extend(walked.next);
         }
-        let still_closed = plains.iter().filter(|plain| plain.is_none()).count();
-        if still_closed > 0 {
-            let hex_prefix = |content_ref: &Ref| {
-                format!(
-                    "{:02x}{:02x}{:02x}{:02x}",
-                    content_ref[0], content_ref[1], content_ref[2], content_ref[3]
-                )
-            };
-            tracing::info!(
-                ?doc,
-                items = items.len(),
-                closed_after_cgka = closed.len(),
-                start = start.len(),
-                still_closed,
-                closed_refs = ?plains.iter().zip(&items).filter(|(plain, _)| plain.is_none()).map(|(_, item)| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
-                listed_but_absent = ?listed.keys().map(hex_prefix).collect::<Vec<_>>(),
-                "INSTR decrypt left items closed"
-            );
-        }
+        report_closed(
+            &inst,
+            doc,
+            &items,
+            &plains,
+            (closed.len(), start.len()),
+            &listed,
+        )
+        .await;
         // The keys listed for content this batch does not hold and we have no key for: it may
         // arrive later, when nothing will name it (see the limit this closes, in the driver docs).
         // The store is asked which of them are new, which is one read per listed reference.
@@ -1558,8 +1625,9 @@ where
     /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
     /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
     /// part names. The document's frontier object (automerge heads, local) follows its object into
-    /// the frontier scope's part of each group part (when it has a payload: the executor joins one
-    /// that is published later to the parts the object is in then), and into none a peer is
+    /// the frontier scope's part of each group part **the heads scope admits** (when it has a
+    /// payload: the executor joins one that is published later to the parts the object is in
+    /// then), and into none a peer is
     /// granted. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
     /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
     /// part store serves a principal exactly the documents the sedimentree policy would.
@@ -1622,7 +1690,7 @@ where
             for gained in readers.difference(&was) {
                 let part = (self.partitions.part)(*gained);
                 rows.add.push((object.clone(), part.clone()));
-                if published.contains(doc) {
+                if published.contains(doc) && self.heads.admits_part(&part) {
                     rows.add
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }
@@ -1632,7 +1700,7 @@ where
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
                 rows.remove.push((object.clone(), part.clone()));
-                if published.contains(doc) {
+                if published.contains(doc) && self.heads.admits_part(&part) {
                     rows.remove
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }

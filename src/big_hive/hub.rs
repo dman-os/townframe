@@ -37,8 +37,12 @@
 //! after its idle TTL, which is the Document's own clock).
 //!
 //! **Catch-up** (`Pursuit`, per document): `None`, `Queued`, `Running` or `Parked`. A readable
-//! document whose tree revision is ahead of its frontier revision is *stale*, and the Hub owes
-//! it a Document that materializes and publishes. It is `Queued` until fewer than
+//! document **in the node's heads scope** ([`scope`](crate::scope)) whose tree revision is ahead of
+//! its frontier revision is *stale*, and the Hub owes it a Document that materializes and
+//! publishes. A document out of the scope owes nothing: it is stored and relayed, and never
+//! caught up. The scope is read with each feed row and epoch move ([`FeedRow::heads`],
+//! [`EpochMove::heads`]); a change of the scope is an epoch move of every document, so a document
+//! that entered it and is stale is caught up, and one that left it is let go of. It is `Queued` until fewer than
 //! [`Config::catch_up`] documents are being caught up, then `Running` as a task of a
 //! [`KeyedScheduler`] (one task per document, so a second feed row only raises the target), and
 //! the task ends when the Document reports it has nothing left to catch up. A document whose
@@ -178,6 +182,10 @@
 //!     first [`ACTOR_TAG`] bytes of `blake3(base ++ nonce ++ counter)`, so the embedder's claim
 //!     in the leading bytes (big_cabinet's node key, which its attribution gate reads back out of
 //!     a change) survives, and so does the actor's length.
+//! 15. **A scoped-out document is never caught up.** A document the Hub was told is out of the
+//!     heads scope has no catch-up, whatever its tree and frontier revisions, and so no Document
+//!     is started for it by the feed or by an epoch move; a change of the scope that brings it in
+//!     queues it if it is stale, and one that takes it out ends its pursuit.
 //! 14. **A stale connection's end changes nothing.** A peer that connects again as a principal it
 //!     is connected as, before the old connection's end is reported, **replaces** it: the
 //!     session and the round carry on, and the replaced connection's end (or an end reported
@@ -346,6 +354,9 @@ pub struct FeedRow {
     pub frontier_rev: Rev,
     /// Whether this node can read the document, read with the row.
     pub readable: bool,
+    /// Whether the document is in the node's heads scope ([`crate::scope`]), read with the row.
+    /// A document out of it owes the node no frontier, so it is never caught up.
+    pub heads: bool,
 }
 
 /// The keyhive epoch for a document moved. The keyhive driver reports which documents moved
@@ -355,6 +366,9 @@ pub struct FeedRow {
 pub struct EpochMove {
     pub doc: DocId,
     pub readable: bool,
+    /// Whether the document is in the node's heads scope ([`crate::scope`]). The same move is
+    /// how the Hub hears the scope change.
+    pub heads: bool,
     pub tree_rev: Rev,
     pub frontier_rev: Rev,
 }
@@ -406,6 +420,8 @@ pub struct Notice {
     pub tree: Option<Rev>,
     /// The latest readability ([`Document::epoch_moved`](crate::document::Document::epoch_moved)).
     pub readable: Option<bool>,
+    /// Whether the document is in the heads scope now ([`Document::heads_moved`](crate::document::Document::heads_moved)).
+    pub heads: Option<bool>,
     /// Interest leases acquired and released (acquired first).
     pub acquired: u32,
     pub released: u32,
@@ -602,8 +618,14 @@ impl Running {
 #[derive(Debug)]
 enum Pursuit {
     None,
-    Queued { seq: u64, rev: Rev },
-    Running { task: TaskId, rev: Rev },
+    Queued {
+        seq: u64,
+        rev: Rev,
+    },
+    Running {
+        task: TaskId,
+        rev: Rev,
+    },
     /// The content it lacks keys for (what a sync's receipt names as blocked).
     Parked(Arc<[ContentRef]>),
 }
@@ -865,7 +887,7 @@ where
         } else {
             self.docs.entry(row.doc).or_insert_with(Doc::new);
         }
-        let stale = row.readable && row.frontier_rev < row.rev;
+        let stale = row.readable && row.heads && row.frontier_rev < row.rev;
         if stale
             && !(self.planted(Plant::DropStale)
                 && self
@@ -875,7 +897,7 @@ where
         {
             self.want_catch_up(row.doc, row.rev);
         } else {
-            if !row.readable {
+            if !row.readable || !row.heads {
                 self.leave_catch_up(row.doc);
             }
             self.settle_job(row.doc);
@@ -889,6 +911,7 @@ where
         // Hub could count a catch-up done that the Document does not know it owes.
         self.notice(moved.doc, |notice| {
             notice.readable = Some(moved.readable);
+            notice.heads = Some(moved.heads);
             notice.tree = Some(
                 notice
                     .tree
@@ -903,7 +926,7 @@ where
             self.leave_catch_up(moved.doc);
             self.settle_job(moved.doc);
         } else if self.life == Life::Open {
-            let stale = moved.frontier_rev < moved.tree_rev;
+            let stale = moved.heads && moved.frontier_rev < moved.tree_rev;
             let parked = self
                 .docs
                 .get(&moved.doc)
@@ -978,8 +1001,8 @@ where
             self.rounds_next_due(),
         ]
         .into_iter()
-            .flatten()
-            .min()
+        .flatten()
+        .min()
     }
 
     /// Start what the inputs since the last flush made possible, and take the commands.

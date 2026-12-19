@@ -57,6 +57,51 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         read
     }
 
+    /// The heads of tree `id`: the loose commits and fragment heads that no stored commit names
+    /// as a parent and no fragment as a boundary, each with its stored ciphertext (whose header
+    /// names the CGKA operation it was made under: a commit that arrived by sync has no PCS
+    /// update column, so the header is the one place that always says). Only the heads' blobs are
+    /// read, not the tree's. Checkpoints are left out: they are not content.
+    pub async fn heads_with_blobs(
+        &self,
+        id: SedimentreeId,
+    ) -> Result<Vec<(CommitId, Vec<u8>)>, Error> {
+        self.snapshot(async |tx| {
+            let tree_id = id.as_bytes().to_vec();
+            let mut candidates: Vec<(CommitId, bool)> = Vec::new();
+            let mut named: BTreeSet<CommitId> = BTreeSet::new();
+            for signed in queries::commit_metas(tx, tree_id.clone()).await? {
+                let commit = commit_of(&signed, Vec::new())?;
+                named.extend(commit.payload().parents().iter().copied());
+                candidates.push((commit.payload().head(), false));
+            }
+            for signed in queries::fragment_metas(tx, tree_id.clone()).await? {
+                let fragment = fragment_of(&signed, Vec::new())?;
+                named.extend(fragment.payload().boundary().iter().copied());
+                candidates.push((fragment.payload().head(), true));
+            }
+            let mut heads = Vec::new();
+            for (head, fragment) in candidates {
+                if named.contains(&head) || head.as_bytes().starts_with(b"ckpt") {
+                    continue;
+                }
+                let key = head.as_bytes().to_vec();
+                let blob = if fragment {
+                    queries::fragment_row(tx, tree_id.clone(), key)
+                        .await?
+                        .map(|row| row.blob)
+                } else {
+                    queries::commit_row(tx, tree_id.clone(), key)
+                        .await?
+                        .map(|row| row.blob)
+                };
+                heads.push((head, blob.expect("a head listed in the snapshot is in it")));
+            }
+            Ok(heads)
+        })
+        .await
+    }
+
     /// What one snapshot of tree `id` holds that the caller has not seen: the tree's `rev` (0 if
     /// it was never written), the loose commits and the fragments whose heads are not in
     /// `seen_commits` and `seen_fragments`. One id scan per kind and one row read per unseen

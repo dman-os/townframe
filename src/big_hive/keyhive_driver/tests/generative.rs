@@ -707,6 +707,11 @@ impl Run<'_> {
                 .assert_tree_is_the_minimized_dag(hive_id(doc), &changes)
                 .await;
             for commit in self.hive.commits(hive_id(doc)).await {
+                // a checkpoint is no change (the driver writes one when a member cannot derive a
+                // head's epoch, which a generated membership change can bring about)
+                if commit.payload().head().as_bytes().starts_with(b"ckpt") {
+                    continue;
+                }
                 let mut change = changes
                     .iter()
                     .find(|change| CommitId::new(change.hash().0) == commit.payload().head())

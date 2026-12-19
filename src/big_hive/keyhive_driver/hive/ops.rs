@@ -10,6 +10,7 @@ use std::sync::Arc;
 use beekem::operation::CgkaChange;
 use beekem::operation::CgkaOperation;
 use future_form::Sendable;
+use keyhive_codec::traits::Decode;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
@@ -19,6 +20,7 @@ use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::verified::Verified;
 use keyline::delegation::Delegation;
 use keyline::power::Power;
 use sqlite_rs::SqliteDb;
@@ -534,4 +536,137 @@ where
         // machine's, and anything else is the store failing; keyhive refuses nothing here
         Err(error) => Err(super::fault(error)),
     }
+}
+
+/// Which of the document's `heads` (each with the hash of the CGKA operation its ciphertext's
+/// group secret came from) have a current member who cannot derive that secret, and no CGKA
+/// operation after both has given it to them: the heads a checkpoint is needed for.
+///
+/// Keyhive gives a member the secrets of before it joined in two ways. The invitation of its add
+/// wraps the root secrets *its adder* could derive, and every update wraps the secrets its author
+/// could derive of earlier updates (the nearest ones and the chainable ones), under its own root
+/// secret, which every member of the tree at that update derives. So a member `M` added by `A`
+/// derives the secret of an operation `O` unless `A` and `O` are *concurrent* (neither is in the
+/// other's past: the adder had not seen `O`, and `O`'s tree did not hold `M`), and even then an
+/// update `V` after both, by a member who held `O`'s secret, wraps it again for `M`. That is the
+/// rule here, over the operation graph alone: `M` cannot derive `O` iff `A` and `O` are concurrent
+/// and no update has both in its past and an author present at `O`.
+///
+/// Conservative where the graph cannot say: a removal is ignored (a removed member counts, so a
+/// checkpoint may be written that nobody needed), and the author of a wrapping update is taken to
+/// hold `O`'s secret if it was in the tree at `O` (the founder, or added in `O`'s past).
+pub(crate) fn uncovered_heads(
+    ops: &[Arc<Verified<CgkaOperation>>],
+    heads: &[(sedimentree_core::loose_commit::id::CommitId, [u8; 32])],
+) -> BTreeSet<sedimentree_core::loose_commit::id::CommitId> {
+    let by_digest: BTreeMap<Digest<CgkaOperation>, &Arc<Verified<CgkaOperation>>> =
+        ops.iter().map(|op| (op.digest(), op)).collect();
+    // the causal past of an operation, itself included
+    let mut pasts: BTreeMap<Digest<CgkaOperation>, BTreeSet<Digest<CgkaOperation>>> =
+        BTreeMap::new();
+    let mut past = |of: Digest<CgkaOperation>| -> BTreeSet<Digest<CgkaOperation>> {
+        if let Some(known) = pasts.get(&of) {
+            return known.clone();
+        }
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![of];
+        while let Some(next) = todo.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if let Some(op) = by_digest.get(&next) {
+                todo.extend(op.payload().predecessors().iter().copied());
+            }
+        }
+        pasts.insert(of, seen.clone());
+        seen
+    };
+    // each add, with the member it adds; and the adds by member, to tell who was in a tree
+    let adds: Vec<(Digest<CgkaOperation>, Identifier)> = ops
+        .iter()
+        .filter_map(|op| match &op.payload().change {
+            CgkaChange::Add { added_id, .. } => Some((op.digest(), added_id.id())),
+            _ => None,
+        })
+        .collect();
+    let updates: Vec<(Digest<CgkaOperation>, Identifier)> = ops
+        .iter()
+        .filter(|op| matches!(op.payload().change, CgkaChange::Update { .. }))
+        .map(|op| (op.digest(), op.issuer()))
+        .collect();
+    let mut needed = BTreeSet::new();
+    for (head, origin) in heads {
+        let origin: Digest<CgkaOperation> = Digest::from(*origin);
+        if !by_digest.contains_key(&origin) {
+            continue;
+        }
+        let origin_past = past(origin);
+        // whether `author` was in the tree at `origin`: the founder (never added) or added before
+        let present = |author: Identifier, origin_past: &BTreeSet<Digest<CgkaOperation>>| {
+            let adds_of: Vec<_> = adds.iter().filter(|(_, added)| *added == author).collect();
+            adds_of.is_empty() || adds_of.iter().any(|(add, _)| origin_past.contains(add))
+        };
+        for (add, _) in &adds {
+            let add_past = past(*add);
+            if origin_past.contains(add) || add_past.contains(&origin) {
+                continue;
+            }
+            let merged = updates.iter().any(|(update, author)| {
+                let update_past = past(*update);
+                update_past.contains(&origin)
+                    && update_past.contains(add)
+                    && present(*author, &origin_past)
+            });
+            if !merged {
+                needed.insert(*head);
+                break;
+            }
+        }
+    }
+    needed
+}
+
+/// The checkpoint `doc` is due, if any (see [`uncovered_heads`] for the rule): `heads` are the
+/// tree's heads (checkpoints left out) with their ciphertexts, whose headers name the CGKA
+/// operation each was encrypted under (a ciphertext that does not decode was not made by keyhive:
+/// it is refused). The checkpoint covers the heads the rule names, under the group's current
+/// epoch: the heads of its operation graph, so writers that see the same group write the same
+/// commit.
+pub(crate) async fn checkpoint<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    doc: DocumentId,
+    heads: &[(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)],
+) -> Result<Option<crate::cipher::Plain>, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let Some(ops) = keyhive.cgka_ops_for_doc(&doc).await else {
+        return Ok(None);
+    };
+    let mut epochs = Vec::with_capacity(heads.len());
+    for (head, blob) in heads {
+        let Ok(encrypted) =
+            keyhive_content::encrypted::EncryptedContent::<Vec<u8>, Ref>::decode(blob)
+        else {
+            return Err(Fail::Refused);
+        };
+        epochs.push((*head, *encrypted.group_secret_origin_hash.raw.as_bytes()));
+    }
+    let due = uncovered_heads(&ops, &epochs);
+    if due.is_empty() {
+        return Ok(None);
+    }
+    let predecessors: BTreeSet<Digest<CgkaOperation>> = ops
+        .iter()
+        .flat_map(|op| op.payload().predecessors().iter().copied())
+        .collect();
+    let epoch: BTreeSet<[u8; 32]> = ops
+        .iter()
+        .map(|op| op.digest())
+        .filter(|digest| !predecessors.contains(digest))
+        .map(|digest| *digest.raw.as_bytes())
+        .collect();
+    Ok(Some(crate::cipher::checkpoint_of(&epoch, due)))
 }

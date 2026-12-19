@@ -9,6 +9,8 @@ use super::*;
 use crate::document::Rejected;
 use crate::hub::Notice;
 
+mod heads_scope;
+
 #[test]
 // Fake cipher: needs a stale epoch at a chosen write (`bump_epoch_after_next_encryption`), and
 // counts the encryptions the stale one adds.

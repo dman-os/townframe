@@ -261,6 +261,8 @@ impl std::ops::Deref for Acting {
 pub(super) struct Node {
     embedder: Arc<TestEmbedder>,
     seed: u8,
+    /// The hive's configuration, which every restart opens it with again.
+    config: Config,
     hive: Option<Acting>,
     node: Option<ServingNode<Database>>,
 }
@@ -269,11 +271,17 @@ impl Node {
     /// A node whose hive has the individual of `seed` (its keys are the embedder's, made once and
     /// held across restarts, and the individual is registered once).
     pub(super) async fn open(seed: u8) -> Self {
+        Self::open_with(seed, Self::config()).await
+    }
+
+    /// [`open`](Self::open) with `config`, which the hive is opened with again after a restart.
+    pub(super) async fn open_with(seed: u8, config: Config) -> Self {
         let embedder = TestEmbedder::new().await;
-        let (hive, node) = Self::boot(&embedder, seed).await;
+        let (hive, node) = Self::boot(&embedder, seed, config.clone()).await;
         Self {
             embedder,
             seed,
+            config,
             hive: Some(hive),
             node: Some(node),
         }
@@ -289,8 +297,12 @@ impl Node {
         }
     }
 
-    async fn boot(embedder: &Arc<TestEmbedder>, seed: u8) -> (Acting, ServingNode<Database>) {
-        let hive = Acting::open(embedder, seed).await;
+    async fn boot(
+        embedder: &Arc<TestEmbedder>,
+        seed: u8,
+        config: Config,
+    ) -> (Acting, ServingNode<Database>) {
+        let hive = Acting::open_with(embedder, seed, config).await;
         let node = hive
             .serve(hive.me)
             .await
@@ -329,7 +341,7 @@ impl Node {
     /// peers are linked again by the test.
     pub(super) async fn restart(&mut self) {
         self.stop().await;
-        let (hive, node) = Self::boot(&self.embedder, self.seed).await;
+        let (hive, node) = Self::boot(&self.embedder, self.seed, self.config.clone()).await;
         self.hive = Some(hive);
         self.node = Some(node);
     }
