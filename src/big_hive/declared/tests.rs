@@ -9,6 +9,7 @@ use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::ReadVerdict;
 use big_automata::part_store::Verdict;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
@@ -122,10 +123,10 @@ impl Rig {
             .read_authorized(
                 &PeerKey::new(&who.to_bytes()),
                 &LogRoutes {
-                    parts: [(part.clone(), after)].into(),
+                    parts: [(part.clone(), Cursor::whole(after))].into(),
                     objects: Default::default(),
                 },
-                after,
+                &Cursor::whole(after),
                 head,
                 Limits {
                     max_entries: std::num::NonZeroUsize::MAX,
@@ -361,9 +362,9 @@ async fn an_object_route_is_served_to_standing_over_the_document_whatever_is_dec
                     &PeerKey::new(&who.to_bytes()),
                     &LogRoutes {
                         parts: Default::default(),
-                        objects: [(obj, 0)].into(),
+                        objects: [(obj, Cursor::whole(0))].into(),
                     },
-                    0,
+                    &Cursor::whole(0),
                     head,
                     Limits {
                         max_entries: std::num::NonZeroUsize::MAX,
@@ -421,7 +422,7 @@ async fn declaring_and_undeclaring_wake_the_polls_over_the_part() {
     let park = || {
         let mut interests = Vec::new();
         LogRoutes {
-            parts: [(part.clone(), 0)].into(),
+            parts: [(part.clone(), Cursor::whole(0))].into(),
             objects: Default::default(),
         }
         .interests_into(&PeerKey::new(&peer.to_bytes()), &mut interests);

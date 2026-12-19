@@ -52,11 +52,42 @@ batch's delegations until nothing moves; at most `K` rounds, in practice 2 to 3)
 
 | Event | Kept iff | Why |
 |---|---|---|
-| Delegation | its `subject` is in `X` | A grant to us (or to a group of ours) puts its subject in `X`; the founding and the proof chain of that subject name the same subject, so they follow without being chased through proofs. A delegation about a subject no chain reaches us through is the stranger's own business. |
-| Revocation | the subject of the delegation it revokes is in `X` (found in the batch or in Keyline, as `operation_subjects` already does) | A revocation whose target is unknown here is dropped, and re-offered when the target is held (below). |
+| Delegation | its `subject` is in `X` or in `M` (member groups, below) | A grant to us (or to a group of ours) puts its subject in `X`; the founding and the proof chain of that subject name the same subject, so they follow without being chased through proofs. A delegation about a subject no chain reaches us through is the stranger's own business. |
+| Revocation | the subject of the delegation it revokes is in `X` or `M` (found in the batch or in Keyline, as `operation_subjects` already does) | A revocation whose target is unknown here is dropped, and re-offered when the target is held (below). |
 | CGKA operation | its `doc_id` is in `X` | CGKA ops of a document we cannot read are noise to us; a relay holds the document's CGKA ops (it serves them to members), and its `Relay` reach contains the document. |
 | Prekey op (expand, rotate) | its issuer is *known*: `by`, the session's peer, the audience or issuer of a delegation kept in this batch, the added id of a kept CGKA add, or an individual that already has prekey rows here | Prekey ops are the unbounded-individuals vector (`receive_prekey_op` creates an Individual per signing key). A new member's prekey op arrives in the batch that adds it, which is why the kept events name it. A rotation by someone already held stays allowed. |
 | Contact card | the card's individual is the session's peer (already enforced: `Access::receive_contact_card` looks the session up by the card's id) | One per authenticated session; a card of a third party is refused today. No change. |
+
+### Member chains: the groups under the reach (`M`)
+
+A first cut kept a delegation only if its subject was in `X`. That drops the member chain of a
+document held by a direct grant. Individual `H` holds document `D` by a grant to `H`; `D` has a
+group `G` among its members (`D` delegates to `G`), and `G` has a member `M` (`G` delegates to
+`M`). When `M` writes to `D`, `H` needs the chain `D -> G -> M` to verify `M`'s operations, and
+the last link is a delegation *about `G`*, a subject `H` has no standing over (`H` is not in `G`),
+so it was dropped and `M`'s operations on `D` stayed pending for good. Pinned by
+`the_member_chain_of_a_document_we_hold_is_kept`, a real-keyhive test that was red before this.
+
+The corrected definition adds a second set and nothing else:
+
+> **`M`**, the *member groups* of the reach: a group `g` is in `M` when it has standing under
+> something in `X`: its stored reach (`positive_reach_in(g)`, read for the subjects of the batch
+> that `X` does not hold) meets `X`, or a delegation of the batch has a subject in `X` or `M` and
+> `g` as its audience, to a fixpoint (a member group of a member group is one too).
+
+`X` is unchanged: it still grows only from audience to subject. `M` is a set of its own and never
+feeds `X`, because a member's other memberships are not the individual's concern: if `M` extended
+`X`, a member who also belongs to a stranger's group `G2` (for a document `D2` of the stranger's)
+would pull `G2` and `D2` in, though nothing `H` reaches is connected to them. Pinned by
+`a_members_other_groups_are_not_our_member_chain`. The law
+`after_any_ingest_nothing_stored_lies_outside_the_reach` now bounds a stored delegation's subject
+by `X` plus the groups whose stored reach meets `X`.
+
+Cost: one more `positive_reach_in` read per distinct subject of the batch that `X` does not hold
+(a stranger's batch pays one per subject it names, each a range scan of a node's own, small,
+reach), and a second fixpoint over the batch's delegations. CGKA operations are unchanged: a
+document's operations are kept when the document is in `X`, and `M`'s prekey operations follow from
+the kept `G -> M` delegation naming `M`.
 
 The filter runs in `Hive::run`, on `Operation::Ingest`, **before** `operation_subjects`, `ingest`
 and `write_events` see the events, so everything downstream (hydration, notification subjects,

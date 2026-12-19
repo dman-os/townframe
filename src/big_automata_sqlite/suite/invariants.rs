@@ -14,6 +14,7 @@ use big_automata::part_store::laws::payload;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartOracle;
 use big_automata::part_store::oracle::PartWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -79,14 +80,14 @@ async fn assert_pages(store: &Store, oracle: &mut PartOracle, latest: Rev) -> Re
         max_entries: NonZeroUsize::new(3).expect("nonzero"),
         max_bytes: None,
     };
-    let mut after = 0;
-    while after < latest {
+    let mut after = Cursor::whole(0);
+    while !after.is_past(latest) {
         let mut page = Page::default();
         store
-            .read(&LogSelector::All, after, latest, limits, &mut page)
+            .read(&LogSelector::All, &after, latest, limits, &mut page)
             .await?;
-        assert_eq!(page, oracle.read(&LogSelector::All, after, latest, limits));
-        after = page.through;
+        assert_eq!(page, oracle.read(&LogSelector::All, &after, latest, limits));
+        after = page.through.clone();
     }
     let objs = (0..6)
         .map(|index| ObjKey::new(&key_bytes(index)))
@@ -95,22 +96,28 @@ async fn assert_pages(store: &Store, oracle: &mut PartOracle, latest: Rev) -> Re
         .map(|index| PartKey::new(&key_bytes(index)))
         .collect::<Vec<_>>();
     let routes = LogRoutes {
-        parts: parts.iter().map(|part| (part.clone(), 0)).collect(),
-        objects: objs.iter().map(|obj| (obj.clone(), 0)).collect(),
+        parts: parts
+            .iter()
+            .map(|part| (part.clone(), Cursor::whole(0)))
+            .collect(),
+        objects: objs
+            .iter()
+            .map(|obj| (obj.clone(), Cursor::whole(0)))
+            .collect(),
     };
     for index in 0..3 {
         let principal = PeerKey::new(&key_bytes(index + 1));
-        let mut after = 0;
-        while after < latest {
+        let mut after = Cursor::whole(0);
+        while !after.is_past(latest) {
             let mut page = AuthorizedPage::default();
             store
-                .read_authorized(&principal, &routes, after, latest, limits, &mut page)
+                .read_authorized(&principal, &routes, &after, latest, limits, &mut page)
                 .await?;
             assert_eq!(
                 page,
-                oracle.read_authorized(&principal, &routes, after, latest, limits)
+                oracle.read_authorized(&principal, &routes, &after, latest, limits)
             );
-            after = page.rows.through;
+            after = page.rows.through.clone();
         }
     }
     assert_eq!(
@@ -203,7 +210,7 @@ fn length_first_keys_page_in_key_order() -> Res<()> {
         store
             .read(
                 &LogSelector::All,
-                0,
+                &Cursor::whole(0),
                 1,
                 Limits {
                     max_entries: NonZeroUsize::MAX,

@@ -4,24 +4,27 @@
 //! an object's rows). Every arm is bounded by the page's size, so a page
 //! costs the page and not the backlog behind it, and the arms' rows are merged in Rust.
 //!
-//! A page never splits a revision, and each arm is asked for `max_entries + 1` rows:
+//! A page is hard-capped, and each arm is asked for `max_entries + 1` rows:
 //!
 //! - The merged first `k = max_entries + 1` rows are exactly the first `k` of the union of all
 //!   arms, because no arm can hide a row that sorts before its own `k`th.
-//! - A revision other than the last one fetched is therefore whole. The last one is whole only
-//!   if fewer than `k` rows came back. Otherwise the rows before it number at most
-//!   `max_entries` and it holds at least the one that made `k`, so it cannot fit and it ends
-//!   the page. The exception is the first revision, which always goes in whole, however big:
-//!   it is fetched again without a bound.
+//! - The page takes those rows in order until a limit stops it. The row that stops it is only
+//!   looked at, to tell whether the page ends inside a revision or at its end.
+//!
+//! Each arm resumes after a cursor in `(rev, key)` order as a row-value range, so a page in
+//! the middle of a revision costs the page too: the statement seeks to the cursor's row
+//! instead of reading the revision again from its first row.
 
-use std::num::NonZeroUsize;
+use std::cmp::Ordering;
 
 use big_automata::part_store::LogEntry;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::Membership;
 use big_automata::part_store::log_row_bytes;
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
+use big_automata::rev::Filler;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata_rpc_core::Rev;
@@ -33,34 +36,34 @@ use crate::keys::BlobKey;
 use crate::sql;
 use crate::sqlite::queries;
 
-/// One index range of the log, carrying the rows whose rev is past `lo`.
+/// One index range of the log, carrying the rows after the cursor `lo`.
 pub enum Arm<'a> {
     AllMembers,
     /// A part route: the part's member rows.
     Part {
         part: &'a PartKey,
-        lo: Rev,
+        lo: &'a Cursor<LogKey>,
     },
     /// An object route: the object's member rows in every part.
     Object {
         obj: &'a ObjKey,
-        lo: Rev,
+        lo: &'a Cursor<LogKey>,
     },
     /// An object route of a principal: the object's member rows in `parts`, the ones of its
     /// parts the policy granted it (a statement's worth of them: a route over more is several
     /// arms).
     ObjectIn {
         obj: &'a ObjKey,
-        lo: Rev,
+        lo: &'a Cursor<LogKey>,
         parts: Vec<PartKey>,
     },
 }
 
 impl Arm<'_> {
-    fn lo(&self) -> Rev {
+    fn lo(&self) -> Option<&Cursor<LogKey>> {
         match self {
-            Arm::AllMembers => 0,
-            Arm::Part { lo, .. } | Arm::Object { lo, .. } | Arm::ObjectIn { lo, .. } => *lo,
+            Arm::AllMembers => None,
+            Arm::Part { lo, .. } | Arm::Object { lo, .. } | Arm::ObjectIn { lo, .. } => Some(lo),
         }
     }
 }
@@ -75,49 +78,132 @@ fn member_value(live: i64, added_at: i64) -> Option<LogEntry> {
     })
 }
 
-/// The arm's rows in `(max(after, arm lo), hi]`, at most `limit`, in `(rev, key)` order.
+/// Where an arm's statement starts, as the row-value range every route statement takes: rows at
+/// or after `(rev, first[, second])` in the arm's own key order, and the row exactly there only
+/// if `with_tie`.
+///
+/// A cursor names a row of the whole log (an object and a part), and an arm fixes one of the
+/// two, so the cursor's row is sometimes not the arm's own to skip: the arm's rows at the
+/// cursor's revision that equal its remaining key are after the cursor exactly when the fixed
+/// key is the greater one. A cursor ending its revision starts at the next revision, from the
+/// least key.
+struct Lower {
+    rev: i64,
+    first: Vec<u8>,
+    second: Vec<u8>,
+    with_tie: i64,
+}
+
+impl Lower {
+    fn of(arm: &Arm<'_>, cursor: &Cursor<LogKey>) -> Self {
+        let Some(LogKey::Member {
+            obj: at_obj,
+            part: at_part,
+        }) = &cursor.key
+        else {
+            return Self {
+                rev: sql::rev_bound(cursor.rev.saturating_add(1)),
+                first: Vec::new(),
+                second: Vec::new(),
+                with_tie: 1,
+            };
+        };
+        let rev = sql::rev_bound(cursor.rev);
+        match arm {
+            Arm::AllMembers => Self {
+                rev,
+                first: at_obj.blob().to_vec(),
+                second: at_part.blob().to_vec(),
+                with_tie: 0,
+            },
+            Arm::Part { part, .. } => Self {
+                rev,
+                first: at_obj.blob().to_vec(),
+                second: Vec::new(),
+                with_tie: i64::from(*part > at_part),
+            },
+            Arm::Object { obj, .. } | Arm::ObjectIn { obj, .. } => Self {
+                rev,
+                first: at_part.blob().to_vec(),
+                second: Vec::new(),
+                with_tie: i64::from(*obj > at_obj),
+            },
+        }
+    }
+}
+
+/// The arm's rows after `after` and its own bound, up to `hi`, at most `limit`, in `(rev, key)`
+/// order.
 async fn fetch(
     x: &impl QueryExecutor,
     arm: &Arm<'_>,
-    after: Rev,
+    after: &Cursor<LogKey>,
     hi: Rev,
     limit: usize,
 ) -> Res<Vec<LogEntryRow>> {
-    let lo = after.max(arm.lo());
-    if lo >= hi {
+    let lo = match arm.lo() {
+        Some(bound) if bound.cmp(after) == Ordering::Greater => bound,
+        _ => after,
+    };
+    if lo.rev > hi {
         return Ok(Vec::new());
     }
-    let (lo, hi, limit) = (sql::rev_bound(lo), sql::rev_bound(hi), sql::limit(limit));
+    let from = Lower::of(arm, lo);
+    let (hi, limit) = (sql::rev_bound(hi), sql::limit(limit));
     Ok(match arm {
-        Arm::AllMembers => queries::all_member_rows(x, lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| LogEntryRow {
-                key: LogKey::Member {
-                    obj: ObjKey::from_blob(&row.obj_key),
-                    part: PartKey::from_blob(&row.part_key),
-                },
-                rev: sql::rev_from_sql(row.rev),
-                value: member_value(row.live, row.added_at),
-            })
-            .collect(),
-        Arm::Part { part, .. } => queries::route_part_rows(x, part.blob(), lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| LogEntryRow {
-                key: LogKey::Member {
-                    obj: ObjKey::from_blob(&row.obj_key),
-                    part: (*part).clone(),
-                },
-                rev: sql::rev_from_sql(row.rev),
-                value: member_value(row.live, row.added_at),
-            })
-            .collect(),
-        Arm::Object { obj, .. } => queries::route_object_rows(x, obj.blob(), lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| object_entry(obj, row.part_key, row.rev, row.live, row.added_at))
-            .collect(),
+        Arm::AllMembers => queries::all_member_rows(
+            x,
+            from.rev,
+            from.first,
+            from.second,
+            from.with_tie,
+            hi,
+            limit,
+        )
+        .await?
+        .into_iter()
+        .map(|row| LogEntryRow {
+            key: LogKey::Member {
+                obj: ObjKey::from_blob(&row.obj_key),
+                part: PartKey::from_blob(&row.part_key),
+            },
+            rev: sql::rev_from_sql(row.rev),
+            value: member_value(row.live, row.added_at),
+        })
+        .collect(),
+        Arm::Part { part, .. } => queries::route_part_rows(
+            x,
+            part.blob(),
+            from.rev,
+            from.first,
+            from.with_tie,
+            hi,
+            limit,
+        )
+        .await?
+        .into_iter()
+        .map(|row| LogEntryRow {
+            key: LogKey::Member {
+                obj: ObjKey::from_blob(&row.obj_key),
+                part: (*part).clone(),
+            },
+            rev: sql::rev_from_sql(row.rev),
+            value: member_value(row.live, row.added_at),
+        })
+        .collect(),
+        Arm::Object { obj, .. } => queries::route_object_rows(
+            x,
+            obj.blob(),
+            from.rev,
+            from.first,
+            from.with_tie,
+            hi,
+            limit,
+        )
+        .await?
+        .into_iter()
+        .map(|row| object_entry(obj, row.part_key, row.rev, row.live, row.added_at))
+        .collect(),
         Arm::ObjectIn { obj, parts, .. } => {
             let mut query = Sql::new(
                 "SELECT part_key
@@ -128,9 +214,17 @@ async fn fetch(
                   WHERE obj_key = ",
             );
             query.bind(obj.blob());
-            query.push(" AND rev > ");
-            query.bind(lo);
-            query.push(" AND rev <= ");
+            query.push(" AND (rev, part_key) >= (");
+            query.bind(from.rev);
+            query.push(", ");
+            query.bind(from.first.clone());
+            query.push(") AND (");
+            query.bind(from.with_tie);
+            query.push(" OR (rev, part_key) != (");
+            query.bind(from.rev);
+            query.push(", ");
+            query.bind(from.first);
+            query.push(")) AND rev <= ");
             query.bind(hi);
             query.push(" AND part_key IN ");
             query.bind_list(parts.iter().map(|part| part.blob()));
@@ -163,7 +257,7 @@ fn object_entry(obj: &ObjKey, part: Vec<u8>, rev: i64, live: i64, added_at: i64)
 async fn fetch_merged(
     x: &impl QueryExecutor,
     arms: &[Arm<'_>],
-    after: Rev,
+    after: &Cursor<LogKey>,
     hi: Rev,
     limit: usize,
 ) -> Res<Vec<LogEntryRow>> {
@@ -177,66 +271,41 @@ async fn fetch_merged(
     Ok(rows)
 }
 
-/// The page of the arms' rows in `(after, until]`: its entries, and its `through`.
+/// Fill `page` with the arms' rows after `after` up to `until`.
 pub async fn read_arms(
     x: &impl QueryExecutor,
     arms: &[Arm<'_>],
-    after: Rev,
+    after: &Cursor<LogKey>,
     until: Rev,
     limits: Limits,
-) -> Res<(Vec<LogEntryRow>, Rev)> {
-    let max_entries = limits.max_entries.get();
-    let max_bytes = limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
-    let k = max_entries.saturating_add(1);
-    let fetched = fetch_merged(x, arms, after, until, k).await?;
-    let complete = fetched.len() < k;
-
-    let mut page = Vec::<LogEntryRow>::new();
-    let mut bytes = 0_usize;
-    let mut through = until;
-    let mut remaining = fetched.into_iter().peekable();
-    while let Some(first) = remaining.next() {
-        let rev = first.rev;
-        let mut revision = vec![first];
-        while let Some(row) = remaining.next_if(|row| row.rev == rev) {
-            revision.push(row);
+    page: &mut Page<LogKey, LogEntry>,
+) -> Res<()> {
+    let fetched = fetch_merged(
+        x,
+        arms,
+        after,
+        until,
+        limits.max_entries.get().saturating_add(1),
+    )
+    .await?;
+    let mut fill = Filler::new(page, limits);
+    for row in fetched {
+        let cost = log_row_bytes(&row.key, row.value.as_ref());
+        if !fill.has_room(cost) {
+            fill.cut(row.rev);
+            return Ok(());
         }
-        let last = remaining.peek().is_none();
-        if last && !complete {
-            if !page.is_empty() {
-                through = page.last().expect(ERROR_IMPOSSIBLE).rev;
-                break;
-            }
-            // The first revision, whole: and whether anything follows decides `through`.
-            revision = fetch_merged(x, arms, rev - 1, rev, usize::MAX).await?;
-            let more = rev < until && !fetch_merged(x, arms, rev, until, 1).await?.is_empty();
-            if more {
-                through = rev;
-            }
-            page = revision;
-            break;
-        }
-        let revision_bytes = revision.iter().fold(0_usize, |bytes, row| {
-            bytes.saturating_add(log_row_bytes(&row.key, row.value.as_ref()))
-        });
-        let fits = page.is_empty()
-            || (page.len() + revision.len() <= max_entries
-                && bytes.saturating_add(revision_bytes) <= max_bytes);
-        if !fits {
-            through = page.last().expect(ERROR_IMPOSSIBLE).rev;
-            break;
-        }
-        bytes = bytes.saturating_add(revision_bytes);
-        page.extend(revision);
+        fill.push(row, cost);
     }
-    Ok((page, through))
+    fill.finish(until);
+    Ok(())
 }
 
 /// An unauthorized read of what `selector` selects.
 pub async fn read_selected(
     x: &impl QueryExecutor,
     selector: &LogSelector,
-    after: Rev,
+    after: &Cursor<LogKey>,
     until: Rev,
     limits: Limits,
     page: &mut Page<LogKey, LogEntry>,
@@ -246,15 +315,14 @@ pub async fn read_selected(
         LogSelector::Routes(routes) => routes
             .parts
             .iter()
-            .map(|(part, lo)| Arm::Part { part, lo: *lo })
+            .map(|(part, lo)| Arm::Part { part, lo })
             .chain(
                 routes
                     .objects
                     .iter()
-                    .map(|(obj, lo)| Arm::Object { obj, lo: *lo }),
+                    .map(|(obj, lo)| Arm::Object { obj, lo }),
             )
             .collect(),
     };
-    (page.entries, page.through) = read_arms(x, &arms, after, until, limits).await?;
-    Ok(())
+    read_arms(x, &arms, after, until, limits, page).await
 }

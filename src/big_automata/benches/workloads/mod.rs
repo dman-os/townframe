@@ -21,6 +21,7 @@ use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::memory::MemoryPartStore;
 use big_automata::replay::server::ReplayServer;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -29,6 +30,7 @@ use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::TargetAddition;
 use big_automata_rpc_core::replay::UpdateSession;
 use futures::executor::block_on;
 use web_time::Instant;
@@ -88,12 +90,12 @@ pub fn okv_write((rows, (db, table)): (usize, (MemoryDb, Table))) -> usize {
 pub fn okv_page_the_log((_db, table): (MemoryDb, Table)) -> u64 {
     let latest = block_on(table.latest_rev()).expect("latest");
     let mut page = Page::default();
-    let mut after = 0;
-    while after < latest {
-        block_on(table.read(&Selector::All, after, latest, limits(256), &mut page)).expect("read");
-        after = page.through;
+    let mut after = Cursor::whole(0);
+    while !after.is_past(latest) {
+        block_on(table.read(&Selector::All, &after, latest, limits(256), &mut page)).expect("read");
+        after = page.through.clone();
     }
-    after
+    after.rev
 }
 
 pub fn rev_stream_replay((_db, table): (MemoryDb, Table)) -> u64 {
@@ -102,7 +104,7 @@ pub fn rev_stream_replay((_db, table): (MemoryDb, Table)) -> u64 {
     while !stream.caught_up() {
         block_on(stream.next_into(&mut page, limits(256))).expect("page");
     }
-    page.through
+    page.through.rev
 }
 
 // # part store
@@ -155,28 +157,28 @@ pub fn filled_part(members: usize) -> MemoryPartStore {
 pub fn part_store_page_the_log(store: MemoryPartStore) -> u64 {
     let latest = block_on(PartStoreServe::latest_rev(&store)).expect("latest");
     let routes = LogRoutes {
-        parts: [(part(), 0)].into(),
+        parts: [(part(), Cursor::whole(0))].into(),
         objects: Default::default(),
     };
     let mut page = AuthorizedPage::default();
-    let mut after = 0;
-    while after < latest {
-        block_on(store.read_authorized(&reader(), &routes, after, latest, limits(256), &mut page))
+    let mut after = Cursor::whole(0);
+    while !after.is_past(latest) {
+        block_on(store.read_authorized(&reader(), &routes, &after, latest, limits(256), &mut page))
             .expect("read");
-        after = page.rows.through;
+        after = page.rows.through.clone();
     }
-    after
+    after.rev
 }
 
 // # replay server
 
-fn route(row: usize) -> (u32, Route) {
-    (
-        u32::try_from(row).expect("rows fit u32"),
-        Route::Part {
+fn route(row: usize) -> TargetAddition {
+    TargetAddition {
+        target: u32::try_from(row).expect("rows fit u32"),
+        route: Route::Part {
             part_key: PartKey::new(&key(row)),
         },
-    )
+    }
 }
 
 /// A server holding one session of `targets` part targets.
@@ -203,7 +205,7 @@ pub fn replay_replace_every_target((targets, mut server): (usize, ReplayServer))
         seq: 1,
         additions: (targets..2 * targets).map(route).collect(),
         generations: vec![],
-        removals: (0..targets).map(|row| route(row).0).collect(),
+        removals: (0..targets).map(|row| route(row).target).collect(),
     };
     server
         .update(&reader(), &replace, Instant::now(), |_| true)

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
 use super::TestDb;
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -220,7 +221,7 @@ impl Harness {
                 "step {}: {op:?}",
                 self.step
             );
-            assert_eq!(page.through, after);
+            assert_eq!(page.through, Cursor::whole(after));
             assert!(self.revs.get(&id).is_none_or(|old| *old < after));
             self.revs.insert(id, after);
             self.stream = if skipped {

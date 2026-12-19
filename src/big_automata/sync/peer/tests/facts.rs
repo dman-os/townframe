@@ -1,6 +1,7 @@
 //! Laws 12-14 and the machine's own call lanes: bounded work, derived sync facts, disconnect.
 
 use super::*;
+use big_automata_rpc_core::replay::TargetGeneration;
 
 use std::collections::BTreeSet;
 
@@ -117,7 +118,10 @@ fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
     let verdicts = page
         .targets
         .iter()
-        .map(|(id, _)| (*id, Verdict::Refused))
+        .map(|cursor| TargetVerdict {
+            target: cursor.target,
+            verdict: Verdict::Refused,
+        })
         .collect();
     let refused = SessionPage {
         events: vec![],
@@ -132,7 +136,7 @@ fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
     assert!(rig.flush().sessions().is_empty(), "backing off");
     rig.wait(1);
     let (readd, update) = rig.flush().sessions().remove(0);
-    assert_eq!(update.additions[0].1, part_route(1));
+    assert_eq!(update.additions[0].route, part_route(1));
     rig.sync.update_replied(readd, updated(&update));
     let (call, _, page) = rig.flush().only_round();
     assert_eq!(
@@ -154,7 +158,10 @@ fn law_15_a_generation_changed_part_route_decides_again_and_is_added_under_the_n
     let verdicts = page
         .targets
         .iter()
-        .map(|(id, _)| (*id, Verdict::GenerationChanged))
+        .map(|cursor| TargetVerdict {
+            target: cursor.target,
+            verdict: Verdict::GenerationChanged,
+        })
         .collect();
     let answer = SessionPage {
         events: vec![],
@@ -175,16 +182,23 @@ fn law_15_a_generation_changed_part_route_decides_again_and_is_added_under_the_n
     };
     let decided = rig.decide(&cmds, &[(1, summary)]);
     let (readd, update) = decided.sessions().remove(0);
-    assert_eq!(update.additions[0].1, part_route(1));
+    assert_eq!(update.additions[0].route, part_route(1));
     assert_eq!(
         update.generations,
-        [(update.additions[0].0, new)],
+        [TargetGeneration {
+            target: update.additions[0].target,
+            generation: new,
+        }],
         "the route states the new life"
     );
     assert_ne!(new, added);
     rig.sync.update_replied(readd, updated(&update));
     let (_, _, page) = rig.flush().only_round();
-    assert_eq!(page.targets[0].1, 0, "from the start of the new life");
+    assert_eq!(
+        page.targets[0].cursor,
+        Cursor::whole(0),
+        "from the start of the new life"
+    );
 }
 
 #[test]

@@ -330,10 +330,10 @@ pub async fn bucket_summaries_follow_changes_inside_one_bucket<B: Backend>(backe
     let now = of(&changed, deep);
     assert_eq!((now.len, now.live_count), (moved.len, moved.live_count));
     assert_ne!(
-        now.fp.0, moved.fp.0,
+        now.live_fp, moved.live_fp,
         "the live fingerprint follows the payload"
     );
-    assert_eq!(now.fp.1, moved.fp.1, "no member died");
+    assert_eq!(now.dead_fp, moved.dead_fp, "no member died");
     assert!(now.changed_at > moved.changed_at);
     assert_eq!(of(&changed, sibling), keep, "the sibling is not touched");
     for id in &path {
@@ -344,7 +344,8 @@ pub async fn bucket_summaries_follow_changes_inside_one_bucket<B: Backend>(backe
     harness.commit(live(&crowd()[1..2], 1)).await?;
     let back = harness.summary_of(deep).await?;
     assert_eq!(
-        back.fp, moved.fp,
+        (back.live_fp, back.dead_fp),
+        (moved.live_fp, moved.dead_fp),
         "a change undone restores the fingerprints"
     );
     assert_eq!(back.len, moved.len);
@@ -353,12 +354,16 @@ pub async fn bucket_summaries_follow_changes_inside_one_bucket<B: Backend>(backe
     harness.commit(vec![unlive(&crowd()[1..2])]).await?;
     let died = harness.summary_of(deep).await?;
     assert_eq!((died.len, died.live_count), (3, 2));
-    assert_ne!(died.fp.0, moved.fp.0);
+    assert_ne!(died.live_fp, moved.live_fp);
     assert_ne!(
-        died.fp.1, back.fp.1,
+        died.dead_fp, back.dead_fp,
         "the dead fingerprint holds the member now"
     );
-    assert_eq!(harness.summary_of(sibling).await?.fp, keep.fp);
+    let sibling_now = harness.summary_of(sibling).await?;
+    assert_eq!(
+        (sibling_now.live_fp, sibling_now.dead_fp),
+        (keep.live_fp, keep.dead_fp)
+    );
     // A second member dies, and then comes back: the first one's death is still counted.
     harness.commit(vec![unlive(&crowd()[2..3])]).await?;
     assert_eq!(harness.summary_of(deep).await?.live_count, 1);
@@ -366,17 +371,17 @@ pub async fn bucket_summaries_follow_changes_inside_one_bucket<B: Backend>(backe
     let revived = harness.summary_of(deep).await?;
     assert_eq!((revived.len, revived.live_count), (3, 2));
     assert_eq!(
-        revived.fp.1, died.fp.1,
+        revived.dead_fp, died.dead_fp,
         "the revived member left the dead fingerprint"
     );
-    assert_eq!(revived.fp.0, died.fp.0);
+    assert_eq!(revived.live_fp, died.live_fp);
 
     // Everyone leaves, and the bucket still names them dead.
     harness.commit(vec![unlive(&crowd()[..3])]).await?;
     let gone = harness.summary_of(deep).await?;
     assert_eq!((gone.len, gone.live_count), (3, 0));
     assert_eq!(
-        gone.fp.0,
+        gone.live_fp,
         BucketFingerprint::default(),
         "no live member is left in the sum"
     );

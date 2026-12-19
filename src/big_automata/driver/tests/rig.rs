@@ -44,6 +44,7 @@ use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
 use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
@@ -199,17 +200,22 @@ impl ScriptedPeer {
     pub(super) fn first_round_cursors(
         &self,
         session: big_automata_rpc_core::replay::SessionId,
-    ) -> BTreeMap<PartKey, u64> {
+    ) -> BTreeMap<PartKey, big_automata_rpc_core::Cursor<big_automata_rpc_core::LogKey>> {
         let log = self.inner.log.lock().unwrap();
         let mut routes = BTreeMap::new();
         for update in log.updates.iter().filter(|u| u.session_id == session) {
-            routes.extend(update.additions.iter().cloned());
+            routes.extend(
+                update
+                    .additions
+                    .iter()
+                    .map(|addition| (addition.target, addition.route.clone())),
+            );
         }
         let mut first = BTreeMap::new();
         for round in log.rounds.iter().filter(|r| r.session_id == session) {
-            for (id, cursor) in &round.targets {
+            for TargetCursor { target: id, cursor } in &round.targets {
                 if let Some(Route::Part { part_key }) = routes.get(id) {
-                    first.entry(part_key.clone()).or_insert(*cursor);
+                    first.entry(part_key.clone()).or_insert(cursor.clone());
                 }
             }
         }

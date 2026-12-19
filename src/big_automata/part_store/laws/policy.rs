@@ -117,8 +117,10 @@ async fn fill<B: PolicyBackend>(backend: &B, store: &B::Store) -> Res<()> {
 
 fn all_routes() -> LogRoutes {
     LogRoutes {
-        parts: (0..3).map(|index| (part(index), 0)).collect(),
-        objects: (0..3).map(|index| (obj(index), 0)).collect(),
+        parts: (0..3)
+            .map(|index| (part(index), Cursor::whole(0)))
+            .collect(),
+        objects: (0..3).map(|index| (obj(index), Cursor::whole(0))).collect(),
     }
 }
 
@@ -130,7 +132,14 @@ async fn read<S: PartStoreServe>(
     let mut page = AuthorizedPage::default();
     let head = PartStoreServe::latest_rev(store).await?;
     store
-        .read_authorized(who, routes, 0, head, limits(usize::MAX, None), &mut page)
+        .read_authorized(
+            who,
+            routes,
+            &Cursor::whole(0),
+            head,
+            limits(usize::MAX, None),
+            &mut page,
+        )
         .await?;
     Ok(page)
 }
@@ -265,7 +274,7 @@ pub async fn an_object_grant_serves_its_route_outside_every_granted_part<B: Poli
     let me = principal(0);
     let routes = LogRoutes {
         parts: default(),
-        objects: (0..4).map(|index| (obj(index), 0)).collect(),
+        objects: (0..4).map(|index| (obj(index), Cursor::whole(0))).collect(),
     };
     let objs = (0..4).map(obj).collect::<Vec<_>>();
 
@@ -354,7 +363,7 @@ pub async fn a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted
     let head = PartStoreServe::latest_rev(&store).await?;
     let me = principal(0);
     let routes = LogRoutes {
-        parts: [(part(1), 0)].into(),
+        parts: [(part(1), Cursor::whole(0))].into(),
         objects: default(),
     };
     for refusal in [Verdict::Denied, Verdict::UnknownPart] {
@@ -370,7 +379,7 @@ pub async fn a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted
     store
         .read(
             &LogSelector::Routes(routes),
-            0,
+            &Cursor::whole(0),
             head,
             limits(usize::MAX, None),
             &mut expected,
@@ -396,7 +405,7 @@ pub async fn policy_changed_wakes_a_parked_session_that_rejudges<B: PolicyBacken
     fill(backend, &store).await?;
     let (me, other) = (principal(0), principal(1));
     let routes = LogRoutes {
-        parts: [(part(0), 0)].into(),
+        parts: [(part(0), Cursor::whole(0))].into(),
         objects: default(),
     };
     let head = PartStoreServe::latest_rev(&store).await?;
@@ -463,8 +472,8 @@ pub async fn grants_stamp_no_row_and_wake_polls_when_they_commit<B: Backend>(
     let head = harness.oracle.latest_rev();
     let me = principal(0);
     let routes = LogRoutes {
-        parts: [(part(0), 0)].into(),
-        objects: [(obj(0), 0)].into(),
+        parts: [(part(0), Cursor::whole(0))].into(),
+        objects: [(obj(0), Cursor::whole(0))].into(),
     };
     let hub = harness.store.long_poll();
     let park = |who: &PeerKey| {

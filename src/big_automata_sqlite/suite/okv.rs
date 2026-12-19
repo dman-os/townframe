@@ -12,6 +12,7 @@ use big_automata::okv::laws::Bytes;
 use big_automata::okv::laws::OkvStreams;
 use big_automata::okv::laws::{self};
 use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
 use big_automata::rev::laws::limits;
@@ -75,7 +76,8 @@ okv_laws!(
     revs_strictly_increase,
     rollback_leaves_no_trace,
     wakeups_follow_commit,
-    soft_limits,
+    hard_limits,
+    large_revision,
     get_reads_your_writes,
     tables_commit_together,
     consumer_cursors,
@@ -208,13 +210,13 @@ fn a_key_set_past_the_variable_limit_selects_its_members() -> Res<()> {
         table
             .read(
                 &Selector::Keys(asked),
-                0,
+                &Cursor::whole(0),
                 2,
                 limits(usize::MAX / 2, None),
                 &mut page,
             )
             .await?;
-        assert_eq!(page.through, 2);
+        assert_eq!(page.through, Cursor::whole(2));
         assert_eq!(page.entries.len(), usize::try_from(KEYS / 2)?);
         // Revision 1 holds the puts in key order, then revision 2 the tombstone.
         let tombstone = page.entries.last().expect("a tombstone");

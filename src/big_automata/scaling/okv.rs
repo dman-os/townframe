@@ -10,6 +10,7 @@ use crate::okv::Selector;
 use crate::okv::laws::Bytes;
 use crate::okv::memory::MemoryDb;
 use crate::okv::memory::MemoryOkv;
+use crate::rev::Cursor;
 use crate::rev::Page;
 use crate::rev::RevSource;
 use crate::rev::laws::limits;
@@ -86,11 +87,11 @@ fn okv_log_paging_is_linear() {
         let latest = block_on(table.latest_rev()).expect("latest");
         let mut page = Page::default();
         measure(|| {
-            let mut after = 0;
-            while after < latest {
-                block_on(table.read(&Selector::All, after, latest, limits(256, None), &mut page))
+            let mut after = Cursor::whole(0);
+            while !after.is_past(latest) {
+                block_on(table.read(&Selector::All, &after, latest, limits(256, None), &mut page))
                     .expect("read");
-                after = page.through;
+                after = page.through.clone();
             }
         })
         .1

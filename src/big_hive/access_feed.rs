@@ -116,6 +116,7 @@ use crate::HivePartStore;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Cursor;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::part::ObjPayload;
@@ -158,7 +159,7 @@ pub fn access_subject(obj: &ObjKey) -> Option<Identifier> {
 /// revision, which the caller gives the stream.
 pub fn access_selector() -> LogSelector {
     LogSelector::Routes(LogRoutes {
-        parts: [(access_part(), 0)].into_iter().collect(),
+        parts: [(access_part(), Cursor::whole(0))].into_iter().collect(),
         objects: BTreeMap::new(),
     })
 }

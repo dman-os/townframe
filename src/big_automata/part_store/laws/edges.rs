@@ -1,4 +1,5 @@
-//! The edges of bucket order: what a listing does at the last bucket of a level.
+//! The edges of bucket order (what a listing does at the last bucket of a level) and of page size
+//! (a revision bigger than a page).
 
 use super::*;
 
@@ -115,5 +116,71 @@ pub async fn a_listing_ends_at_the_last_bucket_of_a_level<B: Backend>(backend: &
         Some(&top),
         "deepest index u16::MAX orders last"
     );
+    Ok(())
+}
+
+/// One revision ten times a page's entry limit is ten pages, each within the limit, whatever the
+/// read: the whole log, a part route and an authorized read of the part. Paged from the start
+/// each reaches the end of the revision with every row once, and the page that ends inside the
+/// revision resumes from its own cursor.
+pub async fn a_revision_ten_times_the_page_pages_out_and_converges<B: Backend>(
+    backend: &B,
+) -> Res<()> {
+    const CAP: usize = 3;
+    let objs: Vec<ObjKey> = (0..10 * CAP as u8)
+        .map(|index| ObjKey::new(&[index]))
+        .collect();
+    let mut harness = Harness::open_over(backend, objs.clone()).await?;
+    harness
+        .commit(vec![
+            PartWrite::SetPayloads(objs.iter().map(|obj| (obj.clone(), payload(1))).collect()),
+            PartWrite::AddMembers(objs.iter().map(|obj| (obj.clone(), part(0))).collect()),
+            grant(&[(0, 0)]),
+        ])
+        .await?;
+    let page_limits = limits(CAP, None);
+    let routes = LogRoutes {
+        parts: [(part(0), Cursor::whole(0))].into(),
+        objects: default(),
+    };
+
+    for selector in [LogSelector::All, LogSelector::Routes(routes.clone())] {
+        let mut at = Cursor::whole(0);
+        let mut pages = 0;
+        let mut swept = Vec::new();
+        while !at.is_past(1) {
+            let page = harness.read_from(&selector, &at, 1, page_limits).await?;
+            assert!(page.entries.len() <= CAP);
+            pages += 1;
+            at = page.through.clone();
+            swept.extend(page.entries);
+        }
+        assert_eq!(pages, 10, "{selector:?}");
+        assert_eq!(swept.len(), objs.len());
+        assert_eq!(
+            swept
+                .iter()
+                .map(|entry| match &entry.key {
+                    LogKey::Member { obj, .. } => obj.clone(),
+                })
+                .collect::<BTreeSet<_>>(),
+            objs.iter().cloned().collect()
+        );
+    }
+
+    let mut at = Cursor::whole(0);
+    let mut pages = 0;
+    let mut rows = 0;
+    while !at.is_past(1) {
+        let page = harness
+            .read_authorized_from(&principal(0), &routes, &at, 1, page_limits)
+            .await?;
+        assert_eq!(page.parts, vec![ReadVerdict::Permitted]);
+        assert!(page.rows.entries.len() <= CAP);
+        pages += 1;
+        rows += page.rows.entries.len();
+        at = page.rows.through.clone();
+    }
+    assert_eq!((pages, rows), (10, objs.len()));
     Ok(())
 }

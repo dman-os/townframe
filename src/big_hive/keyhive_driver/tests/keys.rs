@@ -708,3 +708,220 @@ async fn a_batch_prepared_while_another_preparation_applies_is_prepared_again_no
     })
     .await;
 }
+
+/// Old big_repo's checkpoint resolved a conflicted CGKA root by minting an update, and two
+/// writers that both saw the conflict minted concurrent updates again, forever (150+ ops on one
+/// document), until the lowest issuer alone resolved it (`establish_pcs_root`). big_hive has no
+/// such trigger: a checkpoint is due by [`uncovered_heads`], a rule over the operation graph that
+/// an update after both an add and a head's epoch satisfies for good, whoever wrote it and
+/// however many concurrent updates there are. This runs the worst case on real keyhive: two
+/// editors each rotate and write while the founder adds a reader, all three concurrent; they
+/// exchange everything, so the heads are due and both editors see a conflicted root; then both
+/// write the checkpoint at once, every round, until nothing is due. It must settle after the
+/// first round with the same few updates, not grow.
+#[tokio::test]
+async fn two_editors_writing_checkpoints_at_once_settle_in_one_round() {
+    let founder = peer().await;
+    let editors = [peer().await, peer().await];
+    let reader = peer().await;
+    let everyone = [&founder, &editors[0], &editors[1], &reader];
+    for from in everyone {
+        for to in everyone {
+            if from.id() != to.id() {
+                for event in introduction(from).await {
+                    to.receive_static_event(event).await.unwrap();
+                }
+            }
+        }
+    }
+    let doc = founder
+        .generate_doc(vec![], nonempty::nonempty![[0; 32]])
+        .await
+        .expect("the founder founds a document");
+    for editor in &editors {
+        founder
+            .add_member(editor.id(), doc, Power::Edit)
+            .await
+            .expect("the founder adds an editor");
+        sync(&founder, editor).await;
+    }
+    sync(&editors[0], &editors[1]).await;
+    sync(&editors[1], &editors[0]).await;
+    sync(&editors[0], &founder).await;
+    sync(&editors[1], &founder).await;
+
+    // concurrent: the reader's add, and each editor's rotation and write
+    founder
+        .add_member(reader.id(), doc, Power::Read)
+        .await
+        .expect("the founder adds the reader");
+    let mut heads = Vec::new();
+    let mut sealed = Vec::new();
+    for (index, editor) in editors.iter().enumerate() {
+        editor
+            .force_pcs_update(doc)
+            .await
+            .expect("the editor rotates its key");
+        let change = Author::new().change(&format!("w{index}"));
+        let (written, _) = editor
+            .try_encrypt_content_keyed(doc, change.head.as_bytes(), &[], &change.bytes)
+            .await
+            .expect("the editor writes");
+        let origin: [u8; 32] = *written
+            .encrypted_content()
+            .group_secret_origin_hash
+            .raw
+            .as_bytes();
+        heads.push((change.head, origin));
+        sealed.push(written.encrypted_content().clone());
+    }
+    let exchange = async || {
+        for _ in 0..2 {
+            for from in everyone {
+                for to in everyone {
+                    if from.id() != to.id() {
+                        sync(from, to).await;
+                    }
+                }
+            }
+        }
+    };
+    exchange().await;
+    // each editor holds the other's head, whose key a checkpoint over it needs
+    for (editor, other) in [(&editors[0], 1), (&editors[1], 0)] {
+        editor
+            .try_decrypt_content(doc, &sealed[other])
+            .await
+            .expect("an editor opens the other editor's head");
+    }
+    let updates = async |peer: &super::world::Peer| {
+        peer.cgka_ops_for_doc(&doc)
+            .await
+            .expect("the peer holds the document's operations")
+            .len()
+    };
+    let before = updates(&editors[0]).await;
+
+    let mut written = Vec::new();
+    for round in 0.. {
+        // every editor decides from the same converged state, then all of them write at once
+        let mut due_any = false;
+        for editor in &editors {
+            let ops = editor
+                .cgka_ops_for_doc(&doc)
+                .await
+                .expect("the editor holds the document's operations");
+            let due = uncovered_heads(&ops, &heads);
+            if due.is_empty() {
+                continue;
+            }
+            due_any = true;
+            let predecessors: BTreeSet<_> = ops
+                .iter()
+                .flat_map(|op| op.payload().predecessors().iter().copied())
+                .collect();
+            let epoch: BTreeSet<[u8; 32]> = ops
+                .iter()
+                .map(|op| op.digest())
+                .filter(|digest| !predecessors.contains(digest))
+                .map(|digest| *digest.raw.as_bytes())
+                .collect();
+            let checkpoint = crate::cipher::checkpoint_of(&epoch, due);
+            let parents: Vec<Ref> = checkpoint.parents.iter().map(|id| *id.as_bytes()).collect();
+            editor
+                .try_encrypt_content(doc, checkpoint.head.as_bytes(), &parents, &checkpoint.bytes)
+                .await
+                .expect("an editor that holds the heads writes the checkpoint");
+            written.push((round, checkpoint.head));
+        }
+        if !due_any {
+            break;
+        }
+        assert!(
+            round < 3,
+            "checkpoints are still due after {round} rounds of both editors writing: {written:?}"
+        );
+        exchange().await;
+    }
+    let after = updates(&editors[0]).await;
+    assert_eq!(
+        written.iter().map(|(round, _)| *round).collect::<Vec<_>>(),
+        vec![0, 0],
+        "both editors wrote in the first round and nobody after it"
+    );
+    assert!(
+        after <= before + 2,
+        "each editor's checkpoint rotates once and nothing else does: {before} operations became {after}"
+    );
+}
+
+/// The same change written twice, with a membership change between: keyhive derives a different
+/// key for the same content reference under the new epoch, and both writes commit. The tree
+/// holds the first ciphertext (a commit it already holds is not stored again), so the content
+/// key kept for the reference must be the first one, the key of the ciphertext that is stored;
+/// the second ciphertext is never stored, and its key is not the stored content's. A store that
+/// kept the latest key would pair the stored ciphertext with a key that does not open it.
+#[tokio::test]
+async fn a_change_written_again_under_a_later_epoch_keeps_the_key_of_the_ciphertext_the_tree_holds()
+{
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let exec = executor(&world);
+    let change = Author::new().change("w");
+    driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        handle.ingest(SOURCE, &intro).await.unwrap();
+
+        let first = handle
+            .prepare_encrypt(DOC, vec![change.clone()])
+            .await
+            .unwrap();
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &first))
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(first.token, true);
+
+        // the epoch moves, and the same change is written again under it
+        handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(scene.doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        let second = handle
+            .prepare_encrypt(DOC, vec![change.clone()])
+            .await
+            .unwrap();
+        let [(_, first_ref, first_key)] = &first.rows.content_keys[..] else {
+            panic!("one content key");
+        };
+        let [(_, second_ref, second_key)] = &second.rows.content_keys[..] else {
+            panic!("one content key");
+        };
+        assert_eq!(first_ref, second_ref, "the same content reference");
+        assert_ne!(
+            first_key, second_key,
+            "a new epoch derives a new key for it, which is why the store must say which one stands"
+        );
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &second))
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(second.token, true);
+
+        // what the tree holds is the first ciphertext, and the key kept opens it
+        let opened = handle
+            .decrypt(DOC, vec![sealed(&change, &first)])
+            .await
+            .unwrap();
+        assert_eq!(opened, vec![Opened::Plain(change.bytes.clone())]);
+    })
+    .await;
+}

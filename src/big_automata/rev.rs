@@ -6,6 +6,11 @@
 //! stateless `read` of one bounded window into a caller-owned [`Page`], and `watch`, a handle on
 //! the latest committed rev that the source moves from its commit path.
 //!
+//! Rows are ordered by `(rev, key)` and a read is positioned by a [`Cursor`] in that order, so a
+//! page is hard-capped by its [`Limits`] and a revision bigger than a page spans several. A
+//! consumer that needs a whole revision (to apply it atomically) buffers until a page's `through`
+//! is past it ([`Cursor::is_past`]); one that applies row by row has nothing to do.
+//!
 //! Nobody writes a reader. [`RevStream`] is the single consumer: it replays up to the rev it
 //! captured on its first read, then follows commits, handing out pages into a buffer the caller
 //! reuses. Projections are built with [`RevSourceExt::map`] and [`RevSourceExt::filter_map`]
@@ -17,6 +22,7 @@ use tokio::sync::watch;
 
 use crate::interlude::*;
 
+pub use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 
 /// The latest row of one key, written by the batch at `rev`.
@@ -32,43 +38,106 @@ pub struct Entry<K, V> {
 /// `entries` and fills them, so the vector's capacity is kept. Pages are deliberately not
 /// `Clone`; hold on to the entries you need, not the page.
 ///
-/// - `entries` are in `(rev, key)` order and a page never splits a revision: it holds all of a
-///   revision's matching rows or none of them.
-/// - `through` is the read's progress: every key whose *current* row has a rev in
-///   `(after, through]` and matches the selector is in this page or an earlier one.
-///   Completeness is about the latest state per key, so a key overwritten while a stream is
+/// - `entries` are in `(rev, key)` order and within the read's [`Limits`]. A revision bigger than
+///   a page spans several: its rows are in one page, or split between consecutive ones at a key.
+/// - `through` is the read's progress: every key whose *current* row is after the read's `after`
+///   cursor and at or before `through`, and matches the selector, is in this page or an earlier
+///   one. Completeness is about the latest state per key, so a key overwritten while a stream is
 ///   replaying turns up later, at its new rev.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page<K, V> {
     pub entries: Vec<Entry<K, V>>,
-    pub through: Rev,
+    pub through: Cursor<K>,
 }
 
 impl<K, V> Default for Page<K, V> {
     fn default() -> Self {
         Self {
             entries: default(),
-            through: 0,
+            through: Cursor::whole(0),
         }
     }
 }
 
 impl<K, V> Page<K, V> {
-    /// The page's atomic revisions, each as the contiguous slice of its entries, oldest first.
-    /// Entries are already grouped by rev, so this only finds the boundaries.
+    /// The page's rows grouped by revision, each as the contiguous slice of its entries, oldest
+    /// first. Entries are already grouped by rev, so this only finds the boundaries. The first and
+    /// last group may be a part of their revision (see [`Page`]).
     pub fn revisions(&self) -> impl Iterator<Item = &[Entry<K, V>]> {
         self.entries.chunk_by(|left, right| left.rev == right.rev)
     }
 }
 
-/// Bounds on one read. Both are soft by exactly one revision: a page goes past a bound only when
-/// its first revision alone does, and then that revision is the whole page. Otherwise a page
-/// holds as many whole revisions as fit under both bounds.
+/// Bounds on one read. A page never exceeds either: it holds as many rows as fit under both, in
+/// `(rev, key)` order, and a revision that does not fit continues on the next page.
+///
+/// The one exception is irreducible: a row is never split, so a page's first row goes in even if
+/// it alone costs more than `max_bytes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_entries: NonZeroUsize,
     /// What an entry costs is the source's to define (okv charges key plus value bytes).
     pub max_bytes: Option<NonZeroUsize>,
+}
+
+/// Fills a [`Page`] under [`Limits`]: a source offers the rows past the read's cursor in `(rev,
+/// key)` order, then says how the rows ran out. A source reads one row more than the page can
+/// hold, to know whether the page ends the window.
+///
+/// A row is never split, so a single row costing more than `max_bytes` is a page of its own: the
+/// first row of a page always goes in, whatever it costs, which is what lets every read make
+/// progress.
+///
+/// For each row: [`has_room`](Self::has_room), then [`push`](Self::push), or
+/// [`cut`](Self::cut) with the row's rev when it does not fit. When the rows run out first,
+/// [`finish`](Self::finish).
+pub struct Filler<'a, K, V> {
+    page: &'a mut Page<K, V>,
+    limits: Limits,
+    bytes: usize,
+}
+
+impl<'a, K: Clone, V> Filler<'a, K, V> {
+    /// Start filling `page`, which is cleared.
+    pub fn new(page: &'a mut Page<K, V>, limits: Limits) -> Self {
+        page.entries.clear();
+        Self {
+            page,
+            limits,
+            bytes: 0,
+        }
+    }
+
+    /// Whether a row costing `cost` may join the page. The first row always may.
+    pub fn has_room(&self, cost: usize) -> bool {
+        self.page.entries.is_empty()
+            || (self.page.entries.len() < self.limits.max_entries.get()
+                && self.bytes.saturating_add(cost)
+                    <= self.limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get))
+    }
+
+    /// Add a row that [`has_room`](Self::has_room) accepted.
+    pub fn push(&mut self, entry: Entry<K, V>, cost: usize) {
+        debug_assert!(self.has_room(cost), "a row pushed past the page's limits");
+        self.bytes = self.bytes.saturating_add(cost);
+        self.page.entries.push(entry);
+    }
+
+    /// The page is full and a row at `next_rev` is left: the page's `through` is its last row,
+    /// or the end of that row's revision when the next row opens another.
+    pub fn cut(self, next_rev: Rev) {
+        let last = self.page.entries.last().expect(ERROR_IMPOSSIBLE);
+        self.page.through = if last.rev == next_rev {
+            Cursor::within(last.rev, last.key.clone())
+        } else {
+            Cursor::whole(last.rev)
+        };
+    }
+
+    /// No row is left in the window: the page reaches `until`.
+    pub fn finish(self, until: Rev) {
+        self.page.through = Cursor::whole(until);
+    }
 }
 
 /// A source of revisioned rows: the contract every store, table or projection implements.
@@ -78,7 +147,7 @@ pub struct Limits {
 /// three questions consistently with its commits:
 ///
 /// - `latest_rev`: the rev of the last committed batch.
-/// - `read`: one bounded window `(after, until]`, filled into the caller's page.
+/// - `read`: one bounded window after a cursor, up to `until`, filled into the caller's page.
 /// - `watch`: a [`RevWatch`] the source moves to each new rev from its commit path, after the
 ///   commit is visible to `read` and never for a batch that rolled back.
 ///
@@ -86,26 +155,29 @@ pub struct Limits {
 /// single-threaded web node alike (browser handles are wrapped with `SendWrapper` at the
 /// adapter edge). Dispatch is static: a source is a generic parameter, never a trait object.
 pub trait RevSource {
-    type Key: Send;
+    type Key: Send + Sync;
     type Value: Send;
     /// Which keys a read is about. Sources pick their own shape.
     type Selector: Send + Sync;
 
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send;
 
-    /// Clear `page` and fill it with the current rows of the selected keys whose rev is in
-    /// `(after, until]`, bounded by `limits` (see [`Page`] and [`Limits`] for the shape).
+    /// Clear `page` and fill it with the current rows of the selected keys after the `after`
+    /// cursor and with a rev at most `until`, in `(rev, key)` order, bounded by `limits` (see
+    /// [`Page`] and [`Limits`] for the shape).
     ///
-    /// `page.through` is `until` when the page holds every matching row up to `until` (an empty
-    /// page then reports progress over a window with nothing selected), and otherwise the rev
-    /// of the page's last entry.
+    /// `page.through` is `Cursor::whole(until)` when the page holds every matching row up to
+    /// `until` (an empty page then reports progress over a window with nothing selected), and
+    /// otherwise the cursor of the page's last entry: inside its revision, or the end of it when
+    /// the next row opens another.
     ///
-    /// The caller guarantees `after < until` and that `until` is a rev it saw committed (from
+    /// The caller guarantees that `after` is before the end of `until` (`after.rev < until`, or
+    /// `after.rev == until` inside it) and that `until` is a rev it saw committed (from
     /// `latest_rev` or the watch); a source may assert both.
     fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,
@@ -164,19 +236,22 @@ impl RevWatch {
 pub struct RevStream<S: RevSource> {
     source: S,
     selector: S::Selector,
-    /// Progress: everything selected at or below this has been handed out.
-    after: Rev,
+    /// Progress: everything selected at or before this has been handed out.
+    after: Cursor<S::Key>,
     snapshot_rev: Option<Rev>,
     watch: RevWatch,
 }
 
-impl<S: RevSource> RevStream<S> {
+impl<S: RevSource> RevStream<S>
+where
+    S::Key: Clone + Ord,
+{
     pub fn new(source: S, selector: S::Selector, after: Rev) -> Self {
         let watch = source.watch();
         Self {
             source,
             selector,
-            after,
+            after: Cursor::whole(after),
             snapshot_rev: None,
             watch,
         }
@@ -190,7 +265,7 @@ impl<S: RevSource> RevStream<S> {
     /// Whether the replay is done: every page from here on is live.
     pub fn caught_up(&self) -> bool {
         self.snapshot_rev
-            .is_some_and(|snapshot_rev| self.after >= snapshot_rev)
+            .is_some_and(|snapshot_rev| self.after.is_past(snapshot_rev))
     }
 
     /// Fill `page` with the next window. Returns once the page advances `through`, waiting for
@@ -208,26 +283,29 @@ impl<S: RevSource> RevStream<S> {
                 snapshot_rev
             }
         };
-        let until = if self.after < snapshot_rev {
+        let until = if !self.after.is_past(snapshot_rev) {
             snapshot_rev
+        } else if self.after.key.is_some() {
+            // Inside a revision: the rest of it is committed, so there is nothing to wait for.
+            self.watch.latest().max(self.after.rev)
         } else {
             let latest = self.watch.latest();
-            if latest > self.after {
+            if latest > self.after.rev {
                 latest
             } else {
-                self.watch.wait_past(self.after).await
+                self.watch.wait_past(self.after.rev).await
             }
         };
         self.source
-            .read(&self.selector, self.after, until, limits, page)
+            .read(&self.selector, &self.after, until, limits, page)
             .await?;
         assert!(
-            page.through > self.after && page.through <= until,
-            "source read of ({after}, {until}] reported through {through}",
-            after = self.after,
-            through = page.through,
+            page.through.cmp(&self.after).is_gt() && page.through.rev <= until,
+            "source read after rev {after} until {until} reported through rev {through}",
+            after = self.after.rev,
+            through = page.through.rev,
         );
-        self.after = page.through;
+        self.after = page.through.clone();
         Ok(())
     }
 }
@@ -300,7 +378,7 @@ impl<S, F> Projection<S, F> {
     async fn read<W>(
         &self,
         selector: &S::Selector,
-        after: Rev,
+        after: &Cursor<S::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<S::Key, W>,
@@ -324,7 +402,7 @@ impl<S, F> Projection<S, F> {
             .read(selector, after, until, limits, &mut scratch)
             .await?;
         page.entries.clear();
-        page.through = scratch.through;
+        page.through = std::mem::take(&mut scratch.through);
         page.entries
             .extend(scratch.entries.drain(..).filter_map(step));
         surelock::key::lock_scope(|key| {
@@ -354,7 +432,7 @@ where
     fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,
@@ -396,7 +474,7 @@ where
     fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,
@@ -437,7 +515,7 @@ where
     fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,
@@ -465,7 +543,7 @@ impl<S: RevSource + Sync> RevSource for Arc<S> {
     fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,

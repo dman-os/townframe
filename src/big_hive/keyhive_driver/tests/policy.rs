@@ -9,6 +9,7 @@ use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::Verdict;
+use big_automata::rev::Cursor;
 use big_automata_rpc_core::PeerKey;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
@@ -89,7 +90,7 @@ async fn a_revocation_wakes_a_parked_session_which_is_then_denied() {
         let hub = world.parts.long_poll();
         let mut interests = Vec::new();
         LogRoutes {
-            parts: [(part.clone(), 0)].into(),
+            parts: [(part.clone(), Cursor::whole(0))].into(),
             objects: Default::default(),
         }
         .interests_into(&PeerKey::new(&them.to_bytes()), &mut interests);

@@ -1143,10 +1143,12 @@ impl<D: SqliteDb> Peers<D> {
         );
         let protocol = Arc::new(subduction_keyhive::KeyhiveProtocol::new(
             // The one async mutex that stays: the fork's `KeyhiveProtocol::new` takes its access as
-            // an `Arc<async_lock::Mutex<_>>`, to serialize its own calls into it. The hive's
-            // access is a cheap handle to the keyhive driver's loop, which does its own
-            // serializing, so this guards nothing of the hive's. (The old runtime handed the
-            // protocol its keyhive directly, `big_repo/runtime2/native.rs:2198-2203`.)
+            // an `Arc<async_lock::Mutex<_>>`. The fork takes the guard to copy the handle out (it is
+            // a cheap `Dupe`) and does not hold it across a call into it (audit F2, lane 162: one
+            // peer's ingest, an exclusive operation of the driver, no longer queues the reads of
+            // every other peer behind it); the driver does its own serializing, so this guards
+            // nothing of the hive's. (The old runtime handed the protocol its keyhive directly,
+            // `big_repo/runtime2/native.rs:2198-2203`.)
             Arc::new(async_lock::Mutex::new(access.dupe())),
             NoStorage,
             KeyhivePeerId::from_bytes(*us.as_bytes()),

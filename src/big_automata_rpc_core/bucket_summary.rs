@@ -11,8 +11,10 @@ pub struct BucketSummary {
     pub id: BuckId,
     pub len: u32,
     pub live_count: u32,
-    // live_fp, dead_fp
-    pub fp: (BucketFingerprint, BucketFingerprint),
+    /// Over the live members, each by its key and payload digest.
+    pub live_fp: BucketFingerprint,
+    /// Over the removed members, each by its key alone.
+    pub dead_fp: BucketFingerprint,
     pub changed_at: Rev,
 }
 
@@ -119,7 +121,8 @@ impl BucketSummaryState {
             id,
             len: self.live_count + self.dead_count,
             live_count: self.live_count,
-            fp: (self.live_fp, self.dead_fp),
+            live_fp: self.live_fp,
+            dead_fp: self.dead_fp,
             changed_at: self.changed_at,
         }
     }

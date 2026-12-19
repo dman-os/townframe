@@ -14,6 +14,7 @@ use crate::part_store::PartStoreWrite;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::MemoryPartStore;
+use crate::rev::Cursor;
 use crate::rev::laws::limits;
 
 const SMALL: usize = 10_000;
@@ -79,23 +80,23 @@ fn part_store_log_paging_is_linear() {
         let store = filled(n);
         let latest = block_on(store.latest_rev()).expect("latest");
         let routes = LogRoutes {
-            parts: [(part(0), 0)].into(),
+            parts: [(part(0), Cursor::whole(0))].into(),
             objects: default(),
         };
         let mut page = AuthorizedPage::default();
         measure(|| {
-            let mut after = 0;
-            while after < latest {
+            let mut after = Cursor::whole(0);
+            while !after.is_past(latest) {
                 block_on(store.read_authorized(
                     &principal(0),
                     &routes,
-                    after,
+                    &after,
                     latest,
                     limits(256, None),
                     &mut page,
                 ))
                 .expect("read");
-                after = page.rows.through;
+                after = page.rows.through.clone();
             }
         })
         .1

@@ -77,6 +77,8 @@ use crate::sync::object_jobs::Settlement;
 use crate::sync::object_jobs::Want;
 use crate::sync::strategy::PeerPartStrat;
 use crate::sync::strategy::decide_peer_strat;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::part::Generation;
@@ -89,6 +91,7 @@ use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
@@ -327,10 +330,10 @@ pub(crate) struct PeerSync {
     /// Every wanted part, with the last sync fact emitted for it (law 13).
     parts: BTreeMap<PartKey, bool>,
     /// Every wanted object route, with its session cursor (law 5).
-    objects: BTreeMap<ObjKey, Rev>,
+    objects: BTreeMap<ObjKey, Cursor<LogKey>>,
     /// The `resume` of the last answer for a part route if it drained, until a later answer
     /// or a reset says otherwise.
-    drained: BTreeMap<PartKey, Rev>,
+    drained: BTreeMap<PartKey, Cursor<LogKey>>,
     /// Parts whose sync fact may have changed since the last flush.
     touched: BTreeSet<PartKey>,
     outbox: Vec<PeerCommand>,
@@ -351,8 +354,8 @@ fn route_cursor(
     route: &Route,
     lifecycle: &PartLifecycle,
     cursor: &CursorSyncMachine,
-    objects: &BTreeMap<ObjKey, Rev>,
-) -> Option<Rev> {
+    objects: &BTreeMap<ObjKey, Cursor<LogKey>>,
+) -> Option<Cursor<LogKey>> {
     match route {
         Route::Part { part_key } => match lifecycle.phase(part_key)? {
             Phase::Cursor | Phase::Walking => {
@@ -360,18 +363,18 @@ fn route_cursor(
             }
             Phase::Deciding | Phase::Unanswered => None,
         },
-        Route::Object { obj_key } => objects.get(obj_key).copied(),
+        Route::Object { obj_key } => objects.get(obj_key).cloned(),
     }
 }
 
 /// The cursor `request` asked target `id` from. A request lists its targets by id.
-fn asked_from(request: &PageSession, id: TargetId) -> Option<Rev> {
-    debug_assert!(request.targets.is_sorted_by_key(|(id, _)| *id));
+fn asked_from(request: &PageSession, id: TargetId) -> Option<&Cursor<LogKey>> {
+    debug_assert!(request.targets.is_sorted_by_key(|cursor| cursor.target));
     request
         .targets
-        .binary_search_by_key(&id, |(id, _)| *id)
+        .binary_search_by_key(&id, |cursor| cursor.target)
         .ok()
-        .map(|at| request.targets[at].1)
+        .map(|at| &request.targets[at].cursor)
 }
 
 /// A bucket listing the walk's machine can take without asserting: in order from `offset`,
@@ -481,7 +484,7 @@ impl PeerSync {
         }
         for obj in added_objects {
             if !self.objects.contains_key(obj) {
-                self.objects.insert(obj.clone(), 0);
+                self.objects.insert(obj.clone(), Cursor::whole(0));
                 self.client.want(Route::Object {
                     obj_key: obj.clone(),
                 });
@@ -715,18 +718,28 @@ impl PeerSync {
     /// the request and the page, never the current routes: a target whose route was dropped
     /// since is legitimate (its events are skipped when applied).
     fn page_violates(&self, request: &PageSession, page: &SessionPage) -> bool {
-        let windows: Map<TargetId, (Rev, Rev)> = page
+        let windows: Map<TargetId, (&Cursor<LogKey>, &Cursor<LogKey>)> = page
             .verdicts
             .iter()
-            .filter_map(|(id, verdict)| match verdict {
-                Verdict::Events { resume, .. } => Some((*id, (asked_from(request, *id)?, *resume))),
-                Verdict::Refused | Verdict::GenerationChanged => None,
-            })
+            .filter_map(
+                |TargetVerdict {
+                     target: id,
+                     verdict,
+                 }| match verdict {
+                    Verdict::Events { resume, .. } => {
+                        Some((*id, (asked_from(request, *id)?, resume)))
+                    }
+                    Verdict::Refused | Verdict::GenerationChanged => None,
+                },
+            )
             .collect();
+        // An event carries its rev and not its row's key, so it is judged by rev: inside the
+        // window when its revision is the asked cursor's own (which it is inside of) or later,
+        // and not after the resume's.
         let inside = |id: &TargetId, rev: Rev| {
-            windows
-                .get(id)
-                .is_some_and(|(asked, resume)| *asked < rev && rev <= *resume)
+            windows.get(id).is_some_and(|(asked, resume)| {
+                (rev > asked.rev || (rev == asked.rev && asked.key.is_some())) && rev <= resume.rev
+            })
         };
         page.events.iter().any(|event| match event {
             PageEvent::Changed { rev, targets, .. } => {
@@ -761,6 +774,7 @@ impl PeerSync {
                 matches!(outcome, TargetOutcome::Advance { .. })
                     && asked_from(request, *id)
                         == route_cursor(route, &self.lifecycle, &self.cursor, &self.objects)
+                            .as_ref()
             })
             .map(|(id, ..)| *id)
             .collect();
@@ -825,16 +839,20 @@ impl PeerSync {
             }
         }
         self.cursor_commands(cursor_cmds);
+        let mut advance_cmds = vec![];
         let mut refused = false;
         for (id, route, outcome) in outcomes {
             match (route, outcome) {
                 (Route::Part { part_key }, TargetOutcome::Advance { resume, drained })
                     if fresh.contains(id) =>
                 {
-                    self.cursor
-                        .advance_part_replay_cursor(part_key.clone(), *resume);
+                    self.cursor.advance_part_replay_cursor(
+                        part_key.clone(),
+                        resume.clone(),
+                        &mut advance_cmds,
+                    );
                     if *drained {
-                        self.drained.insert(part_key.clone(), *resume);
+                        self.drained.insert(part_key.clone(), resume.clone());
                     } else {
                         self.drained.remove(part_key);
                     }
@@ -843,8 +861,10 @@ impl PeerSync {
                 (Route::Object { obj_key }, TargetOutcome::Advance { resume, .. })
                     if fresh.contains(id) =>
                 {
-                    if let Some(cursor) = self.objects.get_mut(obj_key) {
-                        *cursor = (*cursor).max(*resume);
+                    if let Some(cursor) = self.objects.get_mut(obj_key)
+                        && resume.cmp(cursor).is_gt()
+                    {
+                        *cursor = resume.clone();
                     }
                 }
                 // Law 15 (via `PartLifecycle` law 11): the part is another generation than the
@@ -871,6 +891,7 @@ impl PeerSync {
                 (_, TargetOutcome::Advance { .. }) => {}
             }
         }
+        self.cursor_commands(advance_cmds);
         // the refused routes are blocked: they come back on the ladder, once per round
         if refused {
             self.blocked_pacer.fail(&self.config);
@@ -1274,11 +1295,12 @@ impl PeerSync {
             && self.client.is_acked(&Route::Part {
                 part_key: part.clone(),
             })
-            && self.drained.get(part).copied()
+            && self.drained.get(part)
                 == self
                     .lifecycle
                     .cursor(part)
                     .map(|applied| self.cursor.part_replay_cursor(part, applied))
+                    .as_ref()
             && self.cursor.is_settled(part)
             && !self.jobs.part_outstanding(part)
     }

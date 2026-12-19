@@ -13,10 +13,20 @@
 //!
 //! | Event | Kept iff |
 //! |---|---|
-//! | delegation | its subject is in the reach |
-//! | revocation | the subject of the delegation it revokes is in the reach (found in the batch, or in Keyline) |
+//! | delegation | its subject is in the reach, or is a member group of something in it (below) |
+//! | revocation | the subject of the delegation it revokes is in the reach or a member group of it (found in the batch, or in Keyline) |
 //! | CGKA operation | its document is in the reach |
 //! | prekey operation | its issuer is *known*: the individual, the session's peer, a party to a kept delegation or CGKA operation of the batch, or an individual that already holds prekey rows here |
+//!
+//! **Member chains.** A document held by a direct grant can have a group among its members, and
+//! the group members of its own. What a member does on the document is proved by the chain
+//! document -> group -> member, whose last delegations are about the group, a subject the
+//! individual has no standing over. They are kept as the document's member chain: a *member
+//! group* is a group with standing under something in the reach (its stored reach meets the reach,
+//! or a delegation of the batch makes it a member of a subject in the reach or of a member group,
+//! to a fixpoint), and a delegation about one is kept. The member groups are a set of their own and
+//! never extend the reach: a member's other memberships are not the individual's concern, and a
+//! stranger's group that a member also belongs to is connected to nothing the individual reaches.
 //!
 //! A dropped event is not lost: a round offers a peer what the peer may see and we do not hold, so
 //! an honest peer re-offers it once it belongs to the closure, and a peer never offers what we may
@@ -143,29 +153,108 @@ struct Inputs {
     pub held: BTreeSet<Identifier>,
     /// The subject of each stored delegation the batch's revocations name.
     pub revoked: BTreeMap<Digest<Delegation>, Identifier>,
+    /// The groups among [`Lookups::foreign`] whose stored reach meets the reach: member groups of
+    /// something the individual reaches, found by the caller's reads.
+    pub members: BTreeSet<Identifier>,
 }
 
-/// What the caller has to read before [`keep`]: the issuers of the batch's prekey operations and
-/// the delegations its revocations name (those it does not itself carry).
-fn lookups(events: &[StaticEvent<Ref>]) -> (BTreeSet<Identifier>, BTreeSet<Digest<Delegation>>) {
+/// What the caller has to read before [`keep`]: the issuers of the batch's prekey operations, the
+/// delegations its revocations name (those it does not itself carry), and the groups the batch
+/// may make member groups of the individual's subjects.
+struct Lookups {
+    issuers: BTreeSet<Identifier>,
+    revoked: BTreeSet<Digest<Delegation>>,
+    /// The subjects of the batch's delegations that the reach, extended by the batch, does not
+    /// hold. One of them can still be a member group of something the reach holds (it has standing
+    /// under it), and then its own delegations are the member chain that proves what its members
+    /// do there: the caller reads each one's stored reach and keeps those that meet [`Self::reach`].
+    foreign: BTreeSet<Identifier>,
+    /// The individual's reach extended by the batch ([`extend`]).
+    reach: BTreeSet<Identifier>,
+}
+
+/// `reach` extended by the batch's own delegations until nothing moves: a delegation whose audience
+/// is in the reach puts its subject there. This direction only, from audience to subject: what a
+/// member belongs to besides is not the individual's reach.
+fn extend(reach: &mut BTreeSet<Identifier>, parsed: &[Parsed]) {
+    loop {
+        let before = reach.len();
+        for event in parsed {
+            if let Parsed::Delegation {
+                subject, audience, ..
+            } = event
+                && reach.contains(audience)
+            {
+                reach.insert(*subject);
+            }
+        }
+        if reach.len() == before {
+            break;
+        }
+    }
+}
+
+/// The member groups of the reach: `members` and every audience of a delegation of the batch about
+/// a subject in the reach or in `members`, until nothing moves (a member group of a member group is
+/// one too). A set of its own that never extends the reach, or a member's other memberships would
+/// pull a stranger's groups in.
+fn descend(reach: &BTreeSet<Identifier>, members: &mut BTreeSet<Identifier>, parsed: &[Parsed]) {
+    loop {
+        let before = members.len();
+        for event in parsed {
+            if let Parsed::Delegation {
+                subject, audience, ..
+            } = event
+                && (reach.contains(subject) || members.contains(subject))
+            {
+                members.insert(*audience);
+            }
+        }
+        if members.len() == before {
+            break;
+        }
+    }
+}
+
+/// What [`keep`] needs read from the store for `events`, given `by` and its stored `reach`.
+fn lookups(
+    events: &[StaticEvent<Ref>],
+    by: Identifier,
+    mut reach: BTreeSet<Identifier>,
+) -> Lookups {
+    let parsed: Vec<Parsed> = events.iter().map(parse).collect();
     let (mut issuers, mut revoked, mut carried) =
         (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for event in events {
-        match parse(event) {
+    for event in &parsed {
+        match event {
             Parsed::Prekey { issuer } => {
-                issuers.insert(issuer);
+                issuers.insert(*issuer);
             }
             Parsed::Revocation { revoked: target } => {
-                revoked.insert(target);
+                revoked.insert(*target);
             }
             Parsed::Delegation { digest, .. } => {
-                carried.insert(digest);
+                carried.insert(*digest);
             }
             Parsed::Cgka { .. } => {}
         }
     }
     revoked.retain(|digest| !carried.contains(digest));
-    (issuers, revoked)
+    reach.insert(by);
+    extend(&mut reach, &parsed);
+    let foreign = parsed
+        .iter()
+        .filter_map(|event| match event {
+            Parsed::Delegation { subject, .. } if !reach.contains(subject) => Some(*subject),
+            _ => None,
+        })
+        .collect();
+    Lookups {
+        issuers,
+        revoked,
+        foreign,
+        reach,
+    }
 }
 
 /// The events of `events` that lie in the closure, in their order, and how many were dropped.
@@ -176,30 +265,15 @@ fn keep(events: Vec<StaticEvent<Ref>>, inputs: Inputs) -> (Vec<StaticEvent<Ref>>
         peer,
         held,
         mut revoked,
+        mut members,
     } = inputs;
     reach.insert(by);
     let parsed: Vec<Parsed> = events.iter().map(parse).collect();
-    // the batch's own delegations extend the reach until nothing moves
-    let delegations: Vec<(&Identifier, &Identifier)> = parsed
-        .iter()
-        .filter_map(|event| match event {
-            Parsed::Delegation {
-                subject, audience, ..
-            } => Some((subject, audience)),
-            _ => None,
-        })
-        .collect();
-    loop {
-        let before = reach.len();
-        for (subject, audience) in &delegations {
-            if reach.contains(*audience) {
-                reach.insert(**subject);
-            }
-        }
-        if reach.len() == before {
-            break;
-        }
-    }
+    // the batch's own delegations extend the reach until nothing moves, and make the member
+    // groups whose own delegations are the member chains of the subjects in it
+    extend(&mut reach, &parsed);
+    descend(&reach, &mut members, &parsed);
+    let in_scope = |subject: &Identifier| reach.contains(subject) || members.contains(subject);
     for event in &parsed {
         if let Parsed::Delegation {
             digest, subject, ..
@@ -221,15 +295,13 @@ fn keep(events: Vec<StaticEvent<Ref>>, inputs: Inputs) -> (Vec<StaticEvent<Ref>>
                 issuer,
                 ..
             } => {
-                let kept = reach.contains(subject);
+                let kept = in_scope(subject);
                 if kept {
                     known.extend([*audience, *issuer]);
                 }
                 kept
             }
-            Parsed::Revocation { revoked: target } => revoked
-                .get(target)
-                .is_some_and(|subject| reach.contains(subject)),
+            Parsed::Revocation { revoked: target } => revoked.get(target).is_some_and(&in_scope),
             Parsed::Cgka { doc, issuer, added } => {
                 let kept = reach.contains(doc);
                 if kept {
@@ -314,7 +386,19 @@ where
         .positive_reach_of(by)
         .await
         .map_err(fault)?;
-    let (issuers, targets) = lookups(&events);
+    let looked = lookups(&events, by, reach);
+    let (issuers, targets) = (&looked.issuers, &looked.revoked);
+    let mut members = BTreeSet::new();
+    for group in &looked.foreign {
+        let theirs = hive
+            .routed_keyline
+            .positive_reach_of(*group)
+            .await
+            .map_err(fault)?;
+        if !theirs.is_disjoint(&looked.reach) {
+            members.insert(*group);
+        }
+    }
     let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
     let held = inst
         .store
@@ -327,7 +411,7 @@ where
         .collect();
     reader.end().await.map_err(fault)?;
     let mut revoked = BTreeMap::new();
-    for target in targets {
+    for target in targets.iter().copied() {
         if let Some(Certificate::Delegation(delegation)) =
             Keyline::<Sendable>::get(&hive.routed_keyline, CertificateId::Delegation(target))
                 .await
@@ -344,10 +428,11 @@ where
         events,
         Inputs {
             by,
-            reach,
+            reach: looked.reach,
             peer: peer.unwrap_or(by),
             held,
             revoked,
+            members,
         },
     ))
 }
@@ -382,17 +467,28 @@ where
         .await
         .map_err(fault)?;
     let digests: Vec<_> = stored.iter().map(StaticEvent::digest).collect();
+    let looked = lookups(&stored, by, reach);
+    let mut members = BTreeSet::new();
+    for group in &looked.foreign {
+        let theirs = keyline_sqlite::positive_reach_in(&tx, *group)
+            .await
+            .map_err(fault)?;
+        if !theirs.is_disjoint(&looked.reach) {
+            members.insert(*group);
+        }
+    }
     let (kept, dropped) = keep(
         stored,
         Inputs {
             by,
-            reach,
+            reach: looked.reach,
             peer: by,
             held: BTreeSet::new(),
             // a pending revocation whose delegation is not pending with it names one this
             // store does not hold, which is why it waits: its subject is unknown, and unknown
             // is outside
             revoked: BTreeMap::new(),
+            members,
         },
     );
     if dropped == 0 {

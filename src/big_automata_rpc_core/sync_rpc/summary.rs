@@ -15,7 +15,11 @@ pub struct PartSummariesRequest {
 
 /// The summary of each asked part the asker may read. A part the asker may not read and a part
 /// the store does not know are both left out, so the answer never confirms that a part exists.
-pub type PartSummariesResponse = Map<PartKey, PartSummary>;
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartSummariesResponse {
+    pub summaries: Map<PartKey, PartSummary>,
+}
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(

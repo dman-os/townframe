@@ -454,12 +454,12 @@ fn law_5_a_retired_part_comes_back_fresh() {
     let mut machine = CursorSyncMachine::default();
     feed(&mut machine, touched(5, &o, std::slice::from_ref(&p)));
     sync_done(&mut machine, &o, 5);
-    machine.advance_part_replay_cursor(p.clone(), 9);
+    machine.advance_part_replay_cursor(p.clone(), Cursor::whole(9), &mut vec![]);
     machine.remove_part(p.clone());
 
     assert_eq!(
         machine.part_replay_cursor(&p, 0),
-        0,
+        Cursor::whole(0),
         "the replay cursor went with it"
     );
     assert_eq!(
@@ -526,16 +526,20 @@ fn law_9_replay_cursors_are_scheduling_state() {
     let mut machine = CursorSyncMachine::default();
     assert_eq!(
         machine.part_replay_cursor(&p, 4),
-        4,
+        Cursor::whole(4),
         "falls back to the applied cursor"
     );
-    machine.advance_part_replay_cursor(p.clone(), 9);
-    assert_eq!(machine.part_replay_cursor(&p, 4), 9);
-    machine.advance_part_replay_cursor(p.clone(), 6);
-    assert_eq!(machine.part_replay_cursor(&p, 4), 9, "never goes backwards");
+    machine.advance_part_replay_cursor(p.clone(), Cursor::whole(9), &mut vec![]);
+    assert_eq!(machine.part_replay_cursor(&p, 4), Cursor::whole(9));
+    machine.advance_part_replay_cursor(p.clone(), Cursor::whole(6), &mut vec![]);
+    assert_eq!(
+        machine.part_replay_cursor(&p, 4),
+        Cursor::whole(9),
+        "never goes backwards"
+    );
     assert_eq!(
         machine.part_replay_cursor(&p, 12),
-        12,
+        Cursor::whole(12),
         "never behind the applied cursor"
     );
 }
@@ -545,4 +549,65 @@ fn law_9_replay_cursors_are_scheduling_state() {
 #[should_panic(expected = "belongs to ObjectJobs")]
 fn an_event_naming_no_part_is_a_caller_bug() {
     feed(&mut CursorSyncMachine::default(), touched(5, &obj(62), &[]));
+}
+
+/// Law 10: a part whose scanned cursor is inside a revision does not pass it, however many of its
+/// jobs settle, until the cursor leaves the revision.
+#[test]
+fn law_10_a_part_does_not_pass_a_revision_it_has_only_partly_received() {
+    let (first, second, p) = (obj(71), obj(72), part(73));
+    let mut machine = CursorSyncMachine::default();
+    let inside = |rev| {
+        Cursor::within(
+            rev,
+            LogKey::Member {
+                obj: obj(99),
+                part: p.clone(),
+            },
+        )
+    };
+
+    // The first page of revision 5 holds `first`, and ends inside the revision.
+    feed(&mut machine, touched(5, &first, std::slice::from_ref(&p)));
+    let mut out = vec![];
+    machine.advance_part_replay_cursor(p.clone(), inside(5), &mut out);
+    assert!(out.is_empty());
+    assert!(
+        sync_done(&mut machine, &first, 5).is_empty(),
+        "the part passed a revision whose last page has not come"
+    );
+    assert!(!machine.is_settled(&p));
+
+    // The next page holds `second`, and ends the revision: the hold is released, and the part
+    // waits only for `second`.
+    feed(&mut machine, touched(5, &second, std::slice::from_ref(&p)));
+    let mut out = vec![];
+    machine.advance_part_replay_cursor(p.clone(), Cursor::whole(5), &mut out);
+    assert!(out.is_empty(), "`second` has not settled");
+    assert_eq!(sync_done(&mut machine, &second, 5), [set_cursor(&p, 5)]);
+    assert!(machine.is_settled(&p));
+}
+
+/// Law 10: the last page of a revision may carry no job for the part: leaving the revision
+/// alone lets its cursor pass it.
+#[test]
+fn law_10_leaving_a_revision_releases_the_part_with_no_job_left() {
+    let (first, p) = (obj(74), part(75));
+    let mut machine = CursorSyncMachine::default();
+    feed(&mut machine, touched(5, &first, std::slice::from_ref(&p)));
+    let mut out = vec![];
+    machine.advance_part_replay_cursor(
+        p.clone(),
+        Cursor::within(
+            5,
+            LogKey::Member {
+                obj: obj(99),
+                part: p.clone(),
+            },
+        ),
+        &mut out,
+    );
+    assert!(sync_done(&mut machine, &first, 5).is_empty());
+    machine.advance_part_replay_cursor(p.clone(), Cursor::whole(5), &mut out);
+    assert_eq!(out, [set_cursor(&p, 5)]);
 }

@@ -18,12 +18,6 @@ pub async fn automata_meta_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) 
     set.one()
 }
 
-pub const CHANGES_BEYOND_SQL: &str = include_str!("queries/changes_beyond.sql");
-pub async fn changes_beyond(db: &impl crate::sqlite_rs_alias::QueryExecutor, after: i64, until: i64) -> SqlResult<bool> {
-    let set = db.query(CHANGES_BEYOND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(until)]).await?;
-    set.one()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangesWindowRow {
     pub tree_id: Vec<u8>,
@@ -40,6 +34,25 @@ impl crate::sqlite_rs_alias::FromRow for ChangesWindowRow {
 pub const CHANGES_WINDOW_SQL: &str = include_str!("queries/changes_window.sql");
 pub async fn changes_window(db: &impl crate::sqlite_rs_alias::QueryExecutor, after: i64, until: i64, limit: i64) -> SqlResult<Vec<ChangesWindowRow>> {
     let set = db.query(CHANGES_WINDOW_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(until), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangesWindowWithinRow {
+    pub tree_id: Vec<u8>,
+    pub rev: i64,
+    pub live: bool,
+}
+impl crate::sqlite_rs_alias::FromRow for ChangesWindowWithinRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(ChangesWindowWithinRow { tree_id: row.get::<Vec<u8>>("tree_id")?, rev: row.get::<i64>("rev")?, live: row.get::<bool>("live")? })
+    }
+}
+
+pub const CHANGES_WINDOW_WITHIN_SQL: &str = include_str!("queries/changes_window_within.sql");
+pub async fn changes_window_within(db: &impl crate::sqlite_rs_alias::QueryExecutor, after_rev: i64, after_tree: Vec<u8>, until: i64, limit: i64) -> SqlResult<Vec<ChangesWindowWithinRow>> {
+    let set = db.query(CHANGES_WINDOW_WITHIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after_rev), crate::sqlite_rs_alias::IntoValue::into_value(after_tree), crate::sqlite_rs_alias::IntoValue::into_value(until), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 

@@ -44,7 +44,7 @@ async fn law_6_a_new_connection_resumes_from_the_persisted_cursors() {
     assert_ne!(first_session, second_session, "a fresh session id");
     assert_eq!(
         rig.peer.first_round_cursors(second_session)[&part(1)],
-        persisted,
+        big_automata_rpc_core::Cursor::whole(persisted),
         "the part is asked from its persisted cursor, not from the start"
     );
     assert_eq!(
