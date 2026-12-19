@@ -23,6 +23,7 @@ use sqlite_rs::SqliteRuntime;
 use std::sync::Arc;
 
 use super::nodes::Acting;
+use super::nodes::ActingHandle;
 use crate::BigHive;
 use crate::Config;
 use crate::DocEdit;
@@ -621,9 +622,7 @@ fn cabinet_node_key(actor: &automerge::ActorId) -> Option<[u8; 32]> {
 
 /// A hive whose documents are evicted almost at once, writing under cabinet-shaped actors, and a
 /// handle on a document it is an admin of.
-async fn evicting_admin(
-    embedder: &Arc<TestEmbedder>,
-) -> (Acting, DocumentId, crate::BigDocHandle<Db>) {
+async fn evicting_admin(embedder: &Arc<TestEmbedder>) -> (Acting, DocumentId, ActingHandle) {
     let mut config = Config::default();
     config.hub.document.machine.idle_ttl = std::time::Duration::from_millis(5);
     config.hub.hub.interest_grace = std::time::Duration::from_millis(5);

@@ -1049,7 +1049,7 @@ impl Cluster {
         self.ledgers[doc].tokens.insert(token, owner);
     }
 
-    async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<Db> {
+    async fn handle(&self, node: usize, doc: usize) -> super::super::nodes::ActingHandle {
         let id = self.ledgers[doc].id;
         let handle = self
             .who(node)
@@ -1332,7 +1332,11 @@ impl Cluster {
         node: usize,
         doc: usize,
         count: usize,
-    ) -> (crate::BigDocHandle<Db>, Vec<automerge::Change>, Vec<String>) {
+    ) -> (
+        super::super::nodes::ActingHandle,
+        Vec<automerge::Change>,
+        Vec<String>,
+    ) {
         let handle = self.handle(node, doc).await;
         let bytes = handle
             .export()
@@ -1713,7 +1717,7 @@ impl Cluster {
         let acting = self.who(node);
         let hive: &std::sync::Arc<crate::BigHive<Db>> = &acting;
         let handle = hive
-            .get_doc(acting.me, &id, crate::OpenOptions::interested())
+            .get_doc(&id, crate::OpenOptions::interested(acting.me))
             .await
             .expect("the hive is not draining");
         self.interested.push((node, doc, handle));

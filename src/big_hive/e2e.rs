@@ -208,7 +208,6 @@ impl Directory for TestDirectory {
     fn names(&self, doc: DocId) -> DocNames {
         let doc = u8::try_from(doc).expect("a test document is a byte");
         DocNames {
-            individual: fixture_individual(),
             tree: tree(doc),
             keyhive: self
                 .keyhive
@@ -221,18 +220,14 @@ impl Directory for TestDirectory {
     }
 
     fn document_of(&self, tree_id: SedimentreeId) -> Option<DocumentId> {
-        self.views_of(tree_id)
-            .first()
-            .map(|doc| self.names(*doc).keyhive)
+        self.doc_of(tree_id).map(|doc| self.names(doc).keyhive)
     }
 
-    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
+    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
         // `tree(doc)` is `doc + 1` repeated, so 255 is not a test document
         (0..u8::MAX)
             .find(|doc| tree(*doc) == tree_id)
             .map(DocId::from)
-            .into_iter()
-            .collect()
     }
 }
 

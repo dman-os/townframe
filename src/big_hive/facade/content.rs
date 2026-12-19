@@ -268,20 +268,14 @@ impl<D: SqliteDb> Documents for Naming<D> {
     }
 
     async fn register(&self, names: &DocNames) {
-        let doc = self
-            .docs
-            .directory
-            .register(names.keyhive, names.individual)
-            .await;
+        let doc = self.docs.directory.register(names.keyhive).await;
         let known = self
             .named
             .lock()
             .expect("never held across a panic")
             .contains(&doc);
         if !known {
-            self.keyhive
-                .name_doc(doc, names.keyhive, names.individual)
-                .await;
+            self.keyhive.name_doc(doc, names.keyhive).await;
             self.named
                 .lock()
                 .expect("never held across a panic")

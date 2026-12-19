@@ -498,3 +498,55 @@ async fn a_members_other_groups_are_not_our_member_chain() {
     let (_, _, pending) = stored(&world.db).await;
     assert_eq!(pending, 0, "what was dropped is not pending either");
 }
+
+/// A welcome proof is a remote node's, so it may add only the establishment of the group it is
+/// for: a proof carrying an unrelated group's events, in a batch with the real ones or alone, is
+/// refused whole and leaves no trace, while the real proof is taken.
+#[tokio::test]
+async fn a_welcome_proof_may_only_establish_its_group() {
+    let world = World::on(fresh_db().await).await;
+    let invitee = peer().await;
+    let group = invitee.generate_group(vec![]).await.unwrap();
+    let stranger = peer().await;
+    let unrelated = stranger.generate_group(vec![]).await.unwrap();
+    assert_ne!(group, unrelated);
+    let proof = history(&invitee).await;
+    let foreign = history(&stranger).await;
+    let group = Identifier::from(group);
+    let device = Identifier::from(invitee.id());
+    let (taken, _) = driven(&world, quick(), async |handle, _| {
+        let mixed: Vec<_> = proof.iter().chain(&foreign).cloned().collect();
+        assert_eq!(
+            handle.welcome(group, device, &mixed).await,
+            Err(crate::keyhive_driver::MembershipError::NotAProof),
+            "a proof with another group's events is refused whole"
+        );
+        assert_eq!(
+            handle.welcome(group, device, &foreign).await,
+            Err(crate::keyhive_driver::MembershipError::NotAProof),
+            "the proof of another group is no proof of this one"
+        );
+        let flood: Vec<_> = proof
+            .iter()
+            .cycle()
+            .take(crate::keyhive_driver::WELCOME_MAX_EVENTS + 1)
+            .cloned()
+            .collect();
+        assert_eq!(
+            handle.welcome(group, device, &flood).await,
+            Err(crate::keyhive_driver::MembershipError::NotAProof),
+            "a proof past the bound is refused"
+        );
+        let (_, delegations, pending) = stored(&world.db).await;
+        assert_eq!(
+            (delegations, pending),
+            (0, 0),
+            "a refused proof leaves no trace"
+        );
+        handle.welcome(group, device, &proof).await
+    })
+    .await;
+    taken.expect("the group's own establishment is taken");
+    let (_, delegations, _) = stored(&world.db).await;
+    assert!(delegations > 0, "the group's founding is kept");
+}

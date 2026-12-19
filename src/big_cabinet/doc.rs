@@ -72,16 +72,19 @@ pub use self::claim_history::reconstruct_claim_for_marker;
 pub use self::claim_history::reconstruct_current_claims;
 
 use self::commands::Commands;
-use self::pipeline::Codec;
 use self::gate::DMETA_KEY;
 use self::gate::Gate;
 use self::gate::Verdict;
 use self::gate::datum_version;
 use self::gate::doc_actor;
 use self::gate::signature_heads;
+use self::pipeline::Codec;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
+use crate::hive::Acting;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
 use crate::index::datum_ref::DatumRefStore;
 use crate::index::datum_set::DatumSetStore;
 use crate::schema::SchemaHandle;
@@ -166,9 +169,6 @@ use big_cabinet_core::doc::VerifiedSignatureEvidence;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
-use crate::hive::Acting;
-use crate::hive::DocHandle;
-use crate::hive::Hive;
 use method_core::ContextError;
 use method_core::EventStream;
 use serde_json::Value as Json;
@@ -638,34 +638,17 @@ impl DocsService {
     ///
     /// The hive answers a handle for any id, held or not, and its waiting verbs wait for a missing
     /// document indefinitely, which a request must not do: so an id the hive does not hold is
-    /// `DocNotFound`, and a held document that is not readable (it has no content this node can
-    /// read, or is parked on keys that have not arrived) is `Pending`. A document catching up
-    /// is waited for, which ends by itself.
+    /// `DocNotFound`, and a held document that no individual of the hive may read is `Denied`
+    /// (absence is not denial: only a held document is ever denied). One that has no content yet or
+    /// is parked on keys that have not arrived is `Pending`. A document catching up is waited for,
+    /// which ends by itself. The handle is of no individual: the hive has one machine per
+    /// document, a read is authorized when some local individual reads it, and a write names its
+    /// writer ([`Plan::individual`]).
     async fn handle(&self, doc_id: &DocId) -> Result<DocHandle, DocsError> {
-        // no local individual reads the doc: a clean access error, not a later denial by the graph
-        let reader = self
-            .acting
-            .for_doc(&self.hive, doc_id)
-            .await
-            .ok_or(DocsError::Denied)?;
-        self.handle_as(doc_id, reader).await
-    }
-
-    /// [`Self::handle`] as `individual`: a write opens the doc as the realm device of the drawer it
-    /// names, a read as any local individual with standing.
-    async fn handle_as(
-        &self,
-        doc_id: &DocId,
-        individual: keyhive_core::principal::individual::id::IndividualId,
-    ) -> Result<DocHandle, DocsError> {
         let document = crate::hive::document_id(doc_id)?;
         let handle = self
             .hive
-            .get_doc(
-                individual,
-                &document,
-                big_hive::OpenOptions::default(),
-            )
+            .get_doc(&document, big_hive::OpenOptions::default())
             .await
             .map_err(repository)?;
         if !handle.is_held().await {
@@ -676,7 +659,17 @@ impl DocsService {
         match handle.availability().await {
             big_hive::Availability::Ready => {}
             big_hive::Availability::Pending => handle.ready().await.map_err(repository)?,
-            state @ (big_hive::Availability::Missing | big_hive::Availability::Parked) => {
+            // A held document with no content here is `Missing`, whether it was just founded or no
+            // individual of the hive may read it; only a read tells the two apart.
+            state @ big_hive::Availability::Missing => {
+                return match handle.try_read(|_| ()).await {
+                    Err(big_hive::ReadError::Unreadable) => Err(DocsError::Denied),
+                    _ => Err(DocsError::Pending {
+                        reason: format!("document {doc_id} is {state:?}"),
+                    }),
+                };
+            }
+            state @ big_hive::Availability::Parked => {
                 return Err(DocsError::Pending {
                     reason: format!("document {doc_id} is {state:?}"),
                 });

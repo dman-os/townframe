@@ -15,15 +15,8 @@ use keyhive_core::principal::document::id::DocumentId;
 
 type Hive = crate::BigHive<sqlite_rs::FaultyDb<sqlite_rs::Database>>;
 
-async fn value(
-    hive: &std::sync::Arc<Hive>,
-    me: keyhive_core::principal::individual::id::IndividualId,
-    doc: DocumentId,
-) -> Option<String> {
-    let handle = hive
-        .get_doc(me, &doc, OpenOptions::default())
-        .await
-        .unwrap();
+async fn value(hive: &std::sync::Arc<Hive>, doc: DocumentId) -> Option<String> {
+    let handle = hive.get_doc(&doc, OpenOptions::default()).await.unwrap();
     handle
         .read(|doc| {
             use automerge::ReadDoc;
@@ -49,15 +42,12 @@ async fn run(
         tokio::spawn(async move {
             let mut handles = Vec::new();
             for doc in docs {
-                let handle = hive
-                    .get_doc(me, &doc, OpenOptions::default())
-                    .await
-                    .unwrap();
+                let handle = hive.get_doc(&doc, OpenOptions::default()).await.unwrap();
                 handles.push(handle);
             }
             let mut plan = Plan::new(&hive);
             for handle in &handles {
-                plan.edit(handle, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
+                plan.edit(handle, me, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
             }
             hive.write_docs(plan).await.expect("the plan commits");
         })
@@ -115,10 +105,7 @@ async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
 
         // after a restart a reader sees the whole plan or none of it
         let hive = settled(&embedder).await;
-        let seen = [
-            value(&hive, me, docs[0]).await,
-            value(&hive, me, docs[1]).await,
-        ];
+        let seen = [value(&hive, docs[0]).await, value(&hive, docs[1]).await];
         drop(hive);
         let all = [Some("v".to_owned()), Some("v".to_owned())];
         if answered {
@@ -161,12 +148,9 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         let task = {
             let hive = std::sync::Arc::clone(hive);
             tokio::spawn(async move {
-                let handle = hive
-                    .get_doc(me, &doc, OpenOptions::default())
-                    .await
-                    .unwrap();
+                let handle = hive.get_doc(&doc, OpenOptions::default()).await.unwrap();
                 let mut plan = Plan::new(&hive);
-                plan.edit(&handle, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
+                plan.edit(&handle, me, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
                 plan.found(
                     me,
                     NewDoc {
@@ -235,7 +219,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         drop(hive);
 
         let hive = settled(&embedder).await;
-        let edited = value(&hive, me, doc).await.is_some();
+        let edited = value(&hive, doc).await.is_some();
         let founded = hive.doc_ids().contains(&born.id());
         assert_eq!(
             edited, founded,
@@ -243,7 +227,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         );
         if founded {
             let handle = hive
-                .get_doc(me, &born.id(), OpenOptions::default())
+                .get_doc(&born.id(), OpenOptions::default())
                 .await
                 .unwrap();
             let mut got = handle

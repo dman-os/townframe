@@ -51,10 +51,9 @@
 //!   scan (a running Hub is told every epoch move as it happens, which is what a restart lost);
 //! - `readable`: [`Catalog::readable`].
 //!
-//! A row names a tree; [`Directory::views_of`] says which views it is: one feed row per
-//! registered view of the tree's document (one per individual of ours that holds it), each with
-//! its own readability. A tree that belongs to no document of this hive is skipped, and still
-//! counts toward the revision's completeness.
+//! A row names a tree; [`Directory::doc_of`] says which document it is: one feed row per tree,
+//! with the document's readability (some registered individual reads it). A tree that belongs to
+//! no document of this hive is skipped, and still counts toward the revision's completeness.
 //!
 //! **Completeness.** A page is hard-capped, so a revision bigger than a page spans several. A
 //! revision is complete when the next row has another revision, or when a page's `through` is
@@ -182,7 +181,8 @@ pub struct Config {
 /// one. Which document a feed row's tree is comes from the [`Directory`] it extends.
 /// [`KeylineCatalog`](super::catalog::KeylineCatalog) is the production one.
 pub trait Catalog: Directory {
-    /// Whether this node can read each document now, in the order asked (the keyhive's answer).
+    /// Whether this node can read each document now, in the order asked: some registered
+    /// individual stands at `Read` or more over it (Keyline's answer).
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 
     /// Whether each document is in the node's heads scope now ([`crate::scope`]), in the order
@@ -190,8 +190,8 @@ pub trait Catalog: Directory {
     /// are of the same moment as nearly as the stores allow.
     fn heads(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 
-    /// Whether each individual may write its document now, in the order asked: its
-    /// **current** effective power over the document is `Edit` or more. This is the standing of
+    /// Whether each `(document, writer)` may be written by that individual now, in the order
+    /// asked: the writer's **current** effective power over the document is `Edit` or more. This is the standing of
     /// our own write at this moment, not "ever held `Edit`" (the Document's author filter over
     /// what others wrote), so a downgrade or revocation refuses the next write.
     fn writable(&self, asks: &[(DocId, IndividualId)]) -> impl Future<Output = Vec<bool>>;
@@ -367,8 +367,15 @@ enum Input<O, P, L> {
     Epoch(Vec<DocId>),
     /// The heads scope changed ([`HubHandle::scope_moved`]).
     Scope,
+    /// The registered individuals changed ([`HubHandle::readers_moved`]).
+    Readers,
     Availability {
         subject: Subject,
+        reply: oneshot::Sender<Availability>,
+    },
+    /// [`HubHandle::document_availability`].
+    DocAvailability {
+        doc: DocId,
         reply: oneshot::Sender<Availability>,
     },
     /// Which of the writes the node may make now ([`Catalog::writable`]).
@@ -817,6 +824,14 @@ impl<O, P, L> HubHandle<O, P, L> {
         answer.await.expect("the loop answers every availability")
     }
 
+    /// [`availability`](Self::availability) of the hive's document `doc`, which no individual
+    /// owns: a document's readiness is the one machine's, whoever asks.
+    pub async fn document_availability(&self, doc: DocId) -> Availability {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::DocAvailability { doc, reply });
+        answer.await.expect("the loop answers every availability")
+    }
+
     /// Wait until the document is [`Availability::Ready`]. It does not hold the document
     /// running, and it does not end for a document that stays missing, pending or parked: a
     /// caller that gives up waits with its own timeout. `Err` once the Hub drains.
@@ -855,6 +870,15 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// each ([`Backend::align_heads`]). The scope changes rarely, so the cost is the enumeration.
     pub fn scope_moved(&self) {
         self.send(Input::Scope);
+    }
+
+    /// The hive's set of registered individuals changed: a document is readable while some
+    /// registered individual reads it, and registering one that Keyline already lists as a member
+    /// makes documents readable with no epoch move. The loop reads where **every** document
+    /// stands again and gives the Hub an [`EpochMove`] each. Unlike a scope move, nothing is
+    /// retracted from the stores.
+    pub fn readers_moved(&self) {
+        self.send(Input::Readers);
     }
 
     pub fn peering(&self, input: Peering<P, L>) {
@@ -1023,7 +1047,9 @@ impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, 
             Input::Release(subject) => write!(formatter, "Release({subject:?})"),
             Input::Epoch(docs) => write!(formatter, "Epoch({docs:?})"),
             Input::Scope => formatter.write_str("Scope"),
+            Input::Readers => formatter.write_str("Readers"),
             Input::Availability { subject, .. } => write!(formatter, "Availability({subject:?})"),
+            Input::DocAvailability { doc, .. } => write!(formatter, "DocAvailability({doc})"),
             Input::Writable { asks, .. } => write!(formatter, "Writable({asks:?})"),
             Input::Ready { doc, .. } => write!(formatter, "Ready({doc})"),
             Input::Settled { doc, .. } => write!(formatter, "Settled({doc})"),
@@ -1110,9 +1136,9 @@ async fn rows_of<B: Backend, K: Catalog>(
     let mut rows: Vec<(FeedRow, bool)> = page
         .entries
         .iter()
-        .flat_map(|entry| {
-            // a change of a tree is a change of every view of its document that is registered
-            catalog.views_of(entry.key).into_iter().map(|doc| {
+        .filter_map(|entry| {
+            // a change of a tree is a change of its document, if the hive has registered it
+            catalog.doc_of(entry.key).map(|doc| {
                 let row = FeedRow {
                     doc,
                     rev: entry.rev,
@@ -1320,16 +1346,15 @@ where
                     tracing::debug!(?subject, "the caller stopped waiting for an availability");
                 }
             }
-            Input::Writable { asks, reply } => {
-                // A document is still a view of one individual, which is who writes it: the
-                // directory has no view for another writer yet.
-                for (doc, by) in &asks {
-                    assert_eq!(
-                        self.catalog.names(*doc).individual,
-                        *by,
-                        "a write names the individual its document is a view of"
-                    );
+            Input::DocAvailability { doc, reply } => {
+                let held = self.held(doc).await;
+                let availability = self.hub.availability(doc, held);
+                // a caller that gave up needs no answer
+                if reply.send(availability).is_err() {
+                    tracing::debug!(doc, "the caller stopped waiting for an availability");
                 }
+            }
+            Input::Writable { asks, reply } => {
                 let writable = self.catalog.writable(&asks).await;
                 // a caller that gave up needs no answer
                 if reply.send(writable).is_err() {
@@ -1393,6 +1418,13 @@ where
                 // what was published goes first, so a Document told it is out of the scope finds
                 // nothing of its heads left to republish into
                 self.backend.align_heads(&docs).await;
+                for moved in self.moves_of(docs).await {
+                    self.hub.epoch_moved(moved);
+                }
+            }
+            Input::Readers => {
+                let docs = self.every_doc().await;
+                self.touched.extend(docs.iter().copied());
                 for moved in self.moves_of(docs).await {
                     self.hub.epoch_moved(moved);
                 }
@@ -1483,23 +1515,13 @@ where
                 let held = self.held(doc).await;
                 return self.hub.availability(doc, held);
             }
-            // the document may have arrived since: its view, if the hive made one, answers
-            Subject::Absent { by, doc } => {
-                let view = self
-                    .catalog
-                    .views_of(SedimentreeId::new(doc))
-                    .into_iter()
-                    .find(|view| {
-                        keyhive_crypto::identifier::Identifier::from(
-                            self.catalog.names(*view).individual,
-                        )
-                        .to_bytes()
-                            == by
-                    });
-                return match view {
-                    Some(view) => {
-                        let held = self.held(view).await;
-                        self.hub.availability(view, held)
+            // the document may have arrived since: the hive's one document of it, if it made one,
+            // answers whoever is asking
+            Subject::Absent { doc, .. } => {
+                return match self.catalog.doc_of(SedimentreeId::new(doc)) {
+                    Some(doc) => {
+                        let held = self.held(doc).await;
+                        self.hub.availability(doc, held)
                     }
                     None => Availability::Missing,
                 };
@@ -1585,7 +1607,7 @@ where
         self.moves_of(docs).await
     }
 
-    /// Every view of every document whose tree exists, read page by page from the change feed
+    /// Every document whose tree exists, read page by page from the change feed
     /// (the startup scan's read), for a change of the heads scope.
     async fn every_doc(&self) -> Vec<DocId> {
         let trees = self.backend.trees();
@@ -1600,7 +1622,7 @@ where
                 page.entries
                     .iter()
                     .filter(|entry| entry.value.is_some())
-                    .flat_map(|entry| self.catalog.views_of(entry.key)),
+                    .filter_map(|entry| self.catalog.doc_of(entry.key)),
             );
             after = page.through.clone();
         }
@@ -1610,6 +1632,11 @@ where
     /// Where each of `docs` stands now: [`epoch_moves`](Self::epoch_moves) without the rejudging,
     /// which only a keyhive move calls for.
     async fn moves_of(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
+        // nothing to read: each of the batched reads below opens a read snapshot, which a hive
+        // that holds no document (a registration into an empty hive) has no use for
+        if docs.is_empty() {
+            return Vec::new();
+        }
         // the frontier before the tree, so it can only be older than the tree
         let published = self.backend.frontiers(&docs).await;
         assert_eq!(published.len(), docs.len(), "one answer per document asked");

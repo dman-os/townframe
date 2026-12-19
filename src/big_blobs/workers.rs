@@ -1,15 +1,26 @@
 use crate::documents::DeferralReason;
 use crate::documents::DocumentBlobs;
+use crate::drawers::Follower;
+use crate::parts::Parts;
 use crate::projection::BlobProjection;
 use crate::retention::Retention;
 use crate::service::BlobService;
+use crate::tail::Tail;
 use crate::work_queue::WorkQueue;
+use big_automata::part_store::LogRoutes;
+use big_automata::part_store::LogSelector;
+use big_automata::rev::Cursor;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobPin;
 use big_blobs_core::CipherBlob;
 use big_blobs_core::Jwk;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
 use big_cabinet::index::DatumSetStore;
+use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -22,21 +33,10 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
-use crate::parts::Parts;
-use crate::tail::Tail;
-use big_automata::part_store::LogRoutes;
-use big_automata::part_store::LogSelector;
-use big_automata::rev::Cursor;
-use big_automata_rpc_core::ObjKey;
-use big_automata_rpc_core::PartKey;
-use big_cabinet::hive::Acting;
-use big_cabinet::hive::Hive;
-use futures::future::BoxFuture;
-use big_cabinet::keyline_drawers::host::KeylineDrawers;
-use crate::drawers::Follower;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
+use futures::future::BoxFuture;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_client_native_rs::Client;
@@ -237,7 +237,6 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         config.sql.clone(),
         Arc::clone(&config.drawers),
         Arc::clone(&config.hive),
-        config.acting.clone(),
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),

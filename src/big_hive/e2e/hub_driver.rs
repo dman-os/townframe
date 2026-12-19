@@ -60,8 +60,8 @@ impl Directory for TestCatalog {
         TestDirectory::default().document_of(tree)
     }
 
-    fn views_of(&self, tree: SedimentreeId) -> Vec<DocId> {
-        TestDirectory::default().views_of(tree)
+    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId> {
+        TestDirectory::default().doc_of(tree)
     }
 }
 

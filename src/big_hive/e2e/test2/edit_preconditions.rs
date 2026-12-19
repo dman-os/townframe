@@ -117,7 +117,7 @@ async fn an_edit_answers_the_heads_it_left() {
     assert_eq!(unchanged.heads, edited.heads);
 
     let mut plan = Plan::new(&a);
-    let slot = plan.edit(&handle, put("p", "v"));
+    let slot = plan.edit(&handle, a.me, put("p", "v"));
     let mut outputs = a.write_docs(plan).await.unwrap();
     let planned = outputs.heads(&slot).to_vec();
     outputs.take(slot);

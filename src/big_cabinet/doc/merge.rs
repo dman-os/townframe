@@ -4,9 +4,9 @@ use super::commands::Detail;
 use super::commands::Kind;
 use super::commands::State;
 use super::pipeline::digest;
+use super::*;
 use big_hive::coordinator::PlanError;
 use big_hive::document::Rejected;
-use super::*;
 
 impl DocsService {
     async fn merge(
@@ -29,7 +29,8 @@ impl DocsService {
         let target_kinds = self
             .authorize_write(context, &caller.authority, &params.target_id)
             .await?;
-        self.authorize_drawer_write(&caller.authority, &params.target_id, params.drawer).await?;
+        self.authorize_drawer_write(&caller.authority, &params.target_id, params.drawer)
+            .await?;
         let request_digest = digest(&(
             "merge",
             actor.actor_id,
@@ -44,11 +45,8 @@ impl DocsService {
         }
         let source = self.handle(&params.source_id).await?;
         let (heads, mut fork) = {
-            let (context, source_id, at) = (
-                context.clone(),
-                params.source_id.clone(),
-                params.at.clone(),
-            );
+            let (context, source_id, at) =
+                (context.clone(), params.source_id.clone(), params.at.clone());
             Self::on_doc(&source, move |doc| -> Result<_, DocsError> {
                 context.validate()?;
                 let heads = resolve(&source_id, doc, &at)?;
@@ -68,9 +66,9 @@ impl DocsService {
             })
             .await??
         };
-        let target = self
-            .handle_as(&params.target_id, self.acting.for_drawer(params.drawer).await)
-            .await?;
+        let target = self.handle(&params.target_id).await?;
+        // the merge is written by this node's realm device in the drawer it names
+        let writer = self.acting.for_drawer(params.drawer).await;
         if let Some(command) = &params.command {
             self.commands
                 .begin(
@@ -108,7 +106,7 @@ impl DocsService {
         .await
         .and_then(|delta| delta);
         let merged = match delta {
-            Ok(changes) => match target.ingest(changes).await {
+            Ok(changes) => match target.ingest(writer, changes).await {
                 Ok(edited) => Ok(edited.heads),
                 Err(error) => Err(error),
             },

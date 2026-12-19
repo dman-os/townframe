@@ -167,25 +167,25 @@ impl Site {
     pub(super) async fn write(&self, i: usize, doc: DocumentId, key: &'static str) {
         let handle = self
             .hive
-            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .get_doc(&doc, crate::OpenOptions::default())
             .await
             .unwrap();
         handle
-            .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
+            .edit(
+                self.who[i],
+                crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")),
+            )
             .await
             .expect("the individual writes");
     }
 
-    /// What the `i`th individual reads at `key`: `Err` if its view of the document is refused.
-    async fn peek(
-        &self,
-        i: usize,
-        doc: DocumentId,
-        key: &'static str,
-    ) -> Result<Option<String>, ()> {
+    /// What the hive reads at `key` of `doc`: `Err` if the document is not held or no individual
+    /// of the hive stands over it. A read is of the hive, not of one of its individuals: they are
+    /// perfectly connected, and the one machine of a document reads while any of them does.
+    async fn peek(&self, doc: DocumentId, key: &'static str) -> Result<Option<String>, ()> {
         let handle = self
             .hive
-            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .get_doc(&doc, crate::OpenOptions::default())
             .await
             .unwrap();
         // not held is `Err`; a held document is waited for while it hydrates
@@ -202,15 +202,15 @@ impl Site {
             .map_err(|_| ())
     }
 
-    pub(super) async fn reads(&self, i: usize, doc: DocumentId, key: &'static str) -> bool {
-        matches!(self.peek(i, doc, key).await, Ok(Some(_)))
+    pub(super) async fn reads(&self, doc: DocumentId, key: &'static str) -> bool {
+        matches!(self.peek(doc, key).await, Ok(Some(_)))
     }
 
-    /// The actors of every change of `doc` the `i`th individual's view holds.
-    async fn actors(&self, i: usize, doc: DocumentId) -> BTreeSet<automerge::ActorId> {
+    /// The actors of every change of `doc` the hive holds.
+    async fn actors(&self, doc: DocumentId) -> BTreeSet<automerge::ActorId> {
         let handle = self
             .hive
-            .get_doc(self.who[i], &doc, crate::OpenOptions::default())
+            .get_doc(&doc, crate::OpenOptions::default())
             .await
             .unwrap();
         handle
@@ -316,37 +316,42 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     h1.write(A1, d1, "one").await;
     h1.write(B1, d2, "two").await;
     h2.write(A2, d3, "three").await;
-    until("a2 reads D1", async || h2.reads(A2, d1, "one").await).await;
-    until("b2 reads D2", async || h2.reads(B2, d2, "two").await).await;
-    until("b1 reads D3", async || h1.reads(B1, d3, "three").await).await;
+    until("a2 reads D1", async || h2.reads(d1, "one").await).await;
+    until("b2 reads D2", async || h2.reads(d2, "two").await).await;
+    until("b1 reads D3", async || h1.reads(d3, "three").await).await;
     h1.write(B1, d3, "three_b").await;
     h2.write(A2, d1, "one_a2").await;
     until("a2 reads b1's write of D3", async || {
-        h2.reads(A2, d3, "three_b").await
+        h2.reads(d3, "three_b").await
     })
     .await;
     until("a1 reads a2's write of D1", async || {
-        h1.reads(A1, d1, "one_a2").await
+        h1.reads(d1, "one_a2").await
     })
     .await;
 
-    // what nobody granted is refused: a1 holds neither D2 nor D3's content, b1 and b2 do not read
-    // D1, a2 does not read D2, and what b2 writes to the document it only reads is not read
-    assert!(!h1.reads(A1, d2, "two").await, "a1 reads D2");
-    assert!(!h1.reads(A1, d3, "three").await, "a1 reads D3");
-    assert!(!h1.reads(B1, d1, "one").await, "b1 reads D1");
-    assert!(!h2.reads(B2, d1, "one").await, "b2 reads D1");
-    assert!(!h2.reads(A2, d2, "two").await, "a2 reads D2");
+    // a read names no individual: each hive reads what any of its individuals stands over, so H1
+    // reads D2 and D3 (b1 stands) though a1 does not, and D1 (a1 stands) though b1 does not, and
+    // H2 reads D1 (a2 stands) though b2 does not, and D2 (b2 stands) though a2 does not. Who
+    // stands over what is Keyline's, pinned by `individuals_with_access` below.
+    assert!(h1.reads(d2, "two").await, "H1 reads D2 through b1");
+    assert!(h1.reads(d3, "three").await, "H1 reads D3 through b1");
+    assert!(h1.reads(d1, "one").await, "H1 reads D1 through a1");
+    assert!(h2.reads(d1, "one").await, "H2 reads D1 through a2");
+    assert!(h2.reads(d2, "two").await, "H2 reads D2 through b2");
     // b2 holds read only: its write is refused locally, and a change it authored regardless
-    // (the refusal lifted for the test) is read by no other view, since a change whose author
-    // never held Edit is withheld (backend.rs)
+    // (the refusal lifted for the test) is read by no one, since a change whose author never held
+    // Edit is withheld (backend.rs)
     let handle = h2
         .hive
-        .get_doc(h2.who[B2], &d2, crate::OpenOptions::default())
+        .get_doc(&d2, crate::OpenOptions::default())
         .await
         .unwrap();
     let refused = handle
-        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "v")))
+        .edit(
+            h2.who[B2],
+            crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "v")),
+        )
         .await;
     assert!(
         matches!(refused, Err(crate::coordinator::PlanError::Denied { .. })),
@@ -356,9 +361,9 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     h2.hive.write_regardless_of_standing();
     h2.write(B2, d2, "intrusion").await;
     h1.write(B1, d2, "ping").await;
-    until("b2 reads the ping", async || h2.reads(B2, d2, "ping").await).await;
+    until("b2 reads the ping", async || h2.reads(d2, "ping").await).await;
     assert!(
-        !h1.reads(B1, d2, "intrusion").await,
+        !h1.reads(d2, "intrusion").await,
         "b1 reads what a reader wrote"
     );
 
@@ -389,17 +394,14 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     h1.write(A1, d1, "after_revocation").await;
     h1.write(B1, d2, "control").await;
     until("b2 reads D2's later write", async || {
-        h2.reads(B2, d2, "control").await
+        h2.reads(d2, "control").await
     })
     .await;
     assert!(
-        !h2.reads(A2, d1, "after_revocation").await,
+        !h2.reads(d1, "after_revocation").await,
         "a2 reads what a1 wrote after revoking it"
     );
-    assert_eq!(
-        h1.peek(A1, d1, "after_revocation").await,
-        Ok(Some("v".into()))
-    );
+    assert_eq!(h1.peek(d1, "after_revocation").await, Ok(Some("v".into())));
 
     // a restart of both hives: the individuals are still registered, nothing is connected, and
     // after the nodes are linked again each reads and writes as before
@@ -407,21 +409,21 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     h2 = h2.restart().await;
     assert_eq!(h1.hive.individuals().len(), 2);
     assert_eq!(h2.hive.individuals().len(), 2);
-    assert_eq!(h1.peek(A1, d1, "one").await, Ok(Some("v".into())));
-    assert_eq!(h1.peek(B1, d2, "two").await, Ok(Some("v".into())));
+    assert_eq!(h1.peek(d1, "one").await, Ok(Some("v".into())));
+    assert_eq!(h1.peek(d2, "two").await, Ok(Some("v".into())));
     link_scene(&h1, &h2).await;
     h1.write(B1, d2, "after_restart").await;
     until("b2 reads D2 after the restart", async || {
-        h2.reads(B2, d2, "after_restart").await
+        h2.reads(d2, "after_restart").await
     })
     .await;
     h2.write(A2, d3, "three_after_restart").await;
     until("b1 reads D3 after the restart", async || {
-        h1.reads(B1, d3, "three_after_restart").await
+        h1.reads(d3, "three_after_restart").await
     })
     .await;
     assert!(
-        !h2.reads(A2, d1, "after_revocation").await,
+        !h2.reads(d1, "after_revocation").await,
         "the revocation survives a restart"
     );
 
@@ -448,7 +450,7 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
     host.write(A1, da, "a").await;
     host.write(B1, db, "b").await;
     until("the peer reads both", async || {
-        peer.reads(0, da, "a").await && peer.reads(0, db, "b").await
+        peer.reads(da, "a").await && peer.reads(db, "b").await
     })
     .await;
 
@@ -466,7 +468,7 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
     host.write(B1, db, "b_later").await;
     until(
         "the peer reads what B1 wrote after A1 was lost",
-        async || peer.reads(0, db, "b_later").await,
+        async || peer.reads(db, "b_later").await,
     )
     .await;
     host.write(A1, da, "a_later").await;
@@ -474,7 +476,7 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
     dial(&peer, 0, &host, A1, ours, theirs).await;
     until(
         "the peer reads what A1 wrote once connected again",
-        async || peer.reads(0, da, "a_later").await,
+        async || peer.reads(da, "a_later").await,
     )
     .await;
 
@@ -585,10 +587,10 @@ async fn law_1_the_individuals_of_one_hive_share_no_key_endpoint_or_actor() {
     // each writes alone, so its changes are told from the other's by the actor
     site.write(0, doc, "a1").await;
     site.write(0, doc, "a2").await;
-    let after_a = site.actors(0, doc).await;
+    let after_a = site.actors(doc).await;
     site.write(1, doc, "b1").await;
     site.write(1, doc, "b2").await;
-    let all = site.actors(1, doc).await;
+    let all = site.actors(doc).await;
     let actors_b: BTreeSet<_> = all.difference(&after_a).cloned().collect();
     assert!(!after_a.is_empty() && !actors_b.is_empty(), "each wrote");
     assert!(
@@ -644,20 +646,17 @@ async fn law_9_a_burst_of_concurrent_writes_from_two_individuals_uses_distinct_a
     };
     tokio::join!(burst(0), burst(1));
 
-    for who in [0, 1] {
-        for owner in [0, 1] {
-            for key in KEYS {
-                let key: &'static str = Box::leak(format!("{owner}-{key}").into_boxed_str());
-                until("every write reaches every view", async || {
-                    site.reads(who, doc, key).await
-                })
-                .await;
-            }
+    // the one machine of the document has applied every write by the time it was answered: no
+    // wait for it to reach another individual's view
+    for owner in [0, 1] {
+        for key in KEYS {
+            let key: &'static str = Box::leak(format!("{owner}-{key}").into_boxed_str());
+            assert!(site.reads(doc, key).await, "{key} is read at once");
         }
     }
     let handle = site
         .hive
-        .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+        .get_doc(&doc, crate::OpenOptions::default())
         .await
         .unwrap();
     let seqs = handle
@@ -700,19 +699,23 @@ async fn a_relay_individual_publishes_as_itself_and_a_user_reads_it() {
     host.grant(RELAY, doc, user.id(0), Power::Edit).await;
     host.write(RELAY, doc, "from_the_relay").await;
     until("the user reads what the relay published", async || {
-        user.reads(0, doc, "from_the_relay").await
+        user.reads(doc, "from_the_relay").await
     })
     .await;
     // and the user publishes back through the relay
     user.write(0, doc, "from_the_user").await;
     until("the relay reads what the user published", async || {
-        host.reads(RELAY, doc, "from_the_user").await
+        host.reads(doc, "from_the_user").await
     })
     .await;
-    assert!(
-        !host.reads(0, doc, "from_the_relay").await,
-        "the host's other individual holds no standing over the relay's document"
+    // the host's other individual holds no standing over the relay's document (a Keyline fact:
+    // the host reads it all the same, through the relay, since a read names no individual)
+    let holders = host.hive.individuals_with_access(&[doc], Power::Read).await;
+    assert_eq!(
+        holders[0].iter().map(|(who, _)| *who).collect::<Vec<_>>(),
+        vec![host.who[RELAY]]
     );
+    assert!(host.reads(doc, "from_the_relay").await);
 
     user.shutdown().await;
     host.shutdown().await;
@@ -775,8 +778,8 @@ async fn long_af_test_two_hives_with_two_individuals_each_converge_under_random_
     loop {
         let mut missing = false;
         for doc in &docs {
-            for &(s, i) in &everyone {
-                missing |= !sites[s].reads(i, *doc, "init").await;
+            for site in &sites {
+                missing |= !site.reads(*doc, "init").await;
             }
         }
         if !missing {
@@ -835,7 +838,7 @@ async fn long_af_test_two_hives_with_two_individuals_each_converge_under_random_
                     docs.iter().position(|d| *d == doc).unwrap()
                 );
                 until("the writer holds the document", async || {
-                    sites[s].peek(i, doc, key).await.is_ok()
+                    sites[s].peek(doc, key).await.is_ok()
                 })
                 .await;
                 sites[s].write(i, doc, key).await;
@@ -845,9 +848,9 @@ async fn long_af_test_two_hives_with_two_individuals_each_converge_under_random_
     }
 
     for (doc, key) in &written {
-        for &(s, i) in &everyone {
+        for site in &sites {
             until("every individual reads every write", async || {
-                sites[s].reads(i, *doc, key).await
+                site.reads(*doc, key).await
             })
             .await;
         }
@@ -869,16 +872,16 @@ async fn a_founder_reads_its_own_document_after_a_co_hosted_individual_wrote_fir
     let doc = site.create(1).await;
     site.grant(1, doc, site.id(0), Power::Edit).await;
     until("the grantee holds the document", async || {
-        site.peek(0, doc, "k").await.is_ok()
+        site.peek(doc, "k").await.is_ok()
     })
     .await;
     site.write(0, doc, "from_grantee").await;
     until("the founder reads its own document", async || {
-        site.peek(1, doc, "k").await.is_ok()
+        site.peek(doc, "k").await.is_ok()
     })
     .await;
     until("the founder reads the grantee's write", async || {
-        site.reads(1, doc, "from_grantee").await
+        site.reads(doc, "from_grantee").await
     })
     .await;
     site.shutdown().await;

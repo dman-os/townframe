@@ -268,7 +268,7 @@ async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
         .hive
-        .get_doc(node.acting.for_doc(&node.hive, doc).await.unwrap(), &document, big_hive::OpenOptions::default())
+        .get_doc(&document, big_hive::OpenOptions::default())
         .await
         .unwrap();
     assert!(handle.is_held().await, "{doc} is not held");
@@ -640,10 +640,7 @@ async fn dispatch_costs(table: &mut Table) {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let mut config = config(
-        secrets().await,
-        runtime.ephemeral(&[]).unwrap(),
-    );
+    let mut config = config(secrets().await, runtime.ephemeral(&[]).unwrap());
     config.listeners = Listeners {
         unix_socket: Some(socket.clone()),
         ..super::listeners::tcp()

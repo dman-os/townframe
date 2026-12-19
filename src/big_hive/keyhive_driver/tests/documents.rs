@@ -42,6 +42,7 @@ use crate::e2e::put;
 use crate::executor::KeyhiveRows;
 use crate::executor::suite::Rig;
 use crate::executor::suite::committed;
+use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Membership;
@@ -258,6 +259,9 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
         .expect("the founder encrypts");
     let content = encrypted.encrypted_content();
     let extras = Extras {
+        // a remote change is signed by no individual of ours: the fixture's stands in, and its
+        // rows are empty
+        by: fixture_individual(),
         items: vec![ItemExtras {
             head: CommitId::new(change.hash().0),
             parents: change

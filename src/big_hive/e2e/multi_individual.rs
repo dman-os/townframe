@@ -563,14 +563,15 @@ pub(super) async fn introduce(hive: &crate::BigHive<Db>, by: IndividualId, of: I
         .expect("an individual takes another's card");
 }
 
+/// What the hive reads at `key` of `doc`: a read names no individual, and is authorized when some
+/// individual of the hive stands over the document.
 pub(super) async fn read(
     hive: &std::sync::Arc<crate::BigHive<Db>>,
-    by: IndividualId,
     doc: DocumentId,
     key: &'static str,
 ) -> Option<String> {
     let handle = hive
-        .get_doc(by, &doc, crate::OpenOptions::default())
+        .get_doc(&doc, crate::OpenOptions::default())
         .await
         .expect("the hive runs");
     handle
@@ -630,8 +631,11 @@ async fn the_hive_lists_its_individuals_and_which_of_them_hold_standing_over_doc
     hive.shutdown().await;
 }
 
+/// Two individuals of one hive write one document: there is one machine of it, a read names no
+/// individual and sees what either wrote at once (no wait: the descriptor of a drawer is read
+/// right after its steward rewrote it), and each change names the actor of its writer.
 #[tokio::test]
-async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
+async fn a_write_by_one_individual_is_read_at_once_by_every_other_individual() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, b] = [who[0], who[1]];
     introduce(&hive, a, b).await;
@@ -640,39 +644,27 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
         .await
         .unwrap();
 
-    // A writes in its view, and B's view reads it: a change of the shared tree reaches every
-    // view of the document
-    let through_a = hive
-        .get_doc(a, &doc, crate::OpenOptions::default())
+    // A writes, and the document reads it the moment the write is answered
+    let handle = hive
+        .get_doc(&doc, crate::OpenOptions::default())
         .await
         .unwrap();
-    assert_eq!(through_a.individual(), a);
-    through_a
-        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_a", "1")))
+    handle
+        .edit(a, crate::DocEdit::plain(|tx| tx.put(ROOT, "from_a", "1")))
         .await
         .unwrap();
-    until("B's view reads A's write", async || {
-        read(&hive, b, doc, "from_a").await.as_deref() == Some("1")
-    })
-    .await;
+    assert_eq!(read(&hive, doc, "from_a").await.as_deref(), Some("1"));
 
-    // B writes in its own, and A's view reads that
-    let through_b = hive
-        .get_doc(b, &doc, crate::OpenOptions::default())
+    // B writes through the same handle, and the read sees it, and A's write, at once
+    handle
+        .edit(b, crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "2")))
         .await
         .unwrap();
-    assert_eq!(through_b.individual(), b);
-    through_b
-        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "2")))
-        .await
-        .unwrap();
-    until("A's view reads B's write", async || {
-        read(&hive, a, doc, "from_b").await.as_deref() == Some("2")
-    })
-    .await;
+    assert_eq!(read(&hive, doc, "from_b").await.as_deref(), Some("2"));
+    assert_eq!(read(&hive, doc, "from_a").await.as_deref(), Some("1"));
 
-    // the two views are two writers of one document: each change names the actor of its view
-    let actors = through_a
+    // the two individuals are two writers of one document: one actor each
+    let actors = handle
         .read(|doc| {
             doc.get_changes(&[])
                 .iter()
@@ -681,41 +673,53 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
         })
         .await
         .unwrap();
-    assert_eq!(actors.len(), 2, "one actor per view: {actors:?}");
-    drop((through_a, through_b));
+    assert_eq!(actors.len(), 2, "one actor per writer: {actors:?}");
+    drop(handle);
     hive.shutdown().await;
 }
 
+/// A write names its writer and is judged for that writer alone: one below `Edit` is refused
+/// ([`PlanError::Denied`](crate::coordinator::PlanError::Denied)) with no fall-through to a sibling
+/// that may edit, and reading stays authorized by the standing of the document's own writers.
 #[tokio::test]
-async fn an_individual_without_standing_does_not_read_the_document() {
-    let (hive, who) = hive_of(&[1, 2]).await;
-    let [a, c] = [who[0], who[1]];
+async fn a_write_by_an_individual_without_standing_is_denied_while_the_document_reads() {
+    let (hive, who) = hive_of(&[1, 2, 3]).await;
+    let [a, reader, c] = [who[0], who[1], who[2]];
+    introduce(&hive, a, reader).await;
     let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
-    let through_a = hive
-        .get_doc(a, &doc, crate::OpenOptions::default())
+    hive.grant_doc_access(a, doc, reader.into(), Power::Read)
         .await
         .unwrap();
-    through_a
-        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "secret", "x")))
+    let handle = hive
+        .get_doc(&doc, crate::OpenOptions::default())
+        .await
+        .unwrap();
+    handle
+        .edit(a, crate::DocEdit::plain(|tx| tx.put(ROOT, "secret", "x")))
         .await
         .unwrap();
 
-    // C holds the hive's copy of the tree and the Keyline, and has no standing: it is handed a
-    // view that refuses it
-    let through_c = hive
-        .get_doc(c, &doc, crate::OpenOptions::default())
-        .await
-        .unwrap();
-    let refused = through_c
-        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "y")))
-        .await;
-    assert!(refused.is_err(), "C may not write: {refused:?}");
-    assert_eq!(
-        read(&hive, a, doc, "intrusion").await,
-        None,
-        "nothing of C's reached the document"
-    );
-    drop((through_a, through_c));
+    // C holds the hive's copy of the tree and the Keyline, and has no standing; the reader may not
+    // edit: neither write is judged as A, who may
+    for (by, why) in [
+        (c, "C has no standing"),
+        (reader, "the reader may only read"),
+    ] {
+        let refused = handle
+            .edit(
+                by,
+                crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "y")),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(crate::coordinator::PlanError::Denied { .. })),
+            "{why}: {refused:?}"
+        );
+    }
+    // the document reads (A stands), and nothing of the refused writes reached it
+    assert_eq!(read(&hive, doc, "secret").await.as_deref(), Some("x"));
+    assert_eq!(read(&hive, doc, "intrusion").await, None);
+    drop(handle);
     hive.shutdown().await;
 }
 
@@ -879,6 +883,219 @@ async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibli
         .expect("P2's interest is met by what arrived through P1")
         .expect("the hive runs");
     drop(interest);
+    for host in [ha, hp] {
+        host.shutdown().await;
+    }
+}
+
+/// A document is readable while some **registered** individual stands over it, and registering one
+/// that Keyline already lists as a member makes it readable with no epoch move and no feed row.
+/// X pulls a document and is then revoked, so the hive holds a document no registered individual
+/// stands over ([`ReadError::Unreadable`](crate::ReadError::Unreadable)); Y, which A granted
+/// before the revocation and which the embedder has not yet registered with the hive, is then
+/// registered, and the document is readable. Fails closed until then: the readers are a function
+/// of the registry, which is why registering re-reads every document.
+#[tokio::test]
+async fn an_individual_registered_after_its_grant_makes_the_document_readable() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hy) = (host(&[1]).await, host(&[2]).await, host(&[3]).await);
+    let (a, x) = (ha.seat(0), hp.seat(0));
+    // Y is the embedder's (a host of its own gives A its card), and not yet this hive's
+    let y = hp.embedder().individual(3);
+    introduce(&a, &x).await;
+    introduce(&a, &hy.seat(0)).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [x.local_peer_id(), y.into()] {
+        a.grant_doc_access(doc, who, Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+    link(&a, &x).await;
+    until("X reads what A wrote", async || reads(&x, doc).await).await;
+
+    // X is revoked: nothing registered stands over the document, which is unreadable (Y, whom
+    // the Keyline lists, is not the hive's yet)
+    a.revoke_doc_access(doc, x.local_peer_id())
+        .await
+        .expect("A revokes X");
+    until(
+        "the hive learns that no individual of it stands",
+        async || {
+            matches!(
+                x.get_doc(&doc)
+                    .await
+                    .unwrap()
+                    .try_read(|doc| doc.get_heads())
+                    .await,
+                Err(crate::ReadError::Unreadable)
+            )
+        },
+    )
+    .await;
+
+    // registering Y makes it readable
+    hp.hive()
+        .register_individual(y)
+        .await
+        .expect("the embedder holds Y's seed");
+    until("the document reads once Y is registered", async || {
+        x.get_doc(&doc)
+            .await
+            .unwrap()
+            .try_read(|doc| doc.get_heads())
+            .await
+            .is_ok()
+    })
+    .await;
+    for host in [ha, hp, hy] {
+        host.shutdown().await;
+    }
+}
+
+/// A read is refused only when **no** local individual stands (fail-closed revocation): with two
+/// individuals standing, revoking one leaves the document readable through the other; revoking
+/// the second makes it [`ReadError::Unreadable`](crate::ReadError::Unreadable), and a write by a
+/// revoked individual is denied throughout.
+#[tokio::test]
+async fn a_read_is_refused_only_when_no_local_individual_stands() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp) = (host(&[1]).await, host(&[2, 3]).await);
+    let (a, x1, x2) = (ha.seat(0), hp.seat(0), hp.seat(1));
+    introduce(&a, &x1).await;
+    introduce(&a, &x2).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&x1, &x2] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Edit)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+    link(&a, &x1).await;
+    link(&a, &x2).await;
+    until("the hive reads what A wrote", async || {
+        reads(&x1, doc).await
+    })
+    .await;
+
+    let unreadable = async || {
+        matches!(
+            x1.get_doc(&doc)
+                .await
+                .unwrap()
+                .try_read(|doc| doc.get_heads())
+                .await,
+            Err(crate::ReadError::Unreadable)
+        )
+    };
+    let denied = async |who: &Acting| {
+        matches!(
+            who.get_doc(&doc)
+                .await
+                .unwrap()
+                .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "x", "y")))
+                .await,
+            Err(crate::coordinator::PlanError::Denied { .. })
+        )
+    };
+
+    a.revoke_doc_access(doc, x1.local_peer_id())
+        .await
+        .expect("A revokes X1");
+    until("X1's write is denied", async || denied(&x1).await).await;
+    assert!(!unreadable().await, "X2 stands, so the document reads");
+    assert!(!denied(&x2).await, "X2 still writes");
+
+    a.revoke_doc_access(doc, x2.local_peer_id())
+        .await
+        .expect("A revokes X2");
+    until("no individual stands: unreadable", async || {
+        unreadable().await
+    })
+    .await;
+    assert!(denied(&x2).await, "a revoked individual's write is denied");
+    for host in [ha, hp] {
+        host.shutdown().await;
+    }
+}
+
+/// Two individuals of one hive interested in one document are two interests: with one `DocId` per
+/// document, the Hub's lease, the routes and the sessions eligible to serve it are each an
+/// individual's own, so P1's interest (which has no connection at all) does not replace P2's
+/// standing for the document, and dropping P1's leaves P2's route in place.
+#[tokio::test]
+async fn two_individuals_interested_in_one_document_route_independently() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp) = (host(&[1]).await, host(&[2, 3]).await);
+    let (a, p1, p2) = (ha.seat(0), hp.seat(0), hp.seat(1));
+    introduce(&a, &p1).await;
+    introduce(&a, &p2).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&p1, &p2] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+
+    // both individuals want the absent document; only P2 is connected to anyone
+    let first = hp
+        .hive()
+        .interest(p1.me, crate::Subject::Document(doc))
+        .await
+        .expect("the hive runs");
+    let mut second = hp
+        .hive()
+        .interest(p2.me, crate::Subject::Document(doc))
+        .await
+        .expect("the hive runs");
+    link(&a, &p2).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), second.ready())
+        .await
+        .expect("P2's interest is met over P2's own connection, whatever P1's standing says")
+        .expect("the hive runs");
+    assert!(
+        hp.hive()
+            .interests(p1.me)
+            .borrow()
+            .contains(&crate::Subject::Document(doc)),
+        "P1 holds its own interest"
+    );
+
+    // P1 lets go: P2's route is what a later write of A's travels
+    drop(first);
+    assert!(
+        hp.hive()
+            .interests(p2.me)
+            .borrow()
+            .contains(&crate::Subject::Document(doc)),
+        "P2 still holds its interest"
+    );
+    write_as(&a, doc, "later").await;
+    until("P2's route still carries A's later write", async || {
+        let handle = p2.get_doc(&doc).await.unwrap();
+        handle
+            .try_read(|doc| {
+                use automerge::ReadDoc;
+                doc.get(ROOT, "later").unwrap().is_some()
+            })
+            .await
+            .unwrap_or(false)
+    })
+    .await;
+    drop(second);
     for host in [ha, hp] {
         host.shutdown().await;
     }

@@ -51,8 +51,9 @@ fn is_root_delegation(event: &StaticEvent<crate::keyhive_driver::Ref>) -> bool {
     issuer == delegation.subject
 }
 
-/// The view of the second individual of a document the first founded: B is made an editor of it
-/// at its founding, so it can load the document and write it.
+/// A document the first individual founded, with the second made an editor of it at its founding,
+/// so that both stand over it and each can load it and write it (the one machine of the document
+/// is [`DOC`] whichever of them writes).
 async fn shared_by(a: &Mine, b: IndividualId) -> DocumentId {
     let founding = Founding {
         roots: Roots::Admins(Vec::new()),
@@ -144,23 +145,23 @@ async fn an_individual_founds_and_grants_as_itself() {
     .await;
 }
 
-/// Law 3 at the driver: an individual that holds no key for a document cannot use it, although
-/// the database is shared. B founds a document and writes it; A, which was never made a member,
-/// cannot encrypt to it nor open what B wrote.
+/// Law 3 at the driver: an individual that has no standing over a document cannot write it,
+/// although the database is shared. B founds a document and writes it; A, which was never made a
+/// member, cannot encrypt to it. Opening is the hive's, not A's: it opens through B.
 #[tokio::test]
 async fn an_individual_cannot_use_what_only_another_holds() {
     let world = World::on(fresh_db().await).await;
     let b = world.add_individual().await;
     driven(&world, quick(), async |a_handle, _| {
         let b_handle = a_handle.as_(b);
-        let b_doc = match b_handle
+        match b_handle
             .found_document(DOC + 1, None, &Founding::default())
             .await
             .expect("the founding commits")
         {
-            Founded::Document { id, .. } => id,
+            Founded::Document { .. } => {}
             other => panic!("{other:?}"),
-        };
+        }
         let change = Author::new().change("secret");
         let written = b_handle
             .prepare_encrypt(DOC + 1, vec![change.clone()])
@@ -179,20 +180,21 @@ async fn an_individual_cannot_use_what_only_another_holds() {
             .expect("B opens its write");
         assert!(matches!(opened[0], Opened::Plain(_)));
 
-        // the same document, as A's view of it
-        a_handle.name_doc(DOC + 2, b_doc).await;
+        // the same document, written as A
         assert!(
             a_handle
-                .prepare_encrypt(DOC + 2, vec![Author::new().change("intrusion")])
+                .prepare_encrypt(DOC + 1, vec![Author::new().change("intrusion")])
                 .await
                 .is_err(),
             "A is no member of the document"
         );
-        let opened = a_handle.decrypt(DOC + 2, vec![sealed]).await;
-        assert!(
-            matches!(opened.as_deref(), Ok([Opened::NoKey]) | Err(_)),
-            "A opened what only B holds: {opened:?}"
-        );
+        // opening names no individual: the hive opens what any of its individuals that stands
+        // can, which here is B
+        let opened = a_handle
+            .decrypt(DOC + 1, vec![sealed])
+            .await
+            .expect("the document opens through the individual that stands over it");
+        assert!(matches!(opened[0], Opened::Plain(_)), "{opened:?}");
     })
     .await;
 }
@@ -210,13 +212,12 @@ async fn a_locked_operation_of_one_individual_makes_the_others_reload() {
     driven(&world, quick(), async |a_handle, _| {
         let b_handle = a_handle.as_(b);
         let doc = shared_by(&a_handle, b).await;
-        b_handle.name_doc(DOC + 1, doc).await;
         a_handle.ingest(SOURCE, &intro).await.unwrap();
         // applied, as a landed commit would be: a dropped preparation that carried CGKA
         // operations has the document read again, and each holds it loaded after
-        for (handle, view) in [(&a_handle, DOC), (&b_handle, DOC + 1)] {
+        for handle in [&a_handle, &b_handle] {
             let made = handle
-                .prepare_encrypt(view, vec![Author::new().change("load")])
+                .prepare_encrypt(DOC, vec![Author::new().change("load")])
                 .await
                 .expect("a member loads and writes the document");
             handle.settle(made.token, true);
@@ -238,7 +239,7 @@ async fn a_locked_operation_of_one_individual_makes_the_others_reload() {
             "the instance that ran the operation applied it and keeps the document"
         );
         let again = b_handle
-            .prepare_encrypt(DOC + 1, vec![Author::new().change("after")])
+            .prepare_encrypt(DOC, vec![Author::new().change("after")])
             .await
             .expect("B loads the document again from the rows");
         assert_eq!(again.epoch, super::locked::epoch(&world, doc).await);
@@ -264,7 +265,6 @@ async fn a_landed_rotation_settled_as_dropped_makes_the_siblings_reload_too() {
     driven(&world, quick(), async |a_handle, _| {
         let b_handle = a_handle.as_(b);
         let doc = shared_by(&a_handle, b).await;
-        b_handle.name_doc(DOC + 1, doc).await;
         a_handle.ingest(SOURCE, &intro).await.unwrap();
         // a membership change, so that the next encryption rotates the key
         a_handle
@@ -275,8 +275,13 @@ async fn a_landed_rotation_settled_as_dropped_makes_the_siblings_reload_too() {
             })
             .await
             .unwrap();
-        // B holds the document loaded, at the epoch before the rotation
-        b_handle.epoch_key(DOC + 1).await;
+        // B holds the document loaded, at the epoch before the rotation (applied, as a landed
+        // commit would be)
+        let loaded = b_handle
+            .prepare_encrypt(DOC, vec![Author::new().change("loads")])
+            .await
+            .expect("B loads the document and writes it");
+        b_handle.settle(loaded.token, true);
         until(async || world.holds(b, doc).await).await;
 
         let made = a_handle
@@ -545,11 +550,10 @@ async fn an_idle_instance_is_closed_and_never_with_a_preparation_outstanding() {
     driven_idle(&world, quick(), idle, async |a_handle, _| {
         let b_handle = a_handle.as_(b);
         let doc = shared_by(&a_handle, b).await;
-        b_handle.name_doc(DOC + 1, doc).await;
 
         // a preparation waiting for its commit keeps B's instance open however long it is idle
         let held = b_handle
-            .prepare_encrypt(DOC + 1, vec![Author::new().change("held")])
+            .prepare_encrypt(DOC, vec![Author::new().change("held")])
             .await
             .expect("B writes");
         tokio::time::sleep(idle * 5).await;
@@ -564,7 +568,7 @@ async fn an_idle_instance_is_closed_and_never_with_a_preparation_outstanding() {
 
         // asked again it opens from the rows, with the document's key state as committed
         let again = b_handle
-            .prepare_encrypt(DOC + 1, vec![Author::new().change("again")])
+            .prepare_encrypt(DOC, vec![Author::new().change("again")])
             .await
             .expect("B's instance opens again");
         assert_eq!(again.epoch, super::locked::epoch(&world, doc).await);
@@ -589,10 +593,9 @@ async fn a_refused_locked_operation_reopens_every_instance() {
     driven(&world, quick(), async |a_handle, _| {
         let b_handle = a_handle.as_(b);
         let doc = shared_by(&a_handle, b).await;
-        b_handle.name_doc(DOC + 1, doc).await;
         a_handle.ingest(SOURCE, &intro).await.unwrap();
         let prepared = b_handle
-            .prepare_encrypt(DOC + 1, vec![Author::new().change("before")])
+            .prepare_encrypt(DOC, vec![Author::new().change("before")])
             .await
             .expect("B writes");
         let before = super::locked::epoch(&world, doc).await;
@@ -621,9 +624,9 @@ async fn a_refused_locked_operation_reopens_every_instance() {
         // B's preparation was made on an instance that is gone: nothing is applied, and the
         // machine settles it without a keyhive call
         b_handle.settle(prepared.token, true);
-        for (handle, view) in [(&a_handle, DOC), (&b_handle, DOC + 1)] {
+        for handle in [&a_handle, &b_handle] {
             let made = handle
-                .prepare_encrypt(view, vec![Author::new().change("after")])
+                .prepare_encrypt(DOC, vec![Author::new().change("after")])
                 .await
                 .expect("each individual loads the document again");
             assert_eq!(made.epoch, before);
@@ -722,23 +725,75 @@ async fn a_connection_as_one_individual_sends_and_notifies_only_what_both_may_se
     .await;
 }
 
-/// A keyhive document is one view of an individual. The machine tracks whether a view's document
-/// is loaded in the instance, and the instance holds one copy of the document, so two views of
-/// one document would be told by an eviction of the one, never of the other, and the other would
-/// meet keyhive's `NotLoaded` when it encrypted (what the generator found, as `Denied`, when its
-/// three test documents were one keyhive document). The driver refuses to name the second view.
+/// The one internal choice of whose key acts for a document ([`Hive::acting`]): a checkpoint's
+/// author is the registered individual that stands over the document and holds a leaf of its CGKA
+/// tree, with the highest standing, ties broken by the lowest individual id. A founder holds a
+/// leaf at once (as do the members of its founding) and a member admitted after it only once a
+/// write adds it, so such a member never writes the checkpoint, whatever its id; equal standing with
+/// a leaf each goes to the lower id.
 #[tokio::test]
-#[should_panic(expected = "an individual has one view of a keyhive document")]
-async fn a_second_view_of_one_keyhive_document_by_one_individual_is_refused() {
+async fn checkpoint_authorship_goes_to_the_highest_standing_with_a_leaf_and_ties_to_the_lowest_id()
+{
+    use crate::keyhive_driver::hive::author::Acting;
+
     let world = World::on(fresh_db().await).await;
-    let scene = world.founded().await;
-    let (_, exit) = driven(&world, quick(), async |handle, _| {
-        handle.ingest(SOURCE, &scene.events).await.unwrap();
-        handle.name_doc(DOC, scene.doc).await;
-        handle.name_doc(DOC + 1, scene.doc).await;
+    let b = world.add_individual().await;
+    driven(&world, quick(), async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        let a = world.us;
+        // B is an editor, A the founding admin: A has the higher standing
+        let doc = shared_by(&a_handle, b).await;
+        assert_eq!(
+            world.hive.acting(doc, Acting::Author).await.unwrap(),
+            Some(a),
+            "the admin that founded the document writes its checkpoint"
+        );
+
+        // B made an admin too: equal standing, both with a leaf (a member of the founding has
+        // one), so the lowest individual id
+        a_handle
+            .membership(Membership::Add {
+                who: b.into(),
+                resource: MemberedId::DocumentId(doc),
+                can: Power::Admin,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            world.hive.acting(doc, Acting::Author).await.unwrap(),
+            Some(a.min(b)),
+            "equal standing, both with a leaf: the lowest individual id"
+        );
+
+        // C admitted as an admin after the founding holds no leaf until a write adds it: it
+        // stands, yet never writes the checkpoint, whatever its id
+        let c = world.add_individual().await;
+        a_handle
+            .membership(Membership::Add {
+                who: c.into(),
+                resource: MemberedId::DocumentId(doc),
+                can: Power::Admin,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            world.hive.acting(doc, Acting::Author).await.unwrap(),
+            Some(a.min(b)),
+            "an admin with no leaf does not write the checkpoint"
+        );
+        assert!(
+            world
+                .hive
+                .acting(doc, Acting::Reader)
+                .await
+                .unwrap()
+                .is_some(),
+            "a decryption is asked of an individual that stands"
+        );
+
+        drop(b_handle);
     })
     .await;
-    drop(exit);
 }
 
 /// Opening an instance is not guarded (`Hive::inst` says it happens from one place at a time), and

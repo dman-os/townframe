@@ -1,6 +1,4 @@
 use super::*;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_sync_core::revisioned_store::RevisionedStoreReader;
 use crate::hive::test_support::TestHive;
 use crate::index::DatumRefQuery;
 use crate::index::DatumRefStore;
@@ -8,8 +6,10 @@ use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
 use big_cabinet_core::dpath::DpathClaim;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
+use big_sync_core::revisioned_store::RevisionedStoreReader;
 use sqlite_rs::IntoValue;
 
 /// An empty schema repo: these tests project memberships, and a tag with no known schema
@@ -365,10 +365,7 @@ async fn key_query_returns_records_with_signature_clocks() {
     tx.commit();
     // An unsigned value edit does not move the datum version: its clock is
     // over the signature introductions, which are unchanged.
-    store
-        .settle(project(&doc, Some(&initial)))
-        .await
-        .unwrap();
+    store.settle(project(&doc, Some(&initial))).await.unwrap();
     let records = store.query(DatumSetQuery::Key(key("a"))).await.unwrap();
     assert_eq!(records[0].clock, first_clock);
     assert!(
@@ -552,18 +549,12 @@ async fn settlements_are_atomic_idempotent_and_removals_preserve_tombstone_heads
     store.settle(project(&doc, None)).await.unwrap();
     let (revision, entries) = next_entries(&store, "org.example.note", 0).await;
     assert_eq!((revision, entries.len()), (1, 2));
-    store
-        .settle(project(&doc, Some(&initial)))
-        .await
-        .unwrap();
+    store.settle(project(&doc, Some(&initial))).await.unwrap();
     assert_eq!(store.latest_revision().await.unwrap(), 1);
     let mut tx = doc.transaction();
     tx.delete(&datums, key("a").to_string()).unwrap();
     tx.commit();
-    store
-        .settle(project(&doc, Some(&initial)))
-        .await
-        .unwrap();
+    store.settle(project(&doc, Some(&initial))).await.unwrap();
     let (revision, entries) = next_entries(&store, "org.example.note", 1).await;
     assert_eq!(
         entries,
@@ -611,10 +602,7 @@ async fn replacement_and_physical_removal_remove_all_old_routes_without_regressi
     let mut tx = doc.transaction();
     tx.put_object(ROOT, "datums", ObjType::Map).unwrap();
     tx.commit();
-    store
-        .settle(project(&doc, Some(&initial)))
-        .await
-        .unwrap();
+    store.settle(project(&doc, Some(&initial))).await.unwrap();
     // the walk runs one job of a document at a time, so a projection prepared before another
     // settled is a broken invariant: refused, and the state does not regress
     assert!(store.settle(stale).await.is_err());
@@ -695,13 +683,12 @@ async fn start_worker(
     let (stop, tasks) = service_utils_rs::StopToken::new();
     let (ready, started) = tokio::sync::oneshot::channel();
     let owner = tasks.clone();
-    let (store, hive, acting) = (store.clone(), Arc::clone(&hive.hive), hive.acting.clone());
+    let (store, hive) = (store.clone(), Arc::clone(&hive.hive));
     tasks
         .spawn(async move {
             store
                 .run_until(
                     hive,
-                    acting,
                     NonZeroUsize::new(2).unwrap(),
                     owner.cancelled(),
                     &mut Some(ready),
@@ -728,7 +715,6 @@ async fn projection_does_not_acquire_sync_demand() {
     let prepared = store
         .prepare(
             &hive.hive,
-            &hive.acting.clone(),
             Work {
                 doc_id: doc_id.clone(),
                 state: next,
@@ -768,7 +754,6 @@ async fn a_document_the_hive_does_not_hold_is_not_prepared_yet() {
         store
             .prepare(
                 &hive.hive,
-                &hive.acting.clone(),
                 Work {
                     doc_id: absent,
                     state: state(&document),
@@ -803,13 +788,7 @@ async fn live_projection_needs_no_docs_service_and_resumes_without_duplicate_out
         state: before.clone(),
     };
     store
-        .settle(
-            store
-                .prepare(&hive.hive, &hive.acting.clone(), work)
-                .await
-                .unwrap()
-                .unwrap(),
-        )
+        .settle(store.prepare(&hive.hive, work).await.unwrap().unwrap())
         .await
         .unwrap();
     assert_eq!(store.latest_revision().await.unwrap(), revision);
@@ -819,21 +798,31 @@ async fn live_projection_needs_no_docs_service_and_resumes_without_duplicate_out
     let second_id = found(&hive, second).await;
     let (worker_stop, worker_tasks) = start_worker(&store, &hive).await;
     let (_, entries) = next_entries(&store, "org.example.note", revision).await;
-    assert!(entries.iter().all(|entry| entry.key.doc_id == second_id), "{:?} second={second_id} first={doc_id}", entries.iter().map(|e| (e.key.doc_id.to_string(), e.revision)).collect::<Vec<_>>());
+    assert!(
+        entries.iter().all(|entry| entry.key.doc_id == second_id),
+        "{:?} second={second_id} first={doc_id}",
+        entries
+            .iter()
+            .map(|e| (e.key.doc_id.to_string(), e.revision))
+            .collect::<Vec<_>>()
+    );
     walked(&store, &hive).await;
     let revision = store.latest_revision().await.unwrap();
     let document = crate::hive::document_id(&doc_id).unwrap();
     hive.hive
-        .get_doc(hive.who, &document, big_hive::OpenOptions::default())
+        .get_doc(&document, big_hive::OpenOptions::default())
         .await
         .unwrap()
-        .edit(big_hive::DocEdit::plain(|tx| {
-            use automerge::ReadDoc;
-            let datums = tx.get(ROOT, "datums")?.unwrap().1;
-            let first = tx.get(&datums, key("a").to_string())?.unwrap().1;
-            tx.put(&first, "value", "remote-like raw edit")?;
-            Ok(())
-        }))
+        .edit(
+            hive.who,
+            big_hive::DocEdit::plain(|tx| {
+                use automerge::ReadDoc;
+                let datums = tx.get(ROOT, "datums")?.unwrap().1;
+                let first = tx.get(&datums, key("a").to_string())?.unwrap().1;
+                tx.put(&first, "value", "remote-like raw edit")?;
+                Ok(())
+            }),
+        )
         .await
         .unwrap();
     let (_, entries) = next_entries(&store, "org.example.note", revision).await;
@@ -932,10 +921,7 @@ async fn a_removed_datum_clears_its_edges_only_when_its_tag_declares_references(
         let mut tx = doc.transaction();
         tx.delete(&datums, key("a").to_string()).unwrap();
         tx.commit();
-        store
-            .settle(project(&doc, Some(&initial)))
-            .await
-            .unwrap();
+        store.settle(project(&doc, Some(&initial))).await.unwrap();
         let refs = DatumRefStore::new(sql.clone()).await.unwrap();
         let remaining = refs.query(DatumRefQuery::Origin(a.clone())).await.unwrap();
         assert_eq!(
@@ -966,7 +952,7 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
         .await
         .unwrap();
     store
-        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     // The repo also always knows the core `BranchPath` and `DpathClaim` datums, whose `from` and
@@ -983,7 +969,7 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
     assert_eq!(seen, expected);
     // A second pass finds the tags seen and does no work.
     store
-        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     let mut seen = queries::ref_tags(&sql).await.unwrap();
@@ -1004,7 +990,7 @@ async fn backfill_leaves_a_tag_unseen_while_a_stored_document_is_not_local() {
     let (elsewhere, _, _, _) = fixture();
     let (hive, _doc_id) = hive_with(elsewhere).await;
     store
-        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     assert!(queries::ref_tags(&sql).await.unwrap().is_empty());
@@ -1391,10 +1377,7 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
         routes(
             store
                 .query_predicate(&Predicate::And {
-                    clauses: vec![
-                        in_drawer(&first),
-                        Predicate::HasTag { tag: tag(NOTE) },
-                    ],
+                    clauses: vec![in_drawer(&first), Predicate::HasTag { tag: tag(NOTE) },],
                 })
                 .await
                 .unwrap()
@@ -1421,23 +1404,23 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
     // A doc a drawer hides or listed once still has an entry there: that is what a poll uses to
     // tell a move out of a drawer from a move that concerns another one.
     assert_eq!(
-        store.listed_in(&[first.clone()], &candidates).await.unwrap(),
+        store
+            .listed_in(&[first.clone()], &candidates)
+            .await
+            .unwrap(),
         BTreeSet::from([doc(1), doc(2), doc(3), doc(4)])
     );
     assert_eq!(
         store
-            .listed_in(&[second, doc(50)], &BTreeSet::from([doc(1), doc(4), doc(5)]))
+            .listed_in(
+                &[second, doc(50)],
+                &BTreeSet::from([doc(1), doc(4), doc(5)])
+            )
             .await
             .unwrap(),
         BTreeSet::from([doc(4), doc(5)])
     );
-    assert!(
-        store
-            .listed_in(&[], &candidates)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.listed_in(&[], &candidates).await.unwrap().is_empty());
 }
 
 #[tokio::test]
