@@ -66,10 +66,10 @@ use std::collections::BTreeSet;
 use crate::kit::Instant;
 use crate::replay::client::ReplayClient;
 use crate::replay::client::TargetOutcome;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::Route;
-use crate::replay::wire::TargetId;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::TargetId;
 
 #[cfg(test)]
 mod oracle;

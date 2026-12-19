@@ -125,6 +125,8 @@ use super::Origin;
 use super::Outcome;
 use super::PlanId;
 use super::PlanPrepared;
+use super::Read;
+use super::ReadAtOp;
 use super::ReadOp;
 use super::Rejected;
 use super::Start;
@@ -163,7 +165,10 @@ pub enum Input<O> {
     },
     Read {
         handle: Handle,
-        op: ReadOp<O>,
+        read: Read<O>,
+        /// Whether the read waits for a readable document ([`Document::read`]) or is refused
+        /// at once ([`Document::try_read`]).
+        wait: bool,
         reply: Reply<O>,
     },
     /// Changes an external author built, to commit as a write of their own.
@@ -316,8 +321,35 @@ impl<O> DocumentHandle<O> {
 
     /// Read the live document, which only ever holds committed state.
     pub async fn read(&self, handle: Handle, op: ReadOp<O>) -> Result<O, Rejected<O>> {
+        self.ask(handle, Read::Doc(op), true).await
+    }
+
+    /// [`read`](Self::read) that does not wait: [`Rejected::NotYet`] if the document is not
+    /// readable at this moment.
+    pub async fn try_read(&self, handle: Handle, op: ReadOp<O>) -> Result<O, Rejected<O>> {
+        self.ask(handle, Read::Doc(op), false).await
+    }
+
+    /// Read the document as of `heads`, committing nothing ([`ReadAtOp`]); waits like
+    /// [`read`](Self::read), or is refused like [`try_read`](Self::try_read).
+    pub async fn read_at(
+        &self,
+        handle: Handle,
+        heads: Vec<ChangeHash>,
+        op: ReadAtOp<O>,
+        wait: bool,
+    ) -> Result<O, Rejected<O>> {
+        self.ask(handle, Read::At { heads, op }, wait).await
+    }
+
+    async fn ask(&self, handle: Handle, read: Read<O>, wait: bool) -> Result<O, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Read { handle, op, reply });
+        self.send(Input::Read {
+            handle,
+            read,
+            wait,
+            reply,
+        });
         answer.await.expect("the loop answers every request")
     }
 
@@ -844,9 +876,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 let ticket = self.ticket(Answer::Output(reply));
                 self.machine.write(ticket, handle, edit);
             }
-            Input::Read { handle, op, reply } => {
+            Input::Read {
+                handle,
+                read,
+                wait,
+                reply,
+            } => {
                 let ticket = self.ticket(Answer::Output(reply));
-                self.machine.read(ticket, handle, op);
+                self.machine.ask(ticket, handle, read, wait);
             }
             Input::Ingest { changes, reply } => {
                 let ticket = self.ticket(Answer::Ingest(reply));

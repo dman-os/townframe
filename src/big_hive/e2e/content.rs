@@ -181,7 +181,7 @@ async fn a_revocation_stops_what_b_may_pull() {
         .expect("a revokes b");
     // the membership is the group-part worker's: it follows the revocation
     a.group_parts_ready().await;
-    let part = big_automata::PartKey::new(&b.local_peer_id().to_bytes());
+    let part = big_automata_rpc_core::PartKey::new(&b.local_peer_id().to_bytes());
     use big_automata::part_store::PartStoreRead as _;
     assert_eq!(
         a.node().part_store().member_count(&part).await.unwrap(),
@@ -221,8 +221,8 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
         .await
         .expect("a writes");
     let (part_of_a, part_of_b) = (
-        big_automata::PartKey::new(&a.local_peer_id().to_bytes()),
-        big_automata::PartKey::new(&b.local_peer_id().to_bytes()),
+        big_automata_rpc_core::PartKey::new(&a.local_peer_id().to_bytes()),
+        big_automata_rpc_core::PartKey::new(&b.local_peer_id().to_bytes()),
     );
     // b holds nothing of the document, and has no standing: its part lists nothing of it at a,
     // and a's part lists nothing at b

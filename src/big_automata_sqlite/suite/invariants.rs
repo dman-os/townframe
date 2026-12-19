@@ -16,8 +16,8 @@ use big_automata::part_store::oracle::PartOracle;
 use big_automata::part_store::oracle::PartWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::Rev;
 use futures::executor::block_on;
 use proptest::prelude::*;
 

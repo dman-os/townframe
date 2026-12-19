@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata::ObjKey;
 use big_automata::part_store::AccessPolicy as _;
 use big_automata::part_store::PartStoreRead as _;
 use big_automata::part_store::Verdict;
+use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
@@ -150,7 +150,11 @@ fn the_arrivals_part_is_no_declared_principals_so_no_peer_is_served_it() {
         // standing the peer holds: it is `UnknownPart`, never `Granted`
         for peer in [[7u8; 32], [0; 32]] {
             let verdict = crate::GroupPartPolicy
-                .verdict(&db, &arrivals_part(), &big_automata::PeerKey::new(&peer))
+                .verdict(
+                    &db,
+                    &arrivals_part(),
+                    &big_automata_rpc_core::PeerKey::new(&peer),
+                )
                 .await
                 .unwrap();
             assert_eq!(verdict, Verdict::UnknownPart);

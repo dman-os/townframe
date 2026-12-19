@@ -5,7 +5,7 @@
 //   deno run --allow-all x/big-automata-web.ts            build, start the peer, serve on HOST:PORT
 //   deno run --allow-all x/big-automata-web.ts --build    build only
 //
-// The peer is `big_automata_iroh`'s `web_fixture` example: an in-process iroh relay and a node
+// The peer is `big_hive_iroh`'s `web_fixture` example: an in-process iroh relay and a node
 // serving a part store through it. Its first stdout line (relay URL, node id, the part and its
 // object count) is served as `/fixture.json`, which the page reads to connect. The peer runs
 // until its stdin closes (its commands, `dial <id>` and `pull <id>`, are served at `POST /dial/<id>` and `POST /pull/<id>`), so this script's death (however it ends) takes the peer along.
@@ -24,7 +24,7 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 // link, so the target-specific variable names a clang, which targets wasm32 itself.
 await $`cargo build --locked ${isolated} -p big_automata_web --bin big_automata_web --target wasm32-unknown-unknown --profile wasm-release`
   .env({ CC_wasm32_unknown_unknown: "clang" });
-await $`cargo build --locked -p big_automata_iroh --example web_fixture`;
+await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
 const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
   .json<{ target_directory: string }>();
 const target = $.path(metadata.target_directory);

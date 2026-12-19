@@ -15,7 +15,12 @@ path = "lib.rs"
 bench-support = ["dep:ed25519-dalek", "keyline/test_utils"]
 
 [dependencies]
+#
+# internal
 sqlite_rs.workspace = true
+
+#
+# misc
 futures.workspace = true
 
 # The registry releases of keyhive (upstream main), not the workspace's `keyhive_*` git pins: the
@@ -35,12 +40,17 @@ thiserror.workspace = true
 getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+#
+# internal
+utils_rs.workspace = true
+
+#
+# misc
 keyline = { version = "0.4.0", features = ["test_utils"] }
 keyline_memory = { version = "0.4.0", features = ["test_utils"] }
 proptest.workspace = true
 ed25519-dalek.workspace = true
 arbitrary = "1.4.1"
-utils_rs.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

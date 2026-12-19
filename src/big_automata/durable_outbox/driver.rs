@@ -34,8 +34,8 @@ use crate::okv::OkvStore;
 use crate::okv::Selector;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevStream;
+use big_automata_rpc_core::Rev;
 
 use super::CallId;
 use super::Command;

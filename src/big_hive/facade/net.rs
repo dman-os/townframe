@@ -124,9 +124,9 @@ use std::time::Duration;
 use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::translate::Directory as _;
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::sessions::interest::Tier;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use dupe::Dupe;
 use future_form::Sendable;
 use futures::FutureExt;
@@ -976,7 +976,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
                 unreachable!("the Hub asks of a document, whose readiness is its own")
             }
         };
-        content.synced(&big_automata::PeerKey::new(peer.as_bytes()), &part)
+        content.synced(&big_automata_rpc_core::PeerKey::new(peer.as_bytes()), &part)
     }
 
     fn verify(&self, subject: &Subject, peer: &PeerId, principal: &PeerId) {
@@ -991,7 +991,7 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
             }
         };
         // marked before the node is told, so no read in between finds the old fact
-        content.verifying(&big_automata::PeerKey::new(peer.as_bytes()), &part);
+        content.verifying(&big_automata_rpc_core::PeerKey::new(peer.as_bytes()), &part);
         self.0
             .tell_node(*principal, Event::Verify { peer: *peer, part });
     }
@@ -1740,9 +1740,18 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         card: &ContactCard,
     ) -> Result<(), MembershipError> {
+        let by = self.acting(by);
         self.keyhive
-            .receive_contact_card(self.acting(by), OUT_OF_BAND, card)
-            .await
+            .receive_contact_card(by, OUT_OF_BAND, card)
+            .await?;
+        // A round with the peer that failed for want of this card (`RoundFailure::NoContactCard`)
+        // is not retried on a backoff: it waits for the card, and this is what it waits for. A
+        // notification of the peer starts a round if it is connected, and is dropped if it is not.
+        self.hub.keyhive_changed(
+            PeerId::new(Identifier::from(card.id()).to_bytes()),
+            PeerId::new(Identifier::from(by).to_bytes()),
+        );
+        Ok(())
     }
 
     /// The power `agent` effectively holds over `resource` (a document or group, by its
@@ -2106,7 +2115,7 @@ impl<D: SqliteDb> ServingNode<D> {
         Arc::clone(&self.hive.clock)
     }
 
-    /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
+    /// The part store, for the embedder to bind to its RPC server (`big_automata_rpc` hosts a
     /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
     /// parts from.
     pub fn part_store(&self) -> HivePartStore<D> {

@@ -14,9 +14,9 @@ use crate::long_poll::LongPollHub;
 use crate::part_store::LeafPage;
 use crate::part_store::LogInterest;
 use crate::part_store::ObjState;
-use crate::part_store::PartSummary;
-use crate::part_store::bucket_summary::BucketSummary;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::PartSummary;
 
 /// A memory store that counts the authorized reads served from it.
 #[derive(Clone)]
@@ -73,7 +73,7 @@ impl PartStoreServe for Counted {
         principal: &PeerKey,
         part: &PartKey,
         from: BuckId,
-        to_level: crate::BuckLevel,
+        to_level: big_automata_rpc_core::BuckLevel,
         since: Rev,
         limit: usize,
     ) -> impl Future<Output = Res<Option<Vec<BucketSummary>>>> + Send {

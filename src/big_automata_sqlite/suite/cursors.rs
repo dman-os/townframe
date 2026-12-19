@@ -2,8 +2,8 @@
 
 use big_automata::driver::PeerCursors;
 use big_automata::driver::table_laws::peer_cursor_table_laws;
-use big_automata::part_store::Generation;
 use big_automata::sync::PeerCursor;
+use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
 
 use super::RUNTIME;
@@ -28,7 +28,10 @@ fn cursors_survive_reopening() -> Res<()> {
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let (old, new) = {
             let rng = big_automata::kit::Rng::os();
-            (Generation::mint(&rng), Generation::mint(&rng))
+            (
+                Generation::from_random_bytes(rng.bytes()),
+                Generation::from_random_bytes(rng.bytes()),
+            )
         };
         let at = |generation, rev| PeerCursor { generation, rev };
         let cursors = SqlitePeerCursors::new(RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE));
@@ -72,7 +75,7 @@ fn cursors_share_a_database_with_the_part_store() -> Res<()> {
         let cursors = SqlitePeerCursors::new(db);
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {
-            generation: Generation::mint(&big_automata::kit::Rng::os()),
+            generation: Generation::from_random_bytes(big_automata::kit::Rng::os().bytes()),
             rev: 5,
         };
         cursors

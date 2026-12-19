@@ -54,7 +54,7 @@ use crate::document::Document;
 use crate::document::Edit;
 use crate::document::Start;
 use crate::document::tests::oracle::World;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 mod cases;
 

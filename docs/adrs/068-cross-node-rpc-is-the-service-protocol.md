@@ -32,7 +32,7 @@ big_automata was ported to the service stack in 2026-11 (`service_core_rs`, `ser
 
 ### 2. The replay protocol is three service methods; cancellation and principal are the transport's and the embedder's
 
-- The replay protocol is `updateSession`, `pageSession`, `closeSession`, hosted by `big_automata_iroh`. A round is cancelled by the transport's request cancellation (there is no cancel
+- The replay protocol is `updateSession`, `pageSession`, `closeSession`, declared in `big_automata_rpc_core` (with the sync rpc protocol and the wire types they share, so a typed client or a Lexicon list needs no sync machines) and hosted by `big_automata_rpc`; the iroh binding is `big_hive_iroh`'s. A round is cancelled by the transport's request cancellation (there is no cancel
   message): safe because the server keeps no cursor (ADR 060 §5). **Which principal a caller acts as is decided by the embedder, not by the iroh endpoint**, so one transport can carry
   several identities (ADR 066). Revised 2026-11-28: that is now what the serving side does. `Sessions` holds, per peer, the principals it is connected as, with a default session per connection, so a peer may be connected as several of our individuals at once and a disconnect of one leaves the others (`0b7410e5`). The principal is still the embedder's word, not a field of each request.
 - The sync calls (summaries, bucket list and leaves) are a sibling protocol, `SyncRpcProtocol`, on the same hosts.
@@ -59,7 +59,7 @@ big_automata was ported to the service stack in 2026-11 (`service_core_rs`, `ser
 ### 5. The browser transport is iroh HTTP, relay-only
 
 - In the browser the sync client is built on `service_client_iroh_rs`'s `Client<IrohHttp>` (HTTP/1 over QUIC, `n0_future`, relay-only), not on the native transport (`service_client_native_rs`, tokio `net`),
-  so `big_automata_iroh`'s client builds for `wasm32-unknown-unknown`. A browser node also *serves* the protocols to its peers over iroh, from the portable core of `service_utils_rs` (no TCP or Unix serving).
+  so `big_automata_rpc`'s client (which names no transport; `big_hive_iroh` and the browser host hand it `IrohHttp`) builds for `wasm32-unknown-unknown`. A browser node also *serves* the protocols to its peers over iroh, from the portable core of `service_utils_rs` (no TCP or Unix serving).
   The service stack may be changed to support this (the operator's permission, 2026-11-18).
 
 ## Consequences

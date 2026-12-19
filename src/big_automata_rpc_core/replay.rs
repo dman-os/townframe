@@ -1,14 +1,14 @@
 //! What the replay session protocol says on the wire. The laws these messages obey are in the
-//! [module docs](super).
+//! module docs of `big_automata::replay`.
 //!
 //! These types are the protocol's compatibility surface: a field's meaning never changes once
 //! shipped, and new behaviour arrives as new optional fields or new messages.
 
 use crate::interlude::*;
 
-use crate::part_store::Generation;
-use crate::part_store::ObjPayload;
-use crate::rev::Rev;
+use crate::Rev;
+use crate::part::Generation;
+use crate::part::ObjPayload;
 
 /// A session, named by the client. A client opening a session after the server forgot the old
 /// one picks a fresh id, so nothing of the forgotten session can be mistaken for the new one.
@@ -21,6 +21,7 @@ pub type TargetId = u32;
 pub type UpdateSeq = u64;
 
 /// What a target follows.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Route {
     /// Every membership change in the part, with the content of its live members.
@@ -30,6 +31,7 @@ pub enum Route {
 }
 
 /// Open a session (seq 0, unknown id) or change its target set.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSession {
     pub session_id: SessionId,
@@ -47,6 +49,7 @@ pub struct UpdateSession {
 }
 
 /// The answer to an [`UpdateSession`].
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUpdated {
     /// The seq the server holds after the update. Equal to the request's seq
@@ -58,6 +61,7 @@ pub struct SessionUpdated {
 }
 
 /// One round: page some of the session's targets from the client's cursors.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSession {
     pub session_id: SessionId,
@@ -75,6 +79,7 @@ pub struct PageSession {
 }
 
 /// The answer to a [`PageSession`].
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPage {
     /// The rows of the targets answered with [`Verdict::Events`], in revision order.
@@ -84,6 +89,7 @@ pub struct SessionPage {
 }
 
 /// One row of a page, naming the requested targets it belongs to.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageEvent {
     /// The object is a live member of the parts behind `targets`, and this is its content.
@@ -102,6 +108,7 @@ pub enum PageEvent {
 }
 
 /// What a round answered about one target.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     /// The page carries every row of the target in `(cursor, resume]`. `drained`: the read
@@ -117,12 +124,14 @@ pub enum Verdict {
 }
 
 /// Drop a session.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseSession {
     pub session_id: SessionId,
 }
 
 /// Why a session request was not answered.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error, displaydoc::Display,
 )]

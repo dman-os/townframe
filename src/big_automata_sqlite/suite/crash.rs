@@ -1,6 +1,5 @@
 //! What SQLite adds to the laws: interrupted writes, reopening a file, migrations.
 
-use big_automata::part_store::Generation;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
@@ -18,6 +17,7 @@ use big_automata::part_store::oracle::PartWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
 use sqlite_rs::Database;
 use sqlite_rs::MigrationState;

@@ -1571,7 +1571,7 @@ contract; this section records what changed and why.
   by the stack simulation.
 - **Transport:** the protocol is three methods on the service stack
   (`org.townframe.bigsync.replay.{updateSession,pageSession,closeSession}`), hosted by
-  `big_automata_iroh`. Which principal a caller acts as is decided by the embedder, not by
+  `big_automata_rpc`. Which principal a caller acts as is decided by the embedder, not by
   the iroh endpoint.
 
 **Verification:**

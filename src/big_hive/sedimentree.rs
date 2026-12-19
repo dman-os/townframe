@@ -81,7 +81,7 @@ pub(crate) mod suite;
 use std::sync::Arc;
 
 use crate::HivePartStore;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::codec::error::DecodeError;

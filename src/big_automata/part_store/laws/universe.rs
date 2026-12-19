@@ -3,12 +3,12 @@
 
 use crate::interlude::*;
 use crate::part_store::AccessLevel;
-use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::memory::MemoryAccessRows;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
 use crate::part_store::oracle::PartWrite;
+use big_automata_rpc_core::part::ObjPayload;
 
 /// A store whose access policy is stored grants (`AccessRows`), which a law writes in the
 /// store's transactions as the embedder would. The policy's writes are no part of

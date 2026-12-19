@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead as _;
+use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::SqlitePartStore;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;

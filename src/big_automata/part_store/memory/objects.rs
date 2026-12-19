@@ -11,11 +11,11 @@ use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::Membership;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
-use crate::part_store::PayloadDigest;
-use crate::part_store::bucket_summary::BucketMemberKind;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
 
 /// Where an object's member rows start in the log: the smallest part key.
 fn first_member_key(obj: &ObjKey) -> LogKey {

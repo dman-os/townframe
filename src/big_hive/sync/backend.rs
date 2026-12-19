@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use big_automata::ObjKey;
-use big_automata::PeerKey;
 use big_automata::driver::ObjJob;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
-use big_automata::part_store::ObjPayload;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::part::ObjPayload;
 use sedimentree_core::loose_commit::id::CommitId;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;

@@ -7,7 +7,7 @@
 //! the revocation.
 
 use automerge::ReadDoc as _;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;

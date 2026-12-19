@@ -4,10 +4,10 @@
 
 use super::*;
 
-use crate::part_store::Generation;
-use crate::replay::wire::Verdict;
 use crate::sync::PeerCursor;
 use crate::sync::bucket::PartObjDelta;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::replay::Verdict;
 
 mod calls;
 mod facts;

@@ -13,8 +13,6 @@
 
 use std::sync::Arc;
 
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
@@ -30,12 +28,14 @@ use big_automata::part_store::laws::set;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::memory::MemoryPartStore;
 use big_automata::part_store::oracle::PartWrite;
-use big_automata::replay::wire::ReplayProtocol;
-use big_automata::sync::rpc::SyncRpcProtocol;
-use big_automata_iroh::PeerRpcClient;
-use big_automata_iroh::serve::ReplayBinding;
-use big_automata_iroh::serve::SyncRpcBinding;
-use big_automata_iroh::serve::boot;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::ReplayProtocol;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
 use method_core::ContextError;
 use serde::Deserialize;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
@@ -93,7 +93,7 @@ async fn run() {
         .await
         .expect("binding the browser endpoint");
     let peer_addr = iroh::EndpointAddr::new(fixture.node_id).with_relay_url(fixture.relay_url);
-    let rpc = PeerRpcClient::over_iroh(IrohHttp::new(endpoint.clone(), peer_addr, 1 << 20));
+    let rpc = PeerRpcClient::over_wire(IrohHttp::new(endpoint.clone(), peer_addr, 1 << 20));
 
     let local = MemoryPartStore::default();
     let peer = PeerKey::new(fixture.node_id.as_bytes());
@@ -145,14 +145,16 @@ async fn run() {
 /// serving would show.
 const SERVED_OBJECTS: u8 = 5;
 
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) {
+/// Commits `writes`, answering the rev that stamped their rows: `None` for a commit that changed no
+/// row, as a grant (policy) is.
+async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write)
             .await
             .expect("the memory store cannot fail");
     }
-    tx.commit().expect("the writes change a row");
+    tx.commit()
 }
 
 /// `?mode=serve`: the page hosts the real big_automata service (the replay and sync rpc
@@ -168,9 +170,13 @@ async fn run_serve() {
         .expect("binding the browser endpoint");
 
     let store = MemoryPartStore::default();
-    commit(&store, vec![grant(&[(1, 0)])]).await;
+    assert_eq!(
+        commit(&store, vec![grant(&[(1, 0)])]).await,
+        None,
+        "a grant is policy and stamps no row"
+    );
     for obj in 1..=SERVED_OBJECTS {
-        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])]).await;
+        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])]).await.expect("the writes change a row");
     }
     // Every dialer acts as the principal the part is granted to: the page has no one to tell
     // peers apart, as the native fixture.

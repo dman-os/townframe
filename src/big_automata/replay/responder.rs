@@ -1,5 +1,5 @@
 //! The responder: the server half of the replay protocol bound to a part store. It turns one
-//! [`PageSession`](crate::replay::wire::PageSession) into one authorized read (laws 6 to 13)
+//! [`PageSession`](big_automata_rpc_core::replay::PageSession) into one authorized read (laws 6 to 13)
 //! and one [`UpdateSession`]'s additions into admission answers (law 4).
 //!
 //! The [`ReplayServer`](crate::replay::server::ReplayServer) is not here. Its caller owns it
@@ -23,11 +23,11 @@ use crate::part_store::AuthorizedPage;
 use crate::part_store::LogInterest;
 use crate::part_store::PartStoreServe;
 use crate::replay::server::Round;
-use crate::replay::wire::Route;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::UpdateSession;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::UpdateSession;
 
 #[cfg(test)]
 mod tests;

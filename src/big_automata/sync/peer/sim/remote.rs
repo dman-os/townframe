@@ -12,14 +12,9 @@ use futures::executor::block_on;
 
 use crate::interlude::*;
 
-use crate::fingerprint::FingerprintSeed;
-use crate::part_store::Generation;
 use crate::part_store::LeafPage;
-use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
-use crate::part_store::PartSummary;
-use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::laws;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::MemoryPartStore;
@@ -28,18 +23,23 @@ use crate::part_store::oracle::PartWrite;
 use crate::replay::responder::Responder;
 use crate::replay::responder::Timer;
 use crate::replay::server::ReplayServer;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::Route;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::UpdateSession;
-use crate::rev::Rev;
 use crate::sync::bucket::BucketMachine;
 use crate::sync::peer::SummaryReply;
-use crate::sync::rpc::bucket::BucketObjPageEntry;
-use crate::sync::rpc::bucket::LeafBucketPage;
-use crate::sync::rpc::bucket::LeafBucketRequest;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketPage;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
 
 use std::sync::atomic::AtomicU64;
 
@@ -395,9 +395,11 @@ impl Remote {
         self.server.sweep(now);
     }
 
-    pub(super) fn close(&mut self, session_id: crate::replay::wire::SessionId) {
-        self.server
-            .close(&me(), &crate::replay::wire::CloseSession { session_id });
+    pub(super) fn close(&mut self, session_id: big_automata_rpc_core::replay::SessionId) {
+        self.server.close(
+            &me(),
+            &big_automata_rpc_core::replay::CloseSession { session_id },
+        );
     }
 
     // # Serving

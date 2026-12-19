@@ -49,7 +49,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::RwLock;
 
-use big_automata::ObjKey;
+use big_automata_rpc_core::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -451,7 +451,7 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
     async fn entitlement(
         &self,
         names: &DocNames,
-        who: &big_automata::PeerKey,
+        who: &big_automata_rpc_core::PeerKey,
     ) -> crate::sync::Entitlement {
         use crate::sync::Entitlement;
         let subject: Identifier = names.keyhive.into();
@@ -474,8 +474,8 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
     async fn local_state(
         &self,
         names: &DocNames,
-        provider: &big_automata::PeerKey,
-        us: &big_automata::PeerKey,
+        provider: &big_automata_rpc_core::PeerKey,
+        us: &big_automata_rpc_core::PeerKey,
     ) -> String {
         let subject: Identifier = names.keyhive.into();
         let standing = keyline_sqlite::standing_of(
@@ -497,7 +497,7 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
 }
 
 /// A peer key is a handshake-verified key, which is an identifier.
-fn identifier_of(peer: &big_automata::PeerKey) -> Identifier {
+fn identifier_of(peer: &big_automata_rpc_core::PeerKey) -> Identifier {
     Identifier::from_bytes(peer.as_bytes().try_into().expect("a peer key is 32 bytes"))
         .expect("a peer key is a valid key")
 }

@@ -58,7 +58,7 @@ use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_automata::kit::Clock;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::symmetric_key::SymmetricKey;
@@ -1350,7 +1350,7 @@ impl<C: Cipher + 'static> World<C> {
     ) -> Option<(
         Vec<automerge::ChangeHash>,
         Rev,
-        BTreeSet<big_automata::PartKey>,
+        BTreeSet<big_automata_rpc_core::PartKey>,
     )> {
         self.rig
             .frontier(doc)

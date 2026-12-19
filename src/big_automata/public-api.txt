@@ -5,10 +5,8 @@
 
 impl BigSyncRpcClient for big_automata::bench::MeteredPeer
 impl BigSyncRpcClient for big_automata::sync::rpc::in_process::InProcessClient < S , T >
-impl Clone for big_automata::fingerprint::Fingerprint < T >
 impl Clone for big_automata::okv::memory::MemoryOkv < K , V >
 impl Clone for big_automata::sync::rpc::in_process::InProcessClient < S , T >
-impl Copy for big_automata::fingerprint::Fingerprint < T >
 impl Default for big_automata::kit::calls::Aborts < Id >
 impl Default for big_automata::kit::calls::Pool < F >
 impl Default for big_automata::kit::calls::turn::OneTurn
@@ -27,18 +25,13 @@ impl Default for big_automata::replay::server::ReplayServer
 impl Default for big_automata::replay::server::Round
 impl Default for big_automata::rev::Page < K , V >
 impl Default for big_automata::rev::laws::WakeCount
-impl Eq for big_automata::fingerprint::Fingerprint < T >
 impl ErasedStage for big_automata::okv::memory::Stage < K , V >
 impl ErasedTable for big_automata::okv::memory::OkvTable < K , V >
-impl From < BucketSummaryRaw > for big_automata::part_store::bucket_summary::BucketSummaryState
 impl From < Verdict > for big_automata::part_store::policy::ReadVerdict
 impl OkvStore for big_automata::okv::memory::MemoryOkv < K , V >
-impl Ord for big_automata::fingerprint::Fingerprint < T >
 impl PartStoreRead for big_automata::part_store::memory::MemoryPartStore < P >
 impl PartStoreServe for big_automata::part_store::memory::MemoryPartStore < P >
 impl PartStoreWrite for big_automata::part_store::memory::MemoryPartStore < P >
-impl PartialEq for big_automata::fingerprint::Fingerprint < T >
-impl PartialOrd for big_automata::fingerprint::Fingerprint < T >
 impl PeerCursors for big_automata::driver::memory::MemoryPeerCursors
 impl RevSource for big_automata::okv::memory::MemoryOkv < K , V >
 impl RevSource for big_automata::part_store::memory::MemoryPartStore < P >
@@ -54,15 +47,7 @@ impl StreamBackend for big_automata::part_store::laws::LogStreams < B >
 impl SyncBackend for big_automata::driver::memory::MemoryBackend
 impl Timer for big_automata::bench::NeverTimer
 impl Wake for big_automata::rev::laws::WakeCounter
-impl core :: fmt :: Debug for big_automata::fingerprint::Fingerprint < T >
-impl core :: fmt :: Display for big_automata::fingerprint::Fingerprint < T >
-impl core :: hash :: Hash for big_automata::fingerprint::Fingerprint < T >
-impl serde :: Deserialize < 'de > for big_automata::fingerprint::Fingerprint < T >
-impl serde :: Deserialize < 'de > for big_automata::fingerprint::FingerprintSeed
-impl serde :: Serialize for big_automata::fingerprint::Fingerprint < T >
-impl serde :: Serialize for big_automata::fingerprint::FingerprintSeed
 impl std :: fmt :: Debug for big_automata::kit::Rng
-impl std :: fmt :: Display for big_automata::part_store::Generation
 impl std :: io :: Write for big_automata::bench::Tally
 pub big_automata::bench::async fn sync_once (objects : usize , rtt : Duration , config : impl FnOnce (& mut DriverConfig) , clock : Clock ,) -> SyncReport
 pub big_automata::bench::fn record_line (name : & str , metric : & str , unit : & str , value : f64 , params : & [(& str , String)] ,) -> String
@@ -113,18 +98,12 @@ pub big_automata::rev::laws::async fn stream_overwrite_of_unread_key < B : Strea
 pub big_automata::rev::laws::fn limits (max_entries : usize , max_bytes : Option < usize >) -> Limits
 pub big_automata::rev::laws::fn stream_scripts () -> impl Strategy < Value = StreamScript >
 pub const big_automata::part_store::LEAF_PAGE_BYTE_BUDGET: usize
-pub const big_automata::part_store::bucket_summary::BUCKET_DEAD_FP_SEED: FingerprintSeed
-pub const big_automata::part_store::bucket_summary::BUCKET_LIVE_FP_SEED: FingerprintSeed
 pub const big_automata::replay::responder::DEFAULT_LINGER_CAP: Duration
 pub const big_automata::replay::server::MAX_HOLD: Duration
 pub const big_automata::replay::server::MAX_PAGE_LIMIT: u32
 pub const big_automata::replay::server::MAX_SESSIONS_PER_CLIENT: usize
 pub const big_automata::replay::server::MAX_TARGETS_PER_SESSION: usize
 pub const big_automata::replay::server::SESSION_TTL: Duration
-pub const big_automata::sync::rpc::MAX_LEAF_BUCKETS: usize
-pub const big_automata::sync::rpc::MAX_LEAF_PAGE: u32
-pub const big_automata::sync::rpc::MAX_LIST_BUCKETS: u32
-pub const big_automata::sync::rpc::MAX_SUMMARY_PARTS: usize
 pub enum big_automata::AllowedStrat { Cursor, # [default] CursorAndBucket }
 pub enum big_automata::driver::memory::Failing { Reads, Writes }
 pub enum big_automata::durable_outbox::Recorded { # [doc = " No row: a new want."] Created, # [doc = " A row at another identity: a new version replaced it."] Superseded, # [doc = " The same identity with other providers or priority."] Updated, # [doc = " Nothing changed, so nothing was written."] Unchanged }
@@ -135,16 +114,11 @@ pub enum big_automata::okv::Mutation< K , V > { Put { key : K , value : V }, Del
 pub enum big_automata::part_store::AccessLevel { Pull, Read, Write, Admin }
 pub enum big_automata::part_store::LogInterest { # [doc = " A part's member rows, and a change of policy over the part."] Part (PartKey), # [doc = " An object's member rows in every part."] Object (ObjKey), # [doc = " A change of policy over a principal. Commits never change it: it is told by"] # [doc = " [`PolicyChange::Principals`] only."] Principal (PeerKey), # [doc = " Any change of policy ([`PolicyChange::Any`]). Commits never change it."] Policy }
 pub enum big_automata::part_store::ReadVerdict { Permitted, Denied, UnknownPart }
-pub enum big_automata::part_store::bucket_summary::BucketMemberKind { Absent, Live (PayloadDigest), Dead }
 pub enum big_automata::part_store::policy::PolicyChange { # [doc = " Anything: every parked poll re-judges."] Any, # [doc = " The verdicts of these principals' polls."] Principals (Vec < PeerKey >), # [doc = " The verdicts of polls with a route over these parts."] Parts (Vec < PartKey >) }
 pub enum big_automata::part_store::policy::Verdict { Granted (AccessLevel), Denied, # [doc = " The policy does not know the part (the store does not, or the embedder has not declared"] # [doc = " it yet). Not a denial: a route to it keeps its cursor like a denied one, but the two"] # [doc = " are told apart to the reader of [`ReadVerdict`]."] UnknownPart }
 pub enum big_automata::replay::client::RoundOutcome { # [doc = " The page was read; per-target outcomes are in the caller's buffer."] Answered, # [doc = " The answer is for an earlier session, or names a target the client has dropped since;"] # [doc = " the caller repeats the round from the same cursors (law 9)."] Stale, # [doc = " The server lost the session, or a target the client holds: the client moved to a fresh"] # [doc = " session, and rounds resume once its update is acknowledged."] Reset }
 pub enum big_automata::replay::client::TargetOutcome { # [doc = " Resume the target from `resume` (law 8). `drained` is a pacing hint (law 10)."] Advance { resume : Rev , drained : bool }, # [doc = " The client may not read the route now. The route is blocked and stays wanted; its"] # [doc = " cursor stays where it was (law 7)."] Refused, # [doc = " The part is another generation than the one the route was wanted under (law 15): the"] # [doc = " route is dropped as for a refusal, and the caller restarts the part from a fresh"] # [doc = " decision, its cursor meaning nothing now."] GenerationChanged }
 pub enum big_automata::replay::client::UpdateOutcome { # [doc = " The update applied; `blocked` of its additions were refused and are now blocked. The"] # [doc = " driver arms its backoff for [`ReplayClient::retry_blocked`] when it is not zero."] Applied { blocked : usize }, # [doc = " The answer is for a request that is no longer in flight; nothing changed."] Stale, # [doc = " The server lost the session (or holds one this client cannot have made): the client"] # [doc = " moved to a fresh session that re-states the whole wanted set."] Reset, # [doc = " The server refused the update whole for a limit. Its additions may still land from a"] # [doc = " late copy, so they are queued for removal and re-queued under fresh ids; the driver"] # [doc = " backs off before sending again."] Limit }
-pub enum big_automata::replay::wire::PageEvent { # [doc = " The object is a live member of the parts behind `targets`, and this is its content."] Changed { rev : Rev , obj_key : ObjKey , targets : Vec < TargetId > , payload : ObjPayload , }, # [doc = " The object left the part behind `target`."] Removed { rev : Rev , obj_key : ObjKey , target : TargetId , } }
-pub enum big_automata::replay::wire::Route { # [doc = " Every membership change in the part, with the content of its live members."] Part { part_key : PartKey }, # [doc = " One object's content changes, in the parts the client may read."] Object { obj_key : ObjKey } }
-pub enum big_automata::replay::wire::SessionError { # [doc = " the server does not hold this session"] UnknownSession, # [doc = " the round named a target the session does not hold"] UnknownTarget { target : TargetId }, # [doc = " the request is over a server limit"] Limit, # [doc = " the request is malformed: {0}"] Invalid (String), # [doc = " the request context failed: {0}"] Context (# [from] method_core :: ContextError) }
-pub enum big_automata::replay::wire::Verdict { # [doc = " The page carries every row of the target in `(cursor, resume]`. `drained`: the read"] # [doc = " reached the newest revision of the round's snapshot."] Events { resume : Rev , drained : bool }, # [doc = " The client may not read the target now, or its route is unknown; the two answer alike."] Refused, # [doc = " The target is a part that is on another generation than the one the client added it"] # [doc = " under: the part was dropped and made again, so the cursor of the round is a position"] # [doc = " among rows that are gone. The round carries no row of the target, whatever its cursor,"] # [doc = " and the client's cursor for it means nothing now (replay law 15)."] GenerationChanged }
 pub enum big_automata::sessions::Grace { Starting, Until (Instant) }
 pub enum big_automata::sessions::interest::Command< K , S > { AddRoute { object : K , session : S }, RemoveRoute { object : K , session : S }, NeedSession { session : S }, ReleaseSession { session : S } }
 pub enum big_automata::sessions::interest::Phase { Wanted, Routed, Idle (Grace) }
@@ -152,8 +126,6 @@ pub enum big_automata::sessions::interest::Tier { # [doc = " It exists anyway: o
 pub enum big_automata::sessions::session::Command< P , L > { Dial { call : CallId , peer : P , principal : L }, Close { peer : P , principal : L } }
 pub enum big_automata::sessions::session::Phase { Wanted { admitted : bool }, Dialing { call : CallId }, Open, Idle (Grace) }
 pub enum big_automata::sync::rpc::RpcError { # [doc = " TransportError {0}"] TransportError (String), # [doc = " InvalidRequest {0}"] InvalidRequest (String), # [doc = " Unauthorized"] Unauthorized, # [doc = " UnknownSubscription"] UnknownSubscription, # [doc = " SubscriptionLimit"] SubscriptionLimit, # [doc = " Internal"] Internal }
-pub enum big_automata::sync::rpc::bucket::BucketsError { # [doc = " The part is unknown, or the requester may not read it: both answer alike, so a refusal"] # [doc = " does not confirm the part exists."] UnknownPart, # [doc = " the request names more buckets than the responder answers at once; none was answered"] TooManyBuckets { cap : usize }, # [doc = " the request is malformed: {0}"] Invalid (String), # [doc = " the request context failed: {0}"] Context (# [from] method_core :: ContextError) }
-pub enum big_automata::sync::rpc::summary::PartSummariesError { # [doc = " the request names more parts than the responder answers at once; no part was answered"] TooManyParts { cap : usize }, # [doc = " the request context failed: {0}"] Context (# [from] method_core :: ContextError) }
 pub impl big_automata::bench::SyncReport::fn record_lines (& self , bench : & str) -> Vec < String >
 pub impl big_automata::driver::memory::LwwPayload::fn at (value : u8) -> ObjPayload
 pub impl big_automata::driver::memory::LwwPayload::fn into_payload (self) -> ObjPayload
@@ -185,13 +157,6 @@ pub impl big_automata::durable_outbox::driver::DriverConfig::fn new (consumer : 
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn peer_connected (& self , peer : PeerKey)
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn peer_disconnected (& self , peer : PeerKey)
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn start < S , B > (config : DriverConfig , clock : Clock , store : S , backend : B ,) -> (Self , impl Future < Output = () > + use < S , B >) where S : OkvStore < Key = Vec < u8 > , Value = Vec < u8 > > + Clone + Sync + 'static , B : OutboxBackend ,
-pub impl big_automata::fingerprint::Fingerprint < T >::const fn as_u64 (& self) -> u64
-pub impl big_automata::fingerprint::Fingerprint < T >::const fn from_u64 (hash : u64) -> Self
-pub impl big_automata::fingerprint::Fingerprint < T >::fn new (seed : & FingerprintSeed , value : & T) -> Self
-pub impl big_automata::fingerprint::FingerprintSeed::const fn key0 (& self) -> u64
-pub impl big_automata::fingerprint::FingerprintSeed::const fn key1 (& self) -> u64
-pub impl big_automata::fingerprint::FingerprintSeed::const fn new (key0 : u64 , key1 : u64) -> Self
-pub impl big_automata::fingerprint::FingerprintSeed::fn hasher (& self) -> SipHasher24
 pub impl big_automata::kit::Rng::fn bytes < const N : usize > (& self) -> [u8 ; N]
 pub impl big_automata::kit::Rng::fn fill (& self , buf : & mut [u8])
 pub impl big_automata::kit::Rng::fn new (fill : impl Fn (& mut [u8]) + Send + Sync + 'static) -> Self
@@ -290,7 +255,6 @@ pub impl big_automata::okv::oracle::Oracle < K , V >::fn unregister (& mut self 
 pub impl big_automata::okv::oracle::Oracle < K , V >::fn window (& self , selector : & Selector < K > , after : Rev , until : Rev) -> Vec < Entry < K , V > >
 pub impl big_automata::okv::oracle::Oracle < K , V >::fn written_at (& self , key : & K , rev : Rev) -> Option < Entry < K , V > >
 pub impl big_automata::part_store::AuthorizedPage::fn payload_slot (& self , obj : & ObjKey) -> usize
-pub impl big_automata::part_store::Generation::fn mint (rng : & crate :: kit :: Rng) -> Self
 pub impl big_automata::part_store::LeafEntry::const fn wire_bytes (key_len : usize) -> usize
 pub impl big_automata::part_store::LeafPage::fn collect (entries : impl IntoIterator < Item = LeafEntry > , limit : usize , byte_budget : usize ,) -> Self
 pub impl big_automata::part_store::LeafPageFill::fn finish (self) -> LeafPage
@@ -300,11 +264,6 @@ pub impl big_automata::part_store::LogKey::fn interests (& self) -> [LogInterest
 pub impl big_automata::part_store::LogRoutes::fn carriers (& self , obj : & ObjKey , part : & PartKey , rev : Rev) -> (bool , bool)
 pub impl big_automata::part_store::LogRoutes::fn interests_into (& self , principal : & PeerKey , out : & mut Vec < LogInterest >)
 pub impl big_automata::part_store::LogSelector::fn selects (& self , key : & LogKey , rev : Rev) -> bool
-pub impl big_automata::part_store::PayloadDigest::fn of (payload : & ObjPayload) -> Res < Self >
-pub impl big_automata::part_store::bucket_summary::BucketSummaryState::const fn changed_at (& self) -> Rev
-pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn apply_transition (& mut self , buck_id : BuckId , obj_id : ObjKey , cursor : Rev , old : BucketMemberKind , new : BucketMemberKind ,)
-pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn raw (& self) -> BucketSummaryRaw
-pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn summary (& self , id : BuckId) -> BucketSummary
 pub impl big_automata::part_store::laws::Harness < B >::async fn check (& mut self) -> Res < () >
 pub impl big_automata::part_store::laws::Harness < B >::async fn commit (& mut self , writes : Vec < PartWrite >) -> Res < Option < Rev > >
 pub impl big_automata::part_store::laws::Harness < B >::async fn open (backend : & B) -> Res < Self >
@@ -423,7 +382,6 @@ pub impl big_automata::sessions::session::Sessions < P , L >::fn peer_disconnect
 pub impl big_automata::sessions::session::Sessions < P , L >::fn phase (& self , peer : & P , principal : & L) -> Option < Phase >
 pub impl big_automata::sessions::session::Sessions < P , L >::fn release (& mut self , peer : P , principal : L)
 pub impl big_automata::sessions::session::Sessions < P , L >::fn sessions (& self) -> impl Iterator < Item = (& P , & L , Phase) >
-pub impl big_automata::sync::rpc::bucket::BucketObjPageEntry::fn fingerprint (seed : & FingerprintSeed , obj_key : & ObjKey , digest : PayloadDigest ,) -> Fingerprint < (& 'static str , ObjKey , PayloadDigest) >
 pub impl big_automata::sync::rpc::in_process::InProcessClient < S , T >::fn new (server : Arc < InProcessServer < S , T > > , reader : PeerKey , clock : Clock) -> Self where S : Send + Sync + 'static , T : Send + Sync + 'static ,
 pub impl big_automata::sync::rpc::in_process::InProcessClient < S , T >::fn through (reach : impl Fn () -> BigSyncRpcResult < Arc < InProcessServer < S , T > > > + Send + Sync + 'static , reader : PeerKey , clock : Clock ,) -> Self
 pub impl big_automata::sync::rpc::in_process::InProcessServer < S , T >::fn new (store : S , timer : T) -> Self
@@ -441,7 +399,6 @@ pub mod big_automata::driver::memory
 pub mod big_automata::driver::table_laws
 pub mod big_automata::durable_outbox
 pub mod big_automata::durable_outbox::driver
-pub mod big_automata::fingerprint
 pub mod big_automata::kit
 pub mod big_automata::kit::calls
 pub mod big_automata::kit::calls::turn
@@ -456,7 +413,6 @@ pub mod big_automata::okv::laws
 pub mod big_automata::okv::memory
 pub mod big_automata::okv::oracle
 pub mod big_automata::part_store
-pub mod big_automata::part_store::bucket_summary
 pub mod big_automata::part_store::laws
 pub mod big_automata::part_store::memory
 pub mod big_automata::part_store::oracle
@@ -465,7 +421,6 @@ pub mod big_automata::replay
 pub mod big_automata::replay::client
 pub mod big_automata::replay::responder
 pub mod big_automata::replay::server
-pub mod big_automata::replay::wire
 pub mod big_automata::rev
 pub mod big_automata::rev::laws
 pub mod big_automata::sessions
@@ -473,10 +428,8 @@ pub mod big_automata::sessions::interest
 pub mod big_automata::sessions::session
 pub mod big_automata::sync
 pub mod big_automata::sync::rpc
-pub mod big_automata::sync::rpc::bucket
 pub mod big_automata::sync::rpc::in_process
 pub mod big_automata::sync::rpc::responder
-pub mod big_automata::sync::rpc::summary
 pub struct big_automata::bench::SyncReport  { objects: usize, rtt: Duration, elapsed: Duration, wall: Duration, calls: u64, rounds: u64, bytes_up: u64, bytes_down: u64, allocations: u64, alloc_bytes: u64 }
 pub struct big_automata::driver::memory::LwwPayload  { value: serde_json :: Value, written_at: u64, writer_id: PeerKey }
 pub struct big_automata::driver::memory::MemoryBackend  {  }
@@ -486,8 +439,6 @@ pub struct big_automata::durable_outbox::Want  { version: Version, queued_at: u6
 pub struct big_automata::durable_outbox::WantsTable< S >  {  }
 pub struct big_automata::durable_outbox::driver::DriverConfig  { outbox: Config, consumer: String, page_entries: NonZeroUsize, prune_every: Rev }
 pub struct big_automata::durable_outbox::driver::OutboxHandle  {  }
-pub struct big_automata::fingerprint::Fingerprint< T >  {  }
-pub struct big_automata::fingerprint::FingerprintSeed  {  }
 pub struct big_automata::kit::Rng  {  }
 pub struct big_automata::kit::calls::Aborts< Id >  {  }
 pub struct big_automata::kit::calls::Pool< F >  {  }
@@ -510,18 +461,10 @@ pub struct big_automata::okv::memory::Conflict  { base: Rev, current: Rev }
 pub struct big_automata::okv::memory::MemoryOkv< K , V >  {  }
 pub struct big_automata::okv::memory::MemoryTx  {  }
 pub struct big_automata::part_store::AuthorizedPage  { parts: Vec < ReadVerdict >, generations: Vec < Generation >, objects: Vec < ReadVerdict >, rows: Page < LogKey , LogEntry >, payloads: Vec < (ObjKey , ObjPayload) > }
-pub struct big_automata::part_store::Generation  { 0: Uuid }
 pub struct big_automata::part_store::LeafEntry  { obj: ObjKey, live: Option < PayloadDigest > }
 pub struct big_automata::part_store::LeafPage  { entries: Vec < LeafEntry >, more: bool }
 pub struct big_automata::part_store::LeafPageFill  {  }
 pub struct big_automata::part_store::ObjState  { content: Option < (ObjPayload , PayloadDigest) >, parts: BTreeSet < PartKey > }
-pub struct big_automata::part_store::PartDirtyCount  { member_changes: u64 }
-pub struct big_automata::part_store::PartSummary  { generation: Generation, latest_cursor: Rev, member_count: u64, deepest_bucket_level: BuckLevel, dirty: PartDirtyCount }
-pub struct big_automata::part_store::PayloadDigest  { 0: [u8 ; 32] }
-pub struct big_automata::part_store::bucket_summary::BucketFingerprint  {  }
-pub struct big_automata::part_store::bucket_summary::BucketSummary  { id: BuckId, len: u32, live_count: u32, fp: (BucketFingerprint , BucketFingerprint), changed_at: Rev }
-pub struct big_automata::part_store::bucket_summary::BucketSummaryRaw  { changed_at: Rev, live_count: u32, dead_count: u32, live_fp: u64, dead_fp: u64 }
-pub struct big_automata::part_store::bucket_summary::BucketSummaryState  {  }
 pub struct big_automata::part_store::laws::Harness< B : Backend >  {  }
 pub struct big_automata::part_store::laws::LogStreams< B : Backend >  {  }
 pub struct big_automata::part_store::memory::MemoryPartStore< P = MemoryAccessRows >  {  }
@@ -530,11 +473,6 @@ pub struct big_automata::part_store::memory::MemoryRead< 'a >  {  }
 pub struct big_automata::part_store::oracle::PartOracle  {  }
 pub struct big_automata::part_store::policy::Judge< 'a , P : ? Sized , Tx : ? Sized >  {  }
 pub struct big_automata::replay::responder::Responder< S , T >  {  }
-pub struct big_automata::replay::wire::CloseSession  { session_id: SessionId }
-pub struct big_automata::replay::wire::PageSession  { session_id: SessionId, targets: Vec < (TargetId , Rev) >, limit: u32, hold_ms: u32, linger_ms: Option < u32 > }
-pub struct big_automata::replay::wire::SessionPage  { events: Vec < PageEvent >, verdicts: Vec < (TargetId , Verdict) > }
-pub struct big_automata::replay::wire::SessionUpdated  { seq: UpdateSeq, refused: Vec < TargetId > }
-pub struct big_automata::replay::wire::UpdateSession  { session_id: SessionId, seq: UpdateSeq, additions: Vec < (TargetId , Route) >, generations: Vec < (TargetId , Generation) >, removals: Vec < TargetId > }
 pub struct big_automata::rev::Entry< K , V >  { key: K, rev: Rev, value: Option < V > }
 pub struct big_automata::rev::Limits  { max_entries: NonZeroUsize, max_bytes: Option < NonZeroUsize > }
 pub struct big_automata::rev::Page< K , V >  { entries: Vec < Entry < K , V > >, through: Rev }
@@ -548,11 +486,9 @@ pub struct big_automata::sessions::interest::Interest< K , S >  {  }
 pub struct big_automata::sessions::session::Config  { grace: Duration, per_peer: usize, total: usize, backoff: Duration, max_backoff: Duration }
 pub struct big_automata::sessions::session::Sessions< P , L >  {  }
 pub struct big_automata::sync::PeerCursor  { generation: Generation, rev: Rev }
-pub struct big_automata::sync::rpc::bucket::GetChangedBucketsRequest  { part_key: PartKey, offset: BuckId, to_level: BuckLevel, since: Rev, limit_hint: u32 }
 pub struct big_automata::sync::rpc::in_process::InProcessClient< S , T >  {  }
 pub struct big_automata::sync::rpc::in_process::InProcessServer< S , T >  {  }
 pub struct big_automata::sync::rpc::responder::RpcResponder< S >  {  }
-pub struct big_automata::sync::rpc::summary::PartSummariesRequest  { parts: Map < PartKey , Rev > }
 pub trait big_automata::driver::PeerCursors { fn read (& self , peer : & PeerKey , backend : & str , parts : & [PartKey] ,) -> impl Future < Output = Res < Vec < Option < PeerCursor > > > >; fn write (& self , peer : & PeerKey , backend : & str , writes : & [(PartKey , PeerCursor)] ,) -> impl Future < Output = Res < () > > }
 pub trait big_automata::driver::SyncBackend { fn record (& self , job : ObjJob) -> impl Future < Output = Res < Settle > >; fn fetch (& self , job : ObjJob) -> impl Future < Output = Res < () > > }
 pub trait big_automata::driver::backend_laws::BackendRig { type Backend; type Stamp; const DOWNLOADS: bool; fn fresh (& self) -> Self :: Backend; fn peer_holds (& self , backend : & Self :: Backend , obj : & ObjKey , payload : Option < & ObjPayload > ,) -> impl Future < Output = Res < () > >; fn member_added (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn member_removed (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn observe (& self , backend : & Self :: Backend , obj : & ObjKey ,) -> impl Future < Output = Res < Option < ObjState > > >; fn stamp (& self , backend : & Self :: Backend) -> impl Future < Output = Res < Self :: Stamp > >; fn fail_next_write (& self , backend : & Self :: Backend); fn payload (value : u8) -> ObjPayload; fn concurrent_payloads (& self) -> (ObjPayload , ObjPayload) }
@@ -568,7 +504,7 @@ pub trait big_automata::part_store::policy::AccessPolicy< Tx : ? Sized > { fn ve
 pub trait big_automata::rev::RevSource { type Key; type Value; type Selector; fn latest_rev (& self) -> impl Future < Output = Res < Rev > > + Send; fn read (& self , selector : & Self :: Selector , after : Rev , until : Rev , limits : Limits , page : & mut Page < Self :: Key , Self :: Value > ,) -> impl Future < Output = Res < () > > + Send; fn watch (& self) -> RevWatch }
 pub trait big_automata::rev::RevSourceExt { fn map < F > (self , map : F) -> RevMap < Self , F >; fn filter_map < F > (self , filter_map : F) -> RevFilterMap < Self , F >; fn filter_keys < F > (self , keep : F) -> RevFilterKeys < Self , F > }
 pub trait big_automata::rev::laws::StreamBackend { type Source; type Writer; async fn open (& self) -> Res < (Self :: Source , Self :: Writer) >; async fn commit (& self , writer : & Self :: Writer , batches : Batches) -> Res < () >; async fn rollback (& self , writer : & Self :: Writer , batches : Batches) -> Res < () >; fn selector (& self , selector : & Selector < Bytes >) -> < Self :: Source as RevSource > :: Selector; fn expected (& self , oracle : & Oracle < Bytes , Bytes > , selector : & Selector < Bytes > , after : Rev , until : Rev , limits : Limits ,) -> Page < Key < Self > , Value < Self > > }
-pub trait big_automata::sync::rpc::BigSyncRpcClient { fn part_summaries (& self , req : summary :: PartSummariesRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < summary :: PartSummariesResponse , summary :: PartSummariesError > , > , >; fn update_replay_session (& self , req : crate :: replay :: wire :: UpdateSession ,) -> impl Future < Output = BigSyncRpcResult < Result < crate :: replay :: wire :: SessionUpdated , crate :: replay :: wire :: SessionError > , > , >; fn page_replay_session (& self , req : crate :: replay :: wire :: PageSession ,) -> impl Future < Output = BigSyncRpcResult < Result < crate :: replay :: wire :: SessionPage , crate :: replay :: wire :: SessionError > , > , >; fn close_replay_session (& self , req : crate :: replay :: wire :: CloseSession ,) -> impl Future < Output = BigSyncRpcResult < Result < () , crate :: replay :: wire :: SessionError > > >; fn get_changed_buckets (& self , req : bucket :: GetChangedBucketsRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < bucket :: GetChangedBucketsResponse , bucket :: BucketsError > > , >; fn leaf_buckets (& self , req : bucket :: LeafBucketsRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < bucket :: LeafBucketsResponse , bucket :: BucketsError > > > }
+pub trait big_automata::sync::rpc::BigSyncRpcClient { fn part_summaries (& self , req : summary :: PartSummariesRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < summary :: PartSummariesResponse , summary :: PartSummariesError > , > , >; fn update_replay_session (& self , req : big_automata_rpc_core :: replay :: UpdateSession ,) -> impl Future < Output = BigSyncRpcResult < Result < big_automata_rpc_core :: replay :: SessionUpdated , big_automata_rpc_core :: replay :: SessionError , > , > , >; fn page_replay_session (& self , req : big_automata_rpc_core :: replay :: PageSession ,) -> impl Future < Output = BigSyncRpcResult < Result < big_automata_rpc_core :: replay :: SessionPage , big_automata_rpc_core :: replay :: SessionError , > , > , >; fn close_replay_session (& self , req : big_automata_rpc_core :: replay :: CloseSession ,) -> impl Future < Output = BigSyncRpcResult < Result < () , big_automata_rpc_core :: replay :: SessionError > > >; fn get_changed_buckets (& self , req : bucket :: GetChangedBucketsRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < bucket :: GetChangedBucketsResponse , bucket :: BucketsError > > , >; fn leaf_buckets (& self , req : bucket :: LeafBucketsRequest ,) -> impl Future < Output = BigSyncRpcResult < Result < bucket :: LeafBucketsResponse , bucket :: BucketsError > > > }
 pub type big_automata::durable_outbox::Priority = u8
 pub type big_automata::durable_outbox::Version = u64
 pub type big_automata::kit::Clock = std :: sync :: Arc < dyn Fn () -> Instant + Send + Sync >
@@ -577,16 +513,8 @@ pub type big_automata::kit::scheduler::TaskId = u64
 pub type big_automata::kit::walk::CallId = TaskId
 pub type big_automata::kit::walk::Pos = u64
 pub type big_automata::okv::laws::Bytes = Vec < u8 >
-pub type big_automata::part_store::ObjPayload = serde_json :: Value
-pub type big_automata::replay::wire::SessionId = Uuid
-pub type big_automata::replay::wire::TargetId = u32
-pub type big_automata::replay::wire::UpdateSeq = u64
-pub type big_automata::rev::Rev = u64
 pub type big_automata::sessions::session::CallId = u64
 pub type big_automata::sync::rpc::BigSyncRpcResult< T > = Result < T , RpcError >
-pub type big_automata::sync::rpc::bucket::GetChangedBucketsResponse = Vec < BucketSummary >
-pub type big_automata::sync::rpc::bucket::LeafBucketsResponse = Map < BuckId , LeafBucketPage >
-pub type big_automata::sync::rpc::summary::PartSummariesResponse = Map < PartKey , PartSummary >
 pub use big_automata::driver::crate :: sync :: object_jobs :: ObjJob
 pub use big_automata::driver::crate :: sync :: object_jobs :: Settle
 pub use big_automata::driver::facts :: Fact
@@ -608,12 +536,6 @@ pub use big_automata::durable_outbox::machine :: Fetched
 pub use big_automata::durable_outbox::machine :: Job
 pub use big_automata::durable_outbox::machine :: Outbox
 pub use big_automata::durable_outbox::machine :: Phase
-pub use big_automata::ids :: BuckId
-pub use big_automata::ids :: BuckLevel
-pub use big_automata::ids :: ByteKey
-pub use big_automata::ids :: ObjKey
-pub use big_automata::ids :: PartKey
-pub use big_automata::ids :: PeerKey
 pub use big_automata::kit::walk::cohorts :: Cohorts
 pub use big_automata::long_poll::driver :: LongPollHub
 pub use big_automata::long_poll::driver :: Outcome

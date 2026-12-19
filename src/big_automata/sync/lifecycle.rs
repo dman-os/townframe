@@ -65,7 +65,7 @@
 //! 9. **Disconnect clears everything.** The machine is per connection; nothing but the
 //!    persisted cursors survives it.
 //! 10. **A cursor belongs to the generation it was stored under** (the
-//!     [`Generation`](crate::part_store::Generation) of the peer's part). A part is added with
+//!     [`Generation`](big_automata_rpc_core::part::Generation) of the peer's part). A part is added with
 //!     `Option<PeerCursor>`: `None` is a part never seen, which holds cursor 0 and no generation.
 //!     The decision compares the summary's generation with the held one, and the summary's
 //!     `latest` with the held cursor. The part **resumes** from the held cursor when the
@@ -142,10 +142,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::kit::Instant;
-use crate::part_store::Generation;
-use crate::rev::Rev;
 use crate::sync::PeerCursor;
 use crate::sync::strategy::PeerPartStrat;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
 
 #[cfg(test)]
 mod oracle;

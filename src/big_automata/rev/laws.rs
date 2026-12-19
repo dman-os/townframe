@@ -41,10 +41,10 @@ use crate::okv::oracle::Oracle;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevSource;
 use crate::rev::RevStream;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Rev;
 
 type Batches = Vec<Vec<Mutation<Bytes, Bytes>>>;
 type Key<B> = <<B as StreamBackend>::Source as RevSource>::Key;

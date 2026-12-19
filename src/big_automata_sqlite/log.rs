@@ -24,7 +24,7 @@ use big_automata::part_store::log_row_bytes;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
 

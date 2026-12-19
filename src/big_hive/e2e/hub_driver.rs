@@ -161,11 +161,22 @@ struct FakeRounds {
     started: AtomicUsize,
     /// While `Some`, a round waits for the gate to open (`true`).
     gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Rounds that fail with a transport fault before one is allowed to succeed.
+    failing: AtomicUsize,
 }
 
 impl Rounds<Peer, Principal> for FakeRounds {
     async fn round(&self, _: Peer, _: Principal) -> Result<u64, crate::hub::RoundFailure> {
         self.started.fetch_add(1, Ordering::SeqCst);
+        if self
+            .failing
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(crate::hub::RoundFailure::PeerFailed);
+        }
         let gate = self.gate.lock().unwrap().clone();
         if let Some(mut gate) = gate {
             gate.wait_for(|open| *open)
@@ -1233,6 +1244,41 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
             connection: 1,
         });
         world.finish().await;
+    });
+}
+
+/// A round that failed is run again by the Hub on its own: nobody waits on it and no further
+/// notification comes, which is how a grant would otherwise sit unpulled on a connected peer.
+#[test]
+fn a_failed_round_nobody_waits_on_is_retried_on_its_own() {
+    local(async {
+        let mut config = Config::default();
+        config.hub.sessions.backoff = Duration::from_millis(20);
+        config.hub.sessions.max_backoff = Duration::from_millis(40);
+        let world = HubWorld::real(config, &[]).await;
+        world.rounds.failing.store(2, Ordering::SeqCst);
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+            connection: 1,
+        });
+        world.hub.keyhive_changed(1, 7);
+        // the notification's round fails, and so does the first retry; the second retry runs
+        world
+            .until(async || world.rounds.started.load(Ordering::SeqCst) == 3)
+            .await;
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+            connection: 1,
+        });
+        let rounds = Arc::clone(&world.rounds);
+        world.finish().await;
+        assert_eq!(
+            rounds.started.load(Ordering::SeqCst),
+            3,
+            "a reconciled round is not run again"
+        );
     });
 }
 

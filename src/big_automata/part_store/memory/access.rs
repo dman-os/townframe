@@ -13,20 +13,20 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Generation;
 use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
-use crate::part_store::ObjPayload;
-use crate::part_store::PartDirtyCount;
-use crate::part_store::PartSummary;
 use crate::part_store::PolicyChange;
 use crate::part_store::ReadVerdict;
 use crate::part_store::Verdict;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartDirtyCount;
+use big_automata_rpc_core::part::PartSummary;
 
 /// The stock access policy: grants as rows of a table of its own, written in the store's write
 /// transactions ([`grant`](Self::grant), [`revoke`](Self::revoke)) and applied when the

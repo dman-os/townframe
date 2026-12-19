@@ -13,8 +13,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::kit::Rng;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
@@ -23,6 +21,8 @@ use big_automata::part_store::PartStoreRead as _;
 use big_automata::part_store::PartStoreWrite as _;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::keys::BlobKey as _;
 use future_form::Sendable;

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::interlude::*;
 use crate::kit::Instant;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 /// Names one parked poll. The caller picks it and never reuses a live one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

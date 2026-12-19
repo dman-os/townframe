@@ -590,9 +590,11 @@ async fn shown_after_a_second_revocation(
 /// made by `Keyhive::unrevoked`; the `content::` laws pin that over two real hives.)
 #[test]
 fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
-    let shown = local(shown_after_a_second_revocation(3, None, |regrant, first| {
-        regrant.reissue(first.digest())
-    }));
+    let shown = local(shown_after_a_second_revocation(
+        3,
+        None,
+        |regrant, first| regrant.reissue(first.digest()),
+    ));
     assert_eq!(shown, [true; 4]);
 }
 

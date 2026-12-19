@@ -6,6 +6,7 @@
 //! add is what the stand-ins can count.
 
 use super::*;
+use crate::document::NotYet;
 use crate::document::Rejected;
 use crate::hub::Notice;
 
@@ -157,6 +158,197 @@ fn a_handle_opened_for_a_caller_that_stopped_waiting_is_closed() {
             .wait_for(|all| all.get(&0).is_some_and(|status| status.evictable))
             .await
             .unwrap();
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// The live document's heads and a digest of its saved bytes, as one string: what a read that
+/// commits nothing must leave alone.
+fn fingerprint() -> crate::document::ReadOp<Out> {
+    Box::new(|doc| {
+        let heads: Vec<String> = doc.get_heads().iter().map(ToString::to_string).collect();
+        let saved = doc.save();
+        Some(format!(
+            "{}|{}|{}",
+            heads.join(","),
+            saved.len(),
+            saved.iter().map(|byte| u64::from(*byte)).sum::<u64>()
+        ))
+    })
+}
+
+fn heads_of(fingerprint: &str) -> Vec<automerge::ChangeHash> {
+    fingerprint
+        .split('|')
+        .next()
+        .unwrap()
+        .split(',')
+        .map(|hash| hash.parse().expect("a change hash"))
+        .collect()
+}
+
+/// A read that does not wait answers a document that cannot be read now at once, with what it is
+/// doing, and is served once it can: parked until the keys arrive, and hydrating until the storage
+/// answers.
+#[test]
+// Fake cipher: needs content whose key has not arrived and then does (`withheld`).
+fn a_read_that_does_not_wait_is_refused_while_the_document_is_parked_or_hydrating() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("k", "v")).await.unwrap();
+        doc.close(handle);
+        world.stop(0, doc).await;
+
+        // hydrating: the storage read is held
+        world.cipher.withheld.lock().unwrap().insert(0);
+        let release = world.backend.hold_next_read();
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(
+            doc.try_read(handle, get("k")).await,
+            Err(Rejected::NotYet(NotYet::Hydrating))
+        );
+        release
+            .send(())
+            .expect("the hydration waits for the release");
+
+        // parked: the content is there, the key is not
+        world
+            .statuses
+            .clone()
+            .wait_for(|all| all.get(&0).is_some_and(|status| status.parked()))
+            .await
+            .unwrap();
+        assert_eq!(
+            doc.try_read(handle, get("k")).await,
+            Err(Rejected::NotYet(NotYet::Parked))
+        );
+        // the refusal did not queue the read: nothing is left to be answered after the keys
+        world.cipher.withheld.lock().unwrap().clear();
+        doc.send(Input::Notice(Notice {
+            readable: Some(true),
+            epoch: Some(0),
+            ..Notice::default()
+        }));
+        assert_eq!(
+            doc.read(handle, get("k")).await.unwrap().as_deref(),
+            Some("v")
+        );
+        assert_eq!(
+            doc.try_read(handle, get("k")).await.unwrap().as_deref(),
+            Some("v")
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// A read at heads sees the document as it was, and commits nothing: whatever the closure writes
+/// to its transaction is rolled back, so the live document's heads and saved bytes, its
+/// storage and its later writes are what they would have been had the read never run.
+#[test]
+fn a_read_at_heads_sees_the_past_and_nothing_it_does_survives() {
+    local(async {
+        let mut world = World::real(&[0]).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("a", "1")).await.unwrap();
+        let past = heads_of(&doc.read(handle, fingerprint()).await.unwrap().unwrap());
+        doc.write(handle, put("a", "2")).await.unwrap();
+        let before = doc.read(handle, fingerprint()).await.unwrap().unwrap();
+        let commits = world.commits(0).await.len();
+
+        let seen = doc
+            .read_at(
+                handle,
+                past.clone(),
+                Box::new(|tx| {
+                    use automerge::ReadDoc;
+                    use automerge::transaction::Transactable;
+                    let seen = tx
+                        .get(automerge::ROOT, "a")
+                        .unwrap()
+                        .map(|(value, _)| value.as_str().unwrap().to_owned());
+                    // scribbles: a new key, an overwritten one, a nested object
+                    tx.put(automerge::ROOT, "scribble", "x").unwrap();
+                    tx.put(automerge::ROOT, "a", "scribbled").unwrap();
+                    tx.put_object(automerge::ROOT, "m", automerge::ObjType::Map)
+                        .unwrap();
+                    seen
+                }),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(seen.as_deref(), Some("1"), "the document as of the heads");
+
+        assert_eq!(
+            doc.read(handle, fingerprint()).await.unwrap().unwrap(),
+            before,
+            "heads and saved bytes are untouched"
+        );
+        assert_eq!(doc.read(handle, get("scribble")).await.unwrap(), None);
+        assert_eq!(
+            doc.read(handle, get("a")).await.unwrap().as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            world.commits(0).await.len(),
+            commits,
+            "nothing was committed"
+        );
+
+        // a read at the current heads is the same read, and later writes carry on
+        let now = heads_of(&before);
+        let seen = doc
+            .read_at(
+                handle,
+                now,
+                Box::new(|tx| {
+                    use automerge::ReadDoc;
+                    tx.get(automerge::ROOT, "a")
+                        .unwrap()
+                        .map(|(value, _)| value.as_str().unwrap().to_owned())
+                }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(seen.as_deref(), Some("2"));
+        doc.write(handle, put("b", "3")).await.unwrap();
+        assert_eq!(
+            doc.read(handle, get("b")).await.unwrap().as_deref(),
+            Some("3")
+        );
+        assert_eq!(doc.read(handle, get("scribble")).await.unwrap(), None);
+
+        // heads the document does not hold: refused, and the closure never runs
+        let unheld = automerge::Automerge::new()
+            .transact::<_, _, automerge::AutomergeError>(|tx| {
+                use automerge::transaction::Transactable;
+                tx.put(automerge::ROOT, "other", "doc")?;
+                Ok(())
+            })
+            .unwrap()
+            .hash
+            .unwrap();
+        assert_eq!(
+            doc.read_at(
+                handle,
+                vec![unheld],
+                Box::new(|_| panic!("the closure must not run")),
+                true
+            )
+            .await,
+            Err(Rejected::UnknownHeads(vec![unheld]))
+        );
+
+        doc.close(handle);
         drop(doc);
         world.finish().await;
     });

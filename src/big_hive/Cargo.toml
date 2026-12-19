@@ -15,12 +15,20 @@ path = "lib.rs"
 test-support = []
 
 [dependencies]
+#
+# internal
 sqlite_rs.workspace = true
-big_automata = { path = "../big_automata", default-features = false }
+big_automata = { workspace = true }
+big_automata_rpc_core = { workspace = true }
 utils_rs.workspace = true
-keyline_sqlite = { path = "../keyline_sqlite" }
-keyhive_sqlite = { path = "../keyhive_sqlite" }
-big_automata_sqlite = { path = "../big_automata_sqlite" }
+keyline_sqlite = { workspace = true }
+keyhive_sqlite = { workspace = true }
+big_automata_sqlite = { workspace = true }
+method_core.workspace = true
+service_core_rs.workspace = true
+
+#
+# misc
 beekem = { version = "0.9.0", default-features = false, features = ["std"] }
 keyhive_content = { version = "0.4.0", default-features = false, features = ["std"] }
 serde_json.workspace = true
@@ -52,8 +60,6 @@ zeroize = "1"
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
-method_core.workspace = true
-service_core_rs.workspace = true
 serde.workspace = true
 displaydoc.workspace = true
 futures.workspace = true
@@ -80,8 +86,17 @@ getrandom03 = { workspace = true, features = ["wasm_js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+#
+# internal
+big_automata = { workspace = true, features = ["test-support"] }
+# The deterministic simulation (`e2e::sim`): seeded streams, a paused single-thread runtime, a
+# simulated link and the trace recorder. rand_chacha 0.3 is `rand_core` 0.6's, which keyhive's
+# `rand` 0.8 entropy bound names.
+sim_rs.workspace = true
+
+#
+# misc
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
-big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 async-trait.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
@@ -96,8 +111,4 @@ beekem = { version = "0.9.0", features = ["arbitrary", "std"] }
 arbitrary = "1.4.1"
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
 keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
-# The deterministic simulation (`e2e::sim`): seeded streams, a paused single-thread runtime, a
-# simulated link and the trace recorder. rand_chacha 0.3 is `rand_core` 0.6's, which keyhive's
-# `rand` 0.8 entropy bound names.
-sim_rs.workspace = true
 rand_chacha = "0.3"

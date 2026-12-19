@@ -7,10 +7,10 @@ use super::*;
 pub(super) use crate::part_store::laws::obj;
 pub(super) use crate::part_store::laws::part;
 
-use crate::part_store::PartDirtyCount;
-use crate::part_store::bucket_summary::BucketFingerprint;
 use crate::sync::bucket::BucketObjEntry;
 use crate::sync::bucket::PartObjDelta;
+use big_automata_rpc_core::bucket_summary::BucketFingerprint;
+use big_automata_rpc_core::part::PartDirtyCount;
 
 pub(super) fn config() -> Config {
     Config {

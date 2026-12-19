@@ -1,7 +1,6 @@
 //! The part store's access policy over the driver's own transactions: a revocation the driver
 //! commits wakes a parked session, which re-judges and is refused.
 
-use big_automata::PeerKey;
 use big_automata::long_poll::Linger;
 use big_automata::long_poll::Outcome;
 use big_automata::long_poll::RuntimeTimer;
@@ -10,6 +9,7 @@ use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::Verdict;
+use big_automata_rpc_core::PeerKey;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -33,7 +33,7 @@ const SOURCE: u64 = 7;
 
 async fn verdict(
     world: &World<sqlite_rs::Database>,
-    part: &big_automata::PartKey,
+    part: &big_automata_rpc_core::PartKey,
     who: Identifier,
 ) -> Verdict {
     let snapshot = world.db.begin_read().await.unwrap();

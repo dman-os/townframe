@@ -29,10 +29,10 @@ impl<O> Document<O> {
         // different: a write that was asked for is committed whoever waits for it.
         let (dropped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.reads)
             .into_iter()
-            .partition(|(_, asked_by, _)| *asked_by == handle);
+            .partition(|asked| asked.handle == handle);
         self.reads = kept;
-        for (ticket, _, _) in dropped {
-            self.reply(ticket, Err(Rejected::StaleHandle));
+        for asked in dropped {
+            self.reply(asked.ticket, Err(Rejected::StaleHandle));
         }
     }
 
@@ -94,10 +94,27 @@ impl<O> Document<O> {
     /// Queue a read. It is served as soon as the document is live and no write is in flight,
     /// from committed state.
     pub fn read(&mut self, ticket: Ticket, handle: Handle, op: ReadOp<O>) {
+        self.ask(ticket, handle, Read::Doc(op), true);
+    }
+
+    /// A read that does not wait: served by the flush that follows if the document is live and no
+    /// write is in flight, and otherwise answered [`Rejected::NotYet`] with what the document is
+    /// doing. It never joins the queue of reads that a hydration or a write holds.
+    pub fn try_read(&mut self, ticket: Ticket, handle: Handle, op: ReadOp<O>) {
+        self.ask(ticket, handle, Read::Doc(op), false);
+    }
+
+    /// Queue any [`Read`], waiting or not.
+    pub fn ask(&mut self, ticket: Ticket, handle: Handle, read: Read<O>, wait: bool) {
         if !self.is_open(handle) {
             self.reply(ticket, Err(Rejected::StaleHandle));
         } else {
-            self.reads.push_back((ticket, handle, op));
+            self.reads.push_back(Asked {
+                ticket,
+                handle,
+                read,
+                wait,
+            });
         }
     }
 

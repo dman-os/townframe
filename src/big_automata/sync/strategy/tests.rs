@@ -1,7 +1,7 @@
 use super::*;
 
-use crate::part_store::Generation;
-use crate::part_store::PartDirtyCount;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::PartDirtyCount;
 use proptest::prelude::*;
 
 fn part(seed: u8) -> PartKey {
@@ -232,7 +232,7 @@ fn a_peer_without_buckets_stays_on_the_cursor() {
         latest_cursor: 9,
         member_count: 100_000,
         deepest_bucket_level: 0,
-        dirty: crate::part_store::PartDirtyCount {
+        dirty: big_automata_rpc_core::part::PartDirtyCount {
             member_changes: BucketMachine::BUCKET_DIRTY_THRESHOLD + 1,
         },
     };

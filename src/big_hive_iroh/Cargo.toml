@@ -10,14 +10,20 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
-big_hive = { path = "../big_hive" }
-big_automata = { path = "../big_automata", default-features = false }
-big_automata_iroh = { path = "../big_automata_iroh" }
-big_automata_sqlite = { path = "../big_automata_sqlite" }
+#
+# internal
+big_hive = { workspace = true }
+big_automata = { workspace = true }
+big_automata_rpc = { workspace = true }
+big_automata_rpc_core = { workspace = true }
+big_automata_sqlite = { workspace = true }
 sqlite_rs.workspace = true
 method_core.workspace = true
 service_client_iroh_rs.workspace = true
 service_utils_rs = { workspace = true, features = ["iroh-http"] }
+
+#
+# misc
 iroh.workspace = true
 n0-future.workspace = true
 futures.workspace = true
@@ -34,14 +40,26 @@ subduction_core = { git = "https://github.com/dman-os/subduction", rev = "420680
 subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "420680b7732dae00d4ca17b5541334ea991c7a59", default-features = false }
 
 [dev-dependencies]
-big_hive = { path = "../big_hive", features = ["test-support"] }
-big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
-keyhive_sqlite = { path = "../keyhive_sqlite" }
+#
+# internal
+# The part-store e2e (`e2e::part_store`) and the `web_fixture` example drive `big_automata_rpc`
+# over iroh with no hive behind it, through the two service clients below.
+big_hive = { workspace = true, features = ["test-support"] }
+big_automata = { workspace = true, features = ["test-support"] }
+keyhive_sqlite = { workspace = true }
+utils_rs.workspace = true
+service_client_core_rs.workspace = true
+service_client_native_rs = { workspace = true, features = ["iroh"] }
+
+#
+# misc
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
 automerge = "0.12.0"
 web-time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-utils_rs.workspace = true
 ed25519-dalek.workspace = true
 rand08 = { package = "rand", version = "0.8" }
+# `server` is the relay the `web_fixture` example runs for the browser e2e: plain HTTP, in process.
+iroh-relay = { workspace = true, features = ["server"] }
+serde_json.workspace = true

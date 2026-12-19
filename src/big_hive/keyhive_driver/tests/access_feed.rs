@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use big_automata::PeerKey;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;

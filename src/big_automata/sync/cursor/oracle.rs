@@ -5,7 +5,7 @@
 //! watermark book, no incremental state.
 
 use super::*;
-use crate::ids::ByteKey;
+use ByteKey;
 use proptest::prelude::*;
 
 const PARTS: u8 = 3;
