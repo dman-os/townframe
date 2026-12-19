@@ -5,7 +5,46 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreWrite;
+use crate::part_store::memory::MemoryAccessRows;
+use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::MemoryPartTx;
 use crate::part_store::oracle::PartWrite;
+
+/// A store whose access policy is stored grants (`AccessRows`), which a law writes in the
+/// store's transactions as the embedder would. The policy's writes are no part of
+/// [`PartStoreWrite`]: the log is membership only.
+pub trait GrantStore: PartStoreWrite {
+    fn grant_access(
+        &self,
+        tx: &mut Self::Tx,
+        grants: &[(PartKey, PeerKey, AccessLevel)],
+    ) -> impl Future<Output = Res<()>> + Send;
+    fn revoke_access(
+        &self,
+        tx: &mut Self::Tx,
+        revokes: &[(PartKey, PeerKey)],
+    ) -> impl Future<Output = Res<()>> + Send;
+}
+
+impl GrantStore for MemoryPartStore<MemoryAccessRows> {
+    fn grant_access(
+        &self,
+        tx: &mut MemoryPartTx,
+        grants: &[(PartKey, PeerKey, AccessLevel)],
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.policy().grant(tx, grants);
+        std::future::ready(Ok(()))
+    }
+
+    fn revoke_access(
+        &self,
+        tx: &mut MemoryPartTx,
+        revokes: &[(PartKey, PeerKey)],
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.policy().revoke(tx, revokes);
+        std::future::ready(Ok(()))
+    }
+}
 
 /// The small universe every law and generated sequence draws from.
 pub fn obj(index: u8) -> ObjKey {
@@ -25,7 +64,7 @@ pub(super) const PARTS: u8 = 3;
 pub(super) const PRINCIPALS: u8 = 3;
 
 /// Stage one batch through the trait.
-pub async fn stage<S: PartStoreWrite>(store: &S, tx: &mut S::Tx, write: PartWrite) -> Res<()> {
+pub async fn stage<S: GrantStore>(store: &S, tx: &mut S::Tx, write: PartWrite) -> Res<()> {
     match write {
         PartWrite::EnsureParts(parts) => store.ensure_parts(tx, &parts).await,
         PartWrite::SetPayloads(payloads) => store.set_payloads(tx, payloads).await,

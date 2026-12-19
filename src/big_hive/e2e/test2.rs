@@ -14,6 +14,7 @@ mod encryption;
 mod founding;
 mod fragmentation;
 mod keyhive_rpc;
+mod keyline_source;
 mod ladder;
 mod mesh;
 mod notifications;

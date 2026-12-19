@@ -4,7 +4,9 @@
 use std::sync::LazyLock;
 
 use big_automata::kit::Clock;
+use big_automata::part_store::AccessLevel;
 use big_automata::part_store::laws::Backend;
+use big_automata::part_store::laws::GrantStore;
 use big_automata::part_store::laws::LogStreams;
 use big_automata::part_store::laws::{self};
 use big_automata::rev::laws::{self as stream_laws};
@@ -12,6 +14,7 @@ use futures::executor::block_on;
 use proptest::prelude::*;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
+use sqlite_rs::SqliteDb;
 use sqlite_rs::SqliteRuntime;
 
 use crate::interlude::*;
@@ -26,6 +29,25 @@ mod plans;
 mod stress;
 
 pub(crate) type Store = SqlitePartStore<Database>;
+
+/// The stock policy's grants, written the way a law writes them: in the store's transactions.
+impl<D: SqliteDb> GrantStore for SqlitePartStore<D> {
+    async fn grant_access(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        grants: &[(PartKey, PeerKey, AccessLevel)],
+    ) -> Res<()> {
+        self.policy().grant(tx, grants).await
+    }
+
+    async fn revoke_access(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        revokes: &[(PartKey, PeerKey)],
+    ) -> Res<()> {
+        self.policy().revoke(tx, revokes).await
+    }
+}
 
 pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
@@ -46,7 +68,7 @@ pub(crate) fn rng() -> big_automata::kit::Rng {
 /// A new, empty store on its own ephemeral database file.
 pub(crate) async fn fresh() -> Res<Store> {
     let db = RUNTIME.ephemeral(MIGRATIONS)?;
-    Store::open(db, clock(), rng()).await
+    Store::open(db, clock(), rng(), SqliteAccessRows).await
 }
 
 #[derive(Clone)]
@@ -84,7 +106,7 @@ macro_rules! store_laws {
 }
 
 store_laws!(
-    replay_reconstructs_membership_and_access,
+    replay_reconstructs_membership,
     collapse_and_tombstones,
     pending_goes_live_once,
     authorization_follows_current_access,
@@ -107,7 +129,50 @@ store_laws!(
     dropping_is_atomic_with_its_transaction,
     generations_identify_the_log,
     leaf_pages_are_the_longest_prefix_within_the_byte_budget,
+    grants_stamp_no_row_and_wake_polls_when_they_commit,
 );
+
+/// A store over a fixed table of verdicts, for the policy laws.
+#[derive(Clone)]
+struct SqlitePolicy;
+
+#[async_trait]
+impl laws::PolicyBackend for SqlitePolicy {
+    type Store = SqlitePartStore<Database, laws::MapPolicy>;
+
+    async fn open(&self, policy: laws::MapPolicy) -> Res<Self::Store> {
+        let db = RUNTIME.ephemeral(MIGRATIONS)?;
+        SqlitePartStore::open(db, clock(), rng(), policy).await
+    }
+
+    async fn begin(&self, store: &Self::Store) -> Res<SqlitePartTx<Database>> {
+        store.begin().await
+    }
+
+    async fn commit(&self, tx: SqlitePartTx<Database>) -> Res<()> {
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_policy_decides_every_serving_path() -> Res<()> {
+    block_on(laws::a_policy_decides_every_serving_path(&SqlitePolicy))
+}
+
+#[test]
+fn a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted() -> Res<()> {
+    block_on(
+        laws::a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted(&SqlitePolicy),
+    )
+}
+
+#[test]
+fn policy_changed_wakes_a_parked_session_that_rejudges() -> Res<()> {
+    block_on(laws::policy_changed_wakes_a_parked_session_that_rejudges(
+        &SqlitePolicy,
+    ))
+}
 
 #[test]
 #[should_panic(expected = "live member")]

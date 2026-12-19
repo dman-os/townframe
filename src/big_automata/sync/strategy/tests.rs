@@ -15,7 +15,6 @@ fn summary(latest_cursor: Rev, dirty_total: u64) -> PartSummary {
         deepest_bucket_level: BuckId::MAX_LEVEL,
         dirty: PartDirtyCount {
             member_changes: dirty_total,
-            access_changes: 0,
         },
     }
 }
@@ -52,8 +51,7 @@ fn large_cursor_gap_with_small_dirty_count_stays_on_cursor() {
 fn small_cursor_gap_with_large_dirty_count_walks_buckets() {
     let mut sum = summary(12, 0);
     sum.dirty = PartDirtyCount {
-        member_changes: 200,
-        access_changes: 100,
+        member_changes: 300,
     };
     assert_eq!(
         decide_one(sum, None),
@@ -67,16 +65,16 @@ fn small_cursor_gap_with_large_dirty_count_walks_buckets() {
     );
 }
 
-/// The threshold is inclusive on the cursor side, and access changes count toward it.
+/// The threshold is inclusive on the cursor side.
 #[test]
-fn dirty_threshold_is_inclusive_and_counts_access_changes() {
+fn dirty_threshold_is_inclusive_on_the_cursor_side() {
     let at = BucketMachine::BUCKET_DIRTY_THRESHOLD;
     assert!(matches!(
         decide_one(summary(5, at), None),
         PeerPartStrat::Cursor { .. }
     ));
     let mut over = summary(5, at);
-    over.dirty.access_changes = 1;
+    over.dirty.member_changes += 1;
     assert!(matches!(
         decide_one(over, None),
         PeerPartStrat::BucketWalk { .. }
@@ -155,26 +153,15 @@ fn any_summary() -> impl Strategy<Value = PartSummary> {
         any::<u64>(),
         any::<u8>(),
         any::<u64>(),
-        0..=1u64,
     )
         .prop_map(
-            |(
-                generation,
-                latest_cursor,
-                member_count,
-                deepest_bucket_level,
-                member_changes,
-                access_changes,
-            )| {
+            |(generation, latest_cursor, member_count, deepest_bucket_level, member_changes)| {
                 PartSummary {
                     generation: Generation(Uuid::from_u128(generation)),
                     latest_cursor,
                     member_count,
                     deepest_bucket_level,
-                    dirty: PartDirtyCount {
-                        member_changes,
-                        access_changes,
-                    },
+                    dirty: PartDirtyCount { member_changes },
                 }
             },
         )
@@ -243,7 +230,6 @@ fn a_peer_without_buckets_stays_on_the_cursor() {
         deepest_bucket_level: 0,
         dirty: crate::part_store::PartDirtyCount {
             member_changes: BucketMachine::BUCKET_DIRTY_THRESHOLD + 1,
-            access_changes: 0,
         },
     };
     let decided = decide_peer_strat(

@@ -35,6 +35,7 @@ use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::rpc::in_process::InProcessClient;
 use big_automata::sync::rpc::in_process::InProcessServer;
+use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
@@ -325,6 +326,7 @@ impl Hive {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
+            SqliteAccessRows,
         )
         .await
         .unwrap();
@@ -480,7 +482,8 @@ impl Hive {
         let mut tx = self.parts.begin().await.unwrap();
         self.parts.ensure_parts(&mut tx, &[group()]).await.unwrap();
         self.parts
-            .grant_access(&mut tx, &[(group(), reader.clone(), AccessLevel::Read)])
+            .policy()
+            .grant(&mut tx, &[(group(), reader.clone(), AccessLevel::Read)])
             .await
             .unwrap();
         self.parts

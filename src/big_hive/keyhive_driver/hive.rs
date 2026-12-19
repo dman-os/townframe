@@ -24,6 +24,7 @@ use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::PolicyChange;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
@@ -1590,7 +1591,7 @@ where
             (durable, epochs_before, epochs_after)
         };
         let standings = [&standing_before, &standing_after];
-        self.write_parts(&mut tx, &inst, standings, &cgka_docs)
+        self.write_parts(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
         ops::write_name(&tx, who, naming, founded).await?;
         // The document's first history joins the transaction that makes the document, after the
@@ -1743,7 +1744,17 @@ where
         standings @ [standing_before, standing_after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>;
             2],
         cgka_docs: &BTreeSet<DocumentId>,
+        durable: &[(Event<Ref>, Option<SessionId>)],
     ) -> Result<(), Fail> {
+        // The certificates the run added are what a policy over them reads, and they commit
+        // with `tx`: every parked poll re-judges when it lands. (The stored grants below tell
+        // their own principals as well.)
+        if durable
+            .iter()
+            .any(|(event, _)| matches!(event, Event::Delegated(_) | Event::Revoked(_)))
+        {
+            tx.policy_changed(PolicyChange::Any);
+        }
         // The access feed's entries follow the same diff, in the same transaction.
         let documents = crate::access_feed::documents::<D>(
             &inst.store.session(tx.executor()),
@@ -1844,12 +1855,20 @@ where
                 .await
                 .map_err(fault)?;
         }
+        // The stored grants are the policy the part store asks for now: a Keyline-backed one
+        // replaces these two writes. They wake the polls of the principals they change once the
+        // transaction commits.
         if !grants.is_empty() {
-            self.parts.grant_access(tx, &grants).await.map_err(fault)?;
+            self.parts
+                .policy()
+                .grant(tx, &grants)
+                .await
+                .map_err(fault)?;
         }
         if !revokes.is_empty() {
             self.parts
-                .revoke_access(tx, &revokes)
+                .policy()
+                .revoke(tx, &revokes)
                 .await
                 .map_err(fault)?;
         }

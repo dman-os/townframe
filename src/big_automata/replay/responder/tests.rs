@@ -114,13 +114,15 @@ fn events(resume: Rev, drained: bool) -> Verdict {
     Verdict::Events { resume, drained }
 }
 
-/// One transaction of the laws' writes; it must change a row.
+/// One transaction of the laws' writes; the head after it. A policy write alone stamps no rev
+/// and the head stays where it was.
 async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Rev {
     let mut tx = store.begin();
     for write in writes {
         laws::stage(store, &mut tx, write).await.unwrap();
     }
-    tx.commit().expect("the writes change a row")
+    tx.commit();
+    PartStoreServe::latest_rev(store).await.unwrap()
 }
 
 struct Fixture {

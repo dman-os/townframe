@@ -2,9 +2,12 @@
 
 use std::ops::Bound;
 
+use super::MemoryRead;
 use super::ObjRow;
 use super::State;
 use crate::interlude::*;
+use crate::part_store::AccessPolicy;
+use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::Membership;
@@ -24,14 +27,17 @@ fn first_member_key(obj: &ObjKey) -> LogKey {
 
 impl State {
     /// The object's member rows in the log, in part order, with each row's liveness.
-    fn member_rows<'a>(&'a self, obj: &'a ObjKey) -> impl Iterator<Item = (&'a PartKey, bool)> {
+    pub(super) fn member_rows<'a>(
+        &'a self,
+        obj: &'a ObjKey,
+    ) -> impl Iterator<Item = (&'a PartKey, bool)> {
         self.log
             .rows_in((Bound::Included(first_member_key(obj)), Bound::Unbounded))
             .map_while(move |(key, _rev, value)| match key {
                 LogKey::Member { obj: row_obj, part } if row_obj == obj => {
                     Some((part, value.is_some()))
                 }
-                LogKey::Member { .. } | LogKey::Access { .. } => None,
+                LogKey::Member { .. } => None,
             })
     }
 
@@ -72,18 +78,25 @@ impl State {
         }
     }
 
-    /// The object's content and the live parts `principal` may read, when there is one.
-    pub(super) fn readable_obj_state(&self, principal: &PeerKey, obj: &ObjKey) -> Option<ObjState> {
-        let row = self.objs.get(obj)?;
-        let parts = self
-            .live_parts_of(obj)
-            .filter(|part| self.permits(principal, part))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        (!parts.is_empty()).then(|| ObjState {
+    /// The object's content and the live parts the policy grants, when there is one.
+    pub(super) fn readable_obj_state<P: for<'a> AccessPolicy<MemoryRead<'a>>>(
+        &self,
+        judge: &mut Judge<'_, P, MemoryRead<'_>>,
+        obj: &ObjKey,
+    ) -> Res<Option<ObjState>> {
+        let Some(row) = self.objs.get(obj) else {
+            return Ok(None);
+        };
+        let mut parts = BTreeSet::new();
+        for part in self.live_parts_of(obj) {
+            if judge.grants_now(part)? {
+                parts.insert(part.clone());
+            }
+        }
+        Ok((!parts.is_empty()).then(|| ObjState {
             content: Some((row.payload.clone(), row.digest)),
             parts,
-        })
+        }))
     }
 
     /// The parts `obj` is a live member of, into the reused scratch buffer.

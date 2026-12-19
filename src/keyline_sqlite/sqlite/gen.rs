@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_keyline_sqlite_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_materialized_evaluation.sql", sql: include_str!("migrations/002_materialized_evaluation.sql") },
+    Migration { version: 3, name: "003_certificate_seq.sql", sql: include_str!("migrations/003_certificate_seq.sql") },
 ];
 
 pub const ADMIN_REACH_OF_SQL: &str = include_str!("queries/admin_reach_of.sql");
@@ -72,6 +73,28 @@ pub const CERTIFICATE_SIGNED_SQL: &str = include_str!("queries/certificate_signe
 pub async fn certificate_signed(db: &impl crate::sqlite_rs_alias::QueryExecutor, kind: i64, digest: Vec<u8>) -> SqlResult<Option<Vec<u8>>> {
     let set = db.query(CERTIFICATE_SIGNED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await?;
     set.optional()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CertificatesAfterRow {
+    pub seq: i64,
+    pub kind: i64,
+    pub digest: Vec<u8>,
+    pub subject: Option<Vec<u8>>,
+    pub audience: Option<Vec<u8>>,
+    pub revoke: Option<Vec<u8>>,
+}
+impl crate::sqlite_rs_alias::FromRow for CertificatesAfterRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(6)?;
+        Ok(CertificatesAfterRow { seq: row.get::<i64>("seq")?, kind: row.get::<i64>("kind")?, digest: row.get::<Vec<u8>>("digest")?, subject: row.get::<Option<Vec<u8>>>("subject")?, audience: row.get::<Option<Vec<u8>>>("audience")?, revoke: row.get::<Option<Vec<u8>>>("revoke")? })
+    }
+}
+
+pub const CERTIFICATES_AFTER_SQL: &str = include_str!("queries/certificates_after.sql");
+pub async fn certificates_after(db: &impl crate::sqlite_rs_alias::QueryExecutor, after: i64, limit: i64) -> SqlResult<Vec<CertificatesAfterRow>> {
+    let set = db.query(CERTIFICATES_AFTER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+    set.all()
 }
 
 pub const CLAIM_CTX_USE_SQL: &str = include_str!("queries/claim_ctx_use.sql");
@@ -311,6 +334,18 @@ pub async fn meta_epoch(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlR
     set.one()
 }
 
+pub const META_LAST_REVOCATION_SQL: &str = include_str!("queries/meta_last_revocation.sql");
+pub async fn meta_last_revocation(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(META_LAST_REVOCATION_SQL, &[]).await?;
+    set.one()
+}
+
+pub const META_NEXT_SEQ_SQL: &str = include_str!("queries/meta_next_seq.sql");
+pub async fn meta_next_seq(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(META_NEXT_SEQ_SQL, &[]).await?;
+    set.one()
+}
+
 pub const META_VERSION_SQL: &str = include_str!("queries/meta_version.sql");
 pub async fn meta_version(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(META_VERSION_SQL, &[]).await?;
@@ -320,6 +355,11 @@ pub async fn meta_version(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> Sq
 pub const PUT_CTX_SQL: &str = include_str!("queries/put_ctx.sql");
 pub async fn put_ctx(db: &impl crate::sqlite_rs_alias::Executor, signature: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_CTX_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(signature)]).await
+}
+
+pub const RAISE_LAST_REVOCATION_SQL: &str = include_str!("queries/raise_last_revocation.sql");
+pub async fn raise_last_revocation(db: &impl crate::sqlite_rs_alias::Executor, base: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RAISE_LAST_REVOCATION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(base)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +411,11 @@ pub async fn revocations_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, del
 pub const SET_EPOCH_SQL: &str = include_str!("queries/set_epoch.sql");
 pub async fn set_epoch(db: &impl crate::sqlite_rs_alias::Executor, epoch: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_EPOCH_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(epoch)]).await
+}
+
+pub const SET_NEXT_SEQ_SQL: &str = include_str!("queries/set_next_seq.sql");
+pub async fn set_next_seq(db: &impl crate::sqlite_rs_alias::Executor, next_seq: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_NEXT_SEQ_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(next_seq)]).await
 }
 
 pub const SUBJECTS_SQL: &str = include_str!("queries/subjects.sql");

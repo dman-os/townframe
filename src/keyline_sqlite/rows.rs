@@ -30,6 +30,7 @@ pub struct CertificateRow {
     revoke: Option<Vec<u8>>,
     retain: Option<Vec<u8>>,
     signed: Vec<u8>,
+    seq: i64,
 }
 
 /// What the rounds read of a certificate being inserted: its row in `keyline_new`.
@@ -69,7 +70,13 @@ impl CertificateRow {
     }
 
     /// Variables a row binds.
-    pub const WIDTH: usize = 10;
+    pub const WIDTH: usize = 11;
+
+    /// The row with the `seq` the insert assigns it.
+    pub fn with_seq(mut self, seq: i64) -> Self {
+        self.seq = seq;
+        self
+    }
 
     /// The certificate frame this row stores.
     pub fn signed(&self) -> &[u8] {
@@ -96,6 +103,7 @@ impl CertificateRow {
                     revoke: None,
                     retain: None,
                     signed,
+                    seq: 0,
                 }
             }
             VerifiedCertificate::Revocation(revocation) => {
@@ -111,6 +119,7 @@ impl CertificateRow {
                     revoke: Some(revocation.revoke.as_slice().to_vec()),
                     retain: retain_to_sql(revocation),
                     signed,
+                    seq: 0,
                 }
             }
         }
@@ -130,6 +139,7 @@ impl BindTuple for CertificateRow {
             self.revoke,
             self.retain,
             self.signed,
+            self.seq,
         )
             .bind_tuple(sql);
     }

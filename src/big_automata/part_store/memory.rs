@@ -8,6 +8,11 @@
 //! A [`MemoryPartTx`] only stages its batches; it takes no lock and reads nothing, so it cannot
 //! conflict. Its commit applies the batches in the order they were staged, to the state as it is
 //! at commit, and then (after releasing the lock) moves the log's watch if any row was stamped.
+//!
+//! The store is built over its [`AccessPolicy`], which it asks inside the critical section of
+//! every serving read, with a [`MemoryRead`] of the state it is about to read. A policy's own
+//! writes ride the transaction as [staged policy changes](MemoryPartTx::stage_policy): applied
+//! when it commits, after the state, and told to parked polls once in place.
 
 use tokio::sync::watch;
 
@@ -15,9 +20,10 @@ use crate::interlude::*;
 use crate::kit::Clock;
 use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
-use crate::part_store::AccessLevel;
+use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::Generation;
+use crate::part_store::Judge;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
 use crate::part_store::LogInterest;
@@ -31,6 +37,7 @@ use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::PartSummary;
 use crate::part_store::PayloadDigest;
+use crate::part_store::PolicyChange;
 use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::bucket_summary::BucketSummaryState;
 use crate::part_store::log_row_bytes;
@@ -44,14 +51,26 @@ mod access;
 mod buckets;
 mod objects;
 
+pub use access::MemoryAccessRows;
+
+/// The state a policy judges in: what the memory store is about to read, under its lock.
+pub struct MemoryRead<'a>(&'a State);
+
+impl MemoryRead<'_> {
+    /// Whether the store knows the part: a member row or a grant created it.
+    pub fn knows_part(&self, part: &PartKey) -> bool {
+        self.0.parts.contains_key(part)
+    }
+}
+
 strike! {
-    /// The state behind the lock. The log is the truth for membership and access; `members`
-    /// and `buckets` are indexes over it, written by the same functions that write the log.
+    /// The state behind the lock. The log is the truth for membership; `members` and `buckets`
+    /// are indexes over it, written by the same functions that write the log.
     #[derive(Default, Clone)]
     struct State {
         /// The store's [`Generation`]; every summary carries it.
         generation: Generation,
-        /// `Member` and `Access` rows, stamped with the global cursor.
+        /// `Member` rows, stamped with the global cursor.
         log: OkvTable<LogKey, LogEntry>,
         objs: BTreeMap<ObjKey,
             #[derive(Clone)]
@@ -63,8 +82,8 @@ strike! {
         parts: BTreeMap<PartKey,
             #[derive(Default, Clone)]
             struct PartRow {
-                /// The rev of the part's latest member row; 0 for none. Access rows do not move
-                /// it (see `PartSummary::latest_cursor`).
+                /// The rev of the part's latest member row; 0 for none (see
+                /// `PartSummary::latest_cursor`).
                 latest_cursor: Rev,
             }
         >,
@@ -82,26 +101,34 @@ strike! {
     }
 }
 
-/// The in-memory part store. Clones share the store.
+/// What a store and its transactions share.
 #[derive(Clone)]
-pub struct MemoryPartStore {
+struct Shared {
     state: Arc<surelock::mutex::Mutex<State>>,
     /// The log's watch: moved after each stamping commit, outside the lock.
     wakeups: watch::Sender<Rev>,
+    /// The long-poll hub: told after each stamping commit, outside the lock.
+    polls: LongPollHub<LogInterest>,
+}
+
+/// The in-memory part store, over its access policy `P`: [`MemoryAccessRows`] unless the embedder
+/// plugs in another. Clones share the store.
+#[derive(Clone)]
+pub struct MemoryPartStore<P = MemoryAccessRows> {
+    shared: Shared,
+    policy: P,
     /// Where generations come from. `None` mints random ones, as every real store must: no two
     /// stores may share a generation. `Some` counts up from a counter the caller owns, so a
     /// simulation replays the same generations from the same seed; the counter is shared by the
     /// store's snapshots, so a restored store never mints a generation an earlier one did.
     mints: Option<Arc<std::sync::atomic::AtomicU64>>,
-    /// The long-poll hub: told after each stamping commit, outside the lock.
-    polls: LongPollHub<LogInterest>,
 }
 
 impl Default for MemoryPartStore {
-    /// A new, empty store with a freshly minted generation, whose long-polls run on the wall
-    /// clock.
+    /// A new, empty store over [`MemoryAccessRows`] with a freshly minted generation, whose
+    /// long-polls run on the wall clock.
     fn default() -> Self {
-        Self::build(None, Arc::new(crate::kit::Instant::now))
+        Self::build(None, Arc::new(crate::kit::Instant::now), default())
     }
 }
 
@@ -114,42 +141,78 @@ enum Staged {
     AddMembers(Vec<(ObjKey, PartKey)>),
     RemoveMembers(Vec<(ObjKey, PartKey)>),
     DropPayloads(Vec<ObjKey>),
-    GrantAccess(Vec<(PartKey, PeerKey, AccessLevel)>),
-    RevokeAccess(Vec<(PartKey, PeerKey)>),
 }
 
 /// A transaction on one [`MemoryPartStore`]: staged batches, applied together at
 /// [`commit`](Self::commit). Dropping it rolls it back.
 pub struct MemoryPartTx {
-    store: MemoryPartStore,
+    shared: Shared,
     staged: Vec<Staged>,
+    /// The policy's writes, applied in order after the state commits; each says whether it moved
+    /// any verdict.
+    policy_writes: Vec<Box<dyn FnOnce() -> Option<PolicyChange> + Send>>,
+    /// Policy changes the embedder told, for the polls once the commit is in place.
+    told: Vec<PolicyChange>,
 }
 
 impl MemoryPartStore {
     /// A new, empty store whose long-poll hub reads `clock`: for tests that own time.
     pub fn with_clock(clock: Clock) -> Self {
-        Self::build(None, clock)
+        Self::build(None, clock, default())
     }
 
     /// A new, empty store whose generations are `1`, `2`, ... drawn from `mints`, which every
     /// store of one simulated peer shares. For deterministic simulations; a real store mints
     /// random generations ([`Default`]).
     pub fn deterministic(mints: Arc<std::sync::atomic::AtomicU64>) -> Self {
-        Self::build(Some(mints), Arc::new(crate::kit::Instant::now))
+        Self::build(Some(mints), Arc::new(crate::kit::Instant::now), default())
     }
 
-    fn build(mints: Option<Arc<std::sync::atomic::AtomicU64>>, clock: Clock) -> Self {
+    /// A copy of the store that shares nothing with it, the generation and the grants included:
+    /// the files of a backup. Restoring one is replacing the store with it; call
+    /// [`mint_generation`](PartStoreWrite::mint_generation) on the restored store to tell its
+    /// peers that the log went back.
+    pub fn snapshot(&self) -> Self {
+        let state = self.with_state(State::clone);
+        let (wakeups, _) = watch::channel(state.log.rev());
+        Self {
+            shared: Shared {
+                state: Arc::new(surelock::mutex::Mutex::new(state)),
+                wakeups,
+                polls: LongPollHub::new(self.shared.polls.clock()),
+            },
+            policy: self.policy.snapshot(),
+            mints: self.mints.clone(),
+        }
+    }
+}
+
+impl<P> MemoryPartStore<P> {
+    /// A new, empty store over `policy`, whose long-polls run on the wall clock.
+    pub fn with_policy(policy: P) -> Self {
+        Self::build(None, Arc::new(crate::kit::Instant::now), policy)
+    }
+
+    fn build(mints: Option<Arc<std::sync::atomic::AtomicU64>>, clock: Clock, policy: P) -> Self {
         let (wakeups, _) = watch::channel(0);
         let state = State {
             generation: Self::mint_from(mints.as_deref()),
             ..default()
         };
         Self {
-            state: Arc::new(surelock::mutex::Mutex::new(state)),
-            wakeups,
+            shared: Shared {
+                state: Arc::new(surelock::mutex::Mutex::new(state)),
+                wakeups,
+                polls: LongPollHub::new(clock),
+            },
+            policy,
             mints,
-            polls: LongPollHub::new(clock),
         }
+    }
+
+    /// The access policy the store asks.
+    pub fn policy(&self) -> &P {
+        &self.policy
     }
 
     fn mint(&self) -> Generation {
@@ -168,36 +231,23 @@ impl MemoryPartStore {
     /// Start a transaction. It takes no lock.
     pub fn begin(&self) -> MemoryPartTx {
         MemoryPartTx {
-            store: self.clone(),
+            shared: self.shared.clone(),
             staged: default(),
-        }
-    }
-
-    /// A copy of the store that shares nothing with it, the generation included: the files of a
-    /// backup. Restoring one is replacing the store with it; call
-    /// [`mint_generation`](PartStoreWrite::mint_generation) on the restored store to tell its
-    /// peers that the log went back.
-    pub fn snapshot(&self) -> Self {
-        let state = self.with_state(State::clone);
-        let (wakeups, _) = watch::channel(state.log.rev());
-        Self {
-            state: Arc::new(surelock::mutex::Mutex::new(state)),
-            wakeups,
-            mints: self.mints.clone(),
-            polls: LongPollHub::new(self.polls.clock()),
+            policy_writes: default(),
+            told: default(),
         }
     }
 
     fn with_state<R>(&self, inspect: impl FnOnce(&State) -> R) -> R {
         surelock::key::lock_scope(|key| {
-            let (state, _key) = key.lock(&self.state);
+            let (state, _key) = key.lock(&self.shared.state);
             inspect(&state)
         })
     }
 
     fn stage(&self, tx: &mut MemoryPartTx, staged: Staged) {
         assert!(
-            Arc::ptr_eq(&tx.store.state, &self.state),
+            Arc::ptr_eq(&tx.shared.state, &self.shared.state),
             "a transaction was used on another part store"
         );
         tx.staged.push(staged);
@@ -205,10 +255,29 @@ impl MemoryPartStore {
 }
 
 impl MemoryPartTx {
+    /// Stage a write of the store's policy: `apply` runs when the transaction commits, after its
+    /// state is in place and before any poll is told, in the order staged; it says whether it
+    /// moved any verdict, and the change is told to the parked polls. A rolled-back transaction
+    /// never runs it.
+    pub fn stage_policy(&mut self, apply: impl FnOnce() -> Option<PolicyChange> + Send + 'static) {
+        self.policy_writes.push(Box::new(apply));
+    }
+
+    /// Tell the parked polls that the policy changed, once this transaction commits: for a
+    /// policy whose source is written elsewhere in the same commit.
+    pub fn policy_changed(&mut self, change: PolicyChange) {
+        self.told.push(change);
+    }
+
     /// Apply every staged batch at once. Returns the rev that stamped the changed log rows, or
     /// `None` when no row changed (and then no rev is consumed and the watch stays put).
     pub fn commit(self) -> Option<Rev> {
-        let Self { store, staged } = self;
+        let Self {
+            shared: store,
+            staged,
+            policy_writes,
+            mut told,
+        } = self;
         let stamped = surelock::key::lock_scope(|key| {
             let (mut state, _key) = key.lock(&store.state);
             let rev = state.log.rev() + 1;
@@ -223,21 +292,28 @@ impl MemoryPartTx {
             state.log.publish(rev);
             Some((rev, std::mem::take(&mut state.stamped)))
         });
-        // After the lock is released: a woken reader must find the commit in place.
-        let (rev, rows) = stamped?;
-        store.wakeups.send_replace(rev);
-        // A transaction can stamp one key twice (an add then a remove): the log keeps one row.
-        let mut rows = rows;
-        rows.sort_unstable();
-        rows.dedup();
-        let mut changes = BTreeMap::<LogInterest, u64>::new();
-        for key in &rows {
-            for interest in key.interests() {
-                *changes.entry(interest).or_default() += 1;
+        // After the lock is released: a woken reader must find the commit in place, the policy's
+        // writes included.
+        told.extend(policy_writes.into_iter().filter_map(|apply| apply()));
+        let rev = stamped.map(|(rev, rows)| {
+            store.wakeups.send_replace(rev);
+            // A transaction can stamp one key twice (an add then a remove): the log keeps one row.
+            let mut rows = rows;
+            rows.sort_unstable();
+            rows.dedup();
+            let mut changes = BTreeMap::<LogInterest, u64>::new();
+            for key in &rows {
+                for interest in key.interests() {
+                    *changes.entry(interest).or_default() += 1;
+                }
             }
+            store.polls.committed(rev, changes);
+            rev
+        });
+        for change in told {
+            store.polls.poked(change.interests());
         }
-        store.polls.committed(rev, changes);
-        Some(rev)
+        rev
     }
 }
 
@@ -258,25 +334,18 @@ impl State {
                 self.drop_payloads(&objs);
                 false
             }
-            Staged::GrantAccess(grants) => self.grant_access(rev, &grants),
-            Staged::RevokeAccess(revokes) => self.revoke_access(rev, &revokes),
         }
     }
 
-    /// Write one log row at `rev`. A member row moves its part's cursor; any row creates the
-    /// part row if the part was not known.
+    /// Write one log row at `rev`. A member row moves its part's cursor, and creates the part
+    /// row if the part was not known.
     fn stamp(&mut self, rev: Rev, key: LogKey, value: Option<LogEntry>) {
-        let (part, is_member) = match &key {
-            LogKey::Member { part, .. } => (part, true),
-            LogKey::Access { part, .. } => (part, false),
-        };
+        let LogKey::Member { part, .. } = &key;
         let row = match self.parts.get_mut(part) {
             Some(row) => row,
             None => self.parts.entry(part.clone()).or_default(),
         };
-        if is_member {
-            row.latest_cursor = rev;
-        }
+        row.latest_cursor = rev;
         self.stamped.push(key.clone());
         self.log.write(rev, key, value);
     }
@@ -284,7 +353,7 @@ impl State {
 
 // Every operation is one synchronous critical section, so the memory store does its work when
 // called and hands back a ready future. Staging only records the batch.
-impl PartStoreWrite for MemoryPartStore {
+impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
     type Tx = MemoryPartTx;
 
     fn ensure_parts(
@@ -341,32 +410,14 @@ impl PartStoreWrite for MemoryPartStore {
     fn mint_generation(&self) -> impl Future<Output = Res<Generation>> + Send {
         let minted = self.mint();
         surelock::key::lock_scope(|key| {
-            let (mut state, _key) = key.lock(&self.state);
+            let (mut state, _key) = key.lock(&self.shared.state);
             state.generation = minted;
         });
         std::future::ready(Ok(minted))
     }
-
-    fn grant_access(
-        &self,
-        tx: &mut MemoryPartTx,
-        grants: &[(PartKey, PeerKey, AccessLevel)],
-    ) -> impl Future<Output = Res<()>> + Send {
-        self.stage(tx, Staged::GrantAccess(grants.to_vec()));
-        std::future::ready(Ok(()))
-    }
-
-    fn revoke_access(
-        &self,
-        tx: &mut MemoryPartTx,
-        revokes: &[(PartKey, PeerKey)],
-    ) -> impl Future<Output = Res<()>> + Send {
-        self.stage(tx, Staged::RevokeAccess(revokes.to_vec()));
-        std::future::ready(Ok(()))
-    }
 }
 
-impl PartStoreRead for MemoryPartStore {
+impl<P: Send + Sync> PartStoreRead for MemoryPartStore<P> {
     fn obj_states(
         &self,
         objs: &[ObjKey],
@@ -401,7 +452,7 @@ impl PartStoreRead for MemoryPartStore {
     }
 }
 
-impl RevSource for MemoryPartStore {
+impl<P: Send + Sync> RevSource for MemoryPartStore<P> {
     type Key = LogKey;
     type Value = LogEntry;
     type Selector = LogSelector;
@@ -437,29 +488,29 @@ impl RevSource for MemoryPartStore {
     }
 
     fn watch(&self) -> RevWatch {
-        RevWatch::new(self.wakeups.subscribe())
+        RevWatch::new(self.shared.wakeups.subscribe())
     }
 }
 
-impl PartStoreServe for MemoryPartStore {
+impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for MemoryPartStore<P> {
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send {
         std::future::ready(Ok(self.with_state(|state| state.log.rev())))
     }
 
     /// The log's own watch: the one [`RevSource::watch`] hands out.
     fn watch(&self) -> RevWatch {
-        RevWatch::new(self.wakeups.subscribe())
+        RevWatch::new(self.shared.wakeups.subscribe())
     }
 
     fn long_poll(&self) -> LongPollHub<LogInterest> {
-        self.polls.clone()
+        self.shared.polls.clone()
     }
 
     fn generation(&self) -> impl Future<Output = Res<Generation>> + Send {
         std::future::ready(Ok(self.with_state(|state| state.generation)))
     }
 
-    /// Decides every route and copies the rows and their payloads out in one critical section,
+    /// Judges every route and copies the rows and their payloads out in one critical section,
     /// so a commit (a revocation included) lands either wholly before the read or wholly after
     /// it.
     fn read_authorized(
@@ -471,10 +522,11 @@ impl PartStoreServe for MemoryPartStore {
         limits: Limits,
         page: &mut AuthorizedPage,
     ) -> impl Future<Output = Res<()>> + Send {
-        self.with_state(|state| {
-            state.read_authorized(principal, routes, after, until, limits, page);
-        });
-        std::future::ready(Ok(()))
+        std::future::ready(self.with_state(|state| {
+            let view = MemoryRead(state);
+            let mut judge = Judge::new(&self.policy, &view, principal);
+            state.read_authorized(&mut judge, routes, after, until, limits, page)
+        }))
     }
 
     fn part_summaries(
@@ -482,16 +534,18 @@ impl PartStoreServe for MemoryPartStore {
         principal: &PeerKey,
         parts: &[(PartKey, Rev)],
     ) -> impl Future<Output = Res<Vec<Option<PartSummary>>>> + Send {
-        std::future::ready(Ok(self.with_state(|state| {
+        std::future::ready(self.with_state(|state| {
+            let view = MemoryRead(state);
+            let mut judge = Judge::new(&self.policy, &view, principal);
             parts
                 .iter()
                 .map(|(part, since)| {
-                    state
-                        .permits(principal, part)
-                        .then(|| state.part_summary(principal, part, *since))
+                    Ok(judge
+                        .grants_now(part)?
+                        .then(|| state.part_summary(part, *since)))
                 })
                 .collect()
-        })))
+        }))
     }
 
     fn readable_obj_states(
@@ -499,11 +553,13 @@ impl PartStoreServe for MemoryPartStore {
         principal: &PeerKey,
         objs: &[ObjKey],
     ) -> impl Future<Output = Res<Vec<Option<ObjState>>>> + Send {
-        std::future::ready(Ok(self.with_state(|state| {
+        std::future::ready(self.with_state(|state| {
+            let view = MemoryRead(state);
+            let mut judge = Judge::new(&self.policy, &view, principal);
             objs.iter()
-                .map(|obj| state.readable_obj_state(principal, obj))
+                .map(|obj| state.readable_obj_state(&mut judge, obj))
                 .collect()
-        })))
+        }))
     }
 
     fn bucket_list(
@@ -515,11 +571,13 @@ impl PartStoreServe for MemoryPartStore {
         since: Rev,
         limit: usize,
     ) -> impl Future<Output = Res<Option<Vec<BucketSummary>>>> + Send {
-        std::future::ready(Ok(self.with_state(|state| {
-            state
-                .permits(principal, part)
-                .then(|| state.bucket_list(part, from, to_level, since, limit))
-        })))
+        std::future::ready(self.with_state(|state| {
+            let view = MemoryRead(state);
+            let mut judge = Judge::new(&self.policy, &view, principal);
+            Ok(judge
+                .grants_now(part)?
+                .then(|| state.bucket_list(part, from, to_level, since, limit)))
+        }))
     }
 
     fn bucket_leaves(
@@ -531,15 +589,17 @@ impl PartStoreServe for MemoryPartStore {
         limit: usize,
         byte_budget: usize,
     ) -> impl Future<Output = Res<Option<Vec<LeafPage>>>> + Send {
-        std::future::ready(Ok(self.with_state(|state| {
-            state.permits(principal, part).then(|| {
+        std::future::ready(self.with_state(|state| {
+            let view = MemoryRead(state);
+            let mut judge = Judge::new(&self.policy, &view, principal);
+            Ok(judge.grants_now(part)?.then(|| {
                 bucks
                     .iter()
                     .map(|(buck, after)| {
                         state.bucket_leaves(part, *buck, after.as_ref(), since, limit, byte_budget)
                     })
                     .collect()
-            })
-        })))
+            }))
+        }))
     }
 }

@@ -60,9 +60,7 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
         .entries
         .iter()
         .map(|entry| {
-            let LogKey::Member { obj, part } = &entry.key else {
-                panic!("the feed's selector is member rows only");
-            };
+            let LogKey::Member { obj, part } = &entry.key;
             assert_eq!(part, &access_part());
             obj.clone()
         })

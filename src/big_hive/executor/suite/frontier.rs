@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead as _;
+use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
@@ -145,6 +146,7 @@ fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
+            SqliteAccessRows,
         )
         .await
         .unwrap();

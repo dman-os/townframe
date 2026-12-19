@@ -838,7 +838,7 @@ fn persistently_failing_objects_stall_admission_at_the_tracked_cap() {
 
 impl Sim {
     /// The peer's log as a client that synced it holds it: part 0 with objects 0 and 1, the
-    /// client synced and its cursor persisted (rev 3, under the peer's generation).
+    /// client synced and its cursor persisted (rev 2, under the peer's generation).
     fn synced_with_two_members() -> Self {
         let mut sim = Sim::new(Shape::small(), 11);
         sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
@@ -850,23 +850,24 @@ impl Sim {
             sim.local.persisted[&part(0)],
             PeerCursor {
                 generation: sim.remote.generation(),
-                rev: 3
+                rev: 2
             }
         );
         sim
     }
 
-    /// Writes that leave objects 2 and 3 in part 0 at revs 2 and 3 and push the head to 6: the
-    /// part's latest row (3) is not below the cursor of `synced_with_two_members`, so only the
-    /// generation tells a client that resuming from rev 3 would never see them.
+    /// Writes that leave objects 2 and 3 in part 0 at revs 1 and 2 and push the head to 5 with
+    /// rows of part 1: the part's latest row (2) is not above the cursor of
+    /// `synced_with_two_members`, so only the generation tells a client that resuming from
+    /// rev 2 would never see them.
     fn rewrite_below_the_old_cursor(&mut self) {
         self.remote.commit(vec![laws::grant(&[(0, 0)])]);
         self.member(2, 0);
         self.member(3, 0);
-        self.remote.commit(vec![laws::grant(&[(1, 0)])]);
-        self.remote.commit(vec![laws::grant(&[(2, 0)])]);
-        self.remote.commit(vec![laws::revoke(&[(1, 0)])]);
-        assert_eq!(self.remote.head(), 6);
+        self.member(0, 1);
+        self.member(1, 1);
+        self.member(2, 1);
+        assert_eq!(self.remote.head(), 5);
     }
 }
 
@@ -892,7 +893,7 @@ fn a_peer_that_lost_its_data_is_synced_again_from_zero() {
             part: part(0),
             held: old,
             peer_generation: sim.remote.generation(),
-            peer_latest: 3,
+            peer_latest: 2,
         }]
     );
     assert_ne!(old.generation, sim.remote.generation());
@@ -917,11 +918,11 @@ fn a_restore_after_a_mint_is_synced_again_from_zero() {
     sim.quiesce();
     let old = sim.local.persisted[&part(0)];
     assert_eq!(old.generation, backup_generation);
-    assert_eq!(old.rev, 3);
+    assert_eq!(old.rev, 2);
 
     sim.step(Op::RestoreMinted);
     assert_ne!(sim.remote.generation(), backup_generation, "minted");
-    // the restored log has its own rev 3
+    // the restored log has its own rev 2
     sim.member(2, 0);
     sim.quiesce();
     assert!(sim.local_members(0).contains(&obj(2)));
@@ -942,18 +943,18 @@ fn a_restore_without_a_mint_restarts_when_the_head_is_below_the_cursor() {
     sim.want(&[0]);
     sim.quiesce();
     let old = sim.local.persisted[&part(0)];
-    assert_eq!(sim.remote.saved_head(), Some(2));
+    assert_eq!(sim.remote.saved_head(), Some(1));
 
     sim.step(Op::RestoreUnminted);
     assert_eq!(sim.remote.generation(), old.generation, "not minted");
-    assert_eq!(sim.remote.head(), 2);
+    assert_eq!(sim.remote.head(), 1);
     assert_eq!(
         sim.restarts,
         [Restart {
             part: part(0),
             held: old,
             peer_generation: old.generation,
-            peer_latest: 2,
+            peer_latest: 1,
         }]
     );
     // the log carries on, and the client follows it from the restarted cursor
@@ -976,7 +977,7 @@ fn a_peer_that_lost_its_data_is_walked_from_zero_when_it_offers_a_walk() {
     assert_eq!(sim.restarts.len(), 1);
 }
 
-/// An unminted restore keeps the generation, so the stale cursor (3) would stay stored until
+/// An unminted restore keeps the generation, so the stale cursor (2) would stay stored until
 /// the part's first raise. The client crashes right after the restart decision, before it
 /// consumed anything, and the peer's head then passes the old cursor: resuming from the stale
 /// cursor would skip the rows the restored log stamped below it. The restart's eager write of
@@ -991,7 +992,7 @@ fn a_crash_right_after_an_unminted_restores_restart_does_not_resume_from_the_sta
     sim.want(&[0]);
     sim.quiesce();
     let old = sim.local.persisted[&part(0)];
-    assert_eq!(old.rev, 3);
+    assert_eq!(old.rev, 2);
 
     sim.lose_all();
     assert!(sim.remote.restore(false));

@@ -1,13 +1,15 @@
-//! The part store: objects and their payloads, their membership in parts, principals' access to
-//! parts, the bucket index over each part's members, and peers' cursors, all stamped by one log.
+//! The part store: objects and their payloads, their membership in parts, the bucket index over
+//! each part's members, and peers' cursors, all stamped by one log. Who may read a part is not
+//! here: it is an [`AccessPolicy`] the store asks at read time (see [`policy`]).
 //!
 //! **The log is the global cursor.** It is an okv-shaped table of [`LogKey`] → [`LogEntry`]:
-//! one row per membership (`Member { obj, part }`) and per grant (`Access { part, principal }`),
-//! collapsed to the latest write, with removals and revocations kept as tombstones. Every
-//! committed write transaction that changes a row stamps all its rows with one new [`Rev`], and
-//! that rev is the cursor peers resume from. Membership and access share the cursor by
-//! construction, so how far a principal is behind on a part is a count of log rows in a rev
-//! window ([`PartStoreServe::part_summaries`]).
+//! one row per membership (`Member { obj, part }`), collapsed to the latest write, with removals
+//! kept as tombstones. Every committed write transaction that changes a row stamps all its rows
+//! with one new [`Rev`], and that rev is the cursor peers resume from, so how far a principal is
+//! behind on a part is a count of log rows in a rev window
+//! ([`PartStoreServe::part_summaries`]). The log, the dirt counts and the summaries are
+//! membership-only: a change of policy stamps nothing and is told to parked polls by
+//! [`PartStoreServe::policy_changed`].
 //!
 //! - **A payload change re-stamps the object's member rows** at the new rev, so a part's replay
 //!   carries content changes as row changes and an object route is the key range of the
@@ -21,7 +23,7 @@
 //!   that are ready for it.
 //! - **Dropping a payload** (laws 1 to 4 below). It changes no log row, so it stamps nothing.
 //! - **A write that changes nothing stamps nothing:** re-writing the payload an object holds,
-//!   adding a live member, removing a non-member, granting the level a principal has.
+//!   adding a live member, removing a non-member.
 //!
 //! # Payload laws
 //!
@@ -84,6 +86,12 @@ use crate::rev::RevWatch;
 
 pub mod bucket_summary;
 pub mod memory;
+pub mod policy;
+
+pub use policy::AccessPolicy;
+pub use policy::Judge;
+pub use policy::PolicyChange;
+pub use policy::Verdict;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod laws;
@@ -136,23 +144,23 @@ strike! {
     /// A log row's key. Members sort object first, so an object's rows are one key range.
     pub enum LogKey {
         Member { obj: ObjKey, part: PartKey },
-        Access { part: PartKey, principal: PeerKey },
     }
 }
 
 /// What a long-poll on the log can watch: the unit a commit reports its changes in
-/// ([`PartStoreServe::long_poll`]).
+/// ([`PartStoreServe::long_poll`]), and the unit a change of policy wakes polls by
+/// ([`PolicyChange`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LogInterest {
-    /// A part's rows: its member rows, and its access rows (they move verdicts of the part's
-    /// route).
+    /// A part's member rows, and a change of policy over the part.
     Part(PartKey),
     /// An object's member rows in every part.
     Object(ObjKey),
-    /// Any access row of any part. A grant or a revocation moves the verdict of every object
-    /// route that lives in the part, and the store does not index which, so object routes watch
-    /// all of them. Access changes are rare.
-    Access,
+    /// A change of policy over a principal. Commits never change it: it is told by
+    /// [`PolicyChange::Principals`] only.
+    Principal(PeerKey),
+    /// Any change of policy ([`PolicyChange::Any`]). Commits never change it.
+    Policy,
 }
 
 impl LogKey {
@@ -163,32 +171,29 @@ impl LogKey {
                 LogInterest::Part(part.clone()),
                 LogInterest::Object(obj.clone()),
             ],
-            Self::Access { part, .. } => [LogInterest::Part(part.clone()), LogInterest::Access],
         }
     }
 }
 
 impl LogRoutes {
-    /// What a poll on these routes watches, appended to `out`: each route's own interest, and
-    /// [`LogInterest::Access`] if there is an object route (see there).
-    pub fn interests_into(&self, out: &mut Vec<LogInterest>) {
+    /// What a poll of `principal` on these routes watches, appended to `out`: each route's own
+    /// interest, and the policy that decides the poll's verdicts: its principal's, and any.
+    pub fn interests_into(&self, principal: &PeerKey, out: &mut Vec<LogInterest>) {
         out.extend(self.parts.keys().cloned().map(LogInterest::Part));
         out.extend(self.objects.keys().cloned().map(LogInterest::Object));
-        if !self.objects.is_empty() {
-            out.push(LogInterest::Access);
-        }
+        out.push(LogInterest::Principal(principal.clone()));
+        out.push(LogInterest::Policy);
     }
 }
 
 strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]
-    /// A live log row's value. Removals and revocations are tombstones (`None`).
+    /// A live log row's value. Removals are tombstones (`None`).
     pub enum LogEntry {
         Member(pub struct Membership {
             /// The rev at which the membership went live; re-stamps keep it.
             pub added_at: Rev,
         }),
-        Access(AccessLevel),
     }
 }
 
@@ -196,11 +201,11 @@ strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]
     /// Which log rows a read is about.
     pub enum LogSelector {
-        /// Every row, member and access: a full replay of the store.
+        /// Every row: a full replay of the store.
         All,
         /// Member rows by route. A row is selected when a route it is on has a bound below the
         /// row's rev: a part route covers the part's member rows, an object route the object's
-        /// member rows in every part. Access rows are on no route.
+        /// member rows in every part.
         ///
         /// Removals are never filtered: a removal after a route's bound is delivered whatever
         /// rev the membership went live at. A reader's persisted cursor only passes settled
@@ -223,7 +228,6 @@ impl LogSelector {
                 let (on_part, on_object) = routes.carriers(obj, part, rev);
                 on_part || on_object
             }
-            (Self::Routes(_), LogKey::Access { .. }) => false,
         }
     }
 }
@@ -242,18 +246,14 @@ impl LogRoutes {
 }
 
 /// What a log row costs against [`Limits::max_bytes`](crate::rev::Limits): its key bytes, plus
-/// 8 for a membership and 1 for a grant (a tombstone's value costs nothing).
+/// 8 for a membership (a tombstone's value costs nothing).
 pub fn log_row_bytes(key: &LogKey, value: Option<&LogEntry>) -> usize {
     let key_bytes = match key {
         LogKey::Member { obj, part } => obj.0.as_bytes().len() + part.0.as_bytes().len(),
-        LogKey::Access { part, principal } => {
-            part.0.as_bytes().len() + principal.0.as_bytes().len()
-        }
     };
     let value_bytes = match value {
         None => 0,
         Some(LogEntry::Member(_)) => 8,
-        Some(LogEntry::Access(_)) => 1,
     };
     key_bytes + value_bytes
 }
@@ -309,8 +309,8 @@ pub struct PartSummary {
     pub generation: Generation,
     /// The rev of the part's latest member row. The cursor strat resumes from it, and a bucket
     /// walk hands over to the cursor strat at it: the walk reads state no older than this
-    /// summary, so replaying from here may repeat rows but never skips one. Access rows do not
-    /// move it: a peer must not learn when other principals' access changed.
+    /// summary, so replaying from here may repeat rows but never skips one. A change of policy
+    /// does not move it: a peer must not learn when other principals' access changed.
     pub latest_cursor: Rev,
     /// The part's live members.
     pub member_count: u64,
@@ -320,17 +320,16 @@ pub struct PartSummary {
     pub dirty: PartDirtyCount,
 }
 
-/// How far a principal is behind on a part: the part's log rows past a cursor.
+/// How far a principal is behind on a part: the part's log rows past a cursor. Membership only:
+/// being granted the part or not is the policy's verdict, not a row to count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartDirtyCount {
     /// Member rows of the part, live or removed.
     pub member_changes: u64,
-    /// The principal's access row on the part, granted or revoked: 0 or 1.
-    pub access_changes: u64,
 }
 
-/// Whether a principal may read a route. Each answer is distinct: a part the store does not know
-/// is not a denial, and a denial is not an empty read.
+/// Whether a principal may read a route, as the [policy](AccessPolicy) judged it. Each answer is
+/// distinct: a part the policy does not know is not a denial, and a denial is not an empty read.
 ///
 /// An object route is `Permitted` while the object is a live member of a part the principal
 /// may read, and `Denied` otherwise. `UnknownPart` does not occur for an object route: an object
@@ -349,7 +348,8 @@ pub enum ReadVerdict {
 ///
 /// `rows.through` is the progress of the permitted routes only. A route answered `Denied` or
 /// `UnknownPart` read nothing, so its reader keeps its cursor where it was: should access be
-/// granted later, reading from that cursor returns the backlog.
+/// granted later, reading from that cursor returns the backlog (a parked poll is told by
+/// [`PartStoreServe::policy_changed`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AuthorizedPage {
     /// Each part route's verdict, in the routes' key order.
@@ -508,7 +508,7 @@ impl LeafPageFill {
 pub trait PartStoreWrite {
     type Tx;
 
-    /// Make sure the parts exist. Membership and grants create their part too.
+    /// Make sure the parts exist. Membership creates its part too.
     fn ensure_parts(
         &self,
         tx: &mut Self::Tx,
@@ -550,18 +550,6 @@ pub trait PartStoreWrite {
     /// it stamps nothing. Run it after restoring the store from a backup, whose files carry the
     /// generation they had; a store cannot tell a restored file from a live one by itself.
     fn mint_generation(&self) -> impl Future<Output = Res<Generation>> + Send;
-    /// Grant principals access to parts, `(part, principal, level)`.
-    fn grant_access(
-        &self,
-        tx: &mut Self::Tx,
-        grants: &[(PartKey, PeerKey, AccessLevel)],
-    ) -> impl Future<Output = Res<()>> + Send;
-    /// Revoke principals' access to parts, `(part, principal)`; a revocation is a tombstone.
-    fn revoke_access(
-        &self,
-        tx: &mut Self::Tx,
-        revokes: &[(PartKey, PeerKey)],
-    ) -> impl Future<Output = Res<()>> + Send;
 }
 
 /// The sync client's reads, batched, and its cursor writes.
@@ -591,16 +579,16 @@ pub trait PartStoreRead {
     ) -> impl Future<Output = Res<Vec<ObjKey>>> + Send;
 }
 
-/// The responder's reads. Every one answers a principal, and every one decides access and
-/// reads under one snapshot (one lock in memory, one read transaction in SQLite), so no grant or
-/// revocation can commit between deciding and reading.
+/// The responder's reads. Every one answers a principal, and every one asks the store's
+/// [`AccessPolicy`] and reads under one snapshot (one lock in memory, one read transaction in
+/// SQLite), so no change of policy can commit between deciding and reading.
 ///
-/// Access is decided from the principal's *current* access rows, never from history: an access
-/// row records a change, it does not grant the rows written before it. A revocation cuts the
-/// principal off everything of the part at once, rows, buckets and leaves it had not read yet
-/// included, and a grant opens the part's whole backlog from the reader's cursor.
+/// Access is the policy's *current* verdict, never history: a verdict is not a record of the
+/// rows written before it. A revocation cuts the principal off everything of the part at once,
+/// rows, buckets and leaves it had not read yet included, and a grant opens the part's whole
+/// backlog from the reader's cursor.
 ///
-/// A part the principal may not read and a part the store does not know answer alike (`None`)
+/// A part the principal may not read and a part the policy does not know answer alike (`None`)
 /// wherever the answer goes on the wire, so a refusal never confirms that a part exists; only
 /// [`read_authorized`](Self::read_authorized)'s verdicts tell them apart.
 ///
@@ -621,16 +609,23 @@ pub trait PartStoreServe {
     /// The store calls [`LongPollHub::committed`] from its commit path, once per commit that
     /// stamped rows and after the commit is visible to reads (as for [`watch`](Self::watch)):
     /// the commit's rev, and for each interest the number of log rows the commit stamped on it
-    /// (a member row is one on its part and one on its object, an access row one on its part
-    /// and one on [`LogInterest::Access`]). Exactly [`LogKey::interests`] of the rows stamped,
-    /// summed; a commit that stamps nothing tells nothing. Every clone is the same hub.
+    /// (a member row is one on its part and one on its object). Exactly [`LogKey::interests`] of
+    /// the rows stamped, summed; a commit that stamps nothing tells nothing. Every clone is the
+    /// same hub.
     fn long_poll(&self) -> LongPollHub<LogInterest>;
+    /// The store's [policy](AccessPolicy) changed in a way that may move verdicts of `change`'s
+    /// polls from not-served to served (or the other way): every parked poll it concerns wakes
+    /// and re-judges. Call it after the change is visible to reads; a write transaction's own
+    /// `policy_changed` tells it after the commit. Waking too much is harmless.
+    fn policy_changed(&self, change: PolicyChange) {
+        self.long_poll().poked(change.interests());
+    }
     /// The store's current [generation](Generation): the one every [`PartSummary`] carries.
     fn generation(&self) -> impl Future<Output = Res<Generation>> + Send;
     /// The log rows `principal` may read on `routes` in `(after, until]`, with each route's
     /// verdict and the payloads of the rows' objects, into `page`.
     ///
-    /// - A part route is `Permitted` while the principal has an access row on the part, and
+    /// - A part route is `Permitted` while the policy grants the principal the part, and
     ///   carries the part's member rows only then.
     /// - An object route is `Permitted` while the object is a live member of a part the
     ///   principal may read ([`ReadVerdict`]). It then carries the object's member rows in the
@@ -638,7 +633,6 @@ pub trait PartStoreServe {
     ///   row of an unreadable part would disclose that membership. A denied object route
     ///   carries nothing, not even the removal from its last readable part; that part's own
     ///   route carries it.
-    /// - Access rows are on no route.
     /// - [`AuthorizedPage::payloads`] holds the payload of each object with a live row in the
     ///   page, from the same snapshot.
     ///

@@ -49,6 +49,7 @@ mod memo;
 mod planted;
 mod read;
 mod rows;
+mod sequence;
 mod store;
 mod stratum2;
 mod write;
@@ -67,6 +68,9 @@ pub use error::StoredFault;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
 pub use store::SqliteKeyline;
+pub use sequence::Entry;
+pub use sequence::Page;
+pub use sequence::Touched;
 pub use stratum2::Refresh;
 pub use write::Staged;
 

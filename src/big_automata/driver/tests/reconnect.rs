@@ -251,7 +251,6 @@ async fn law_6_reconnecting_past_the_session_cap_closes_the_replaced_sessions() 
 #[tokio::test(start_paused = true)]
 async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
     use crate::part_store::PartStoreServe;
-    use crate::part_store::laws::grant;
     use crate::sync::PeerCursor;
 
     let first = Rig::new();
@@ -267,12 +266,12 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
     assert_eq!(stored.generation, old_generation);
     first.driver.disconnect();
 
-    // The peer comes back with a new store: object 3 in the part at rev 2, and two grants of
-    // other parts that push its head to 4, above our cursor (2).
+    // The peer comes back with a new store: object 3 in the part at rev 2, and two objects in
+    // other parts that push its head to 3, above our cursor (1).
     let reborn = ScriptedPeer::new();
     reborn.publish(1, &[3], 20).await;
-    reborn.commit(vec![grant(&[(2, 0)])]).await;
-    reborn.commit(vec![grant(&[(3, 0)])]).await;
+    reborn.publish(2, &[4], 20).await;
+    reborn.publish(3, &[5], 20).await;
     let new_generation = reborn.store().generation().await.expect("generation");
     assert_ne!(new_generation, old_generation);
     assert!(
@@ -296,7 +295,7 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
     let members = Rig::members(&second.local, 1, 3).await;
     assert!(
         members.contains_key(&3),
-        "object 3 sits at rev 2, below the old cursor: {members:?}"
+        "object 3 sits at rev 1, at the old cursor: {members:?}"
     );
     until(|| {
         second
@@ -310,5 +309,5 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
         .get(&second.peer_key(), "memory", &part(1))
         .expect("stored");
     assert_eq!(generation, new_generation);
-    assert!(rev >= 2, "{rev}");
+    assert!(rev >= 1, "{rev}");
 }

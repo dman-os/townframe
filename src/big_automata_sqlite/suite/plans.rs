@@ -134,7 +134,13 @@ impl Backend for RecordingBackend {
             db: RUNTIME.ephemeral(MIGRATIONS)?,
             log: Arc::clone(&self.log),
         };
-        SqlitePartStore::open(db, super::clock(), big_automata::kit::Rng::os()).await
+        SqlitePartStore::open(
+            db,
+            super::clock(),
+            big_automata::kit::Rng::os(),
+            SqliteAccessRows,
+        )
+        .await
     }
 
     async fn begin(&self, store: &Self::Store) -> Res<SqlitePartTx<Recording>> {
@@ -168,7 +174,13 @@ impl OkvBackend for RecordingOkvBackend {
             db: RUNTIME.ephemeral(MIGRATIONS)?,
             log: Arc::clone(&self.log),
         };
-        SqlitePartStore::open(db, super::clock(), big_automata::kit::Rng::os()).await
+        SqlitePartStore::open(
+            db,
+            super::clock(),
+            big_automata::kit::Rng::os(),
+            SqliteAccessRows,
+        )
+        .await
     }
 
     async fn table(&self, db: &Self::Db) -> Res<Self::Store> {
@@ -204,7 +216,7 @@ fn batch_sized(detail: &str) -> bool {
 fn every_statement_is_served_by_an_index() -> Res<()> {
     block_on(async {
         let backend = RecordingBackend { log: default() };
-        laws::replay_reconstructs_membership_and_access(&backend).await?;
+        laws::replay_reconstructs_membership(&backend).await?;
         laws::collapse_and_tombstones(&backend).await?;
         laws::pending_goes_live_once(&backend).await?;
         laws::authorization_follows_current_access(&backend).await?;

@@ -57,10 +57,7 @@ pub(super) fn cursor_summary(latest: Rev) -> PartSummary {
         latest_cursor: latest,
         member_count: 3,
         deepest_bucket_level: 1,
-        dirty: PartDirtyCount {
-            member_changes: 1,
-            access_changes: 0,
-        },
+        dirty: PartDirtyCount { member_changes: 1 },
     }
 }
 
@@ -74,7 +71,6 @@ pub(super) fn walk_summary(latest: Rev) -> PartSummary {
         deepest_bucket_level: 1,
         dirty: PartDirtyCount {
             member_changes: 1000,
-            access_changes: 0,
         },
     }
 }

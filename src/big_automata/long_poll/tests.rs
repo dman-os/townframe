@@ -96,6 +96,15 @@ impl Rig {
         out
     }
 
+    pub(super) fn poke(&mut self, now_ms: u64, interests: &[u8]) -> Vec<Output> {
+        let mut out = vec![];
+        self.poll
+            .poked(at(now_ms), interests.iter().copied(), &mut out);
+        self.poll.audit();
+        out.sort();
+        out
+    }
+
     pub(super) fn tick(&mut self, now_ms: u64) -> Vec<Output> {
         let mut out = vec![];
         self.poll.tick(at(now_ms), &mut out);
