@@ -19,6 +19,14 @@ big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
 big_sync_core.workspace = true
 big_sync.workspace = true
 big_repo.workspace = true
+big_hive.workspace = true
+big_automata.workspace = true
+big_automata_rpc_core.workspace = true
+# The keyhive fork `big_hive` runs on (see its manifest): `DocumentId`, `IndividualId` and
+# `Identifier` in cabinet's signatures are the fork's, which are not the `big_repo` pin's.
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
 secrets_rs.workspace = true
 service_client_native_rs.workspace = true
 service_client_core_rs.workspace = true
@@ -44,12 +52,16 @@ jiff.workspace = true
 #
 # crypto and identity
 ed25519-dalek.workspace = true
+keyhive_sqlite.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
 rand.workspace = true
 zeroize = "1"
 
 #
 # streams
 futures.workspace = true
+async-channel.workspace = true
 # errors and durable authority state
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
@@ -58,6 +70,7 @@ tokio = { workspace = true, features = ["rt"] }
 #
 # internal
 big_sync = { workspace = true, features = ["test-support"] }
+big_hive = { workspace = true, features = ["test-support"] }
 big_repo = { workspace = true, features = ["test-support"] }
 service_client_native_rs = { workspace = true, features = ["xrpc"] }
 service_utils_rs = { workspace = true, features = ["net"] }

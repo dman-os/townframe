@@ -390,6 +390,14 @@ impl AuthorityService {
         self.node_key.sign(&message).to_bytes()
     }
 
+    /// The node key as the seed of the node's one hive individual. Attribution certificates are
+    /// issued by the node key, and a verifier finds the expected issuer in the actor of the change
+    /// that introduced the datum (`doc::actor_base`), so the individual that authors a node's
+    /// changes is the node key itself. In-process only, like [`sign_as_node`](Self::sign_as_node).
+    pub fn node_seed(&self) -> [u8; 32] {
+        self.node_key.to_bytes()
+    }
+
     /// The issuer a verifier must expect on this node's attribution certificates.
     pub fn node_issuer(&self) -> MultibaseKey {
         actor::key_text(&self.node_public_key()).expect("an Ed25519 key is a valid multibase key")

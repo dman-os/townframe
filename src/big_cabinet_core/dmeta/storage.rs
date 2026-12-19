@@ -7,7 +7,7 @@ use crate::DatumKey;
 use crate::datum::CodecError;
 use crate::datum::CompiledSchema;
 use crate::datum::hydrate_value;
-use crate::datum::reconcile_json_atomic;
+use crate::datum::reconcile_json_in;
 use automerge::ObjId;
 use automerge::ObjType;
 use automerge::ReadDoc;
@@ -243,6 +243,26 @@ impl Dmeta {
         prop: autosurgeon::Prop<'_>,
         write: &DmetaWrite<'_>,
     ) -> Result<Transaction<'a>, StorageError> {
+        match self.write_in(&mut tx, schema, object, prop, write) {
+            Ok(()) => Ok(tx),
+            Err(error) => {
+                tx.rollback();
+                Err(error)
+            }
+        }
+    }
+
+    /// [`Self::write_atomic`] on a transaction the caller keeps, as [`reconcile_json_in`] is to
+    /// [`crate::datum::reconcile_json_atomic`]: an error leaves the transaction partially written, to be
+    /// discarded by its owner.
+    pub fn write_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        schema: &DmetaSchema,
+        object: &ObjId,
+        prop: autosurgeon::Prop<'_>,
+        write: &DmetaWrite<'_>,
+    ) -> Result<(), StorageError> {
         let native = native_prop(&prop);
         match tx.get(object, native.clone()) {
             Ok(Some(_)) => {}
@@ -251,7 +271,7 @@ impl Dmeta {
                     extra: self.extra.clone(),
                     ..Dmeta::new(self.created_at)
                 };
-                tx = reconcile_json_atomic(
+                reconcile_json_in(
                     tx,
                     &schema.root,
                     object,
@@ -259,29 +279,26 @@ impl Dmeta {
                     serde_json::to_value(skeleton).expect("dmeta serializes to JSON"),
                 )?;
             }
-            Err(error) => {
-                tx.rollback();
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         }
         let actor = &self.actors[&write.actor];
         let prepared = (|| -> Result<_, StorageError> {
-            let copies = maps(&tx, object, native.clone())?;
-            let map = ensure_object(&mut tx, object, native.clone(), ObjType::Map)?;
+            let copies = maps(&*tx, object, native.clone())?;
+            let map = ensure_object(&mut *tx, object, native.clone(), ObjType::Map)?;
             let doc_uuid = self.doc_uuids[&write.doc_uuid].to_string();
             bind_string(
-                &mut tx,
+                &mut *tx,
                 &copies,
                 &map,
                 "docUuids",
                 write.doc_uuid,
                 &doc_uuid,
             )?;
-            let actors = ensure_object(&mut tx, &map, "actors".into(), ObjType::Map)?;
-            let new_actor = !bound(&tx, &copies, &actors, "actors", write.actor, |held, id| {
-                actor_matches(&tx, held, id, actor)
+            let actors = ensure_object(&mut *tx, &map, "actors".into(), ObjType::Map)?;
+            let new_actor = !bound(&*tx, &copies, &actors, "actors", write.actor, |held, id| {
+                actor_matches(&*tx, held, id, actor)
             })?;
-            let datums = ensure_object(&mut tx, &map, "datums".into(), ObjType::Map)?;
+            let datums = ensure_object(&mut *tx, &map, "datums".into(), ObjType::Map)?;
             let mut entries = Vec::with_capacity(write.datums.len());
             for datum_key in write.datums {
                 let key = datum_key.to_string();
@@ -289,17 +306,17 @@ impl Dmeta {
                     .expect("datum metadata serializes to JSON");
                 let base = tx
                     .get(&datums, key.as_str())?
-                    .map(|_| hydrate_value(&tx, &datums, key.as_str().into(), &schema.datum))
+                    .map(|_| hydrate_value(&*tx, &datums, key.as_str().into(), &schema.datum))
                     .transpose()?;
-                let datum = ensure_object(&mut tx, &datums, key.as_str().into(), ObjType::Map)?;
-                retire_losing_signatures(&mut tx, &datums, &key, &datum)?;
+                let datum = ensure_object(&mut *tx, &datums, key.as_str().into(), ObjType::Map)?;
+                retire_losing_signatures(&mut *tx, &datums, &key, &datum)?;
                 // Aliases are immutable and a write only adds: one held by any copy of the
                 // entry (under any copy of `datums`) stays where it is, and the rest go into the
                 // winning copy's `uuids`. `submitted` then names exactly what the winning copy
                 // holds, so reconciling the entry below neither removes an alias nor copies a
                 // losing copy's into it.
-                let held = datum_aliases(&tx, object, native.clone(), &key)?;
-                let uuids = ensure_object(&mut tx, &datum, "uuids".into(), ObjType::Map)?;
+                let held = datum_aliases(&*tx, object, native.clone(), &key)?;
+                let uuids = ensure_object(&mut *tx, &datum, "uuids".into(), ObjType::Map)?;
                 for uuid in self.datums[datum_key].uuids.keys() {
                     if !held.contains(uuid) {
                         tx.put(&uuids, uuid.to_string(), true)?;
@@ -312,7 +329,7 @@ impl Dmeta {
                 );
                 for field in ["updatedAt", "deletedAt", "signatures"] {
                     reconcile_set(
-                        &mut tx,
+                        &mut *tx,
                         &datum,
                         field,
                         &mut submitted[field],
@@ -323,15 +340,9 @@ impl Dmeta {
             }
             Ok((actors, new_actor, datums, entries))
         })();
-        let (actors, new_actor, datums, entries) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                tx.rollback();
-                return Err(error);
-            }
-        };
+        let (actors, new_actor, datums, entries) = prepared?;
         if new_actor {
-            tx = reconcile_json_atomic(
+            reconcile_json_in(
                 tx,
                 &schema.actor,
                 &actors,
@@ -340,9 +351,9 @@ impl Dmeta {
             )?;
         }
         for (key, submitted) in entries {
-            tx = reconcile_json_atomic(tx, &schema.datum, &datums, key.as_str().into(), submitted)?;
+            reconcile_json_in(tx, &schema.datum, &datums, key.as_str().into(), submitted)?;
         }
-        Ok(tx)
+        Ok(())
     }
 }
 

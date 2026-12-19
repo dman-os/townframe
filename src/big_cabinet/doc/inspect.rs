@@ -82,7 +82,7 @@ impl DocsService {
         capability: CapId,
         doc_id: &DocId,
         heads: &[ChangeHash],
-    ) -> Result<BigDocHandle, DocsError> {
+    ) -> Result<DocHandle, DocsError> {
         let caller = self
             .inspection_capabilities
             .resolve::<DocId>(context, metadata, capability)
@@ -138,12 +138,13 @@ impl Handler<UnsafeInspectDatum> for DocsService {
             )
             .await?;
         let schema_known = self
+            .codec
             .schema_repo
             .resolve_for_read(params.datum_key.tag().as_str())
             .is_some();
-        let output = document
-            .with_document_read(|doc| {
-                request.context.validate()?;
+        let context = request.context.clone();
+        let output = Self::on_doc(&document, move |doc| {
+                context.validate()?;
                 check_heads(&params.doc_id, doc, &params.heads)?;
                 let native_value = match doc
                     .get_at(automerge::ROOT, "datums", &params.heads)
@@ -172,7 +173,7 @@ impl Handler<UnsafeInspectDatum> for DocsService {
                     claims,
                 })
             })
-            .await?;
+            .await??;
         Ok(output.into())
     }
 }
@@ -192,13 +193,13 @@ impl Handler<InspectDatumClaims> for DocsService {
                 &params.heads,
             )
             .await?;
-        let output = document
-            .with_document_read(|doc| {
-                request.context.validate()?;
-                check_heads(&params.doc_id, doc, &params.heads)?;
-                Self::claims(doc, params.doc_id, params.datum_key, params.heads)
-            })
-            .await?;
+        let context = request.context.clone();
+        let output = Self::on_doc(&document, move |doc| {
+            context.validate()?;
+            check_heads(&params.doc_id, doc, &params.heads)?;
+            Self::claims(doc, params.doc_id, params.datum_key, params.heads)
+        })
+        .await??;
         Ok(output.into())
     }
 }

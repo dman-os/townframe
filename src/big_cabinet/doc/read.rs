@@ -1,22 +1,27 @@
 //! ReadDatums: gated reads at explicit heads.
 
+use super::pipeline::Codec;
 use super::*;
 
-impl DocsService {
+impl Codec {
     fn json<D: ReadDoc>(&self, doc: &D, datums: &ObjId, key: &DatumKey) -> Result<Json, String> {
         let handle = self.schema_repo.resolve_for_read(key.tag().as_str());
         let schema = handle.as_ref().map_or(&self.raw, SchemaHandle::compiled);
         hydrate_value(doc, datums, key.to_string().as_str().into(), schema)
             .map_err(|error| error.to_string())
     }
+}
 
+impl DocsService {
     async fn read(
         &self,
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: ReadDatums,
     ) -> Result<DatumsRead, DocsError> {
-        let caller = self.invocation(context, metadata, params.capability).await?;
+        let caller = self
+            .invocation(context, metadata, params.capability)
+            .await?;
         let kinds = self
             .authorize_read(context, &caller.authority, &params.doc_id)
             .await?;
@@ -31,53 +36,60 @@ impl DocsService {
             });
         }
         let document = self.handle(&params.doc_id).await?;
-        document
-            .with_document(|doc| -> Result<DatumsRead, DocsError> {
+        let (heads, verdicts) = {
+            let (context, doc_id, at, keys, kinds) = (
+                context.clone(),
+                params.doc_id.clone(),
+                params.at.clone(),
+                params.datums.clone(),
+                kinds,
+            );
+            Self::on_doc(&document, move |doc| -> Result<_, DocsError> {
                 context.validate()?;
-                let heads = resolve(&params.doc_id, doc, &params.at)?;
-                let keys = match &params.datums {
+                let heads = resolve(&doc_id, doc, &at)?;
+                let keys = match keys {
                     Some(keys) => {
                         if keys.iter().any(|key| !kinds.allows(key)) {
                             return Err(DocsError::Denied);
                         }
-                        keys.clone()
+                        keys
                     }
                     None => present_keys(doc, &heads)?
                         .into_iter()
                         .filter(|key| kinds.allows(key))
                         .collect(),
                 };
-                let verdicts: Vec<_> = {
-                    let gate = Gate::new(doc, &heads);
-                    keys.into_iter()
-                        .map(|key| {
-                            let verdict = gate.verify(&key);
-                            (key, verdict)
-                        })
-                        .collect()
-                };
-                // Versions are computed before opening the read transaction: the
-                // transaction borrows the document mutably, while `datum_version`
-                // reads its changes.
-                let verdicts: Vec<_> = verdicts
+                let gate = Gate::new(doc, &heads);
+                let verdicts: Vec<_> = keys
                     .into_iter()
-                    .map(|(key, verdict)| {
-                        let version = crate::doc::gate::instr(crate::doc::gate::VERSION, || match &verdict { // INSTR
-                            Verdict::Accepted { datum_heads, .. }
-                            | Verdict::Pending { datum_heads, .. } => {
-                                datum_version(doc, datum_heads.clone())
-                            }
-                            Verdict::Rejected { .. } => DatumVersion {
-                                heads: Vec::new(),
-                                clock: 0,
-                            },
-                        }); // INSTR
+                    .map(|key| {
+                        let verdict = gate.verify(&key);
+                        let version =
+                            crate::doc::gate::instr(crate::doc::gate::VERSION, || match &verdict {
+                                // INSTR
+                                Verdict::Accepted { datum_heads, .. }
+                                | Verdict::Pending { datum_heads, .. } => {
+                                    datum_version(doc, datum_heads.clone())
+                                }
+                                Verdict::Rejected { .. } => DatumVersion {
+                                    heads: Vec::new(),
+                                    clock: 0,
+                                },
+                            }); // INSTR
                         (key, verdict, version)
                     })
                     .collect();
-                let tx = doc
-                    .transaction_at(PatchLog::null(), &heads)
-                    .expect("a null patch log matches any document");
+                Ok((heads, verdicts))
+            })
+            .await??
+        };
+        // The values are read at the heads the verdicts were judged at, in a transaction scoped
+        // to them (`read_at` rolls it back): the document may have moved since, and what was
+        // judged is what is read.
+        let (codec, optimistic) = (Arc::clone(&self.codec), params.optimistic);
+        let read_heads = heads.clone();
+        let datums = document
+            .read_at(heads.clone(), move |tx| -> Result<_, DocsError> {
                 let datums_obj = match tx.get(automerge::ROOT, "datums").map_err(repository)? {
                     Some((Value::Object(ObjType::Map), datums)) => Some(datums),
                     _ => None,
@@ -94,7 +106,10 @@ impl DocsService {
                         Verdict::Accepted { native: None, .. } => DatumRead::Absent { version },
                         Verdict::Accepted { authors, .. } => {
                             let datums = present(&key).expect("an accepted value is present");
-                            match crate::doc::gate::instr(crate::doc::gate::HYDRATE_READ, || self.json(&tx, datums, &key)) { // INSTR
+                            match crate::doc::gate::instr(crate::doc::gate::HYDRATE_READ, || {
+                                codec.json(&*tx, datums, &key)
+                            }) {
+                                // INSTR
                                 Ok(value) => DatumRead::Accepted {
                                     value,
                                     version,
@@ -105,8 +120,8 @@ impl DocsService {
                         }
                         Verdict::Pending { reason, .. } => DatumRead::Pending {
                             value: present(&key)
-                                .filter(|_| params.optimistic)
-                                .and_then(|datums| self.json(&tx, datums, &key).ok()),
+                                .filter(|_| optimistic)
+                                .and_then(|datums| codec.json(&*tx, datums, &key).ok()),
                             reason,
                             version,
                         },
@@ -114,11 +129,14 @@ impl DocsService {
                     };
                     datums.insert(key, read);
                 }
-                tx.rollback();
-                Ok(DatumsRead { heads, datums })
+                Ok(datums)
             })
             .await
-            .map_err(repository)?
+            .map_err(|error| Self::read_failure(&params.doc_id, error))??;
+        Ok(DatumsRead {
+            heads: read_heads,
+            datums,
+        })
     }
 }
 
@@ -127,6 +145,9 @@ impl Handler<ReadDatums> for DocsService {
         &self,
         request: Envelope<ReadDatums>,
     ) -> Result<ResponseEnvelope<DatumsRead>, DocsError> {
-        Ok(self.read(&request.context, &request.metadata, request.params).await?.into())
+        Ok(self
+            .read(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }

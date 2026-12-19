@@ -2,10 +2,12 @@ use super::*;
 use big_cabinet_core::authority::CapabilityChange;
 use big_cabinet_core::authority::CapabilityStatus;
 use big_cabinet_core::authority::ObserveCapability;
-use big_repo::BigRepoDocIdFilter;
-use big_repo::BigRepoLocalFilter;
-use big_repo::MaterializationState;
+use crate::hive::Hive;
+use big_hive::Availability;
+use big_hive::Subject;
 use futures::StreamExt;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 
 async fn authorize_availability(
     capabilities: &DomainCapabilities,
@@ -34,18 +36,31 @@ async fn authorize_availability(
     Ok(())
 }
 
-fn local_usability(state: Option<MaterializationState>) -> LocalDocUsability {
-    match state {
-        None => LocalDocUsability::NotObserved,
-        Some(MaterializationState::Missing) => LocalDocUsability::NoLocalContent,
-        Some(MaterializationState::Pending) => LocalDocUsability::PendingMaterialization,
-        Some(MaterializationState::PartiallyMaterialized | MaterializationState::Materialized) => {
-            LocalDocUsability::Usable
+impl DocsService {
+    /// Where `document` stands for `by`, asking the hive without starting anything: a document it
+    /// does not hold has no local content.
+    async fn local_usability(hive: &Hive, by: IndividualId, document: DocumentId) -> LocalDocUsability {
+        if hive.doc_head_state(&document).await.is_none() {
+            // nothing is held: the hive has been asked for it only if someone holds interest
+            return if hive
+                .interests(by)
+                .borrow()
+                .contains(&Subject::Document(document))
+            {
+                LocalDocUsability::NoLocalContent
+            } else {
+                LocalDocUsability::NotObserved
+            };
+        }
+        match hive.availability(by, &Subject::Document(document)).await {
+            Availability::Missing => LocalDocUsability::NoLocalContent,
+            Availability::Pending | Availability::Parked => {
+                LocalDocUsability::PendingMaterialization
+            }
+            Availability::Ready => LocalDocUsability::Usable,
         }
     }
-}
 
-impl DocsService {
     async fn availability(
         &self,
         context: &RequestContext,
@@ -61,11 +76,9 @@ impl DocsService {
             &params.doc_id,
         )
         .await?;
-        let state = self
-            .big_repo
-            .inspect_doc_head_state(params.doc_id.clone())
-            .await
-            .map_err(repository)?;
+        let document = crate::hive::document_id(&params.doc_id)?;
+        let by = self.acting.for_doc(&params.doc_id);
+        let local_usability = Self::local_usability(&self.hive, by, document).await;
         authorize_availability(
             &self.capabilities,
             self.access.as_ref(),
@@ -77,12 +90,12 @@ impl DocsService {
         .await?;
         Ok(DocAvailability {
             sync_demand: self
-                .big_repo
-                .sync_demand()
-                .documents()
-                .contains(&params.doc_id),
+                .hive
+                .interests(by)
+                .borrow()
+                .contains(&Subject::Document(document)),
             doc_id: params.doc_id,
-            local_usability: local_usability(state.map(|state| state.state)),
+            local_usability,
         })
     }
 
@@ -123,8 +136,9 @@ impl DocsService {
                 tasks: self.tasks.clone(),
             };
         let delivery = observer(context.child(), params.clone());
+        let by = self.acting.for_doc(&params.doc_id);
         let pump = observer(context.child(), params);
-        let repo = Arc::clone(&self.big_repo);
+        let hive = Arc::clone(&self.hive);
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
         let (completion, completed) = tokio::sync::oneshot::channel();
         self.tasks
@@ -136,7 +150,7 @@ impl DocsService {
                     _ = pump.context.expired() => Ok(()),
                     _ = sender.closed() => Ok(()),
                     result = pump.watch_access(authority_changes, policy_changes) => result,
-                    result = pump.pump(&repo, &sender) => result,
+                    result = pump.pump(&hive, by, &sender) => result,
                 };
                 let result = match result {
                     Err(error) if ends_quietly(&error) => Ok(()),
@@ -231,29 +245,26 @@ impl AvailabilityObserver {
 
     /// Queues a snapshot whenever local usability or sync demand changes. The channel holds one
     /// snapshot, so changes arriving while the consumer is busy coalesce into the next one, and
-    /// an unchanged snapshot is never sent twice. Local state is re-read only after a local
-    /// change or the first readiness, never for a sync-demand change alone.
+    /// an unchanged snapshot is never sent twice. The interest the pump holds on the document
+    /// is what demands it from peers, and what the hive wakes it by: it says when anything the
+    /// document's standing depends on may have moved, so the pump reads the usability again then
+    /// and compares it with what it last sent, and a wake for nothing sends nothing.
     async fn pump(
         &self,
-        repo: &SharedBigRepo,
+        hive: &Arc<Hive>,
+        by: IndividualId,
         sender: &tokio::sync::mpsc::Sender<DocAvailability>,
     ) -> Result<(), DocsError> {
         let doc_id = &self.params.doc_id;
-        let (_registration, mut local_changes) = repo
-            .subscribe_local_listener(BigRepoLocalFilter {
-                doc_id: Some(BigRepoDocIdFilter::new(doc_id.clone())),
-            })
+        let document = crate::hive::document_id(doc_id)?;
+        self.authorize().await?;
+        let mut interest = hive
+            .interest(by, Subject::Document(document))
             .await
             .map_err(repository)?;
-        self.authorize().await?;
-        let interest = repo.interest(doc_id.clone()).await.map_err(repository)?;
-        let mut demand = repo.sync_demand();
-        let ready = interest.wait_until_ready();
-        tokio::pin!(ready);
-        let mut readiness_observed = false;
+        let mut demand = hive.interests(by);
         let mut previous: Option<DocAvailability> = None;
         let mut pending = true;
-        let mut local_dirty = true;
         loop {
             tokio::select! {
                 permit = sender.reserve(), if pending => {
@@ -261,49 +272,29 @@ impl AvailabilityObserver {
                         return Ok(());
                     };
                     self.authorize().await?;
-                    let usability = if local_dirty {
-                        let state = repo
-                            .inspect_doc_head_state(doc_id.clone())
-                            .await
-                            .map_err(repository)?;
-                        local_usability(state.map(|state| state.state))
-                    } else {
-                        previous.as_ref().expect("initial snapshot reads local state").local_usability
-                    };
                     let snapshot = DocAvailability {
                         doc_id: doc_id.clone(),
-                        local_usability: usability,
-                        sync_demand: demand.documents().contains(doc_id),
+                        local_usability: DocsService::local_usability(hive, by, document).await,
+                        sync_demand: demand.borrow().contains(&Subject::Document(document)),
                     };
                     if previous.as_ref() != Some(&snapshot) {
                         previous = Some(snapshot.clone());
                         permit.send(snapshot);
                     }
                     pending = false;
-                    local_dirty = false;
                 }
-                change = local_changes.recv() => {
-                    change.ok_or_else(|| repository("local document change stream ended"))?;
+                changed = interest.changed() => {
+                    changed.map_err(repository)?;
                     pending = true;
-                    local_dirty = true;
                 }
-                result = &mut ready, if !readiness_observed => {
-                    result.map_err(repository)?;
-                    readiness_observed = true;
-                    if previous.as_ref().is_none_or(|snapshot| snapshot.local_usability != LocalDocUsability::Usable) {
-                        pending = true;
-                        local_dirty = true;
-                    }
-                }
-                documents = demand.changed() => {
-                    let sync_demand = documents.map_err(repository)?.contains(doc_id);
-                    if previous.as_ref().is_none_or(|snapshot| snapshot.sync_demand != sync_demand) {
-                        pending = true;
-                    }
+                changed = demand.changed() => {
+                    changed.map_err(repository)?;
+                    pending = true;
                 }
             }
         }
     }
+
 
     /// The next snapshot the pump queued, re-authorized before it is handed out. `None` once the
     /// subscription is cancelled or the pump finished cleanly; the pump's error otherwise.

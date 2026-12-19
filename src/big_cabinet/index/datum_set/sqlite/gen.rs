@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_index_datum_set_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_ref_tags.sql", sql: include_str!("migrations/002_ref_tags.sql") },
+    Migration { version: 3, name: "003_walk.sql", sql: include_str!("migrations/003_walk.sql") },
 ];
 
 pub const DELETE_EDGES_SQL: &str = include_str!("queries/delete_edges.sql");
@@ -51,6 +52,11 @@ pub async fn put_ref_tag(db: &impl crate::sqlite_rs_alias::Executor, tag: String
     db.execute(PUT_REF_TAG_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tag)]).await
 }
 
+pub const PUT_WALK_POSITION_SQL: &str = include_str!("queries/put_walk_position.sql");
+pub async fn put_walk_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_WALK_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
+}
+
 pub const REF_TAG_DOCS_SQL: &str = include_str!("queries/ref_tag_docs.sql");
 pub async fn ref_tag_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, tags: String) -> SqlResult<Vec<String>> {
     let set = db.query(REF_TAG_DOCS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tags)]).await?;
@@ -61,4 +67,10 @@ pub const REF_TAGS_SQL: &str = include_str!("queries/ref_tags.sql");
 pub async fn ref_tags(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<String>> {
     let set = db.query(REF_TAGS_SQL, &[]).await?;
     set.all()
+}
+
+pub const WALK_POSITION_SQL: &str = include_str!("queries/walk_position.sql");
+pub async fn walk_position(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<i64>> {
+    let set = db.query(WALK_POSITION_SQL, &[]).await?;
+    set.optional()
 }

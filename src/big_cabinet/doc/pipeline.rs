@@ -5,6 +5,7 @@ use super::commands::Kind;
 use super::commands::Row;
 use super::commands::State;
 use super::*;
+use big_cabinet_core::datum::reconcile_json_in;
 use big_cabinet_core::dpath::DpathClaim;
 
 /// What the real pass of a write stages from the dry pass: the claims it derived and the
@@ -16,11 +17,11 @@ pub(super) type Signed<'a> = (
 
 /// What a write intends, fixed before its first transaction so that the transaction it signs and
 /// the transaction it commits are built from identical inputs.
-pub(super) struct Plan<'a> {
-    pub(super) document: &'a DocId,
+pub(super) struct Plan {
+    pub(super) document: DocId,
     /// The `docUuid` bound to the document if it has none yet; see [`Dmeta::doc_uuid`].
     pub(super) doc_uuid: Uuid7,
-    pub(super) actor: &'a Actor,
+    pub(super) actor: Actor,
     pub(super) set: BTreeMap<DatumKey, (SchemaHandle, Json)>,
     pub(super) remove: BTreeSet<DatumKey>,
     pub(super) now: jiff::Timestamp,
@@ -29,7 +30,7 @@ pub(super) struct Plan<'a> {
     pub(super) aliases: BTreeMap<DatumKey, Uuid7>,
 }
 
-impl Plan<'_> {
+impl Plan {
     pub(super) fn keys(&self) -> impl Iterator<Item = &DatumKey> {
         self.set.keys().chain(self.remove.iter())
     }
@@ -86,6 +87,15 @@ pub(crate) fn digest(value: &impl serde::Serialize) -> [u8; 32] {
     *blake3::hash(&serde_json::to_vec(value).expect("a request serializes")).as_bytes()
 }
 
+/// What the closures that run on a document's own loop need of the service: they are `'static`,
+/// which a borrow of the service is not, so the schemas travel in their own `Arc`.
+pub(super) struct Codec {
+    pub(super) schema_repo: Arc<SchemaRepo>,
+    pub(super) raw: CompiledSchema,
+    pub(super) dmeta: DmetaSchema,
+    pub(super) branch: SchemaHandle,
+}
+
 impl DocsService {
     /// The receipt of a completed command, `None` for an unknown one, and a refusal for a command
     /// still in flight or reused for a different request.
@@ -113,7 +123,9 @@ impl DocsService {
             }),
         }
     }
+}
 
+impl Codec {
     pub(super) fn schemas(
         &self,
         set: BTreeMap<DatumKey, Json>,
@@ -167,12 +179,12 @@ impl DocsService {
     /// every refusal — including dmeta's — surfaces before anything is signed, and the caller then
     /// discards the transaction. `signed: Some((claims, signatures))` is the real pass: the claims
     /// are the dry pass's, whose value is not read and hashed again, and the signatures cover them.
-    pub(super) fn stage<'t>(
+    pub(super) fn stage(
         &self,
-        mut tx: Transaction<'t>,
-        plan: &mut Plan<'_>,
+        tx: &mut Transaction<'_>,
+        plan: &mut Plan,
         signed: Option<Signed<'_>>,
-    ) -> Result<(Transaction<'t>, BTreeMap<DatumKey, DatumClaim>), DocsError> {
+    ) -> Result<BTreeMap<DatumKey, DatumClaim>, DocsError> {
         let datums = match tx.get(automerge::ROOT, "datums").map_err(repository)? {
             Some((Value::Object(ObjType::Map), datums)) => datums,
             Some(_) => {
@@ -188,7 +200,7 @@ impl DocsService {
             .map(|(key, (schema, value))| (key, schema.compiled(), value.clone()))
             .collect();
         for (key, schema, value) in values {
-            tx = reconcile_json_atomic(tx, schema, &datums, key.to_string().as_str().into(), value)
+            reconcile_json_in(tx, schema, &datums, key.to_string().as_str().into(), value)
                 .map_err(|error| DocsError::InvalidValue {
                     datum_key: key.clone(),
                     reason: error.to_string(),
@@ -211,20 +223,20 @@ impl DocsService {
         let mut dmeta = match tx.get(&datums, DMETA_KEY).map_err(repository)? {
             None => Dmeta::new(plan.now),
             Some(_) => Dmeta::hydrate_for(
-                &tx,
+                &*tx,
                 &datums,
                 DMETA_KEY.into(),
                 &self.dmeta,
                 &DmetaRead {
                     datums: &touched,
                     actor: plan.actor.actor_id,
-                    document: plan.document,
+                    document: &plan.document,
                 },
             )
             .map_err(repository)?,
         };
         let doc_uuid = dmeta
-            .doc_uuid(plan.document, plan.doc_uuid)
+            .doc_uuid(&plan.document, plan.doc_uuid)
             .expect("a freshly minted document UUID is unbound");
         let mut claims = BTreeMap::new();
         for key in touched.iter().cloned() {
@@ -253,14 +265,14 @@ impl DocsService {
                     let claim = claimed[&key].clone();
                     if cfg!(debug_assertions) {
                         assert_eq!(
-                            Self::derive_claim(&tx, &datums, plan, &key, chosen)?,
+                            DocsService::derive_claim(&*tx, &datums, plan, &key, chosen)?,
                             claim,
                             "a plan stages the same claims twice"
                         );
                     }
                     claim
                 }
-                None => Self::derive_claim(&tx, &datums, plan, &key, chosen)?,
+                None => DocsService::derive_claim(&*tx, &datums, plan, &key, chosen)?,
             };
             let removed = claim.operation == ClaimOperation::Remove;
             claims.insert(key.clone(), claim);
@@ -305,8 +317,8 @@ impl DocsService {
         // Only what this write changed is validated and written back: its datums' metadata, the
         // bindings it relies on. The rest of the hydrated dmeta only informed the
         // alias and `docUuid` choices above.
-        let tx = dmeta
-            .write_atomic(
+        dmeta
+            .write_in(
                 tx,
                 &self.dmeta,
                 &datums,
@@ -318,9 +330,11 @@ impl DocsService {
                 },
             )
             .map_err(repository)?;
-        Ok((tx, claims))
+        Ok(claims)
     }
+}
 
+impl DocsService {
     pub(super) async fn sign(
         &self,
         context: &RequestContext,
@@ -374,7 +388,7 @@ impl DocsService {
     fn derive_claim(
         tx: &Transaction<'_>,
         datums: &automerge::ObjId,
-        plan: &Plan<'_>,
+        plan: &Plan,
         key: &DatumKey,
         chosen: Uuid7,
     ) -> Result<DatumClaim, DocsError> {
@@ -393,26 +407,6 @@ impl DocsService {
             value_cid: native.map(|native| cid_of(&encode_native(&native))),
             predecessors: plan.predecessors.get(key).cloned().unwrap_or_default(),
         })
-    }
-
-    /// Begin the transaction a write stages in, isolated at `base`.
-    ///
-    /// When `base` is the document's current heads the transaction is a plain one, which is
-    /// observably the same: it reads and writes the same state and its change depends on the same
-    /// heads. The difference is cost. `transaction_at` scopes every read and every index seek to
-    /// a clock, and Automerge answers a clock-scoped seek with a linear walk over the object's
-    /// ops where an unscoped one uses its index. For a Text that makes each deleted character
-    /// cost O(text) (a 36-character cut in a 216 KB text took ~2.7 s per staging pass) and a
-    /// whole-value read ~20x slower; a plain transaction takes the indexed path. A write at a
-    /// historical base (an `AtHeads` behind the current heads) still takes the scoped slow path:
-    /// each character it deletes from a Text is O(text).
-    pub(super) fn begin<'d>(doc: &'d mut Automerge, base: &[ChangeHash]) -> Transaction<'d> {
-        if sorted(doc.get_heads()) == base {
-            doc.transaction()
-        } else {
-            doc.transaction_at(PatchLog::null(), base)
-                .expect("a null patch log matches any document")
-        }
     }
 
     /// Check a write's condition against the document as it is now and return the base to write
@@ -465,29 +459,20 @@ impl DocsService {
     /// Settle what a crash left in the command ledger. See [`super::commands`].
     pub(super) async fn recover(&self) -> Result<(), DocsError> {
         let context = RequestContext::root();
-        let reserved: BTreeSet<DocId> = self
-            .big_repo
-            .reserved_doc_ids()
-            .await
-            .map_err(repository)?
-            .into_iter()
-            .collect();
         for row in self.commands.unresolved().await? {
             match (row.kind, row.state, row.document.clone()) {
-                // The id was never allocated, or its reservation holds no content: nothing exists
-                // to finish. An allocated-but-unrecorded reservation is left alone, since BigRepo
-                // reservations are shared with other allocators.
+                // The id was never reserved, so nothing was founded.
                 (Kind::Create, State::Pending, None) => {
                     self.commands.discard(&row.command).await?;
                 }
                 (Kind::Create, State::Pending, Some(document)) => {
                     let Some(handle) = self
-                        .reserved_content(&row.command, &document, &reserved)
+                        .target_handle(&row.command, &document)
                         .await?
                     else {
                         continue;
                     };
-                    let heads = sorted(handle.with_document_read(|doc| doc.get_heads()).await);
+                    let heads = Self::heads_of(&handle).await?;
                     let Some(Detail::Create { owner_id }) = row.detail else {
                         unreachable!("a create row records its placement authority");
                     };
@@ -519,9 +504,8 @@ impl DocsService {
                     let Some(handle) = self.target_handle(&row.command, &document).await? else {
                         continue;
                     };
-                    let committed = handle
-                        .with_document_read(|doc| committed_change(doc, &row.command))
-                        .await;
+                    let command = row.command.clone();
+                    let committed = Self::on_doc(&handle, move |doc| committed_change(doc, &command)).await?;
                     match committed {
                         Some(hash) => {
                             self.commands
@@ -536,12 +520,12 @@ impl DocsService {
                 }
                 (Kind::Branch, State::Pending, Some(branch)) => {
                     let Some(handle) = self
-                        .reserved_content(&row.command, &branch, &reserved)
+                        .target_handle(&row.command, &branch)
                         .await?
                     else {
                         continue;
                     };
-                    let heads = sorted(handle.with_document_read(|doc| doc.get_heads()).await);
+                    let heads = Self::heads_of(&handle).await?;
                     self.commands
                         .advance(&row.command, State::Committed, &heads)
                         .await?;
@@ -567,14 +551,14 @@ impl DocsService {
                     };
                     // Metadata, not `get_change_by_hash`, which re-encodes the change by scanning
                     // every operation in the document just to say it exists.
-                    let merged = handle
-                        .with_document_read(|doc| {
-                            heads
-                                .iter()
-                                .all(|head| doc.get_change_meta_by_hash(head).is_some())
-                                .then(|| sorted(doc.get_heads()))
-                        })
-                        .await;
+                    let heads = heads.clone();
+                    let merged = Self::on_doc(&handle, move |doc| {
+                        heads
+                            .iter()
+                            .all(|head| doc.get_change_meta_by_hash(head).is_some())
+                            .then(|| sorted(doc.get_heads()))
+                    })
+                    .await?;
                     match merged {
                         Some(heads) => {
                             self.commands
@@ -592,42 +576,7 @@ impl DocsService {
         self.commands.purge_done().await
     }
 
-    /// The document a pending create or branch reserved, once it holds content: the reservation
-    /// is committed if it is still open. `None` once the command is discarded because the
-    /// document never received content, abandoning a reservation still left open.
-    async fn reserved_content(
-        &self,
-        command: &CommandId,
-        document: &DocId,
-        reserved: &BTreeSet<DocId>,
-    ) -> Result<Option<BigDocHandle>, DocsError> {
-        let exists = self
-            .big_repo
-            .has_keyhive_document(document)
-            .await
-            .map_err(repository)?;
-        if !exists {
-            if reserved.contains(document) {
-                self.big_repo
-                    .abandon_allocation(document.clone())
-                    .await
-                    .map_err(repository)?;
-            }
-            self.commands.discard(command).await?;
-            return Ok(None);
-        }
-        if reserved.contains(document) {
-            return self
-                .big_repo
-                .commit_reserved(document.clone(), &[])
-                .await
-                .map(Some)
-                .map_err(repository);
-        }
-        self.handle(document).await.map(Some)
-    }
-
-    /// The existing document a pending write or merge targets. `None` once the command is
+    /// The existing document a pending write, merge, create or branch names. `None` once the command is
     /// discarded because the document is gone, or while the document is still materializing:
     /// whether the change landed is not yet knowable then, so the row stays in flight for the
     /// next boot pass.
@@ -635,7 +584,7 @@ impl DocsService {
         &self,
         command: &CommandId,
         document: &DocId,
-    ) -> Result<Option<BigDocHandle>, DocsError> {
+    ) -> Result<Option<DocHandle>, DocsError> {
         match self.handle(document).await {
             Ok(handle) => Ok(Some(handle)),
             Err(DocsError::DocNotFound { .. }) => {

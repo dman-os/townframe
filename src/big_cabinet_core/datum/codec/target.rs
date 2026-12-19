@@ -108,27 +108,36 @@ pub fn reconcile_json_atomic<'a>(
     prop: Prop<'_>,
     value: Value,
 ) -> Result<Transaction<'a>, CodecError> {
-    let checked_value = match super::Stored::check(schema, value) {
-        Ok(checked_value) => checked_value,
+    match reconcile_json_in(&mut doc, schema, obj, prop, value) {
+        Ok(()) => Ok(doc),
         Err(error) => {
             doc.rollback();
-            return Err(at(&Path::root(), error));
+            Err(error)
         }
-    };
+    }
+}
+
+/// [`reconcile_json_atomic`] for a transaction the caller keeps: the one `big_hive` lends a
+/// closure as `&mut Transaction` (`DocEdit`, `read_at`). It does not roll back, because the
+/// transaction's fate is its owner's: an error leaves it partially written, and `big_hive`
+/// discards the transaction when the closure that was lent it returns an error.
+pub fn reconcile_json_in(
+    doc: &mut Transaction<'_>,
+    schema: &CompiledSchema,
+    obj: &ObjId,
+    prop: Prop<'_>,
+    value: Value,
+) -> Result<(), CodecError> {
+    let checked_value =
+        super::Stored::check(schema, value).map_err(|error| at(&Path::root(), error))?;
     let (schema, value) = checked_value.into_target_parts();
     let path = Path::root();
     let position = Position::new(schema.document(), Some(schema.document()));
     let mut plan = Plan::default();
-    if let Err(error) = checked(&position, &doc, obj, &prop, &value, &path, &mut plan) {
-        doc.rollback();
-        return Err(at(&path, error));
-    }
+    checked(&position, &*doc, obj, &prop, &value, &path, &mut plan)
+        .map_err(|error| at(&path, error))?;
     let stored = super::Stored::with_plan(schema, value, plan);
-    if let Err(error) = autosurgeon::reconcile_prop(&mut doc, obj, prop, stored.planned()) {
-        doc.rollback();
-        return Err(CodecError::from(error));
-    }
-    Ok(doc)
+    autosurgeon::reconcile_prop(doc, obj, prop, stored.planned()).map_err(CodecError::from)
 }
 
 /// The decisions a checked write consults while it writes, keyed by the path they were checked
