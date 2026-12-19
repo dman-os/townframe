@@ -298,7 +298,7 @@ impl Sim {
             self.deferred.retain(|t| *t != ticket);
             let docs = self.plans[&ticket].clone();
             let writes = docs.iter().map(|&d| (d as u64, self.plan_work())).collect();
-            self.coordinator.submit(ticket, writes);
+            self.coordinator.submit(ticket, writes, false);
             self.pump_coordinator();
         }
     }

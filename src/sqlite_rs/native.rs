@@ -327,6 +327,11 @@ pub struct RuntimeConfig {
     pub idle_timeout: Duration,
     pub cache_size_kib: i64,
     pub statement_cache_size: usize,
+    /// A determinism test hook: real wall time every statement takes before it runs, on the
+    /// worker (`Pool`) or on the polling thread (`Inline`). Zero in production. A host whose
+    /// behaviour is a function of its seed must not change with it: a simulation runs once
+    /// with and once without a delay and compares traces.
+    pub statement_delay: Duration,
 }
 
 impl Default for RuntimeConfig {
@@ -338,6 +343,7 @@ impl Default for RuntimeConfig {
             idle_timeout: Duration::from_secs(30),
             cache_size_kib: -8000,
             statement_cache_size: 64,
+            statement_delay: Duration::ZERO,
         }
     }
 }
@@ -904,6 +910,7 @@ impl SqliteRuntime {
             Execution::Pool => {
                 let (tx, rx) = std::sync::mpsc::channel::<exec::Job>();
                 let rx = Arc::new(StdMutex::new(rx));
+                let delay = cfg.statement_delay;
                 for worker_index in 0..cfg.workers.max(1) {
                     let rx = Arc::clone(&rx);
                     workers.push(
@@ -916,7 +923,12 @@ impl SqliteRuntime {
                                         guard.recv()
                                     };
                                     match job {
-                                        Ok(job) => job(),
+                                        Ok(job) => {
+                                            if !delay.is_zero() {
+                                                std::thread::sleep(delay);
+                                            }
+                                            job()
+                                        }
                                         Err(_) => return,
                                     }
                                 }
@@ -926,7 +938,7 @@ impl SqliteRuntime {
                 }
                 Exec::Pool(tx)
             }
-            Execution::Inline => Exec::Inline,
+            Execution::Inline => Exec::Inline(cfg.statement_delay),
         };
         let (eviction_lifetime, mut eviction_stopped) = oneshot::channel();
         let inner = Arc::new(RuntimeInner {

@@ -87,7 +87,7 @@ async fn run() {
         a.clone(),
         Arc::new(web_time::Instant::now),
         big_automata::kit::Rng::os(),
-        big_hive::GroupPartPolicy,
+        big_hive::GroupPartPolicy::default(),
     )
     .await
     .expect("the part store opens");

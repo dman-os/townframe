@@ -85,8 +85,37 @@ impl PartitionState {
 }
 
 /// The hive's access policy: declared parts, judged over the Keyline.
+///
+/// Part membership is the hive's: every individual's endpoint reads the same rows. What differs per
+/// endpoint is what it may *show*, and that is two-sided like a tree's
+/// (`KeylinePolicy`, `sync/policy.rs`): a peer is listed a document only when the
+/// individual that serves the read has [`serves`]-level standing over it as well as the peer. A
+/// policy that [`serving`](Self::serving) nobody (the hive's own reads) lists everything the part
+/// holds.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct GroupPartPolicy;
+pub struct GroupPartPolicy {
+    serving: Option<Identifier>,
+}
+
+impl GroupPartPolicy {
+    /// The policy of the endpoint of `individual`.
+    pub(crate) fn serving(individual: Identifier) -> Self {
+        Self {
+            serving: Some(individual),
+        }
+    }
+
+    /// Whether the individual that serves the read, if any, holds standing over `document`
+    /// that serves.
+    async fn serves_document<X: QueryExecutor>(&self, tx: &X, document: Identifier) -> Res<bool> {
+        let Some(local) = self.serving else {
+            return Ok(true);
+        };
+        Ok(serves(
+            keyline_sqlite::effective_power(tx, document, local).await?,
+        ))
+    }
+}
 
 /// The identifier a 32-byte key names, if it is one.
 fn identifier(bytes: &[u8]) -> Option<Identifier> {
@@ -125,11 +154,27 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
             return Ok(Verdict::Denied);
         };
         let power = keyline_sqlite::effective_power(tx, document, audience).await?;
+        if !self.serves_document(tx, document).await? {
+            return Ok(Verdict::Denied);
+        }
         Ok(if serves(power) {
             Verdict::Granted(AccessLevel::Read)
         } else {
             Verdict::Denied
         })
+    }
+
+    async fn lists(&self, tx: &X, obj: &ObjKey, _: &PeerKey) -> Res<bool> {
+        // The hive's own reads serve nobody and list everything, frontier and arrival rows of
+        // objects that are no document's included: only an endpoint filters by who it serves.
+        if self.serving.is_none() {
+            return Ok(true);
+        }
+        // A row of an object that is no document's is listed nowhere by an endpoint.
+        let Some(document) = identifier(obj.as_bytes()) else {
+            return Ok(false);
+        };
+        self.serves_document(tx, document).await
     }
 }
 

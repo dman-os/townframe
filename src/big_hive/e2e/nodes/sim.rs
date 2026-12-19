@@ -62,10 +62,13 @@ use super::super::hub_keyhive::Env;
 use super::super::hub_keyhive::TestEmbedder;
 use super::super::rounds::Pair;
 use super::Client;
+use super::Host;
 use super::Node;
+use super::Peer;
 use super::introduce;
 use super::try_link_through;
 use super::until;
+use crate::Config;
 use crate::Connection;
 use crate::Observe;
 use crate::Observer;
@@ -85,6 +88,22 @@ impl Observe for Tap {
     }
 }
 
+thread_local! {
+    /// Real time every SQLite statement of this thread's simulation takes: a determinism check slows
+    /// the machine down and compares traces ([`with_statement_delay`]).
+    static STATEMENT_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Run `body` with every statement of the simulations it starts on this thread taking `delay` of
+/// real time. Nothing in a simulation may depend on it: its virtual time and its trace are
+/// functions of the seed.
+pub(in crate::e2e) fn with_statement_delay<T>(delay: Duration, body: impl FnOnce() -> T) -> T {
+    let before = STATEMENT_DELAY.with(|cell| cell.replace(delay));
+    let out = body();
+    STATEMENT_DELAY.with(|cell| cell.set(before));
+    out
+}
+
 /// The embedder of simulated node `name`: virtual time, the node's wall clock (the world's plus
 /// the node's fixed skew), entropy that is a seeded stream per node, SQLite on the polling
 /// thread over a temp file, and the world's trace as its observer.
@@ -94,11 +113,13 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
     let clock = world.clock;
     let skew = world.skew(name);
     let draws = Arc::new(AtomicU64::new(0));
+    let first_asker = Arc::new(std::sync::OnceLock::<u64>::new());
     let rngs = streams.fork("rng");
     // `Inline`: no worker threads, so nothing wakes the runtime from outside and a statement's
     // completion is not a race against the schedule
     let sqlite = SqliteRuntime::new(RuntimeConfig {
         execution: Execution::Inline,
+        statement_delay: STATEMENT_DELAY.with(std::cell::Cell::get),
         ..RuntimeConfig::default()
     });
     TestEmbedder::on(
@@ -109,10 +130,19 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
             // one stream per draw, numbered, so the draws of one node are a function of how many
             // came before and of nothing a neighbour did
             rng: Box::new({
+                let first_asker = Arc::clone(&first_asker);
                 let (recorder, node) = (world.trace.clone(), Arc::clone(&node));
                 move || {
                     let draw = draws.fetch_add(1, Ordering::Relaxed);
                     recorder.record(&node, "rng.draw", &draw);
+                    // which task asked, counted from the first one this node saw ask: two runs whose
+                    // draws go to different consumers (the same numbers, a different order) differ here
+                    // at the draw and not at a ciphertext thousands of events later
+                    if let Some(task) = tokio::task::try_id() {
+                        let task: u64 = task.to_string().parse().expect("a task id is a number");
+                        let base = *first_asker.get_or_init(|| task);
+                        recorder.record(&node, "rng.asker", &(task as i64 - base as i64));
+                    }
                     rngs.fork(draw.to_le_bytes()).rng()
                 }
             }),
@@ -292,12 +322,21 @@ impl Sim {
         self.plan = Some(self.net.run(plan));
     }
 
-    /// Hive `index` of this world (named `n{index}`; its individual is seeded by the index).
-    pub(in crate::e2e) async fn node(&self, index: usize) -> Node {
-        Node::open_on(
+    /// Hive `index` of this world (named `n{index}`) with the individuals of `seeds`. Its keyhive
+    /// instances close after a short idle, so that an individual that is not acted as is closed
+    /// and opened again many times in a run.
+    pub(in crate::e2e) async fn host(&self, index: usize, seeds: &[u8]) -> Host {
+        let config = Config {
+            keyhive: crate::keyhive_driver::Config {
+                idle: Duration::from_millis(250),
+                ..crate::keyhive_driver::Config::default()
+            },
+            ..Node::config()
+        };
+        Host::open_on(
             embedder(&self.world, &Self::name(index)).await,
-            u8::try_from(index + 1).expect("a few nodes"),
-            Node::config(),
+            seeds,
+            config,
         )
         .await
     }
@@ -321,8 +360,8 @@ impl Sim {
     /// both directions of the content RPC. Fails when the network fails the handshake.
     pub(in crate::e2e) async fn connect(
         &self,
-        (from, dialer): (&str, &Node),
-        (to, acceptor): (&str, &Node),
+        (from, dialer): (&str, &impl Peer),
+        (to, acceptor): (&str, &impl Peer),
     ) -> Result<(Pipe, Connection, Connection), NetError> {
         let route = self.net.route(from, to);
         if let Some(watched) = [from, to]

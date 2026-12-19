@@ -132,6 +132,17 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
         );
         (page.rows.entries, page.rows.through) =
             log::read_arms(x, &arms, after, until, limits).await?;
+        // A part's rows are the same for every reader of the store: the policy drops those of the
+        // objects it does not list to this one (the individual serving the read lacks standing).
+        // The window's end stays: a row dropped here is not one the reader is owed.
+        let mut kept = Vec::with_capacity(page.rows.entries.len());
+        for entry in std::mem::take(&mut page.rows.entries) {
+            let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
+            if judge.lists(obj).await? {
+                kept.push(entry);
+            }
+        }
+        page.rows.entries = kept;
     }
     page_payloads(x, page).await
 }
@@ -223,7 +234,8 @@ pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
         }
         state.parts = readable;
         let owned = judge.object_verdict(obj).await?.is_granted();
-        readable_states.push((owned || !state.parts.is_empty()).then_some(state));
+        let listed = judge.lists(obj).await?;
+        readable_states.push((listed && (owned || !state.parts.is_empty())).then_some(state));
     }
     Ok(readable_states)
 }

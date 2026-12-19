@@ -571,8 +571,9 @@ impl FakeCipher {
             *strict.memory.entry(doc).or_insert(before) += 1;
         }
         let mut change = plan(vec![]).await;
-        change.keyhive.cgka_ops =
-            vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
+        change
+            .keyhive_of(crate::executor::suite::fixture_individual())
+            .cgka_ops = vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
         committed(self.rig.exec.execute(change).await.unwrap());
     }
 
@@ -854,6 +855,14 @@ impl Cipher for FakeCipher {
                 });
             }
         }
+    }
+
+    async fn commit_plan(
+        &self,
+        _op: &crate::cipher::PlanOp,
+        _writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        unimplemented!("a plan with a founding runs on the real keyhive")
     }
 
     /// Due when a test says so ([`FakeCipher::due`]): the fake has no CGKA graph for the rule to

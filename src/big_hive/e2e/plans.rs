@@ -29,7 +29,7 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
 
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))])
+            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
             .await;
         assert_eq!(
             outputs(answer),
@@ -82,7 +82,7 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         world.backend.fail_next(Fail::Before);
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))])
+            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
             .await;
         assert_eq!(answer, Err(PlanError::Failed));
         assert_eq!(
@@ -108,7 +108,7 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         // and a later plan commits
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))])
+            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
             .await;
         outputs(answer);
         assert_eq!(world.commits(0).await.len(), 1);
@@ -132,7 +132,7 @@ fn a_stale_plan_encrypts_again_only_the_document_whose_epoch_moved() {
         world.cipher.bump_epoch_after_next_encryption(1);
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))])
+            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
             .await;
         outputs(answer);
 
@@ -177,7 +177,7 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
         let before = dump(&world.db).await;
         let answer = world
             .coordinator
-            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))])
+            .submit(vec![(0, put_in("a", "1")), (1, put_in("b", "2"))], None)
             .await;
         assert_eq!(
             answer,

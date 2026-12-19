@@ -34,7 +34,7 @@ async fn parts_over<D: SqliteDb>(db: D) -> crate::HivePartStore<D> {
         db,
         Arc::new(web_time::Instant::now),
         big_automata::kit::Rng::os(),
-        crate::GroupPartPolicy,
+        crate::GroupPartPolicy::default(),
     )
     .await
     .unwrap()
@@ -149,7 +149,7 @@ fn the_arrivals_part_is_no_declared_principals_so_no_peer_is_served_it() {
         // the part is keyed by no principal, so the policy refuses it to every peer, whatever
         // standing the peer holds: it is `UnknownPart`, never `Granted`
         for peer in [[7u8; 32], [0; 32]] {
-            let verdict = crate::GroupPartPolicy
+            let verdict = crate::GroupPartPolicy::default()
                 .verdict(
                     &db,
                     &arrivals_part(),

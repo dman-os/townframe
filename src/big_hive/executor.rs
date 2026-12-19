@@ -24,11 +24,12 @@
 //! membership or ingest transaction.
 //!
 //! A plan can also be written into a transaction somebody else owns ([`Executor::write_into`]):
-//! that is how a document's first history joins the keyhive run that founds the document, so the
-//! document and its content are one commit. The owner commits, then calls
-//! [`Executor::committed`] for the stores' observers. Such a plan has no epoch to validate (the
-//! document did not exist when the content was encrypted, and no one else could have encrypted
-//! for it), and its frontier is written against the tree's revision 0.
+//! that is how a locked keyhive run adds writes to its own transaction: a founded document's first
+//! history (so the document and its content are one commit) and the writes of the plan the
+//! founding is part of. The owner commits, then calls [`Executor::committed`] for the stores'
+//! observers. Epochs are validated as in any plan; a founded document has none to validate (it
+//! did not exist when its content was encrypted), and its frontier is written against the tree's
+//! revision 0.
 //!
 //! # What an execution does
 //!
@@ -124,6 +125,7 @@
 //!
 //! Generic over [`SqliteDb`], like the stores it drives; no timers or threads of its own.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
@@ -230,6 +232,9 @@ pub struct DocCommit {
     pub frontier: Option<FrontierWrite>,
     /// The keyhive document whose key epoch [`DocCommit::if_epoch`] is checked against.
     pub keyhive_doc: DocumentId,
+    /// The individual of ours whose view the document is: its epoch is read through that
+    /// individual's store.
+    pub individual: IndividualId,
     /// The key epoch the content was encrypted under (the coordinator's
     /// [`DocRows::if_epoch`](crate::coordinator::DocRows::if_epoch)), if the plan expects one.
     pub if_epoch: Option<Epoch>,
@@ -271,29 +276,39 @@ impl<T: ContentRef> Default for KeyhiveRows<T> {
 
 /// Everything one transaction writes.
 pub struct CommitPlan<T: ContentRef, W> {
-    /// The individual of ours the plan is made as: the sealed keyhive rows (key pairs, content
-    /// keys, waiting events) are its, written under its key-encryption keys. A plan is one
-    /// individual's, whatever the documents it covers.
-    pub individual: IndividualId,
     pub docs: Vec<DocCommit>,
     pub certificates: Vec<VerifiedCertificate<W>>,
-    pub keyhive: KeyhiveRows<T>,
+    /// The sealed keyhive rows (key pairs, content keys, waiting events) by the individual of ours
+    /// they belong to, each written under that individual's key-encryption keys. A plan may cover
+    /// views of several individuals (a write of several documents, each as its own view's
+    /// individual), so the rows are kept apart: a row sealed under one individual's keys is never
+    /// written through another's store.
+    pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
     pub parts: PartRows,
 }
 
 impl<T: ContentRef, W> CommitPlan<T, W> {
-    /// A plan of `individual` that writes nothing yet.
-    pub fn new(individual: IndividualId) -> Self {
+    /// A plan that writes nothing yet.
+    pub fn new() -> Self {
         Self {
-            individual,
             docs: Vec::new(),
             certificates: Vec::new(),
-            keyhive: KeyhiveRows::default(),
+            keyhive: BTreeMap::new(),
             parts: PartRows::default(),
         }
     }
+
+    /// The keyhive rows of `who`, to add to.
+    pub fn keyhive_of(&mut self, who: IndividualId) -> &mut KeyhiveRows<T> {
+        self.keyhive.entry(who).or_default()
+    }
 }
 
+impl<T: ContentRef, W> Default for CommitPlan<T, W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 /// The payload of a frontier object in the part store: the heads, the tree revision they
 /// reflect (`frontier_rev`), and the key epoch the document was materialized at. A row whose
 /// epoch differs is a different payload, so an epoch move with unchanged heads still draws a new
@@ -430,7 +445,7 @@ fn at<E: Into<Box<dyn Error + Send + Sync>>>(stage: Stage) -> impl FnOnce(E) -> 
 }
 
 /// What stops an execution before its commit.
-enum Stop {
+pub enum Stop {
     Stale(DocId),
     Fault(Fault),
 }
@@ -473,7 +488,7 @@ pub struct Executor<D: SqliteDb, M, T, W> {
 }
 
 /// What a transaction staged, for the stores' `committed` once it is durable.
-pub(crate) struct Written<W> {
+pub struct Written<W> {
     batch: Batch,
     certificates: Option<Staged<W>>,
     docs: Vec<DocReport>,
@@ -664,27 +679,20 @@ where
     }
 
     /// Write `plan` into `tx`, a write transaction the caller owns, and leave it open: the rows
-    /// commit or roll back with whatever else the caller has written in it. This is how a
-    /// founding's locked run adds a document's first commits to the transaction that makes the
-    /// document, so that the document and its content are one commit. The caller commits `tx`,
-    /// and only then calls [`committed`](Self::committed) with what this returned.
+    /// commit or roll back with whatever else the caller has written in it. This is how a locked
+    /// keyhive run adds writes to the transaction that carries its own rows: a founding's first
+    /// history (so the document and its content are one commit), and the writes of the plan the
+    /// founding is part of. The caller commits `tx`, and only then calls
+    /// [`committed`](Self::committed) with what this returned.
     ///
-    /// A plan written this way has no epoch to validate (a founding's document has none yet), so
-    /// it is never stale: a plan with [`DocCommit::if_epoch`] set panics.
+    /// A document of the plan whose epoch moved since its content was encrypted stops the write
+    /// ([`Stop::Stale`]), as in [`execute`](Self::execute); the caller rolls its transaction back.
     pub(crate) async fn write_into(
         &self,
         tx: &mut SqlitePartTx<D>,
         plan: CommitPlan<T, W>,
-    ) -> Result<Written<W>, Fault> {
-        assert!(
-            plan.docs.iter().all(|doc| doc.if_epoch.is_none()),
-            "a plan written into a caller's transaction validates no epoch"
-        );
-        match self.write(tx, plan).await {
-            Ok(written) => Ok(written),
-            Err(Stop::Fault(fault)) => Err(fault),
-            Err(Stop::Stale(_)) => unreachable!("a plan with no epoch to check is never stale"),
-        }
+    ) -> Result<Written<W>, Stop> {
+        self.write(tx, plan).await
     }
 
     /// The transaction `written` was written in is durable: now the observers may move.
@@ -712,22 +720,20 @@ where
         plan: CommitPlan<T, W>,
     ) -> Result<Written<W>, Stop> {
         let CommitPlan {
-            individual,
             docs,
             certificates,
             keyhive,
             mut parts,
         } = plan;
         let x = tx.executor();
-        let store = (self.stores)(individual);
-        let session = store.session(x);
 
         // Validation first, over the plan's own documents only.
         for doc in &docs {
             let Some(if_epoch) = doc.if_epoch else {
                 continue;
             };
-            let now = session
+            let now = (self.stores)(doc.individual)
+                .session(x)
                 .doc_epoch(doc.keyhive_doc)
                 .await
                 .map_err(at(Stage::Epoch))?;
@@ -747,42 +753,46 @@ where
             )
         };
 
-        session
-            .put_key_pairs(&keyhive.key_pairs)
-            .await
-            .map_err(at(Stage::Keyhive))?;
-        for (who, ops) in &keyhive.prekey_ops {
+        for (individual, keyhive) in &keyhive {
+            let store = (self.stores)(*individual);
+            let session = store.session(x);
             session
-                .append_prekey_ops(*who, ops)
+                .put_key_pairs(&keyhive.key_pairs)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+            for (who, ops) in &keyhive.prekey_ops {
+                session
+                    .append_prekey_ops(*who, ops)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, ops) in &keyhive.cgka_ops {
+                session
+                    .append_cgka_ops(*doc, ops)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, heads) in &keyhive.content_heads {
+                session
+                    .put_content_heads(*doc, heads)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, content_ref, key) in &keyhive.content_keys {
+                session
+                    .cache_content_key(*doc, content_ref, key)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            session
+                .drop_pending_events(&keyhive.pending_drop)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+            session
+                .put_pending_events(&keyhive.pending_put)
                 .await
                 .map_err(at(Stage::Keyhive))?;
         }
-        for (doc, ops) in &keyhive.cgka_ops {
-            session
-                .append_cgka_ops(*doc, ops)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        for (doc, heads) in &keyhive.content_heads {
-            session
-                .put_content_heads(*doc, heads)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        for (doc, content_ref, key) in &keyhive.content_keys {
-            session
-                .cache_content_key(*doc, content_ref, key)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        session
-            .drop_pending_events(&keyhive.pending_drop)
-            .await
-            .map_err(at(Stage::Keyhive))?;
-        session
-            .put_pending_events(&keyhive.pending_put)
-            .await
-            .map_err(at(Stage::Keyhive))?;
 
         // The trees, all in one batch: one revision for the plan.
         let mut batch = self.trees.batch();

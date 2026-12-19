@@ -36,8 +36,8 @@ tracing.workspace = true
 # the fork's fix that makes `subduction_iroh`'s tokio a dev-dependency, without which tokio/net
 # (and mio) is unified into the wasm32-unknown-unknown build.
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "420680b7732dae00d4ca17b5541334ea991c7a59" }
-subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "420680b7732dae00d4ca17b5541334ea991c7a59", default-features = false }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "b2dd991e918472007c67bc102d2041c085bb66f0" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "b2dd991e918472007c67bc102d2041c085bb66f0", default-features = false }
 
 [dev-dependencies]
 #

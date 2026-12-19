@@ -80,6 +80,7 @@
 //! 4. A change's fragment is sealed under the change's own id and PCS update hash, in the same
 //!    [`DocCommit`] as the change, or not at all.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use automerge::Automerge;
@@ -227,10 +228,13 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
     }
 
     /// The executor's rows for `writes`: one [`DocCommit`] per write, in order, and the merged
-    /// keyhive rows.
-    pub async fn plan(&self, writes: Vec<Write>) -> (Vec<DocCommit>, KeyhiveRows<Ref>) {
+    /// keyhive rows of each individual a write is of.
+    pub async fn plan(
+        &self,
+        writes: Vec<Write>,
+    ) -> (Vec<DocCommit>, BTreeMap<IndividualId, KeyhiveRows<Ref>>) {
         let mut docs = Vec::with_capacity(writes.len());
-        let mut keyhive = KeyhiveRows::default();
+        let mut keyhive: BTreeMap<IndividualId, KeyhiveRows<Ref>> = BTreeMap::new();
         for write in writes {
             let names = self.directory.names(write.doc);
             let signer = (self.signers)(names.individual);
@@ -293,7 +297,7 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
                         }
                     }
                 }
-                absorb(&mut keyhive, rows);
+                absorb(keyhive.entry(names.individual).or_default(), rows);
             }
             // The heads the document has applied are the content heads keyhive records in a
             // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
@@ -301,6 +305,8 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
             // its content reference.
             if let Some(row) = &write.frontier {
                 keyhive
+                    .entry(names.individual)
+                    .or_default()
                     .content_heads
                     .push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
             }
@@ -318,6 +324,7 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
                 fragments,
                 frontier,
                 keyhive_doc: names.keyhive,
+                individual: names.individual,
                 if_epoch: write.if_epoch,
             });
         }
@@ -485,6 +492,7 @@ pub(crate) async fn encrypt<C: Cipher>(
 /// the epoch the document has at its founding, so every predecessor of every change is an
 /// earlier item of the same batch and its key is taken from there: nothing of any earlier
 /// document's keys is needed to import a history.
+#[derive(Clone)]
 pub struct Genesis {
     pub(crate) plains: Vec<Plain>,
     items: Vec<Item>,

@@ -61,12 +61,23 @@ pub enum Execution {
 
 pub(super) enum Exec {
     Pool(std::sync::mpsc::Sender<Job>),
-    Inline,
+    /// Carries `RuntimeConfig::statement_delay`; `Pool` workers carry theirs in their loop.
+    Inline(std::time::Duration),
 }
 
 impl Exec {
+    /// `RuntimeConfig::statement_delay` of an `Inline` runtime: the polling thread is blocked for
+    /// it, as a slow disk would block it. `Pool` workers stall in their own loop.
+    fn stall(&self) {
+        if let Self::Inline(delay) = self
+            && !delay.is_zero()
+        {
+            std::thread::sleep(*delay);
+        }
+    }
+
     pub(super) fn is_inline(&self) -> bool {
-        matches!(self, Self::Inline)
+        matches!(self, Self::Inline(_))
     }
 
     /// Run `operation`, in submission order among the jobs of `queue` when there is one.
@@ -80,6 +91,7 @@ impl Exec {
         F: FnOnce() -> SqlResult<T> + Send + 'static,
     {
         let Self::Pool(sender) = self else {
+            self.stall();
             return operation();
         };
         let (reply_tx, reply_rx) = oneshot::channel::<std::thread::Result<SqlResult<T>>>();
@@ -113,6 +125,7 @@ impl Exec {
         statement: StatementFn<T>,
     ) -> SqlResult<T> {
         if self.is_inline() {
+            self.stall();
             let mut connection = connection.lock().expect(ERROR_MUTEX);
             return statement(&mut connection, sql, &params);
         }
@@ -129,7 +142,8 @@ impl Exec {
     /// This is how a dropped transaction or savepoint rolls back.
     pub(super) fn defer(&self, queue: Option<&Arc<SerialQueue>>, job: Job) -> SqlResult<()> {
         match (self, queue) {
-            (Self::Inline, _) => {
+            (Self::Inline(_), _) => {
+                self.stall();
                 job();
                 Ok(())
             }
@@ -170,7 +184,7 @@ impl Exec {
     {
         match self {
             Self::Pool(sender) => sender.send(Box::new(operation)).is_ok(),
-            Self::Inline => {
+            Self::Inline(_) => {
                 operation();
                 true
             }

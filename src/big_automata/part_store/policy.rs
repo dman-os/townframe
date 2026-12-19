@@ -104,6 +104,20 @@ pub trait AccessPolicy<Tx: ?Sized>: Send + Sync {
         obj: &ObjKey,
         principal: &PeerKey,
     ) -> impl Future<Output = Res<Verdict>> + Send;
+
+    /// Whether the member rows of `obj` may be shown to `principal` at all, even in a part the
+    /// policy grants it: the SQLite store drops the rows of an object the policy does not list
+    /// from every page it serves, their payloads with them. A part's membership is the same for
+    /// every reader of the store, so a policy whose standing depends on who serves the read (not
+    /// only on who reads) says so here. The default lists everything a granted part holds.
+    fn lists(
+        &self,
+        _tx: &Tx,
+        _obj: &ObjKey,
+        _principal: &PeerKey,
+    ) -> impl Future<Output = Res<bool>> + Send {
+        async { Ok(true) }
+    }
 }
 
 /// What a policy change may have moved, for the polls it can wake
@@ -141,6 +155,7 @@ pub struct Judge<'a, P: ?Sized, Tx: ?Sized> {
     principal: &'a PeerKey,
     memo: BTreeMap<PartKey, Verdict>,
     object_memo: BTreeMap<ObjKey, Verdict>,
+    listed_memo: BTreeMap<ObjKey, bool>,
 }
 
 impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized> Judge<'a, P, Tx> {
@@ -151,7 +166,19 @@ impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized> Judge<'a, P, Tx> {
             principal,
             memo: default(),
             object_memo: default(),
+            listed_memo: default(),
         }
+    }
+
+    /// Whether the policy lists the rows of `obj` to the principal ([`AccessPolicy::lists`]),
+    /// asked once per object per round.
+    pub async fn lists(&mut self, obj: &ObjKey) -> Res<bool> {
+        if let Some(listed) = self.listed_memo.get(obj) {
+            return Ok(*listed);
+        }
+        let listed = self.policy.lists(self.tx, obj, self.principal).await?;
+        self.listed_memo.insert(obj.clone(), listed);
+        Ok(listed)
     }
 
     /// The policy's verdict on the object itself ([`AccessPolicy::object_verdict`]), asked once

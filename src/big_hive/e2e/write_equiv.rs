@@ -297,6 +297,14 @@ impl Cipher for Gated {
         self.inner.settle(token, applied);
     }
 
+    async fn commit_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        self.inner.commit_plan(op, writes).await
+    }
+
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
         self.inner.decrypt(doc, sealed).await
     }

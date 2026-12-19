@@ -23,6 +23,7 @@ fn runtime_on(execution: Execution) -> SqliteRuntime {
         idle_timeout: Duration::from_millis(50),
         cache_size_kib: -2000,
         statement_cache_size: 64,
+        statement_delay: Duration::ZERO,
     })
 }
 

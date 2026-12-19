@@ -103,3 +103,24 @@ fn the_capability_flag_and_executor_are_reported() {
     assert!(db.supports_concurrent_readers());
     assert_eq!(db._runtime.execution(), Execution::Inline);
 }
+
+/// `statement_delay` is real time spent on the polling thread, and the future stays ready on its
+/// first poll: the delay is a slow disk, not a wait the runtime could use to advance a clock.
+#[test]
+fn a_statement_delay_blocks_the_polling_thread_and_not_the_future() -> SqlResult<()> {
+    let delay = Duration::from_millis(30);
+    let runtime = SqliteRuntime::new(RuntimeConfig {
+        execution: Execution::Inline,
+        statement_delay: delay,
+        ..RuntimeConfig::default()
+    });
+    let db = runtime.ephemeral(MIGRATIONS).expect("ephemeral");
+    let began = std::time::Instant::now();
+    ready(db.execute("INSERT INTO items (name) VALUES ('a')", ()))?;
+    ready(db.query("SELECT name FROM items", ()))?;
+    assert!(
+        began.elapsed() >= 2 * delay,
+        "each statement took the delay"
+    );
+    Ok(())
+}

@@ -212,6 +212,14 @@ impl<C: Cipher + Sync> Cipher for Watched<C> {
         self.settled.lock().unwrap().push((token, applied));
     }
 
+    async fn commit_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        self.inner.commit_plan(op, writes).await
+    }
+
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
         self.opened.lock().unwrap().push((doc, sealed.len()));
         self.inner.decrypt(doc, sealed).await

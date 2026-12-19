@@ -545,7 +545,9 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
 }
 
 /// A hive that holds the individuals of `seeds`, each registered, over one database.
-async fn hive_of(seeds: &[u8]) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
+pub(super) async fn hive_of(
+    seeds: &[u8],
+) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
     let embedder = super::hub_keyhive::TestEmbedder::new().await;
     let hive = crate::BigHive::open(std::sync::Arc::clone(&embedder), Node::config()).await;
     let mut who = Vec::new();
@@ -560,13 +562,13 @@ async fn hive_of(seeds: &[u8]) -> (std::sync::Arc<crate::BigHive<Database>>, Vec
 }
 
 /// `by` takes `of`'s card, as a peer would be handed it out of band.
-async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
+pub(super) async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
     hive.receive_keyhive_contact_card(by, &hive.local_keyhive_contact_card(of).await)
         .await
         .expect("an individual takes another's card");
 }
 
-async fn read(
+pub(super) async fn read(
     hive: &std::sync::Arc<crate::BigHive<Database>>,
     by: IndividualId,
     doc: DocumentId,
@@ -735,4 +737,241 @@ async fn an_individual_without_standing_does_not_read_the_document() {
     );
     drop((through_a, through_c));
     hive.shutdown().await;
+}
+
+/// What one individual of a hive learns from its peer, a sibling of it passes on to the peers it
+/// is connected to: P1 and P2 are individuals of one hive, A is connected to P1 and Q to P2 (and
+/// A and Q to nobody else). A founds a document, grants P1, P2 and Q, and writes. Q learns of the
+/// grant, and reads, though the keyhive events reached the hive through P1's connection and Q's
+/// round with P2 ran before they did. Pinned from sim churn seeds 1, 2 and 9 of the
+/// multi-individual generator, where a reader stays unable to read for a minute of virtual time
+/// with the events its peer holds for it never sent.
+#[tokio::test]
+async fn events_a_hive_learned_through_one_individual_reach_the_peer_of_its_sibling() {
+    a_peer_of_a_sibling_reads(false).await;
+}
+
+/// The same with Q connected to P2 after the events reached the hive, so that Q's round with P2
+/// carries them: the control of the test above.
+#[tokio::test]
+async fn events_a_hive_learned_before_a_peer_of_its_sibling_connected_reach_it() {
+    a_peer_of_a_sibling_reads(true).await;
+}
+
+async fn a_peer_of_a_sibling_reads(link_late: bool) {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hq) = (host(&[1]).await, host(&[2, 3]).await, host(&[4]).await);
+    let (a, p1, p2, q) = (ha.seat(0), hp.seat(0), hp.seat(1), hq.seat(0));
+    link(&a, &p1).await;
+    if !link_late {
+        link(&p2, &q).await;
+    }
+    // the grants name P2 and Q, which A has the cards of
+    introduce(&a, &p2).await;
+    introduce(&a, &q).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&p1, &p2, &q] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+    if link_late {
+        until("P2 reads what A wrote", async || reads(&p2, doc).await).await;
+        link(&p2, &q).await;
+    }
+    until("Q reads what A wrote", async || reads(&q, doc).await).await;
+    for host in [ha, hp, hq] {
+        host.shutdown().await;
+    }
+}
+
+/// Whether the individual reads the document's key `k` now.
+async fn reads(who: &Acting, doc: DocumentId) -> bool {
+    let DocLookup::Ready(handle) = who.get_doc(&doc).await.unwrap() else {
+        return false;
+    };
+    handle
+        .with_document_read(|doc| {
+            use automerge::ReadDoc;
+            doc.get(ROOT, "k").unwrap().is_some()
+        })
+        .await
+        .unwrap_or(false)
+}
+
+async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
+    let handle = who
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("it holds the document");
+    handle
+        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .await
+        .expect("writes");
+}
+
+/// F1 of the multi-individual audit (lane 142): the replay of a part is two-sided like a tree's.
+/// A is connected to P1 and B to P2, two individuals of one hive; B founds D and grants A and P2
+/// only. The hive holds D (P2 pulled it) and A has standing over it, so the hive-wide part of A
+/// lists D, but P1 has no standing over D: its endpoint must not show A a document it would then
+/// refuse to serve (which would also leave A retrying the fetch forever), and showing it is what
+/// links P1 to P2 for A.
+#[tokio::test]
+async fn an_endpoint_lists_a_peer_only_what_it_can_serve_it() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hb) = (host(&[1]).await, host(&[2, 3]).await, host(&[4]).await);
+    let (a, p1, p2, b) = (ha.seat(0), hp.seat(0), hp.seat(1), hb.seat(0));
+    link(&a, &p1).await;
+    link(&b, &p2).await;
+    introduce(&b, &a).await;
+    let doc = b.create_doc().await.expect("B founds a document");
+    for who in [&a, &p2] {
+        b.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("B grants");
+    }
+    write_as(&b, doc, "k").await;
+    until("P2 reads what B wrote", async || reads(&p2, doc).await).await;
+    let a_id = a.local_peer_id();
+    // the control: the hive lists D to A on the endpoint that has standing over it
+    until("P2's endpoint lists D to A", async || {
+        p2.listed_to(a_id).await == [doc]
+    })
+    .await;
+    assert_eq!(
+        p1.listed_to(a_id).await,
+        Vec::<DocumentId>::new(),
+        "P1 holds no standing over D, so it does not list D to A"
+    );
+    for host in [ha, hp, hb] {
+        host.shutdown().await;
+    }
+}
+
+/// **Absent interest** (audit 142, F3): interest in a document the hive does not hold yet becomes
+/// `Ready` for every individual with standing once the hive holds it, whichever individual's
+/// connection brought it. A is connected to P1 only; P2 takes interest in D while the hive holds
+/// nothing, so the interest is named by the keyhive id, which looked only for a view of P2's own,
+/// and the only view the arrival makes is P1's.
+///
+/// Why the models missed it: every model assumed one individual per hive, where "the hive holds
+/// the document" and "the individual holds it" are one fact, so an arrival satisfied every
+/// interest in it. The stress takes interest only through `get_doc` on a document the individual
+/// already has a view of (never an absent one), and `get_doc` registers a view on demand, which
+/// the interest handle did not.
+#[tokio::test]
+async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibling() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp) = (host(&[1]).await, host(&[2, 3]).await);
+    let (a, p1, p2) = (ha.seat(0), hp.seat(0), hp.seat(1));
+    introduce(&a, &p1).await;
+    introduce(&a, &p2).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&p1, &p2] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+
+    let mut interest = hp
+        .hive()
+        .interest(p2.me, crate::Subject::Document(doc))
+        .await
+        .expect("the hive runs");
+    assert_eq!(
+        interest.availability().await,
+        crate::hub::Availability::Missing,
+        "the hive holds nothing of the document yet"
+    );
+    link(&a, &p1).await;
+    until("P1 reads what A wrote", async || reads(&p1, doc).await).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), interest.ready())
+        .await
+        .expect("P2's interest is met by what arrived through P1")
+        .expect("the hive runs");
+    drop(interest);
+    for host in [ha, hp] {
+        host.shutdown().await;
+    }
+}
+
+/// **Listing law** (audit 143b): an endpoint retracts a listing when the individual that serves it
+/// loses its standing, and a listing read just before the loss is not a listing the standing does
+/// not back. B founds D and grants A and P2; P2's endpoint lists D to A. The listing is read, then
+/// B revokes P2 and P2 learns it: a listing of D read before the revocation is stale, the next
+/// read does not list D (no row outlives the standing), and `listed_without_standing` accepts the
+/// stale listing, which a check of the standing now against that listing would fail.
+///
+/// Why missed: see the law of the stress (`probe_listing`): it read the listing and the standing
+/// as two moments, and neither the simulation (a quiet hive) nor the stress with one individual
+/// (listing and standing one store, one task) had a standing move between them.
+#[tokio::test]
+async fn an_endpoint_retracts_a_listing_once_its_individual_loses_standing() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hb) = (host(&[1]).await, host(&[2]).await, host(&[4]).await);
+    let (a, p2, b) = (ha.seat(0), hp.seat(0), hb.seat(0));
+    link(&b, &p2).await;
+    link(&a, &p2).await;
+    introduce(&b, &a).await;
+    let doc = b.create_doc().await.expect("B founds a document");
+    for who in [&a, &p2] {
+        b.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("B grants");
+    }
+    write_as(&b, doc, "k").await;
+    until("P2 reads what B wrote", async || reads(&p2, doc).await).await;
+    let a_id = a.local_peer_id();
+    until("P2's endpoint lists D to A", async || {
+        p2.listed_to(a_id).await == [doc]
+    })
+    .await;
+    let stale = p2.listed_to(a_id).await;
+    assert!(
+        p2.listed_without_standing(a_id, stale.clone())
+            .await
+            .is_empty(),
+        "a listing P2 has standing for is backed"
+    );
+
+    b.revoke_doc_access(doc, p2.local_peer_id())
+        .await
+        .expect("B revokes P2");
+    until("P2 learns it holds no standing over D", async || {
+        p2.agent_access_on(p2.local_peer_id(), doc.into())
+            .await
+            .is_none_or(|power| power < Power::Relay)
+    })
+    .await;
+    assert!(
+        !p2.listed_to(a_id).await.contains(&doc),
+        "the endpoint retracts D once P2 holds no standing over it"
+    );
+    assert!(
+        p2.listed_without_standing(a_id, stale).await.is_empty(),
+        "a listing read before the revocation is stale, not unbacked"
+    );
+    for host in [ha, hp, hb] {
+        host.shutdown().await;
+    }
 }
