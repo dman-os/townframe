@@ -17,7 +17,7 @@ use super::BigSyncRpcResult;
 use super::responder::RpcResponder;
 use crate::kit::Clock;
 use crate::long_poll::Timer;
-use crate::part_store::PartStoreServe;
+use crate::part_store::PartStoreHost;
 use crate::replay::responder::Responder;
 use crate::replay::server::ReplayServer;
 use big_automata_rpc_core::PeerKey;
@@ -36,12 +36,12 @@ use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
-/// One node's serving half over `store`. A replay [`Responder`] is built for each call from a
-/// clone of the store and the timer, as `big_automata_rpc` does per request.
+/// One node's serving half over `store`, which holds the namespaces it serves. A replay
+/// [`Responder`] and an [`RpcResponder`] are built for each call from the serving handle of the
+/// namespace the request names and the timer, as `big_automata_rpc` does per request.
 pub struct InProcessServer<S, T> {
     store: S,
     timer: T,
-    rpc: RpcResponder<S>,
     /// The replay server's sessions: the sans-IO machine, shared by every client call that reaches
     /// this server (many drivers' calls arrive on their own tasks, as a real server's requests
     /// do), so it is reached through `&self`. Each call locks it for one machine step with no
@@ -53,12 +53,11 @@ pub struct InProcessServer<S, T> {
 
 impl<S, T> InProcessServer<S, T>
 where
-    S: PartStoreServe + Clone,
+    S: PartStoreHost,
 {
     /// Serve `store`, with `timer` for the replay responder's long-poll holds.
     pub fn new(store: S, timer: T) -> Self {
         Self {
-            rpc: RpcResponder::new(store.clone()),
             store,
             timer,
             server: Mutex::default(),
@@ -113,7 +112,7 @@ impl<S, T> InProcessClient<S, T> {
 
 impl<S, T> BigSyncRpcClient for InProcessClient<S, T>
 where
-    S: PartStoreServe + Clone,
+    S: PartStoreHost,
     T: Timer + Clone,
 {
     async fn part_summaries(
@@ -121,8 +120,7 @@ where
         req: PartSummariesRequest,
     ) -> BigSyncRpcResult<Result<PartSummariesResponse, PartSummariesError>> {
         let server = (self.reach)()?;
-        Ok(server
-            .rpc
+        Ok(RpcResponder::new(server.store.serve(&req.namespace))
             .part_summaries(&self.reader, req)
             .await
             .expect("store"))
@@ -133,7 +131,8 @@ where
         req: UpdateSession,
     ) -> BigSyncRpcResult<Result<SessionUpdated, SessionError>> {
         let server = (self.reach)()?;
-        let mut responder = Responder::new(server.store.clone(), server.timer.clone());
+        let mut responder =
+            Responder::new(server.store.serve(&req.namespace), server.timer.clone());
         let admits = responder
             .admission(&self.reader, &req)
             .await
@@ -151,7 +150,8 @@ where
         req: PageSession,
     ) -> BigSyncRpcResult<Result<SessionPage, SessionError>> {
         let server = (self.reach)()?;
-        let mut responder = Responder::new(server.store.clone(), server.timer.clone());
+        let mut responder =
+            Responder::new(server.store.serve(&req.namespace), server.timer.clone());
         Ok(responder
             .page(&self.reader, |round| {
                 server.server.lock().expect("server lock").resolve_round(
@@ -184,8 +184,7 @@ where
         req: GetChangedBucketsRequest,
     ) -> BigSyncRpcResult<Result<GetChangedBucketsResponse, BucketsError>> {
         let server = (self.reach)()?;
-        Ok(server
-            .rpc
+        Ok(RpcResponder::new(server.store.serve(&req.namespace))
             .changed_buckets(&self.reader, req)
             .await
             .expect("store"))
@@ -196,8 +195,7 @@ where
         req: LeafBucketsRequest,
     ) -> BigSyncRpcResult<Result<LeafBucketsResponse, BucketsError>> {
         let server = (self.reach)()?;
-        Ok(server
-            .rpc
+        Ok(RpcResponder::new(server.store.serve(&req.namespace))
             .leaf_buckets(&self.reader, req)
             .await
             .expect("store"))

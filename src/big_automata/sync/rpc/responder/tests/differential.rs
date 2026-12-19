@@ -113,6 +113,7 @@ async fn run(ops: Vec<Op>) {
             Op::Summaries { principal, parts } => {
                 let principal = principal_of(principal);
                 let request = PartSummariesRequest {
+                    namespace: crate::part_store::laws::NAMESPACE.clone(),
                     parts: parts
                         .iter()
                         .map(|&(p, since)| (part(p), u64::from(since)))

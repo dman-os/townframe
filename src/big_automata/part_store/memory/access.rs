@@ -23,45 +23,49 @@ use crate::part_store::Verdict;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
 use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::part::PartDirtyCount;
 use big_automata_rpc_core::part::PartSummary;
 
-/// The stock access policy: grants as rows of a table of its own, written in the store's write
-/// transactions ([`grant`](Self::grant), [`revoke`](Self::revoke)) and applied when the
-/// transaction commits, so a rolled-back transaction grants nothing. A grant or revocation that
-/// changes a row tells the store's parked polls ([`PolicyChange::Principals`]) once it is in
-/// place. Clones share the rows.
+/// The stock access policy of one namespace: grants as rows of a table of its own, written in the
+/// store's write transactions ([`grant`](Self::grant), [`revoke`](Self::revoke)) and applied when
+/// the transaction commits, so a rolled-back transaction grants nothing. A grant or revocation
+/// that changes a row tells the namespace's parked polls ([`PolicyChange::Principals`]) once it
+/// is in place. Clones share the rows.
 ///
 /// A part is `UnknownPart` while the store does not know it; a known part is `Granted` at the
 /// level the principal holds or `Denied`.
 #[derive(Clone)]
 pub struct MemoryAccessRows {
+    /// The namespace whose parts these grants are over: one instance per namespace.
+    namespace: Namespace,
     /// A `std` mutex, not the store's `surelock` one: a verdict is asked inside the store's
     /// critical section, which a second `surelock` lock cannot be taken in.
     rows: Arc<std::sync::Mutex<BTreeMap<(PartKey, PeerKey), AccessLevel>>>,
 }
 
-impl Default for MemoryAccessRows {
-    fn default() -> Self {
+impl MemoryAccessRows {
+    /// No grants yet, over `namespace`'s parts.
+    pub fn new(namespace: Namespace) -> Self {
         Self {
+            namespace,
             rows: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         }
     }
-}
 
-impl MemoryAccessRows {
     /// Stage granting principals access to parts, `(part, principal, level)`, in `tx`. The parts
     /// become known to the store, as a membership would make them. Granting the level a
     /// principal holds changes nothing.
     pub fn grant(&self, tx: &mut MemoryPartTx, grants: &[(PartKey, PeerKey, AccessLevel)]) {
-        tx.staged.push(Staged::EnsureParts(
-            grants.iter().map(|(part, ..)| part.clone()).collect(),
+        tx.staged.push((
+            self.namespace.clone(),
+            Staged::EnsureParts(grants.iter().map(|(part, ..)| part.clone()).collect()),
         ));
         let (rows, grants) = (self.clone(), grants.to_vec());
-        tx.stage_policy(move || {
+        tx.stage_policy(&self.namespace, move || {
             let mut changed = BTreeSet::new();
             rows.with(|rows| {
                 for (part, principal, level) in grants {
@@ -79,7 +83,7 @@ impl MemoryAccessRows {
     /// nothing changes nothing.
     pub fn revoke(&self, tx: &mut MemoryPartTx, revokes: &[(PartKey, PeerKey)]) {
         let (rows, revokes) = (self.clone(), revokes.to_vec());
-        tx.stage_policy(move || {
+        tx.stage_policy(&self.namespace, move || {
             let mut changed = BTreeSet::new();
             rows.with(|rows| {
                 for (part, principal) in revokes {
@@ -95,6 +99,7 @@ impl MemoryAccessRows {
     /// A copy that shares nothing with the rows: the access half of a backup.
     pub fn snapshot(&self) -> Self {
         Self {
+            namespace: self.namespace.clone(),
             rows: Arc::new(std::sync::Mutex::new(self.with(|rows| rows.clone()))),
         }
     }

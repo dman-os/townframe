@@ -48,8 +48,8 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     ))
     .await
     .unwrap();
-    let config_doc: DocId = sql
-        .query("SELECT doc_id FROM nodule_config_doc", ())
+    let config_doc: DocId = sqlite_rs::Sql::new("SELECT doc_id FROM nodule_config_doc")
+        .query(&sql)
         .await
         .unwrap()
         .one::<(String,)>()

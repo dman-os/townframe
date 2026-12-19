@@ -35,6 +35,7 @@ pub(crate) static INSTANCES_OPENED: std::sync::atomic::AtomicU64 =
 pub(crate) static INSTANCES_CLOSED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+use crate::HiveNamespaces as _;
 use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
@@ -2183,7 +2184,7 @@ where
             .iter()
             .any(|(event, _)| matches!(event, Event::Delegated(_) | Event::Revoked(_)))
         {
-            tx.policy_changed(PolicyChange::Any);
+            tx.policy_changed(self.parts.namespace(), PolicyChange::Any);
         }
         // The access feed's entries follow the same diff, in the same transaction.
         let documents = crate::access_feed::documents::<D>(
@@ -2193,9 +2194,15 @@ where
         )
         .await
         .map_err(fault)?;
-        crate::access_feed::write(&self.parts, tx, &self.partitions, standings, &documents)
-            .await
-            .map_err(fault)?;
+        crate::access_feed::write(
+            &self.parts.access(),
+            tx,
+            &self.partitions,
+            standings,
+            &documents,
+        )
+        .await
+        .map_err(fault)?;
         // Group-part membership is not written here: the group-part worker derives it from the
         // Keyline and the trees this node holds ([`crate::group_parts`]), and who may read a part
         // is the part store's question to `GroupPartPolicy`, which judges the Keyline this

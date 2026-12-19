@@ -21,8 +21,8 @@ use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::laws::GrantStore;
-use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::sync::bucket::BucketMachine;
 use crate::sync::bucket::BucketMachineCommand;
 use crate::sync::bucket::FilteredBuckets;
@@ -51,7 +51,7 @@ pub trait Store:
     fn begin_tx(&self) -> MemoryPartTx;
 }
 
-impl Store for MemoryPartStore {
+impl Store for NamespacedMemoryStore {
     fn begin_tx(&self) -> MemoryPartTx {
         self.begin()
     }
@@ -223,6 +223,7 @@ impl<S: Store> Responder<S> {
             .part_summaries(
                 &self.principal,
                 PartSummariesRequest {
+                    namespace: crate::part_store::laws::NAMESPACE.clone(),
                     parts: Map::from_iter([(part.clone(), SINCE)]),
                 },
             )
@@ -304,6 +305,7 @@ pub async fn list_dirty<S: Store>(
     for _ in 0..LIST_CAP {
         let listed = responder
             .changed_buckets(GetChangedBucketsRequest {
+                namespace: crate::part_store::laws::NAMESPACE.clone(),
                 part_key: part.clone(),
                 offset,
                 to_level: working_level,
@@ -456,6 +458,7 @@ impl<S: Store> Driver<S> {
                     let pages = self
                         .responder
                         .leaf_buckets(LeafBucketsRequest {
+                            namespace: crate::part_store::laws::NAMESPACE.clone(),
                             part_key: part.clone(),
                             since,
                             buckets,

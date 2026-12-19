@@ -89,7 +89,10 @@ impl Harness {
         Self {
             lanes: Lanes::new(sim_config()),
             oracle: Oracle::new(sim_config()),
-            client: ReplayClient::new(Uuid::from_u128(1)),
+            client: ReplayClient::new(
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(1),
+            ),
             now: Instant::now(),
             issued: vec![],
             outstanding: [None, None],

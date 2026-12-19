@@ -198,7 +198,11 @@ impl Sim {
     fn new(shape: Shape, seed: u64) -> Self {
         let parts: Vec<PartKey> = (0..shape.parts).map(part).collect();
         Self {
-            sync: PeerSync::new(shape.config.clone(), Uuid::from_u128(1)),
+            sync: PeerSync::new(
+                shape.config.clone(),
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(1),
+            ),
             remote: Remote::new(
                 &parts,
                 &(0..shape.objs).map(obj).collect::<Vec<_>>(),

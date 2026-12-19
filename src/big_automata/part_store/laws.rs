@@ -49,6 +49,7 @@
 //! | a listing ends at the last bucket of a level: nothing past it at its level, then the next level's own start, and no repeat at the deepest level | [`a_listing_ends_at_the_last_bucket_of_a_level`] |
 //! | all of the above over generated sequences, authorized reads by random principals included | [`differential`], and over keys that crowd into shared deep buckets, [`crowded_differential`] |
 //! | the rev stream laws over the log | [`LogStreams`] with [`crate::rev::laws`] |
+//! | a namespace is a hard partition: blind to its neighbour, its own GC, re-mint, wake-ups and rev commits; a local-only or unknown namespace refuses every remote read | the [`NamespaceBackend`] laws |
 
 use std::pin::pin;
 
@@ -115,11 +116,22 @@ pub use policy::an_object_grant_serves_its_route_outside_every_granted_part;
 pub use policy::grants_stamp_no_row_and_wake_polls_when_they_commit;
 pub use policy::policy_changed_wakes_a_parked_session_that_rejudges;
 
+mod namespaces;
+pub use namespaces::Held;
+pub use namespaces::NamespaceBackend;
+pub use namespaces::a_local_only_namespace_refuses_every_remote_read;
+pub use namespaces::a_namespace_is_blind_to_its_neighbour;
+pub use namespaces::a_remint_in_one_namespace_leaves_the_others_generations;
+pub use namespaces::a_write_in_one_namespace_wakes_none_of_the_others_waiters;
+pub use namespaces::an_unknown_namespace_is_refused_like_an_unknown_part;
+pub use namespaces::gc_of_one_namespace_never_drops_the_others_objects;
+pub use namespaces::one_transaction_commits_two_namespaces_at_one_rev;
 mod parts;
 pub use parts::a_client_of_the_old_generation_ends_with_the_new_membership;
 pub use parts::a_dropped_part_is_gone;
 pub use parts::a_part_made_again_is_a_new_generation;
 pub use parts::a_read_names_the_generation_of_each_part_it_reads;
+pub use parts::a_regrant_after_a_drop_makes_the_part_known_again;
 
 mod payloads;
 pub use payloads::a_dropped_payload_is_gone;
@@ -152,13 +164,18 @@ pub trait Backend: Clone + Send + Sync + 'static {
 
 mod universe;
 pub use universe::GrantStore;
+pub use universe::NAMESPACE;
 use universe::OBJS;
+pub use universe::OTHER_NAMESPACE;
 use universe::PARTS;
 use universe::PRINCIPALS;
 pub use universe::add;
 pub use universe::drop_part;
 pub use universe::drop_payloads;
 pub use universe::grant;
+pub use universe::memory_store;
+pub use universe::memory_store_on;
+pub use universe::memory_store_with;
 pub use universe::obj;
 pub use universe::part;
 pub use universe::payload;
@@ -1626,7 +1643,7 @@ async fn differential_over<B: Backend>(
 /// Runs the rev stream laws of [`crate::rev::laws`] over a part store's log.
 ///
 /// The stream laws write okv-shaped batches; each batch becomes one part-store transaction on
-/// one part ([`STREAM_PART`]): a put of key `k` sets object `k`'s payload and adds it to the
+/// one part ([`LogStreams::STREAM_PART`]): a put of key `k` sets object `k`'s payload and adds it to the
 /// part, a delete removes it. Part-store writes that change nothing stamp nothing, but the laws
 /// number one rev per batch, so a batch that would stamp nothing also re-sets a filler object's
 /// payload in a part no selector reaches. What the log must return is the part oracle's read,
@@ -1637,11 +1654,11 @@ pub struct LogStreams<B: Backend> {
     oracle: Arc<surelock::mutex::Mutex<PartOracle>>,
 }
 
-const STREAM_PART: u8 = 50;
-const FILLER_PART: u8 = 51;
-const FILLER_OBJ: u8 = 250;
-
 impl<B: Backend> LogStreams<B> {
+    const STREAM_PART: u8 = 50;
+    const FILLER_PART: u8 = 51;
+    const FILLER_OBJ: u8 = 250;
+
     pub fn new(backend: B) -> Self {
         Self {
             backend,
@@ -1666,12 +1683,12 @@ impl<B: Backend> LogStreams<B> {
                         obj.clone(),
                         serde_json::json!(value),
                     )]));
-                    writes.push(PartWrite::AddMembers(vec![(obj, part(STREAM_PART))]));
+                    writes.push(PartWrite::AddMembers(vec![(obj, part(Self::STREAM_PART))]));
                 }
                 Mutation::Delete { key } => {
                     writes.push(PartWrite::RemoveMembers(vec![(
                         ObjKey::new(&key),
-                        part(STREAM_PART),
+                        part(Self::STREAM_PART),
                     )]));
                 }
             }
@@ -1680,12 +1697,12 @@ impl<B: Backend> LogStreams<B> {
         if !stamps {
             let next = self.with_oracle(|oracle| oracle.latest_rev() + 1);
             writes.push(PartWrite::SetPayloads(vec![(
-                obj(FILLER_OBJ),
+                obj(Self::FILLER_OBJ),
                 serde_json::json!(next),
             )]));
             writes.push(PartWrite::AddMembers(vec![(
-                obj(FILLER_OBJ),
-                part(FILLER_PART),
+                obj(Self::FILLER_OBJ),
+                part(Self::FILLER_PART),
             )]));
         }
         writes
@@ -1736,11 +1753,11 @@ impl<B: Backend> StreamBackend for LogStreams<B> {
         let objects = match selector {
             Selector::All => {
                 return LogSelector::Routes(LogRoutes {
-                    parts: [(part(STREAM_PART), Cursor::whole(0))].into(),
+                    parts: [(part(Self::STREAM_PART), Cursor::whole(0))].into(),
                     objects: default(),
                 });
             }
-            Selector::Keys(_) | Selector::Range(_) => (0..FILLER_OBJ)
+            Selector::Keys(_) | Selector::Range(_) => (0..Self::FILLER_OBJ)
                 .map(|key| vec![key])
                 .filter(|key| selector.matches(key))
                 .map(|key| (ObjKey::new(&key), Cursor::whole(0)))

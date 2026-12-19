@@ -21,6 +21,6 @@ required_features = []
 default_features = true
 
 [migrations]
-"src/big_automata_sqlite/sqlite/migrations/001_init.sql" = "44d8896c2b969a82f97154184ba6b100d298e6f1bdca77937d30018d3b2bac2b"
-"src/big_automata_sqlite/sqlite/migrations/002_part_incarnation.sql" = "9e6e8a0f9c85940555913002ff81048bdec495e920f7cf13537a47ded91d4199"
-"src/big_automata_sqlite/sqlite/migrations/003_part_generation.sql" = "ff1e9ffa4fd9eb9490f8a8a47456413490eac0c54bef466122ee054b73eaef32"
+"src/big_automata_sqlite/sqlite/migrations/001_init.sql" = "c0f514cc5a672fce60f1754f51cd97c4e1828c9c2de355427fb70bddabb5c24e"
+"src/big_automata_sqlite/sqlite/migrations/002_part_incarnation.sql" = "d1a513a9c2a71d470107cfdb78fc82df1f4b1d19468c1ecfc7b8974d204057d6"
+"src/big_automata_sqlite/sqlite/migrations/003_part_generation.sql" = "e0d86b2b775f1211470daf969d62b2283e3116c1c8694075ddb758dcda8b1b53"

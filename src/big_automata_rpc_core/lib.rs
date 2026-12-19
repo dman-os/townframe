@@ -21,6 +21,7 @@ pub mod bucket_summary;
 mod cursor;
 pub mod fingerprint;
 mod ids;
+mod namespace;
 pub mod part;
 pub mod replay;
 pub mod sync_rpc;
@@ -34,6 +35,7 @@ pub use ids::DecodeError;
 pub use ids::ObjKey;
 pub use ids::PartKey;
 pub use ids::PeerKey;
+pub use namespace::Namespace;
 
 /// A revision: one per committed atomic batch of a revisioned source, strictly increasing per
 /// source. `0` is the rev of a source that has committed nothing. A

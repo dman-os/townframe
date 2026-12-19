@@ -79,6 +79,7 @@ use crate::sync::strategy::PeerPartStrat;
 use crate::sync::strategy::decide_peer_strat;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::part::Generation;
@@ -394,7 +395,7 @@ fn listing_is_sound(
 }
 
 impl PeerSync {
-    pub(crate) fn new(config: Config, session_id: SessionId) -> Self {
+    pub(crate) fn new(config: Config, namespace: Namespace, session_id: SessionId) -> Self {
         // While a walk runs, rounds get half the window (law 12) and a held `Live` round takes
         // up to `live_limit` of that first; a window not above twice `live_limit` would leave
         // `Bulk` nothing for as long as any walk runs, and a walk of a part the peer stopped
@@ -413,7 +414,7 @@ impl PeerSync {
         );
         Self {
             lifecycle: PartLifecycle::new(config.lifecycle.clone()),
-            client: ReplayClient::new(session_id),
+            client: ReplayClient::new(namespace, session_id),
             lanes: Lanes::new(config.lanes.clone()),
             cursor: default(),
             jobs: ObjectJobs::new(config.jobs.clone()),

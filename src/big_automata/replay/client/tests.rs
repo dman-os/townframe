@@ -29,7 +29,10 @@ fn send(client: &mut ReplayClient) -> UpdateSession {
 
 /// A client whose wanted `routes` are all acknowledged, with the update that opened them.
 fn acked(routes: &[Route]) -> (ReplayClient, UpdateSession) {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     for route in routes {
         client.want(route.clone());
     }
@@ -66,7 +69,10 @@ fn page(verdicts: &[(TargetId, Verdict)]) -> Result<SessionPage, SessionError> {
 
 #[test]
 fn law_1_the_first_update_opens_with_the_whole_wanted_set() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     assert!(client.next_update().is_none());
     client.want(part_route(1));
     client.want(obj_route(1));
@@ -86,7 +92,10 @@ fn law_1_the_first_update_opens_with_the_whole_wanted_set() {
 
 #[test]
 fn law_2_one_update_flies_and_a_lost_one_is_resent_unchanged() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     let open = send(&mut client);
     // Changes made while it flies wait for its answer.
@@ -170,7 +179,10 @@ fn law_3_dropped_routes_are_removed_and_never_acknowledged() {
 
 #[test]
 fn law_4_refused_routes_block_stay_wanted_and_return_under_fresh_ids() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     client.want(part_route(2));
     let open = send(&mut client);
@@ -202,7 +214,10 @@ fn law_4_refused_routes_block_stay_wanted_and_return_under_fresh_ids() {
 
 #[test]
 fn a_dropped_route_refused_in_flight_needs_no_removal() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     let open = send(&mut client);
     client.unwant(&part_route(1));
@@ -292,7 +307,10 @@ fn an_answer_ahead_of_the_update_resets_and_one_behind_is_an_error() {
             .unwrap(),
         UpdateOutcome::Reset
     );
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     let open = send(&mut client);
     assert!(
@@ -525,7 +543,10 @@ fn faulty_pages_are_errors() {
 
 #[test]
 fn law_4_wanting_a_wanted_route_is_a_no_op_in_every_standing() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     client.want(part_route(2));
     client.want(part_route(3));
@@ -558,7 +579,10 @@ fn law_4_wanting_a_wanted_route_is_a_no_op_in_every_standing() {
 
 #[test]
 fn law_4_unwanting_an_unwanted_route_is_a_no_op() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.unwant(&part_route(1));
     assert!(client.is_settled());
     assert!(client.next_update().is_none());
@@ -572,7 +596,10 @@ fn law_4_unwanting_an_unwanted_route_is_a_no_op() {
 
 #[test]
 fn law_4_unwanting_a_pending_or_blocked_route_leaves_without_a_removal() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     client.unwant(&part_route(1));
     assert!(
@@ -596,7 +623,10 @@ fn law_4_unwanting_a_pending_or_blocked_route_leaves_without_a_removal() {
 
 #[test]
 fn law_4_unwanting_an_in_flight_route_removes_it_after_the_update_is_answered() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     let open = send(&mut client);
     let id = open.additions[0].target;
@@ -643,7 +673,10 @@ fn law_3_unwanting_then_wanting_a_route_gets_a_fresh_id() {
 
 #[test]
 fn an_update_answer_names_the_routes_it_acknowledged() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     client.want(part_route(2));
     client.want(obj_route(3));
@@ -682,7 +715,10 @@ fn an_update_answer_names_the_routes_it_acknowledged() {
 
 #[test]
 fn an_update_answer_that_acknowledges_nothing_leaves_acked_empty() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     client.want(part_route(1));
     let open = send(&mut client);
     let mut acked = vec![part_route(9)];

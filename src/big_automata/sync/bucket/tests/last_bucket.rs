@@ -135,9 +135,9 @@ fn a_walk_over_the_last_bucket_of_its_working_level_terminates_and_strands_nothi
                 (obj_in_bucket(BuckId::new(level, 0), 0), live()),
             ];
             for requester_holds in [false, true] {
-                let responder = MemoryPartStore::default();
+                let responder = crate::part_store::laws::memory_store();
                 build_keyed(&responder, &members, &[part(0)]).await?;
-                let requester = MemoryPartStore::default();
+                let requester = crate::part_store::laws::memory_store();
                 if requester_holds {
                     build_keyed(&requester, &members, &[]).await?;
                 }

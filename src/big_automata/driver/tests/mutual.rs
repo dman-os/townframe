@@ -36,7 +36,7 @@ use crate::part_store::PartStoreServe;
 use crate::part_store::laws::grant;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use big_automata_rpc_core::Rev;
 
 const PARTS: [u8; 2] = [1, 2];
@@ -102,7 +102,7 @@ impl Node {
         }
     }
 
-    fn store(&self) -> &MemoryPartStore {
+    fn store(&self) -> &NamespacedMemoryStore {
         self.peer.store()
     }
 
@@ -113,7 +113,12 @@ impl Node {
 
     /// Start a driver pulling both parts from `from`; it connects when asked to.
     async fn pull_from(&mut self, from: &Node) {
-        let config = DriverConfig::new(Self::key_of(from), "memory", crate::kit::Rng::os());
+        let config = DriverConfig::new(
+            Self::key_of(from),
+            crate::part_store::laws::NAMESPACE.clone(),
+            "memory",
+            crate::kit::Rng::os(),
+        );
         from.peer.follow(self.store());
         let (driver, driver_loop) = PeerDriver::start(
             config,

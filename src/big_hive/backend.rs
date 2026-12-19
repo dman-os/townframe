@@ -76,6 +76,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::HiveNamespaces as _;
 use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::RevSource;
@@ -696,6 +697,7 @@ where
             .map(|doc| self.translator.names(*doc).frontier)
             .collect();
         self.parts
+            .heads()
             .obj_states(&frontiers)
             .await
             .expect("the part store failed a read")

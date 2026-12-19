@@ -2,6 +2,7 @@
 
 use crate::interlude::*;
 
+use crate::Namespace;
 use crate::Rev;
 use crate::part::PartSummary;
 
@@ -10,6 +11,8 @@ use crate::part::PartSummary;
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartSummariesRequest {
+    /// The namespace the parts are in.
+    pub namespace: Namespace,
     pub parts: Map<PartKey, Rev>,
 }
 

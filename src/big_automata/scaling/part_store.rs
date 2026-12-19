@@ -13,7 +13,7 @@ use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::rev::Cursor;
 use crate::rev::laws::limits;
 
@@ -26,7 +26,7 @@ fn obj_of(row: usize) -> ObjKey {
 }
 
 /// Write members `rows` of part 0 in `BATCH`-sized transactions.
-async fn write_members(store: &MemoryPartStore, rows: std::ops::Range<usize>) {
+async fn write_members(store: &NamespacedMemoryStore, rows: std::ops::Range<usize>) {
     for start in rows.clone().step_by(BATCH) {
         let chunk = start..(start + BATCH).min(rows.end);
         let mut tx = store.begin();
@@ -52,12 +52,13 @@ async fn write_members(store: &MemoryPartStore, rows: std::ops::Range<usize>) {
 }
 
 /// A store whose part 0 holds `n` live members and is readable by principal 0.
-fn filled(n: usize) -> MemoryPartStore {
-    let store = MemoryPartStore::default();
+fn filled(n: usize) -> NamespacedMemoryStore {
+    let store = crate::part_store::laws::memory_store();
     block_on(async {
         let mut tx = store.begin();
         store
             .policy()
+            .expect("a served namespace has its policy")
             .grant(&mut tx, &[(part(0), principal(0), AccessLevel::Read)]);
         tx.commit();
         write_members(&store, 0..n).await;
@@ -68,7 +69,7 @@ fn filled(n: usize) -> MemoryPartStore {
 #[test]
 fn part_store_member_writes_are_linear() {
     assert_linear("part store add n members", SMALL, |n| {
-        let store = MemoryPartStore::default();
+        let store = crate::part_store::laws::memory_store();
         measure(|| block_on(write_members(&store, 0..n))).1
     });
 }

@@ -14,8 +14,19 @@ fn ready<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// Native inline behaviour, so the browser rules stay off whatever the environment says: these
+/// tests assert what the mode changes (concurrent readers, a first-poll-ready lock).
 fn inline_db(migrations: &[Migration<'static>]) -> test_support::TestDb {
-    test_support::db_on(Execution::Inline, migrations).expect("test db")
+    test_support::db_with(
+        RuntimeConfig {
+            execution: Execution::Inline,
+            workers: 2,
+            web_rules: false,
+            ..RuntimeConfig::default()
+        },
+        migrations,
+    )
+    .expect("test db")
 }
 
 /// No executor of any kind: a test that is not even `async` runs the whole database.

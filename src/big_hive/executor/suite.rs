@@ -26,7 +26,6 @@ use big_automata::rev::RevSource;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use ed25519_dalek::SigningKey;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
@@ -59,6 +58,7 @@ use super::Executor;
 use super::Frontier;
 use super::FrontierWrite;
 use super::Verdict;
+use crate::HiveNamespaces as _;
 use crate::coordinator::DocId;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
@@ -166,11 +166,10 @@ impl<D: SqliteDb> Rig<D> {
     ) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
         let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), who, Kek::new(1, [7; 32]));
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -246,6 +245,7 @@ impl<D: SqliteDb> Rig<D> {
     pub(crate) async fn frontier(&self, doc: u8) -> Option<(Frontier, BTreeSet<PartKey>)> {
         let state = self
             .parts
+            .heads()
             .obj_states(&[frontier_obj(doc)])
             .await
             .unwrap()

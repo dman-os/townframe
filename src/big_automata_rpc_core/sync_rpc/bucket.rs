@@ -2,6 +2,7 @@
 
 use crate::interlude::*;
 
+use crate::Namespace;
 use crate::Rev;
 use crate::bucket_summary::BucketSummary;
 use crate::fingerprint::Fingerprint;
@@ -15,6 +16,8 @@ use crate::part::PayloadDigest;
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetChangedBucketsRequest {
+    /// The namespace the part is in.
+    pub namespace: Namespace,
     pub part_key: PartKey,
     pub offset: BuckId,
     /// The deepest level the response may contain.
@@ -41,6 +44,8 @@ structstruck::strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]]
     #[structstruck::each[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]]
     pub struct LeafBucketsRequest {
+        /// The namespace the part is in.
+        pub namespace: Namespace,
         pub part_key: PartKey,
         /// A bucket unchanged past this cursor answers no entries.
         pub since: Rev,

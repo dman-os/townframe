@@ -9,7 +9,6 @@ use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::laws::stage;
-use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartWrite;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::ObjPayload;
@@ -46,7 +45,10 @@ impl BackendRig for Download {
     const DOWNLOADS: bool = true;
 
     fn fresh(&self) -> MemoryBackend {
-        MemoryBackend::new(MemoryPartStore::default(), MemoryPartStore::default())
+        MemoryBackend::new(
+            crate::part_store::laws::memory_store(),
+            crate::part_store::laws::memory_store(),
+        )
     }
 
     async fn peer_holds(
@@ -109,7 +111,7 @@ impl BackendRig for Hinted {
     const DOWNLOADS: bool = false;
 
     fn fresh(&self) -> MemoryBackend {
-        MemoryBackend::hinted(MemoryPartStore::default())
+        MemoryBackend::hinted(crate::part_store::laws::memory_store())
     }
 
     async fn peer_holds(&self, _: &MemoryBackend, _: &ObjKey, _: Option<&ObjPayload>) -> Res<()> {
@@ -171,8 +173,11 @@ async fn notifications_of_two_peers_before_membership_are_fetched_and_merged() -
     use crate::part_store::laws::obj;
     use crate::part_store::laws::part;
 
-    let (from_a, from_b) = (MemoryPartStore::default(), MemoryPartStore::default());
-    let a = MemoryBackend::new(MemoryPartStore::default(), from_a.clone());
+    let (from_a, from_b) = (
+        crate::part_store::laws::memory_store(),
+        crate::part_store::laws::memory_store(),
+    );
+    let a = MemoryBackend::new(crate::part_store::laws::memory_store(), from_a.clone());
     let b = a.sibling(from_b.clone());
     for (store, value) in [(&from_a, 10), (&from_b, 11)] {
         let mut tx = store.begin();
