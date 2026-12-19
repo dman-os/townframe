@@ -9,22 +9,22 @@
 
 pub(crate) use sqlite_rs as sqlite_rs_alias;
 mod admission;
-mod drawers;
 pub mod documents;
+mod drawers;
 pub mod encrypt;
 mod interlude;
 mod ownership;
-pub mod parts;
-mod tail;
-#[cfg(test)]
-mod test_hive;
 pub mod pair_roots;
+pub mod parts;
 mod permissions;
 pub mod projection;
 mod retention;
 pub mod schema;
 pub mod service;
 pub mod sync;
+mod tail;
+#[cfg(test)]
+mod test_hive;
 mod work_queue;
 pub mod workers;
 

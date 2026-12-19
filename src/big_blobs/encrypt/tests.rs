@@ -1024,6 +1024,60 @@ async fn download_then_serve_over_quic() -> Res<()> {
     Ok(())
 }
 
+/// A ledger in memory, for the resume tests: what the filesystem one does, without the filesystem.
+#[derive(Default)]
+struct MemoryLedger {
+    meta: std::sync::Mutex<Option<(HeaderFacts, Padding)>>,
+    spill: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+struct MemorySpill(Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[async_trait::async_trait]
+impl Spill for MemorySpill {
+    async fn append(&mut self, bytes: bytes::Bytes) -> std::io::Result<()> {
+        self.0.lock().expect("spill lock").extend_from_slice(&bytes);
+        Ok(())
+    }
+
+    async fn finish(self: Box<Self>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl DownloadLedger for MemoryLedger {
+    async fn meta(&self, _: &Hash) -> Res<Option<(HeaderFacts, Padding)>> {
+        Ok(*self.meta.lock().expect("meta lock"))
+    }
+
+    async fn set_meta(&self, _: &Hash, facts: HeaderFacts, padding: Padding) -> Res<()> {
+        *self.meta.lock().expect("meta lock") = Some((facts, padding));
+        Ok(())
+    }
+
+    async fn spill_len(&self, _: &Hash) -> Res<u64> {
+        Ok(self.spill.lock().expect("spill lock").len() as u64)
+    }
+
+    async fn open_spill(&self, _: &Hash, keep: Option<u64>) -> Res<Box<dyn Spill>> {
+        let mut spill = self.spill.lock().expect("spill lock");
+        spill.truncate(keep.map_or(0, |keep| keep as usize));
+        Ok(Box::new(MemorySpill(Arc::clone(&self.spill))))
+    }
+
+    fn read_spill(&self, _: &Hash) -> SpillStream {
+        let bytes = bytes::Bytes::from(self.spill.lock().expect("spill lock").clone());
+        Box::pin(futures::stream::iter([Ok(bytes)]))
+    }
+
+    async fn clear(&self, _: &Hash) -> Res<()> {
+        *self.meta.lock().expect("meta lock") = None;
+        self.spill.lock().expect("spill lock").clear();
+        Ok(())
+    }
+}
+
 /// Resume: interrupt a download mid-transfer, then finish from the ledger.
 /// A resumable download spills decrypted records as their ciphertext
 /// verifies; the interrupted attempt must leave that progress on disk,
@@ -1047,8 +1101,7 @@ async fn download_interrupted_then_resume() -> Res<()> {
     let keys = Arc::new(keys_map);
 
     // Node B: interrupted first attempt.
-    let ledger_dir = tempfile::tempdir()?;
-    let ledger = FsDownloadLedger::new(ledger_dir.path());
+    let ledger = MemoryLedger::default();
     let (r_b, store_b, sp_b, _virtuals_b) = setup_node().await?;
     sp_b.add_endpoint_info(r_a.endpoint().addr());
     let conn = r_b
@@ -1076,7 +1129,6 @@ async fn download_interrupted_then_resume() -> Res<()> {
     // download mid-transfer, which is exactly the crash we must survive.
     // If the whole transfer ever completes first (loopback too fast to
     // interrupt believably), fail loudly instead of testing nothing.
-    let spill_path = ledger.spill_path(&c_hash);
     let payload = RECORD_SIZE - RECORD_OVERHEAD as u64;
     loop {
         tokio::select! {
@@ -1089,19 +1141,14 @@ async fn download_interrupted_then_resume() -> Res<()> {
                 );
             }
             _ = tokio::time::sleep(std::time::Duration::from_micros(500)) => {
-                if tokio::fs::metadata(&spill_path)
-                    .await
-                    .map(|meta| meta.len())
-                    .unwrap_or(0)
-                    >= 2 * payload
-                {
+                if ledger.spill_len(&c_hash).await? >= 2 * payload {
                     break;
                 }
             }
         }
     }
     drop(attempt);
-    let spill_len = tokio::fs::metadata(&spill_path).await?.len();
+    let spill_len = ledger.spill_len(&c_hash).await?;
     assert!(
         spill_len >= 2 * payload,
         "spilled progress must survive the interruption"
@@ -1126,8 +1173,9 @@ async fn download_interrupted_then_resume() -> Res<()> {
     let got = store_b.blobs().get_bytes(p_hash).await?;
     assert_eq!(got.as_ref(), &plaintext[..]);
     // The spill is torn down once the plaintext is durably tagged.
-    assert!(
-        !ledger.spill_path(&c_hash).exists(),
+    assert_eq!(
+        ledger.spill_len(&c_hash).await?,
+        0,
         "completed resume must clear the ledger"
     );
 
@@ -1153,17 +1201,16 @@ async fn resume_with_final_record_already_spilled() -> Res<()> {
     let _tt = store_a.blobs().add_bytes(ct.clone()).temp_tag().await?;
 
     // Simulate the crashed attempt: header facts + a complete spill.
-    let ledger_dir = tempfile::tempdir()?;
-    let ledger = FsDownloadLedger::new(ledger_dir.path());
+    let ledger = MemoryLedger::default();
     let facts = HeaderFacts {
         salt: ct[..SALT_LEN].try_into().expect("16 salt octets"),
         rs: RECORD_SIZE as u32,
         idlen: 0,
     };
-    ledger.write_meta(&c_hash, facts, Padding::Padme)?;
-    let spill = ledger.spill_path(&c_hash);
-    std::fs::create_dir_all(spill.parent().expect("spill has a parent"))?;
-    std::fs::write(&spill, &plaintext)?;
+    ledger.set_meta(&c_hash, facts, Padding::Padme).await?;
+    let mut spill = ledger.open_spill(&c_hash, None).await?;
+    spill.append(bytes::Bytes::from(plaintext.clone())).await?;
+    spill.finish().await?;
 
     let mut keys_map = MapKeySource::default();
     keys_map.0.insert(c_hash, key.clone());
@@ -1187,7 +1234,11 @@ async fn resume_with_final_record_already_spilled() -> Res<()> {
     assert_eq!(p_hash, Hash::new(&plaintext));
     let got = store_b.blobs().get_bytes(p_hash).await?;
     assert_eq!(got.as_ref(), &plaintext[..]);
-    assert!(!spill.exists(), "completed resume must clear the ledger");
+    assert_eq!(
+        ledger.spill_len(&c_hash).await?,
+        0,
+        "completed resume must clear the ledger"
+    );
 
     // The re-derived virtual entry serves decryptions exactly.
     provider.register(&virtuals_b)?;

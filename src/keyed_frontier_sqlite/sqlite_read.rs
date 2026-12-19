@@ -7,7 +7,6 @@ use big_sync_core::keyed_frontier::FrontierRevision;
 use big_sync_core::keyed_frontier::KeyedFrontierError;
 use big_sync_core::keyed_frontier::KeyedFrontierReader;
 use big_sync_core::keyed_frontier::KeyedFrontierResult;
-use crate::db::Database;
 use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::Notify;
@@ -24,7 +23,6 @@ pub(crate) trait SqliteReadSource: Clone + Send + Sync + 'static {
     type Key: Send + Sync + 'static;
     type Value: Send + Sync + 'static;
 
-    fn database(&self) -> &Database;
     fn changed(&self) -> &Notify;
 
     /// Fetch a source page using a backend-specific conservative byte bound.

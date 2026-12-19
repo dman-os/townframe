@@ -30,8 +30,6 @@ features = []
 
 [builds.native]
 
-# The browser build is the webnode prize: it needs the `Database`, `Tx` and `ReadTx` names of
-# `sqlite_rs` on wasm32, so it fails until that lands.
 [builds.wasm32-unknown-unknown]
 features = []
 required_features = []

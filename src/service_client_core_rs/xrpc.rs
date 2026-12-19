@@ -425,13 +425,17 @@ pub fn encode_subscription<P: Serialize>(
     })
 }
 
+/// What [`decode_event_frames`] yields: a subscription's typed frames, or the error that ended it.
+pub type EventFrames<P> = BoxStream<
+    'static,
+    Result<EventFrame<<P as Subscription>::Event>, ClientError<<P as method_core::Method>::Error>>,
+>;
+
 /// Decodes the text frames a subscription's server sends (`{"open":..}`, `{"event":..}`,
 /// `{"error":..}`) into the typed event frames. The server closing the stream ends it with
 /// [`EventFrame::End`]; a frame that does not decode, or an error frame, ends it without one so
 /// the client reports a truncated subscription.
-pub fn decode_event_frames<P: Subscription>(
-    texts: BoxStream<'static, String>,
-) -> BoxStream<'static, Result<EventFrame<P::Event>, ClientError<P::Error>>> {
+pub fn decode_event_frames<P: Subscription>(texts: BoxStream<'static, String>) -> EventFrames<P> {
     futures::stream::unfold(Some(texts), |texts| async move {
         let mut texts = texts?;
         loop {

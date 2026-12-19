@@ -1810,7 +1810,7 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
     );
-    cfg.blob_storage = big_blobs::Storage::filesystem(store.clone()).await.unwrap();
+    cfg.blob_storage = big_blobs_native::filesystem(store.clone()).await.unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
     // The mount left behind is gone, and what is there is the core nodule's own workload's: it
     // runs for the node's life (ADR 052), so its mount is the baseline the test's is counted from.

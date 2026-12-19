@@ -1,0 +1,42 @@
+[package]
+name = "iroh_blobs_opfs"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+# The crash-injecting file backend and the persistence's crash hook, for suites of other crates.
+test-support = []
+
+[dependencies]
+#
+# internal
+sqlite_rs.workspace = true
+
+#
+# misc
+bao-tree.workspace = true
+bytes.workspace = true
+iroh-blobs.workspace = true
+n0-future.workspace = true
+postcard.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+testresult = "0.4"
+tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
+
+# The browser backend (`opfs.rs`): synchronous access handles, which exist only in a dedicated worker.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys.workspace = true
+send_wrapper = { workspace = true, features = ["futures"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions", "FileSystemGetFileOptions", "FileSystemReadWriteOptions", "FileSystemSyncAccessHandle", "StorageManager"] }

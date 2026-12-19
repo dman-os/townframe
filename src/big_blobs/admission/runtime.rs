@@ -1,9 +1,9 @@
-use big_automata::part_store::PartStoreServe as _;
-use big_automata::part_store::PolicyChange;
 use super::*;
+use crate::parts::Parts;
 use crate::sync::DownloadPeers;
 use crate::work_queue::WorkQueue;
-use crate::parts::Parts;
+use big_automata::part_store::PartStoreServe as _;
+use big_automata::part_store::PolicyChange;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
 use futures::StreamExt;
@@ -117,7 +117,9 @@ impl InventoryMirrors {
         self.projection
             .parts
             .store()
-            .policy_changed(PolicyChange::Parts(vec![crate::workers::inventory_part(inventory)]));
+            .policy_changed(PolicyChange::Parts(vec![crate::workers::inventory_part(
+                inventory,
+            )]));
         Ok(())
     }
 

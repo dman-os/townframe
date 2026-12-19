@@ -13,6 +13,11 @@ pub async fn begin_attempt(db: &impl crate::sqlite_rs_alias::Executor, inventory
     db.execute(BEGIN_ATTEMPT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await
 }
 
+pub const BYTES_LOST_SQL: &str = include_str!("queries/bytes_lost.sql");
+pub async fn bytes_lost(db: &impl crate::sqlite_rs_alias::Executor, digest: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(BYTES_LOST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await
+}
+
 pub const CLAIM_EXISTS_SQL: &str = include_str!("queries/claim_exists.sql");
 pub async fn claim_exists(db: &impl crate::sqlite_rs_alias::QueryExecutor, inventory_id: String, owner: String) -> SqlResult<Vec<i64>> {
     let set = db.query(CLAIM_EXISTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(owner)]).await?;

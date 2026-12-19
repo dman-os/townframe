@@ -34,7 +34,11 @@ pub(crate) async fn run(
 ) -> Res<()> {
     mirrors.refresh_policy().await?;
     let parts = hive.access_part_store();
-    let mut tail = Tail::new(parts.clone(), access_selector(), queue.progress(SOURCE).await?);
+    let mut tail = Tail::new(
+        parts.clone(),
+        access_selector(),
+        queue.progress(SOURCE).await?,
+    );
     tokio::pin!(shutdown);
     loop {
         let (through, objects) = tokio::select! {
@@ -44,7 +48,8 @@ pub(crate) async fn run(
         };
         let mut rearmed = false;
         for object in objects {
-            let subject = access_subject(&object).expect("the access part lists only access objects");
+            let subject =
+                access_subject(&object).expect("the access part lists only access objects");
             let kind = parts
                 .obj_states(std::slice::from_ref(&object))
                 .await?
@@ -56,7 +61,11 @@ pub(crate) async fn run(
                 // node knows, and the document's own reconcile reads under standing either way.
                 Some(SubjectKind::Document) => {
                     let document = DocId::new(subject.to_bytes());
-                    let known = crate::admission::sqlite::queries::known_inventory(&sql, document.to_string()).await?;
+                    let known = crate::admission::sqlite::queries::known_inventory(
+                        &sql,
+                        document.to_string(),
+                    )
+                    .await?;
                     if !known.is_empty() {
                         queue.rearm().await?;
                     }
@@ -72,6 +81,8 @@ pub(crate) async fn run(
             }
         }
         mirrors.refresh_policy().await?;
-        queue.ingest(SOURCE, through, Default::default(), false).await?;
+        queue
+            .ingest(SOURCE, through, Default::default(), false)
+            .await?;
     }
 }

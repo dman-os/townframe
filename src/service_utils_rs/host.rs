@@ -184,10 +184,7 @@ impl<H: Send + Sync + 'static> Host<H> {
         Envelope<P>: Channels<Proto, Tx = Reply<P>>,
         H: Handler<P>,
     {
-        let parent = message
-            .parent_span_opt()
-            .cloned()
-            .unwrap_or_else(tracing::Span::current);
+        let parent = message.span.clone();
         let WithChannels {
             inner: request, tx, ..
         } = message;
@@ -249,10 +246,7 @@ impl<H: Send + Sync + 'static> Host<H> {
         Envelope<P>: Channels<Proto, Tx = EventReply<P>>,
         H: Handler<P>,
     {
-        let parent = message
-            .parent_span_opt()
-            .cloned()
-            .unwrap_or_else(tracing::Span::current);
+        let parent = message.span.clone();
         let WithChannels {
             inner: request, tx, ..
         } = message;

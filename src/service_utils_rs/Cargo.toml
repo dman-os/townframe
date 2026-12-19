@@ -50,7 +50,7 @@ hyper-util = { version = "0.1", features = ["service"] }
 mime = "0.3"
 # No default features, as in `service_client_iroh_rs`: they pick a native TLS provider. Whoever
 # builds the `Endpoint` picks its provider.
-iroh = { version = "1", default-features = false, optional = true }
+iroh = { workspace = true, default-features = false, optional = true }
 
 #
 # encoding

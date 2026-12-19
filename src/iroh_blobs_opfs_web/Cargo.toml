@@ -1,0 +1,35 @@
+[package]
+name = "iroh_blobs_opfs_web"
+version.workspace = true
+edition.workspace = true
+
+# The browser host of iroh_blobs_opfs: its dedicated worker runs the durable blob store on OPFS and
+# reports each step to the page. Test-only: `x/iroh-blobs-opfs-web.ts` builds and serves it, and
+# `e2e/*.spec.ts` drives it.
+
+[lints]
+workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+#
+# internal
+iroh_blobs_opfs.workspace = true
+sqlite_rs.workspace = true
+
+#
+# misc
+async-channel.workspace = true
+bao-tree.workspace = true
+bytes.workspace = true
+console_error_panic_hook = "0.1.7"
+iroh-blobs.workspace = true
+js-sys.workspace = true
+n0-future.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["Window", "Navigator", "StorageManager", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "Worker", "WorkerOptions", "WorkerType", "WorkerNavigator", "ErrorEvent"] }
+
+[[bin]]
+name = "iroh_blobs_opfs_web"
+path = "main.rs"

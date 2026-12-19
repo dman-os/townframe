@@ -1,0 +1,15 @@
+version = 1
+role = "runtime"
+dependency_reason = "A durable iroh-blobs store: the fork's MemStore persistence seam over a file backend (native directory, browser OPFS) with its entry table and tags in SQLite."
+allowed_dependencies = [
+    "sqlite_rs",
+]
+allow_external_api_types = true
+
+[builds.native]
+features = ["test-support"]
+
+[builds.wasm32-unknown-unknown]
+
+[migrations]
+"src/iroh_blobs_opfs/sqlite/migrations/001_entry_tag.sql" = "fd2bbd29dc2dd4599bc58d9a5352ae2f2e65fdfa839bc7b8d2b6f8eaac837a09"

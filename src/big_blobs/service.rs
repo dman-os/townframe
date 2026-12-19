@@ -7,31 +7,30 @@ use big_cabinet::authority::DomainAuthority;
 use big_cabinet::capability::DomainCapabilities;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
+use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
-use keyed_frontier_sqlite::SqliteFrontierCodec;
-use keyed_frontier_sqlite::SqliteFrontierSelector;
-use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::revisioned_store::KeyedFrontierRevisionReader;
+use big_sync_core::revisioned_store::RevisionRead;
+use big_sync_core::revisioned_store::RevisionReadLimits;
+use big_sync_core::revisioned_store::RevisionedStoreReader as _;
 use bytes::Bytes;
-use fs4::fs_std::FileExt;
 use futures::Stream;
 use futures::StreamExt;
-use futures::stream;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::proto::BlobStatus;
+use keyed_frontier_sqlite::SqliteFrontierCodec;
+use keyed_frontier_sqlite::SqliteFrontierSelector;
+use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use method_core::ByteBody;
 use method_core::ByteSpan;
-#[cfg(unix)]
-use rustix::fs::FileType;
-#[cfg(unix)]
-use rustix::fs::fstat;
+use method_core::ContextError;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::Body;
@@ -45,14 +44,11 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::Notify;
 use utils_rs::prelude::Res;
-
-pub mod mount;
 
 #[derive(Clone)]
 pub struct ImportedBlob {
@@ -86,65 +82,75 @@ impl std::fmt::Debug for ImportedBlob {
 }
 
 /// The blob store a node is handed. The service opens no location itself: the composition root
-/// opens the store ([`Storage::memory`] or [`Storage::filesystem`]) and passes it in.
+/// builds the store ([`Storage::memory`] here, the filesystem one in `big_blobs_native`, the
+/// browser's in `big_blobs_web`) and passes it in.
 pub struct Storage {
     store: Store,
-    /// The directory a filesystem store lives in; `None` for a memory store.
-    root: Option<PathBuf>,
     provider: Arc<CipherBlobProvider>,
-    /// Holds the exclusive owner lock of a filesystem store for as long as the store lives.
-    owner: Option<std::fs::File>,
+    /// What must live as long as the store: a filesystem store's exclusive owner lock.
+    keep_alive: Vec<Box<dyn std::any::Any + Send + Sync>>,
+    /// Blobs the store held when it was last open and no longer has (a browser evicted their
+    /// files): see [`Storage::with_lost`].
+    lost: Vec<iroh_blobs::Hash>,
+    #[cfg(unix)]
+    descriptor_import: Option<DescriptorImport>,
 }
 
+/// Turns a descriptor an `ImportFile` call carries into the bytes to put, refusing what is not a
+/// regular file. It is the native composition's: reading a descriptor needs `pread`, which the
+/// portable core does not link.
+#[cfg(unix)]
+pub type DescriptorImport = fn(std::os::fd::OwnedFd) -> Result<ByteBody, BlobsError>;
+
 impl Storage {
-    /// A store that lives and dies with the process. Must be called inside a tokio runtime.
-    pub fn memory() -> Res<Self> {
-        let (memory, providers) =
-            iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+    /// A store built by a composition, with the virtual-blob registry its constructor returned
+    /// (`new_with_virtuals`): the cipher provider is registered there.
+    pub fn new(
+        store: Store,
+        virtuals: &iroh_blobs::store::virtual_blob::VirtualProviders,
+    ) -> Res<Self> {
         let provider = Arc::new(CipherBlobProvider::new());
-        provider.register(&providers)?;
+        provider.register(virtuals)?;
         Ok(Self {
-            store: Store::from(memory),
-            root: None,
+            store,
             provider,
-            owner: None,
+            keep_alive: Vec::new(),
+            lost: Vec::new(),
+            #[cfg(unix)]
+            descriptor_import: None,
         })
     }
 
-    /// Opens (creating if needed) the store rooted at `root` and takes its exclusive owner lock.
-    pub async fn filesystem(root: PathBuf) -> Res<Self> {
-        tokio::fs::create_dir_all(&root).await?;
-        let owner = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("owner.lock"))?;
-        // fs4 reports contention as `Ok(false)`, not an error: only real IO
-        // failures arrive in `Err`. Proceeding on `false` would reopen the
-        // already-owned `blobs.db` and block forever inside redb's own
-        // exclusive lock, so the second open must fail here instead.
-        let locked = owner.try_lock_exclusive().map_err(|error| {
-            utils_rs::prelude::eyre::eyre!("could not take the blob store owner lock: {error}")
-        })?;
-        if !locked {
-            return Err(utils_rs::prelude::eyre::eyre!(
-                "blob store already has an owner; connect through its service"
-            ));
-        }
-        let (filesystem, providers) = iroh_blobs::store::fs::FsStore::load_with_virtuals(
-            root.join("blobs.db"),
-            iroh_blobs::store::fs::options::Options::new(&root),
-        )
-        .await?;
-        let provider = Arc::new(CipherBlobProvider::new());
-        provider.register(&providers)?;
-        Ok(Self {
-            store: Store::from(filesystem),
-            root: Some(root),
-            provider,
-            owner: Some(owner),
-        })
+    /// A store that lives and dies with the process. Must be called inside a tokio runtime.
+    pub fn memory() -> Res<Self> {
+        let (memory, virtuals) =
+            iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+        Self::new(Store::from(memory), &virtuals)
+    }
+
+    /// The blobs the store lost between runs, which a durable store reports when it opens (a browser
+    /// may evict OPFS). The node still believes it holds them: whoever boots the node's workers asks
+    /// [`Blobs::lost_at_boot`] and reconciles its claims. Not a second constructor: a store that
+    /// loses nothing never calls this.
+    #[must_use]
+    pub fn with_lost(mut self, lost: Vec<iroh_blobs::Hash>) -> Self {
+        self.lost = lost;
+        self
+    }
+
+    /// Keeps `guard` alive as long as the store lives: a filesystem store's owner lock.
+    #[must_use]
+    pub fn keep_alive(mut self, guard: impl std::any::Any + Send + Sync) -> Self {
+        self.keep_alive.push(Box::new(guard));
+        self
+    }
+
+    /// How this store imports a descriptor (`ImportFile`). Without it the call is refused.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn with_descriptor_import(mut self, import: DescriptorImport) -> Self {
+        self.descriptor_import = Some(import);
+        self
     }
 }
 
@@ -197,12 +203,8 @@ impl SqliteFrontierCodec for AvailabilityCodec {
 
 pub struct BlobService {
     store: Store,
-    /// Where a filesystem store keeps its files (`<root>/data/<hex>.data`), which a working mount
-    /// hard-links from. `None` for a memory store, whose blobs are always copied out.
-    root: Option<PathBuf>,
-    /// The working mounts of this node's workloads (ADR 051 §2).
-    mounts: mount::WorkingMounts,
-    /// Spawns the tasks that follow handles materialized into a mount.
+    /// Spawns the tasks that follow handles materialized into a mount, and any a composition
+    /// hangs on the service (see [`BlobService::spawner`]).
     tasks: service_utils_rs::Spawner,
     pub provider: Arc<CipherBlobProvider>,
     pub roots: PairRoots,
@@ -211,7 +213,12 @@ pub struct BlobService {
     sql: Database,
     availability: SqliteKeyedFrontier<AvailabilityCodec>,
     pub(crate) upload_hold_grace: std::time::Duration,
-    _owner: Option<std::fs::File>,
+    _keep_alive: Vec<Box<dyn std::any::Any + Send + Sync>>,
+    lost: Vec<iroh_blobs::Hash>,
+    /// The digests those hashes stand for ([`ByteOwnership::lost_digests`]), computed at boot.
+    pub(crate) lost_digests: std::collections::HashSet<BlobId>,
+    #[cfg(unix)]
+    descriptor_import: Option<DescriptorImport>,
 }
 
 service_utils_rs::bind_service_protocol! {
@@ -227,6 +234,13 @@ service_utils_rs::bind_service_protocol! {
     }
 }
 
+/// What [`BlobService::reach`] answers: the handle that authorized the read, and the blob it reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reached {
+    pub handle: CapId,
+    pub info: BlobInfo,
+}
+
 pub struct Blobs {
     pub service: Arc<BlobService>,
     pub host: Arc<Host<Arc<BlobService>>>,
@@ -234,6 +248,17 @@ pub struct Blobs {
 }
 
 impl Blobs {
+    /// The blobs the store held at its last run and lost since (see [`Storage::with_lost`]). The
+    /// node's claims and advertisements for them are stale until reconciled.
+    pub fn lost_at_boot(&self) -> &[iroh_blobs::Hash] {
+        &self.service.lost
+    }
+
+    /// The digests the lost hashes stand for: what the node's workers mark as having no bytes.
+    pub fn lost_digests(&self) -> &std::collections::HashSet<BlobId> {
+        &self.service.lost_digests
+    }
+
     /// [`PutBlob`] through the in-process client, whose envelope carries the byte `body`.
     pub async fn put(
         &self,
@@ -297,13 +322,13 @@ impl Blobs {
 pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
     let Storage {
         store,
-        root,
         provider,
-        owner,
+        keep_alive,
+        lost,
+        #[cfg(unix)]
+        descriptor_import,
     } = config.storage;
     let prepared = async {
-        // Opening the working mounts removes the ones a previous run left behind.
-        let mounts = mount::WorkingMounts::open(root.as_deref()).await?;
         let roots = PairRoots::boot(config.sql.clone()).await?;
         provider.restore(&store, &roots).await?;
         let availability = SqliteKeyedFrontier::new(
@@ -315,16 +340,17 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         .await?;
         let (ownership, ownership_stop) =
             ByteOwnership::boot(config.sql.clone(), store.clone(), Arc::clone(&provider)).await?;
+        let lost_digests = ownership.lost_digests(&lost).await?;
         Ok::<_, utils_rs::prelude::eyre::Report>((
-            mounts,
             roots,
             ownership,
             availability,
             ownership_stop,
+            lost_digests,
         ))
     }
     .await;
-    let (mounts, roots, ownership, availability, ownership_stop) = match prepared {
+    let (roots, ownership, availability, ownership_stop, lost_digests) = match prepared {
         Ok(value) => value,
         Err(error) => {
             store.shutdown().await?;
@@ -334,8 +360,6 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
     let (store_stop, tasks) = StopToken::new();
     let service = Arc::new(BlobService {
         store,
-        root,
-        mounts,
         tasks: tasks.clone(),
         provider,
         roots,
@@ -346,7 +370,11 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         upload_hold_grace: config
             .upload_hold_grace
             .unwrap_or(DEFAULT_UPLOAD_HOLD_GRACE),
-        _owner: owner,
+        _keep_alive: keep_alive,
+        lost,
+        lost_digests,
+        #[cfg(unix)]
+        descriptor_import,
     });
     let shutdown = Arc::clone(&service);
     let cancellation = tasks.clone();
@@ -378,11 +406,6 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
 impl BlobService {
     pub fn store(&self) -> &Store {
         &self.store
-    }
-
-    /// The node's working mounts, from which each workload takes one.
-    pub fn working_mounts(&self) -> &mount::WorkingMounts {
-        &self.mounts
     }
 
     /// Resolves `capability` to the scope its handle was minted with and requires `permits` to
@@ -432,6 +455,99 @@ impl BlobService {
             }
         }
         Err(BlobsError::Denied)
+    }
+
+    /// Authorizes `authorization` to read `blob_id` and waits until this node holds it whole, the
+    /// first half of putting a blob where a workload reads it (ADR 051 §2; the placement is the
+    /// native composition's, see `big_blobs_native`).
+    ///
+    /// The authority is the blobs handle `authorization.authority`, exactly as for a read: it must
+    /// be live, bound to the presenting actor (`authorization.signer`) and reach the blob, and
+    /// nothing else is consulted. A blob this node does not hold yet is waited for on the
+    /// availability feed (the blob workers fetch what an inventory pins), until the call's
+    /// deadline or cancellation, so what is placed is only ever whole.
+    pub async fn reach(
+        &self,
+        context: &RequestContext,
+        authorization: Authorization,
+        blob_id: BlobId,
+    ) -> Result<Reached, BlobsError> {
+        let invocation = self
+            .capabilities
+            .source::<BlobsScope>(context, authorization)
+            .await
+            .map_err(authority_error)?;
+        let DomainAuthority::Scoped(scope) = invocation.authority else {
+            return Err(BlobsError::Denied);
+        };
+        self.authorize_read(&scope, &blob_id).await?;
+        let info = self.local(context, &blob_id).await?;
+        Ok(Reached {
+            handle: invocation.handle,
+            info,
+        })
+    }
+
+    /// Resolves when `handle` is retracted (at once when it is already dead). A host that placed
+    /// something on behalf of the handle follows it with this, on a task it spawns on
+    /// [`Self::spawner`].
+    pub async fn retracted(&self, context: &RequestContext, handle: CapId) -> Res<()> {
+        Ok(self.capabilities.retracted(context, handle).await?)
+    }
+
+    /// Where tasks that must stop with the service are spawned.
+    pub fn spawner(&self) -> &service_utils_rs::Spawner {
+        &self.tasks
+    }
+
+    /// The blob's info once the node holds it whole: now, or when the availability feed announces
+    /// it. The feed's position is read before the first look, so an announcement between the two
+    /// is replayed.
+    async fn local(
+        &self,
+        context: &RequestContext,
+        blob_id: &BlobId,
+    ) -> Result<BlobInfo, BlobsError> {
+        let head = self.availability_revision().await.map_err(storage_error)?;
+        if let Some(info) = self.stat(blob_id).await.map_err(storage_error)? {
+            return Ok(info);
+        }
+        // A pin is waited for: the workers fetch it again. What only an upload holds is not coming back.
+        if self.lost_and_held(blob_id).await? {
+            return Err(BlobsError::Lost);
+        }
+        let mut feed = self.open_availability(head).await.map_err(storage_error)?;
+        loop {
+            let read = tokio::select! {
+                biased;
+                () = context.cancellation.cancelled() => {
+                    return Err(ContextError::Cancelled.into());
+                }
+                () = context.expired() => {
+                    return Err(ContextError::DeadlineExceeded.into());
+                }
+                read = feed.next(RevisionReadLimits::default()) => read.map_err(storage_error)?,
+            };
+            let RevisionRead::Entries { entries, .. } = read else {
+                continue;
+            };
+            if let Some(info) = entries
+                .into_iter()
+                .find_map(|entry| (entry.key == *blob_id).then_some(entry.value).flatten())
+            {
+                return Ok(info);
+            }
+        }
+    }
+
+    /// Whether `blob_id` was lost from the store and something that cannot fetch it again holds it.
+    async fn lost_and_held(&self, blob_id: &BlobId) -> Result<bool, BlobsError> {
+        Ok(self.lost_digests.contains(blob_id)
+            && self
+                .ownership
+                .held_outside_inventories(*blob_id)
+                .await
+                .map_err(storage_error)?)
     }
 
     pub async fn stat(&self, blob_id: &BlobId) -> Res<Option<BlobInfo>> {
@@ -534,53 +650,21 @@ impl BlobService {
         Ok(imported)
     }
 
+    /// Puts what a descriptor holds, read the way this node's composition reads one. The size a
+    /// stat of the descriptor gives is only an early bound, so the body's length is left unknown
+    /// and `put` counts the octets actually streamed: a file may change before or during the
+    /// reads, and a stale declared length must not affect the stored result.
     #[cfg(unix)]
     async fn import_descriptor(
         &self,
         descriptor: std::os::fd::OwnedFd,
     ) -> Result<BlobInfo, BlobsError> {
-        let stat = fstat(&descriptor).map_err(|error| BlobsError::Unreadable {
-            reason: error.to_string(),
-        })?;
-        if !FileType::from_raw_mode(stat.st_mode).is_file() {
-            return Err(BlobsError::InvalidInput {
-                reason: "descriptor is not a regular file".to_owned(),
-            });
-        }
-        let length = u64::try_from(stat.st_size).map_err(|_| BlobsError::Unreadable {
-            reason: "descriptor has a negative length".to_owned(),
-        })?;
-        if length > MAX_PUT_OCTETS {
-            return Err(BlobsError::TooLarge {
-                limit_octets: MAX_PUT_OCTETS,
-            });
-        }
-        let body = ByteBody::new(stream::unfold(
-            Some((descriptor, 0_u64)),
-            |state| async move {
-                let (descriptor, offset) = state?;
-
-                let read = tokio::task::spawn_blocking(move || {
-                    let mut buffer = vec![0_u8; 64 * 1024];
-                    let count = rustix::io::pread(&descriptor, &mut buffer, offset)?;
-                    buffer.truncate(count);
-                    Ok::<_, std::io::Error>((descriptor, offset + count as u64, buffer))
-                })
-                .await
-                .expect("descriptor reader task panicked");
-                match read {
-                    Ok((_descriptor, _offset, buffer)) if buffer.is_empty() => None,
-                    Ok((descriptor, offset, buffer)) => {
-                        Some((Ok(Bytes::from(buffer)), Some((descriptor, offset))))
-                    }
-                    Err(error) => Some((Err(error), None)),
-                }
-            },
-        ));
-        // The stat size is only an early bound. The file may change before or during the
-        // positional reads, so leave the body length unknown and let `put` count the bytes
-        // actually streamed; a stale declared length must not affect the stored result.
-        self.put(body, MAX_PUT_OCTETS).await
+        let import = self
+            .descriptor_import
+            .ok_or_else(|| BlobsError::InvalidInput {
+                reason: "this node does not import descriptors".to_owned(),
+            })?;
+        self.put(import(descriptor)?, MAX_PUT_OCTETS).await
     }
 
     /// Reads `body` into the store, whatever it is, and returns what the store now holds: the id
@@ -620,9 +704,11 @@ impl BlobService {
                 }
             })
         });
+        tracing::info!("blob put: importing");
         let (tag, hash) = crate::encrypt::ensure_stored(&self.store, counted)
             .await
             .map_err(storage_error)?;
+        tracing::info!("blob put: imported");
         if let Some(cause) = stopped.lock().expect("cause lock").take() {
             drop(tag);
             return Err(cause);
@@ -732,6 +818,20 @@ impl Handler<PutBlob> for BlobService {
     }
 }
 
+/// A platform without file descriptors (a browser) has none to import: the call is refused, and the
+/// body a descriptor call carries does not exist off unix.
+#[cfg(not(unix))]
+impl Handler<ImportFile> for BlobService {
+    async fn call(
+        &self,
+        _request: Envelope<ImportFile>,
+    ) -> Result<ResponseEnvelope<ImportFileOutput>, BlobsError> {
+        Err(BlobsError::InvalidInput {
+            reason: "this node does not import descriptors".to_owned(),
+        })
+    }
+}
+
 #[cfg(unix)]
 impl Handler<ImportFile> for BlobService {
     async fn call(
@@ -783,11 +883,13 @@ impl Handler<ReadBlob> for BlobService {
             )
             .await?;
         self.authorize_read(&scope, &params.blob_id).await?;
-        let info = self
-            .stat(&params.blob_id)
-            .await
-            .map_err(storage_error)?
-            .ok_or(BlobsError::NotFound)?;
+        let Some(info) = self.stat(&params.blob_id).await.map_err(storage_error)? else {
+            return Err(if self.lost_and_held(&params.blob_id).await? {
+                BlobsError::Lost
+            } else {
+                BlobsError::NotFound
+            });
+        };
         // Any byte range of a local blob, which the store's reader seeks to (ADR 042 §2). A
         // range reaching past the end is cut at it, and one that selects nothing is refused.
         let (start, length, span) = match request.metadata.range {
@@ -809,14 +911,21 @@ impl Handler<ReadBlob> for BlobService {
                 )
             }
         };
-        let mut reader = self
+        let reader = self
             .store
             .blobs()
             .reader(Hash::from(params.blob_id.to_bytes32()));
-        reader
-            .seek(std::io::SeekFrom::Start(start))
-            .await
-            .map_err(storage_error)?;
+        // The store's reader holds a stream that is not `Send` in a browser, where the one thread
+        // makes that safe: `SendWrapper` panics on a use from any other instead. The reader, the
+        // seek and the chunk stream below are wrapped, so the handler's future stays `Send`.
+        #[cfg(target_arch = "wasm32")]
+        let mut reader = send_wrapper::SendWrapper::new(reader);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut reader = reader;
+        let seek = reader.seek(std::io::SeekFrom::Start(start));
+        #[cfg(target_arch = "wasm32")]
+        let seek = send_wrapper::SendWrapper::new(seek);
+        seek.await.map_err(storage_error)?;
         // Pulled chunk by chunk as the consumer reads, never the blob in one buffer. A blob
         // that ends before the length `stat` promised is an error mid-stream, which a transport
         // reports as a broken response, not a short success.
@@ -830,6 +939,8 @@ impl Handler<ReadBlob> for BlobService {
                 let read = chunk.len() as u64;
                 Ok(Some((Bytes::from(chunk), (reader, remaining - read))))
             });
+        #[cfg(target_arch = "wasm32")]
+        let chunks = send_wrapper::SendWrapper::new(chunks);
         let body = ByteBody::new(chunks).with_length(length);
         Ok(match span {
             Some(span) => body.with_span(span),
@@ -864,4 +975,4 @@ impl Handler<StatBlob> for BlobService {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

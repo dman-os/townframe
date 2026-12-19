@@ -1,12 +1,12 @@
 use crate::InventoryMirrors;
 use crate::interlude::*;
-use big_blobs_core::BlobId;
 use big_automata::driver::ObjJob;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::part::ObjPayload;
+use big_blobs_core::BlobId;
 use std::collections::BTreeMap;
 use tokio::sync::watch;
 
@@ -177,7 +177,13 @@ impl BlobSyncBackend {
 impl SyncBackend for PeerBlobs {
     async fn record(&self, job: ObjJob) -> Res<Settle> {
         self.backend
-            .observe(self.peer.clone(), &job.obj, &job.add, job.payload.as_ref(), true)
+            .observe(
+                self.peer.clone(),
+                &job.obj,
+                &job.add,
+                job.payload.as_ref(),
+                true,
+            )
             .await?;
         self.backend
             .observe(self.peer.clone(), &job.obj, &job.remove, None, false)

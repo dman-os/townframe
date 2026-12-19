@@ -1,0 +1,25 @@
+[package]
+name = "big_blobs_web"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_blobs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
+iroh-blobs.workspace = true
+
+# The OPFS store (`opfs`): browser-only, so a native build of this crate carries neither.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+iroh_blobs_opfs.workspace = true
+sqlite_rs.workspace = true

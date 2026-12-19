@@ -194,7 +194,7 @@ impl DispatchService {
         // Reading a raw HTTP body into JSON is part of the call, so it runs under the budget too.
         let admitted = admit_input(&invocation, parameters, body, &entry, contract);
         let (input, bytes) = match budget {
-            Some(budget) => tokio::time::timeout(budget, admitted)
+            Some(budget) => n0_future::time::timeout(budget, admitted)
                 .await
                 .map_err(|_| DispatchError::from(ContextError::DeadlineExceeded))??,
             None => admitted.await?,
@@ -203,7 +203,7 @@ impl DispatchService {
             .provider()
             .call(&caller, &operation, context, &invocation, input, bytes);
         let result = match budget {
-            Some(budget) => tokio::time::timeout(budget, call)
+            Some(budget) => n0_future::time::timeout(budget, call)
                 .await
                 .map_err(|_| DispatchError::from(ContextError::DeadlineExceeded))?,
             None => call.await,
