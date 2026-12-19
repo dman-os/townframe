@@ -514,9 +514,20 @@ module boundary {
         val a = advance({ ...m, enc: m.enc.set(e.slot, { ...t, phase: "applyWanted" }) })
         { m: a._1, env: env, cmds: a._2 }
       } else {
+        // A dropped preparation that carried CGKA operations (`rot`) leaves keyhive's memory
+        // possibly behind the rows (the machine cannot tell a commit that did not land from one
+        // whose answer was lost: law 14), so its document is read again. The model's commits
+        // are never lost, so here the reload is the conservative one.
         val f = freeSlot(m, env, e.slot)
-        val a = advance(f._1)
-        { m: a._1, env: f._2, cmds: a._2.union(Set(cmdSlot("DropEncrypt", e.slot))) }
+        val reload = env.rot.get(e.slot) and m.docs.get(t.doc) != "none"
+        val m1 = { ...f._1,
+                   evictWanted: if (reload) f._1.evictWanted.union(Set(t.doc))
+                                else f._1.evictWanted }
+        val a = advance(m1)
+        { m: a._1,
+          env: { ...f._2,
+                 dirty: if (GHOSTS and reload) f._2.dirty.union(Set(t.doc)) else f._2.dirty },
+          cmds: a._2.union(Set(cmdSlot("DropEncrypt", e.slot))) }
       }
     } else {
       // evict
@@ -593,7 +604,8 @@ module boundary {
   // S2: a key prepared before a locked operation that moves the epoch never lands after it
   // (the commit executor refuses it), an apply after an intervening locked operation never
   // succeeds (keyhive refuses it), and the machine answers a refused apply by evicting the
-  // document.
+  // document. A dropped preparation that carried a rotation has its document read again too (law
+  // 14: its commit may have landed), which the same `dirty` ghost tracks.
   val s2NoStaleLand = not(envr.s2Land)
   val s2NoStaleApply = not(envr.s2Apply)
   val s2RefusedApplyEvicts = envr.dirty.forall(d => mach.docs.get(d) == "none" or mach.evictWanted.contains(d))

@@ -396,6 +396,11 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// Makes every run refuse after it has written everything, to see what a refusal leaves.
     #[cfg(test)]
     pub(crate) refuse_runs: AtomicBool,
+    /// Leaves a rotation's leaf secret out of the rows its commit carries: the bug the
+    /// durability law (see the module docs) rules out, planted to show the conformance suite
+    /// catches it.
+    #[cfg(test)]
+    pub(crate) drop_rotation_secret: AtomicBool,
 }
 
 /// Counts a shared keyhive call while it runs.
@@ -469,6 +474,8 @@ where
             written_readers: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
+            #[cfg(test)]
+            drop_rotation_secret: AtomicBool::new(false),
         })
     }
 
@@ -633,7 +640,13 @@ where
         }
         for content in &contents {
             if let Some((op, key_pair)) = content.rotation() {
-                rows.key_pairs.push(key_pair);
+                #[cfg(test)]
+                let planted = self.drop_rotation_secret.load(Ordering::SeqCst);
+                #[cfg(not(test))]
+                let planted = false;
+                if !planted {
+                    rows.key_pairs.push(key_pair);
+                }
                 cgka.push(Arc::new(op.clone()));
             }
         }

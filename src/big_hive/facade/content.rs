@@ -3,11 +3,11 @@
 //!
 //! # Two transports, two jobs
 //!
-//! The subduction connection ([`BigHive::connect`]) carries keyhive rounds and the sedimentree
+//! The subduction connection ([`ServingNode::connect`]) carries keyhive rounds and the sedimentree
 //! pulls. The part store's sync (which objects changed, and their frontiers) is `big_automata`'s
 //! service protocol, whose production transport is `big_automata_iroh` on a connection of its own,
 //! as `big_repo` ran big_sync on its own ALPN. The embedder owns both, so it gives the hive the
-//! second one as a [`PeerRpc`] when it connects, and binds [`BigHive::serving`] to its server so
+//! second one as a [`PeerRpc`] when it connects, and binds [`ServingNode::part_store`] to its server so
 //! the peer can pull ours.
 //!
 //! # What a connection starts

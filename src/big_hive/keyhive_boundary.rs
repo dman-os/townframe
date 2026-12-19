@@ -190,6 +190,21 @@
 //!     [`LockedOp::Found`] of a document commits, the machine holds the document `Loaded` (until
 //!     the hub moves it or the instance reopens), whether or not the run's report lists it, so no
 //!     [`Command::Hydrate`] is issued for it.
+//! 14. **What a landed commit needs to be opened is durable with it, and keyhive's memory is read
+//!     again from the rows whenever it may lack it.** A commit that lands carries, in its own
+//!     transaction, everything that opens its content: the content key, the rotation's CGKA
+//!     operation and the leaf secret that operation was made with (the driver's `Held` rows).
+//!     Keyhive's memory takes the rotation in only when the preparation is applied, and
+//!     a reload from the rows yields it whether or not that happened, so any reload opens the write: a
+//!     membership change that ran between the commit and the apply makes the apply refused and
+//!     the document is evicted (see `applied`), and a preparation settled as dropped is
+//!     not proof that its commit did not land (an outcome that was lost is reported failed), so
+//!     a dropped preparation that carried CGKA operations (its [`Prepared::events`]) evicts its document
+//!     too, before any later encryption or decryption of it is issued, and tells its events
+//!     as a commit would (a peer that is not told learns by its next round, which reads
+//!     the rows). The reload costs one document's rows, and only a rotating preparation that is
+//!     dropped pays it. The planted bug `Plant::DropKeepsMemory` shows the oracle catches a
+//!     dropped preparation that leaves the document loaded.
 //!
 //! # Where its neighbours come in
 //!
@@ -474,6 +489,8 @@ pub(crate) enum Plant {
     CardRecordedOnRefusal,
     /// A founded document is not held loaded once its founding commits (law 13).
     FoundedDocumentNotLoaded,
+    /// A dropped preparation that carried CGKA operations leaves the document loaded (law 14).
+    DropKeepsMemory,
 }
 
 /// What the machine knows of a document in the keyhive instance. Absent means not loaded.
@@ -672,8 +689,29 @@ impl KeyhiveBoundary {
         } else if applied {
             entry.state = TokenState::ApplyWanted { events };
         } else {
+            let doc = entry.doc;
             self.tokens.remove(&token);
             self.pending.push(Command::DropEncrypt { token });
+            // A dropped preparation is not proof that its commit did not land: a commit whose
+            // outcome was lost is dropped here, and may have landed all the same (law 14). What
+            // landed is durable in the rows (the rotation's CGKA operation, its leaf secret, the
+            // content key), but keyhive's memory never took the rotation in, so it cannot open the
+            // write. A preparation that carried CGKA operations (its events) therefore has the
+            // document read again from the rows, which is the one place that is right whether
+            // the commit landed or not, and its events are told: a peer that learns of nothing
+            // would never pull the operation the write is unreadable without. If the commit did
+            // not land the reload finds nothing new and the notice sends a round that does
+            // too.
+            if !events.is_empty() {
+                #[cfg(test)]
+                let keeps = self.plant == Some(Plant::DropKeepsMemory);
+                #[cfg(not(test))]
+                let keeps = false;
+                if self.docs.contains_key(&doc) && !keeps {
+                    self.evict_wanted.insert(doc);
+                }
+                self.publish(events.into_iter().map(|event| (event, None)));
+            }
         }
     }
 

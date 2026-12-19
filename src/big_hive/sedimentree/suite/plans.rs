@@ -127,7 +127,7 @@ fn recorded() -> (Recorded, Log) {
         db: fresh_db(),
         log: Arc::clone(&log),
     };
-    (SedimentreeStore::new(db, CountLeadingZeroBytes), log)
+    (SedimentreeStore::unauthored(db, CountLeadingZeroBytes), log)
 }
 
 fn commit(head: u8, parents: &[u8]) -> Spec {

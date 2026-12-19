@@ -5,6 +5,13 @@ use std::collections::BTreeSet;
 
 use automerge::Automerge;
 use automerge::ReadDoc;
+use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline::power::Power;
+use keyline::test_utils::delegation;
+use keyline::test_utils::id;
+use keyline::test_utils::signed;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::blob::Blob;
 use sedimentree_core::blob::verified::VerifiedBlobMeta;
 use sedimentree_core::fragment::Fragment;
@@ -15,6 +22,12 @@ use crate::executor::DocCommit;
 use crate::sedimentree::Save;
 
 const MASKED: [u8; 32] = [1; 32];
+
+/// The author of the tests' items: the fixture signer, which the rig makes a writer of every
+/// test document. `SIGNER_SEED` is `[WRITER; 32]`.
+const WRITER: u8 = 42;
+/// A principal that is a relay of document 0 in the tests that seat it.
+const RELAY: u8 = 9;
 
 /// The blob this cipher makes of `plaintext`.
 fn masked(plaintext: &[u8]) -> Blob {
@@ -45,7 +58,9 @@ async fn sealed_commit(
     }
 }
 
+/// A fragment signed by the principal whose signing key is `[author; 32]`.
 async fn sealed_fragment(
+    author: u8,
     tree: SedimentreeId,
     head: CommitId,
     boundary: BTreeSet<CommitId>,
@@ -54,7 +69,7 @@ async fn sealed_fragment(
 ) -> Save<Fragment> {
     Save {
         verified: VerifiedMeta::seal::<future_form::Local, _>(
-            &MemorySigner::from_bytes(&SIGNER_SEED),
+            &MemorySigner::from_bytes(&[author; 32]),
             (tree, head, boundary, checkpoints),
             VerifiedBlobMeta::new(masked(plaintext)),
         )
@@ -125,13 +140,15 @@ struct Staged {
     last: i64,
 }
 
-async fn stage(source: &Automerge) -> Staged {
+/// `source`'s history staged as `Staged`, its fragments signed by the principal of `[author; 32]`.
+async fn stage(source: &Automerge, author: u8) -> Staged {
     let cached = source.fragments(1..);
     let bundles = source.bundle_fragments(cached.iter().cloned());
     let mut fragments = Vec::new();
     for (fragment, bundle) in cached.iter().zip(&bundles) {
         fragments.push(
             sealed_fragment(
+                author,
                 tree(0),
                 commit_id(fragment.head),
                 fragment.boundary.iter().copied().map(commit_id).collect(),
@@ -192,7 +209,7 @@ fn changes() -> ReadOp<Out> {
 fn a_tree_with_fragments_hydrates_from_their_bundles_and_the_loose_commits_above_them() {
     local(async {
         let mut world = World::new().await;
-        let staged = stage(&fragmented(1)).await;
+        let staged = stage(&fragmented(1), WRITER).await;
         let (total, last) = (staged.changes, staged.last);
         arrive(&world.rig, 0, staged.commits, staged.fragments).await;
 
@@ -234,6 +251,7 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
         )
         .await;
         let bad_fragment = sealed_fragment(
+            WRITER,
             tree(0),
             CommitId::new([8; 32]),
             BTreeSet::new(),
@@ -287,7 +305,7 @@ async fn two_rounds(
     first: impl FnOnce(&mut Staged) -> (Vec<Save<LooseCommit>>, Vec<Save<Fragment>>),
 ) -> (String, String, usize) {
     let mut world = World::new().await;
-    let mut staged = stage(&fragmented(fragments)).await;
+    let mut staged = stage(&fragmented(fragments), WRITER).await;
     let total = staged.changes;
     let (commits, frags) = first(&mut staged);
     arrive(&world.rig, 0, commits, frags).await;
@@ -361,4 +379,104 @@ pub(super) async fn remote_put(rig: &Rig<Database>, doc: u8, key: &'static str, 
     )
     .await;
     arrive(rig, doc, vec![commit], vec![]).await;
+}
+
+/// The loose commits the fragments of `source` span: the changes each names as its head or a
+/// checkpoint, as a peer holds them before a fragment of theirs exists.
+async fn spanned_commits(source: &Automerge) -> Vec<Save<LooseCommit>> {
+    let mut commits = Vec::new();
+    for fragment in source.fragments(1..) {
+        for hash in std::iter::once(fragment.head).chain(fragment.checkpoints.iter().copied()) {
+            let change = source
+                .get_change_by_hash(&hash)
+                .expect("a fragment names changes of its history");
+            commits.push(
+                sealed_commit(
+                    tree(0),
+                    commit_id(hash),
+                    change.deps().iter().copied().map(commit_id).collect(),
+                    change.raw_bytes(),
+                )
+                .await,
+            );
+        }
+    }
+    commits
+}
+
+/// The loose commits document 0's tree holds.
+async fn loose_heads(world: &World) -> BTreeSet<CommitId> {
+    Storage::<future_form::Sendable>::list_commit_ids(&world.rig.trees, tree(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// A relay's fragment arrives through the driver, as a synced one does, signed by a principal
+/// whose standing over the document is `Relay`: it cannot decrypt, and subduction admits its put.
+/// The store keeps the history it covers, and the document reads in full; a writer's fragment
+/// over the same history prunes it, and the document still reads in full.
+#[test]
+fn a_relays_fragment_leaves_the_history_intact_and_a_writers_prunes_it() {
+    local(async {
+        let mut world = World::new().await;
+        let document = Identifier::from(doc_key(0));
+        Keyline::<future_form::Sendable>::insert(
+            &SqliteKeyline::<(), Database>::new(world.db.clone()),
+            vec![signed(delegation(
+                document,
+                id(RELAY),
+                document,
+                Power::Relay,
+            ))],
+        )
+        .await
+        .expect("the relay is seated");
+
+        let source = fragmented(1);
+        let writers = stage(&source, WRITER).await;
+        let relayed = stage(&source, RELAY).await;
+        let (total, last) = (writers.changes, writers.last);
+        let mut commits = writers.commits;
+        commits.extend(spanned_commits(&source).await);
+        arrive(&world.rig, 0, commits, vec![]).await;
+        let before = loose_heads(&world).await;
+
+        arrive(&world.rig, 0, vec![], relayed.fragments).await;
+        assert_eq!(
+            loose_heads(&world).await,
+            before,
+            "a relay's fragment deletes nothing"
+        );
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(
+            doc.read(handle, count("n")).await.unwrap().unwrap(),
+            format!("{last}/{total}"),
+            "the history is intact and readable"
+        );
+        assert_eq!(doc.skipped_items(), 0);
+        doc.close(handle);
+        world.stop(0, doc).await;
+
+        arrive(&world.rig, 0, vec![], writers.fragments).await;
+        let after = loose_heads(&world).await;
+        assert!(
+            after.len() < before.len(),
+            "a writer's fragment prunes the commits under it ({} to {})",
+            before.len(),
+            after.len()
+        );
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(
+            doc.read(handle, count("n")).await.unwrap().unwrap(),
+            format!("{last}/{total}"),
+            "the history is still whole after the prune"
+        );
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
 }

@@ -234,7 +234,7 @@ impl Hive {
     /// Open (or reopen) the hive whose file is `path`, as subduction peer `seed`.
     async fn open(path: PathBuf, seed: u8) -> Self {
         let db = file_db(&path).await;
-        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
         let keyline = HiveKeyline::new(db.clone());
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await

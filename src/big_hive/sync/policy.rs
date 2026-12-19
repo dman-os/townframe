@@ -61,16 +61,47 @@ pub(crate) fn serves(power: Option<Power>) -> bool {
 ///
 /// Connections are permitted for any valid identifier: a peer has to connect before it can
 /// learn what grants it anything, and fetches and puts are what is gated.
+///
+/// # Serving as a local identity
+///
+/// A hive that serves several local identities runs one node per identity over the same stores,
+/// and each node's policy is [`serving_as`](Self::serving_as) its identity. The node a request
+/// arrives on is the identity it addressed (the handshake signs as that identity), and subduction
+/// hands a policy only the remote peer, so the addressed identity has to be part of the policy.
+/// It then serves a request only if the requestor has standing **and** the addressed identity
+/// itself holds [`serves`]-level standing over the document: a relay serves what it has been
+/// delegated and nothing else, though the store it reads holds every document of the host. The
+/// hive's own (primary) identity is not asked: it holds what it holds.
 pub struct KeylinePolicy<K, N> {
     keyline: K,
     docs: N,
+    /// The local identity this policy serves as, if it is not the primary's.
+    local: Option<Identifier>,
 }
 
 impl<K, N> KeylinePolicy<K, N> {
-    /// Serve by `keyline`'s standing over the documents `docs` names.
+    /// Serve by `keyline`'s standing over the documents `docs` names, as the hive's primary
+    /// identity.
     pub fn new(keyline: K, docs: N) -> Self {
-        Self { keyline, docs }
+        Self {
+            keyline,
+            docs,
+            local: None,
+        }
     }
+
+    /// Serve as the serving identity `local`: a fetch or a put also needs `local` to hold the
+    /// standing it asks of the requestor.
+    pub fn serving_as(mut self, local: Identifier) -> Self {
+        self.local = Some(local);
+        self
+    }
+}
+
+/// Why a request was denied, before it is put in the words of a fetch or a put.
+enum Denied<E> {
+    Power(InsufficientPowerError),
+    Storage(E),
 }
 
 impl<K, N> KeylinePolicy<K, N>
@@ -97,18 +128,35 @@ where
         Ok(power.value)
     }
 
+    /// Whether `peer` may be served `tree` at `floor`: it holds that standing over the document
+    /// and so does the identity this policy serves as, unless that is the primary.
+    async fn require(
+        &self,
+        floor: Power,
+        peer: Identifier,
+        tree: SedimentreeId,
+    ) -> Result<(), Denied<AccessError<Sendable, K>>> {
+        let power = self.power(peer, tree).await.map_err(Denied::Storage)?;
+        InsufficientPowerError::require(floor, power).map_err(Denied::Power)?;
+        debug_assert!(serves(power), "the error and `serves` ask the same floor");
+        if let Some(local) = self.local {
+            let held = self.power(local, tree).await.map_err(Denied::Storage)?;
+            InsufficientPowerError::require(floor, held).map_err(Denied::Power)?;
+            debug_assert!(serves(held), "the error and `serves` ask the same floor");
+        }
+        Ok(())
+    }
+
     async fn fetch_by(
         &self,
         peer: Identifier,
         tree: SedimentreeId,
     ) -> Result<(), FetchDisallowedError<AccessError<Sendable, K>>> {
-        let power = self
-            .power(peer, tree)
-            .await
-            .map_err(FetchDisallowedError::Storage)?;
-        InsufficientPowerError::require(FETCH_POWER, power)?;
-        debug_assert!(serves(power), "the error and `serves` ask the same floor");
-        Ok(())
+        match self.require(FETCH_POWER, peer, tree).await {
+            Ok(()) => Ok(()),
+            Err(Denied::Power(error)) => Err(error.into()),
+            Err(Denied::Storage(error)) => Err(FetchDisallowedError::Storage(error)),
+        }
     }
 }
 
@@ -160,12 +208,11 @@ where
         async move {
             let requestor =
                 peer_identifier(requestor).map_err(PutDisallowedError::InvalidRequestorId)?;
-            let power = self
-                .power(requestor, tree)
-                .await
-                .map_err(PutDisallowedError::Storage)?;
-            InsufficientPowerError::require(PUT_POWER, power)?;
-            Ok(())
+            match self.require(PUT_POWER, requestor, tree).await {
+                Ok(()) => Ok(()),
+                Err(Denied::Power(error)) => Err(error.into()),
+                Err(Denied::Storage(error)) => Err(PutDisallowedError::Storage(error)),
+            }
         }
         .boxed()
     }

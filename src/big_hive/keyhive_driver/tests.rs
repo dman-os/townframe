@@ -13,6 +13,7 @@ pub(crate) mod keys;
 mod laws;
 mod locked;
 mod readers;
+mod relay;
 mod remote_parents;
 mod serve;
 pub(crate) mod world;
