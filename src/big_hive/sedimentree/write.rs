@@ -1,8 +1,11 @@
 //! Mutations: what one transaction does to one tree.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sedimentree_core::blob::has_meta::HasBlobMeta;
 use sedimentree_core::codec::decode::DecodeFields;
 use sedimentree_core::codec::encode::Encode;
@@ -38,6 +41,8 @@ pub(super) enum Plant {
     StoreCovered,
     /// A delete that removes rows does not move the `rev`.
     SilentDelete,
+    /// Every fragment covers, whoever authored it.
+    EveryoneCovers,
     /// A hit is served from the cache without checking its `rev` against the database.
     StaleCache,
 }
@@ -60,8 +65,10 @@ pub(super) const fn planted(_: Plant) -> bool {
 
 /// Headroom under SQLite's default `SQLITE_MAX_VARIABLE_NUMBER` of 32766.
 const MAX_PARAMS: usize = 30_000;
-/// Variables one row of either item table binds.
-const ROW_WIDTH: usize = 6;
+
+/// A row of the item tables as the planner tells them apart: head, digest, and whether the
+/// item covers (a commit always does).
+type Key = (CommitId, [u8; 32], bool);
 
 /// An item to store, and what its writer knows about its ciphertext.
 #[derive(Clone)]
@@ -170,24 +177,57 @@ trait Kind: Schema + EncodeFields + DecodeFields + HasBlobMeta + Encode + Clone 
     const DELETE: &'static str;
     /// The column of the head in the table's primary key.
     const HEAD_COLUMN: &'static str;
+    /// Variables one row of the table binds.
+    const ROW_WIDTH: usize;
     fn head(&self) -> CommitId;
+    /// Bind `fresh`'s row, in the column order of [`INSERT`](Self::INSERT).
+    fn bind_row(fresh: Fresh<Self>, tree_id: &[u8], sql: &mut Sql);
 }
 
 impl Kind for LooseCommit {
     const INSERT: &'static str = "INSERT INTO sedimentree_commits\n     ( tree_id\n     , commit_id\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     )\nVALUES ";
     const DELETE: &'static str = "DELETE FROM sedimentree_commits\n WHERE tree_id = ";
     const HEAD_COLUMN: &'static str = "commit_id";
+    const ROW_WIDTH: usize = 6;
     fn head(&self) -> CommitId {
         LooseCommit::head(self)
+    }
+    fn bind_row(fresh: Fresh<Self>, tree_id: &[u8], sql: &mut Sql) {
+        sqlite_rs::BindTuple::bind_tuple(
+            (
+                tree_id.to_vec(),
+                fresh.held.head.as_bytes().to_vec(),
+                fresh.held.digest.to_vec(),
+                fresh.pcs_update_hash.map(|hash| hash.to_vec()),
+                fresh.signed,
+                fresh.blob,
+            ),
+            sql,
+        );
     }
 }
 
 impl Kind for Fragment {
-    const INSERT: &'static str = "INSERT INTO sedimentree_fragments\n     ( tree_id\n     , fragment_head\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     )\nVALUES ";
+    const INSERT: &'static str = "INSERT INTO sedimentree_fragments\n     ( tree_id\n     , fragment_head\n     , digest\n     , pcs_update_hash\n     , signed\n     , blob\n     , covers\n     )\nVALUES ";
     const DELETE: &'static str = "DELETE FROM sedimentree_fragments\n WHERE tree_id = ";
     const HEAD_COLUMN: &'static str = "fragment_head";
+    const ROW_WIDTH: usize = 7;
     fn head(&self) -> CommitId {
         Fragment::head(self)
+    }
+    fn bind_row(fresh: Fresh<Self>, tree_id: &[u8], sql: &mut Sql) {
+        sqlite_rs::BindTuple::bind_tuple(
+            (
+                tree_id.to_vec(),
+                fresh.held.head.as_bytes().to_vec(),
+                fresh.held.digest.to_vec(),
+                fresh.pcs_update_hash.map(|hash| hash.to_vec()),
+                fresh.signed,
+                fresh.blob,
+                i64::from(fresh.held.covers),
+            ),
+            sql,
+        );
     }
 }
 
@@ -195,20 +235,24 @@ impl Kind for Fragment {
 struct Held<T> {
     head: CommitId,
     digest: [u8; 32],
+    /// Whether the item may cover: always for a commit, and for a fragment the verdict made when
+    /// it was stored (see the module docs, law 1).
+    covers: bool,
     payload: T,
 }
 
 impl<T: Kind> Held<T> {
-    fn of(payload: T) -> Self {
+    fn of(payload: T, covers: bool) -> Self {
         Self {
             head: payload.head(),
             digest: Digest::hash(&payload).into_bytes(),
+            covers,
             payload,
         }
     }
 
-    fn key(&self) -> (CommitId, [u8; 32]) {
-        (self.head, self.digest)
+    fn key(&self) -> Key {
+        (self.head, self.digest, self.covers)
     }
 }
 
@@ -221,10 +265,10 @@ struct Fresh<T> {
 }
 
 impl<T: Kind> Fresh<T> {
-    fn of(save: Save<T>) -> Self {
+    fn of(save: Save<T>, covers: bool) -> Self {
         let (signed, payload, blob) = save.verified.into_full_parts();
         Self {
-            held: Held::of(payload),
+            held: Held::of(payload, covers),
             signed: signed.as_bytes().to_vec(),
             blob: blob.into_contents(),
             pcs_update_hash: save.pcs_update_hash,
@@ -251,6 +295,7 @@ impl Stored {
                 stored.commits.push(Held {
                     head: commit_id_of(&row.head),
                     digest,
+                    covers: true,
                     payload: Signed::<LooseCommit>::try_decode(&row.signed)?
                         .try_decode_trusted_payload()?,
                 });
@@ -258,6 +303,7 @@ impl Stored {
                 stored.fragments.push(Held {
                     head: commit_id_of(&row.head),
                     digest,
+                    covers: row.covers != 0,
                     payload: Signed::<Fragment>::try_decode(&row.signed)?
                         .try_decode_trusted_payload()?,
                 });
@@ -296,11 +342,7 @@ struct Plan<T> {
 }
 
 /// Compare the rows of a table with the minimized tree, and the new items with the rows.
-fn plan<T: Kind>(
-    stored: &[Held<T>],
-    incoming: Vec<Fresh<T>>,
-    kept: &BTreeSet<(CommitId, [u8; 32])>,
-) -> Plan<T> {
+fn plan<T: Kind>(stored: &[Held<T>], incoming: Vec<Fresh<T>>, kept: &BTreeSet<Key>) -> Plan<T> {
     let delete = stored
         .iter()
         .filter(|held| !planted(Plant::KeepCovered) && !kept.contains(&held.key()))
@@ -339,7 +381,7 @@ impl<T: Kind> Plan<T> {
         let inserted = self.insert.len();
         let mut rows = self.insert.into_iter();
         loop {
-            let chunk: Vec<_> = rows.by_ref().take(MAX_PARAMS / ROW_WIDTH).collect();
+            let chunk: Vec<_> = rows.by_ref().take(MAX_PARAMS / T::ROW_WIDTH).collect();
             if chunk.is_empty() {
                 return Ok(inserted);
             }
@@ -348,17 +390,7 @@ impl<T: Kind> Plan<T> {
                 if index != 0 {
                     sql.push(", ");
                 }
-                sqlite_rs::BindTuple::bind_tuple(
-                    (
-                        tree_id.to_vec(),
-                        fresh.held.head.as_bytes().to_vec(),
-                        fresh.held.digest.to_vec(),
-                        fresh.pcs_update_hash.map(|hash| hash.to_vec()),
-                        fresh.signed,
-                        fresh.blob,
-                    ),
-                    &mut sql,
-                );
+                T::bind_row(fresh, tree_id, &mut sql);
             }
             sql.execute(tx).await?;
         }
@@ -483,17 +515,34 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         } else {
             Stored::default()
         };
-        let commits: Vec<_> = commits.into_iter().map(Fresh::of).collect();
-        let fragments: Vec<_> = fragments.into_iter().map(Fresh::of).collect();
+        let covering = self.covering(tx, id, &fragments).await?;
+        let commits: Vec<_> = commits
+            .into_iter()
+            .map(|save| Fresh::of(save, true))
+            .collect();
+        let fragments: Vec<_> = fragments
+            .into_iter()
+            .zip(covering)
+            .map(|(save, covers)| Fresh::of(save, covers))
+            .collect();
 
         // The tree as it would be with the new items, minimized: what survives is what the rows
         // should be. `Sedimentree` breaks a tie between payloads of one head by lowest digest.
+        // Only covering fragments take part: a fragment that does not cover must not delete
+        // anything, now or on any later save, so it is kept out of the minimization and
+        // re-admitted below.
         let mut tree = Sedimentree::new(
             stored
                 .fragments
                 .iter()
+                .filter(|held| held.covers)
                 .map(|held| &held.payload)
-                .chain(fragments.iter().map(|fresh| &fresh.held.payload))
+                .chain(
+                    fragments
+                        .iter()
+                        .filter(|fresh| fresh.held.covers)
+                        .map(|fresh| &fresh.held.payload),
+                )
                 .cloned()
                 .collect(),
             stored
@@ -505,14 +554,44 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 .collect(),
         );
         tree.minimize_in_place(&self.shared.depth);
-        let kept_commits = tree
+        let kept_commits: BTreeSet<Key> = tree
             .loose_commits()
-            .map(|commit| (commit.head(), Digest::hash(commit).into_bytes()))
+            .map(|commit| (commit.head(), Digest::hash(commit).into_bytes(), true))
             .collect();
-        let kept_fragments = tree
+        let mut kept_fragments: BTreeSet<Key> = tree
             .fragments()
-            .map(|fragment| (fragment.head(), Digest::hash(fragment).into_bytes()))
+            .map(|fragment| (fragment.head(), Digest::hash(fragment).into_bytes(), true))
             .collect();
+
+        // A fragment that does not cover is a row like any other, except that a head holds one
+        // payload and a covering fragment's wins it; among the others the lowest digest does,
+        // as `Sedimentree` decides for the covering ones.
+        let covering_heads: BTreeSet<CommitId> =
+            kept_fragments.iter().map(|(head, ..)| *head).collect();
+        let mut inert: BTreeMap<CommitId, &Held<Fragment>> = BTreeMap::new();
+        for held in stored
+            .fragments
+            .iter()
+            .chain(fragments.iter().map(|fresh| &fresh.held))
+            .filter(|held| !held.covers && !covering_heads.contains(&held.head))
+        {
+            inert
+                .entry(held.head)
+                .and_modify(|lowest| {
+                    if held.digest < lowest.digest {
+                        *lowest = held;
+                    }
+                })
+                .or_insert(held);
+        }
+        kept_fragments.extend(inert.values().map(|held| held.key()));
+        let served = MinimizedSedimentree::already_minimal(Sedimentree::new(
+            tree.fragments()
+                .cloned()
+                .chain(inert.values().map(|held| held.payload.clone()))
+                .collect(),
+            tree.loose_commits().cloned().collect(),
+        ));
 
         let commit_plan = plan(&stored.commits, commits, &kept_commits);
         let fragment_plan = plan(&stored.fragments, fragments, &kept_fragments);
@@ -524,10 +603,58 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             commit_plan.execute(tx, &tree_id).await? + fragment_plan.execute(tx, &tree_id).await?;
         Ok(Staged {
             tree_id: id,
-            tree: Some(MinimizedSedimentree::already_minimal(tree)),
+            tree: Some(served),
             saved,
             rev: Some(rev),
         })
+    }
+
+    /// Whether each of `fragments` covers: its author holds `Edit` or more over the tree's
+    /// keyhive document, as `tx` sees the Keyline now, so the verdict is of the same snapshot
+    /// the save writes into. One Keyline read per distinct author.
+    async fn covering(
+        &self,
+        tx: &impl Executor,
+        id: SedimentreeId,
+        fragments: &[Save<Fragment>],
+    ) -> Result<Vec<bool>, Error> {
+        #[cfg(test)]
+        if self.shared.unauthored {
+            return Ok(vec![true; fragments.len()]);
+        }
+        if planted(Plant::EveryoneCovers) {
+            return Ok(vec![true; fragments.len()]);
+        }
+        if fragments.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(document) = (self.shared.keyhive_of)(id) else {
+            return Ok(vec![false; fragments.len()]);
+        };
+        let mut asked: BTreeMap<[u8; 32], bool> = BTreeMap::new();
+        let mut verdicts = Vec::with_capacity(fragments.len());
+        for save in fragments {
+            let author = *save.verified.verified_author().verifying_key().as_bytes();
+            let covers = match asked.get(&author) {
+                Some(covers) => *covers,
+                None => {
+                    // A key that is no identifier holds no standing over anything.
+                    let covers = match Identifier::from_bytes(author) {
+                        Ok(author) => self
+                            .shared
+                            .keyline
+                            .effective_power_in(tx, document, author)
+                            .await?
+                            .is_some_and(Power::is_editor),
+                        Err(_) => false,
+                    };
+                    asked.insert(author, covers);
+                    covers
+                }
+            };
+            verdicts.push(covers);
+        }
+        Ok(verdicts)
     }
 
     /// The commit half of [`apply_in`](Self::apply_in): bring the cache up to the transaction's

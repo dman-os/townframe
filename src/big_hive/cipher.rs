@@ -100,9 +100,13 @@
 //!    implementation does not check it (a read of the store on every settle would be IO on a hot
 //!    path to catch a caller bug), and the fake does (`FakeCipher::audit`). A preparation whose document's CGKA group moved since it was prepared is
 //!    refused by keyhive when applied; the real implementation then reloads the document from the
-//!    rows, which hold the key, so the key is held either way.
-//! 7. *Dropped leaves no trace.* `applied: false` forgets the preparation: no key, no rotation.
-//!    Settle never blocks and never answers; a loop that has gone ignores it.
+//!    rows, which hold the key and the rotation, so the content opens either way (rule 9a).
+//! 7. *Dropped leaves no memory of it, and does not claim that the commit did not land.*
+//!    `applied: false` forgets the preparation in memory: no key, no rotation. It is not a claim that the
+//!    commit failed: one whose outcome was lost is dropped, and may have landed. What a landed
+//!    commit needs to be opened is in its rows, so a dropped preparation that carried a rotation
+//!    (`rows.cgka_ops` not empty) has its document read again from the rows before the next call
+//!    for it (rule 9a). Settle never blocks and never answers; a loop that has gone ignores it.
 //!
 //! **Decrypting** ([`decrypt`](Cipher::decrypt)):
 //!
@@ -118,7 +122,30 @@
 //!    own content between its commit landing and its apply: a rotation (`rows.cgka_ops` not empty)
 //!    is a CGKA operation the instance holds only once the preparation is applied, so until then
 //!    even the content it made answers [`Opened::NoKey`] (the stored row holds the content key for
-//!    a later predecessor, law 3, not the root secret to open with).
+//!    a later predecessor, law 3, not the root secret to open with) until the preparation is settled,
+//!    which is applied or a reload from the rows (rule 9a).
+//!
+//! **9a.** *What a landed commit needs to be opened is durable with it, so any reload opens it.*
+//!     The commit's transaction carries the rotation's CGKA operation (`rows.cgka_ops`), the leaf
+//!     secret that operation was made with (`rows.key_pairs`) and the content key; none of it depends on
+//!     the preparation being applied. Keyhive's memory takes the rotation in only at the apply, so
+//!     until then, and after a reload that did not read these rows, the content answers
+//!     [`Opened::NoKey`]. Reading the document again from the rows (the real implementation
+//!     evicts it) rebuilds the CGKA graph from the stored operations and adopts the stored leaf
+//!     secrets, which opens the content, and it happens on every path that leaves memory behind the
+//!     rows:
+//!     - a membership change (Add or Revoke) that ran after a rotating preparation's commit landed and
+//!       before it was applied: the two are concurrent CGKA operations, the apply is refused, the
+//!       document is reloaded, and the write opens afterwards, for the author as for the other
+//!       members (the rotation is among the rows they are served);
+//!     - a preparation settled as dropped that carried a rotation, whether its commit landed or not (a
+//!       lost outcome is reported failed): the document is reloaded, and a write that did land opens.
+//!     Until the reload, and while the preparation is held, the content is [`Opened::NoKey`].
+//!     A reload waits for the preparations of the document that are still held, and so does
+//!     the next call for it.
+//!     A ciphertext opens with the rotation it was made under, which only a landed commit has in the rows:
+//!     of two preparations of one change, only the one whose commit landed opens.
+//!
 //! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
 //!     a predecessor. Items are opened in order, one at a time, and a refusal ends the batch: the
 //!     items before it were opened and their keys kept.

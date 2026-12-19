@@ -12,6 +12,23 @@
 //!    Memory-only minimization would re-send, on every sync, the commits a concurrent fragment
 //!    hides until storage pruned them (subduction discussion 284); here nothing is left to
 //!    prune later. A commit already covered when it arrives is never stored.
+//!    **Only a writer's fragment covers.** A fragment prunes the loose commits under it, and
+//!    subduction admits a put from a requestor with `Relay` standing (which cannot decrypt) and
+//!    ignores the author, so a relay could sign a fragment with its own key and erase history it
+//!    cannot read. A fragment therefore *covers* (deletes the commits it spans, and the covering
+//!    fragments it dominates) only if its author held `Edit` or more over the tree's keyhive
+//!    document in the Keyline *at the moment it was stored*, asked through the saving
+//!    transaction, so the verdict and the pruning commit together. The verdict is persisted
+//!    (`sedimentree_fragments.covers`), because every save minimizes again over all stored
+//!    rows: a fragment from anyone else stays stored, and covers nothing then too. It is
+//!    never re-asked: a writer revoked later does not undo what its fragment pruned, since the
+//!    fragment was valid when it was stored (the Keyline's own history decides who the writers
+//!    were, and a revocation is not retroactive over the storage it already shaped). A
+//!    non-covering fragment sharing a head with a covering one is not stored: a head holds one
+//!    payload, and the writer's wins; the same fragment arriving later from a writer upgrades
+//!    the stored one. The tree a reader gets still lists non-covering fragments (they are
+//!    rows), so only a consumer that minimizes in memory, as subduction does, hides commits
+//!    under one, and nothing it hides is deleted.
 //! 2. **A tree's `rev` moves exactly when its rows or its liveness do.** A `rev` is one [`Batch`]:
 //!    drawn from one sequence for the hive inside the changing transaction, shared by the trees
 //!    the batch changes, never repeating and never going down, deleted trees included. A save that changes nothing (a duplicate, a covered
@@ -54,8 +71,11 @@ pub(crate) mod suite;
 use std::sync::Arc;
 
 use big_automata::rev::Rev;
+use keyhive_crypto::identifier::Identifier;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::codec::error::DecodeError;
 use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
@@ -80,16 +100,25 @@ pub enum Error {
     /// A row's `signed` bytes do not decode: the file was modified outside this store.
     #[error("a stored row does not decode: {0}")]
     Stored(#[from] DecodeError),
+
+    /// The Keyline could not answer who holds `Edit` over a document.
+    #[error("keyline: {0}")]
+    Keyline(#[from] keyline_sqlite::Error),
 }
+
+/// The keyhive document whose writers decide which authors' fragments of a tree cover, or `None`
+/// for a tree that is no document of this hive.
+type KeyhiveOf = Arc<dyn Fn(SedimentreeId) -> Option<Identifier> + Send + Sync>;
 
 /// The sedimentree tables of one hive's database.
 ///
 /// Clones share the database handle, the cache and the watch. Attach to a
 /// database registered with [`MIGRATIONS`](crate::MIGRATIONS) under
-/// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE).
+/// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE) and with `keyline_sqlite`'s own migrations (a save
+/// of fragments asks the Keyline who may cover).
 pub struct SedimentreeStore<D: SqliteDb, M> {
     db: D,
-    shared: Arc<Shared<M>>,
+    shared: Arc<Shared<D, M>>,
 }
 
 /// A handle: what is printed names the type, never the rows (subduction's error types need
@@ -109,10 +138,18 @@ impl<D: SqliteDb, M> Clone for SedimentreeStore<D, M> {
     }
 }
 
-struct Shared<M> {
+struct Shared<D: SqliteDb, M> {
     /// The depth metric the rows are minimal under. A store opened with another metric over the
     /// same rows would serve trees that are not minimal for it.
     depth: M,
+    /// The Keyline of the same database, asked through the saving transaction who may cover.
+    keyline: SqliteKeyline<(), D>,
+    /// The keyhive document a tree's writers are looked up under, or `None` for a tree of no
+    /// document of this hive (nobody holds a standing over it, so nothing covers).
+    keyhive_of: KeyhiveOf,
+    /// A store of a test that is not about who may cover: every author's fragment covers.
+    #[cfg(test)]
+    unauthored: bool,
     cache: tree::Cache,
     /// The highest `rev` this process has committed, for wakeups. Not a source of truth: a
     /// reader always asks the database what changed.
@@ -120,15 +157,38 @@ struct Shared<M> {
 }
 
 impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
-    /// Attach to `db`, whose trees are minimal under `depth`.
-    pub fn new(db: D, depth: M) -> Self {
+    /// Attach to `db`, whose trees are minimal under `depth`, and whose Keyline decides which
+    /// authors' fragments cover: those holding `Edit` over the keyhive document `keyhive_of`
+    /// names for the tree (`None`: a tree of no document of this hive, whose fragments cover
+    /// nothing).
+    pub fn new(
+        db: D,
+        depth: M,
+        keyhive_of: impl Fn(SedimentreeId) -> Option<Identifier> + Send + Sync + 'static,
+    ) -> Self {
+        let keyhive_of: KeyhiveOf = Arc::new(keyhive_of);
         Self {
-            db,
             shared: Arc::new(Shared {
                 depth,
+                keyline: SqliteKeyline::new(db.clone()),
+                keyhive_of,
+                #[cfg(test)]
+                unauthored: false,
                 cache: tree::Cache::new(CACHE_TREES),
                 committed: Arc::new(watch::Sender::new(0)),
             }),
+            db,
         }
+    }
+
+    /// A store whose every fragment covers, for the tests of what a store does with covering
+    /// fragments (minimization, `rev`s, the cache) that do not seed a Keyline.
+    #[cfg(test)]
+    pub(crate) fn unauthored(db: D, depth: M) -> Self {
+        let mut store = Self::new(db, depth, |_| None);
+        Arc::get_mut(&mut store.shared)
+            .expect("a new store is the only holder of its state")
+            .unauthored = true;
+        store
     }
 }

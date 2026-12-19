@@ -156,7 +156,7 @@ where
     /// A hive whose signer is `[seed; 32]`, with `policy` as its ephemeral rule.
     async fn open(seed: u8, policy: P) -> Self {
         let db = fresh_db().await;
-        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
         let keyline = SqliteKeyline::<(), Database>::new(db);
         let signer = MemorySigner::from_bytes(&[seed; 32]);
         let peer_id = PeerId::from(signer.verifying_key());
