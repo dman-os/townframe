@@ -7,7 +7,11 @@
 //! The listing is driven, not spawned ([`super::listing`]), and a certificate that arrives from a peer
 //! (a doc supplied into the drawer, a member admitted) moves no row until something catches it up. This
 //! is the node's driver: the hive moves for every write and lease ([`BigHive::moves`]), and each of
-//! them catches the listing up, which is a read of the certificate head when nothing arrived.
+//! them catches the listing up, which is a read of the certificate head when nothing arrived. An
+//! admission this node prepared is driven the same way: what it waits for (the inviter's delegation, the
+//! descriptor and its content reaching this node) moves the hive and no row of the listing, so each
+//! move judges the admissions still pending ([`KeylineDrawers::follow_admitted`]), and a drawer that
+//! starts being followed is a batch of the listing that names no doc.
 //!
 //! What a drawer lists is read once, whole; after that the follower settles only the docs a commit of
 //! the listing names ([`Listing::subscribe_moves`]), so a write costs what it moved and not what the
@@ -62,14 +66,17 @@ impl Following {
             }
             descriptors.insert(view.drawer.drawer);
             if !self.descriptors.contains_key(&view.drawer.drawer) {
-                let interest = self.want(view.drawer.drawer, &view.drawer.descriptor).await?;
+                let interest = self
+                    .want(view.drawer.drawer, &view.drawer.descriptor)
+                    .await?;
                 self.descriptors.insert(view.drawer.drawer, interest);
             }
             for listed in view.docs {
                 wanted.entry(listed.doc).or_insert(view.drawer.drawer);
             }
         }
-        self.descriptors.retain(|drawer, _| descriptors.contains(drawer));
+        self.descriptors
+            .retain(|drawer, _| descriptors.contains(drawer));
         self.docs.retain(|doc, _| wanted.contains_key(doc));
         for (doc, drawer) in wanted {
             if !self.docs.contains_key(&doc) {
@@ -147,6 +154,7 @@ pub async fn follow(
             changed = hive_moves.changed() => {
                 changed.expect("the hive outlives the follower");
                 drawers.listing().catch_up().await?;
+                drawers.follow_admitted().await?;
             }
         }
     }

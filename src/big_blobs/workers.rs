@@ -153,6 +153,9 @@ pub struct BlobWorkers {
     pub projection: Arc<BlobProjection>,
     pub parts: Parts,
     pub mirrors: crate::admission::InventoryMirrors,
+    /// How many passes the drawer follower has made: it passes when the listing moves or a followed
+    /// drawer's descriptor does, so a count that climbs without either is a spin.
+    pub follower_passes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The work queue progress key of the node-wide frontier reader that wakes parked documents.
@@ -244,10 +247,12 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
                 .collect::<Vec<_>>(),
         )
         .await?;
+    let follower_passes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let workers = BlobWorkers {
         projection: Arc::clone(&projection),
         parts: config.parts.clone(),
         mirrors: mirrors.clone(),
+        follower_passes: Arc::clone(&follower_passes),
     };
     let (stop, tasks) = StopToken::new();
     // The drawers the individual stands in are mirrored before any worker runs: the content
@@ -259,12 +264,19 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),
+        follower_passes,
     )
     .await?;
+    // INSTR: every task of this node's blob workers runs in this span so a two-node log separates
+    let node = tracing::info_span!("blob_node", reader = ?config.acting.identity()); // INSTR
+    let follower_span = node.clone(); // INSTR
     let cancel = tasks.clone();
     tasks
         .spawn(async move {
-            follower.run(cancel.cancelled()).await.unwrap();
+            let run = follower.run(cancel.cancelled());
+            tracing::Instrument::instrument(run, follower_span)
+                .await
+                .unwrap(); // INSTR
         })
         .expect("the drawer follower starts before shutdown");
     let content_polled = capability.clone();
@@ -272,17 +284,19 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     let content_queue = queue.clone();
     let content_policy = policy.clone();
     let cancel = tasks.clone();
+    let poll_span = node.clone(); // INSTR
     tasks
         .spawn(async move {
-            poll_content(
+            let poll = poll_content(
                 content_docs,
                 content_polled,
                 content_queue,
                 content_policy,
                 cancel.cancelled(),
-            )
-            .await
-            .unwrap();
+            );
+            tracing::Instrument::instrument(poll, poll_span)
+                .await
+                .unwrap(); // INSTR
         })
         .expect("the content poll starts before shutdown");
     let adapter = DocumentBlobs::new(
@@ -340,13 +354,15 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         mirrors,
         policy,
     };
-    spawn_worker(&tasks, worker, queue, retention, adapter, projection);
+    spawn_worker(&tasks, worker, queue, retention, adapter, projection, node);
     Ok((workers, stop.then(mirror_stop)))
 }
 
 /// The document a row of the heads part is of ([`big_hive::heads::doc`]: the key is the bare document id).
 fn heads_document(obj: &ObjKey) -> DocId {
-    big_cabinet::hive::doc_id(big_hive::heads::doc(obj).expect("the heads part lists only heads objects"))
+    big_cabinet::hive::doc_id(
+        big_hive::heads::doc(obj).expect("the heads part lists only heads objects"),
+    )
 }
 
 fn spawn_worker(
@@ -356,6 +372,7 @@ fn spawn_worker(
     mut retention: Retention,
     adapter: DocumentBlobs,
     projection: Arc<BlobProjection>,
+    node: tracing::Span, // INSTR
 ) {
     let cancel = tasks.clone();
     let inventory_tasks = tasks.clone();
@@ -496,7 +513,7 @@ fn spawn_worker(
                 }
             }
             };
-            run.await.unwrap();
+            tracing::Instrument::instrument(run, node).await.unwrap(); // INSTR
         })
         .expect("blob worker starts before shutdown");
 }
@@ -591,7 +608,14 @@ pub(crate) async fn poll_content(
             }
             big_cabinet_core::doc::DatumEvent::Leave { .. } => false,
         });
-        tracing::info!(events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
+        tracing::info!(
+            events = page.events.len(),
+            documents = documents.len(),
+            rearm,
+            after,
+            through = page.through,
+            "INSTR blob poll_content page"
+        ); // INSTR
         queue
             .ingest(CONTENT_SOURCE, page.through, documents, rearm)
             .await?;

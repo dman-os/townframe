@@ -6,10 +6,12 @@
 //! The nodes meet the way two nodes outside a test do: the dialer holds the listener's node ticket
 //! and the listener is introduced to the dialer's contact card ([`network::link`]). Who is served
 //! what is keyhive standing, so a scenario changes standing (a member added to a drawer) and waits
-//! for the other node to read; there is no mirroring to ask for and no keyhive round to drive.
+//! for the other node to read; there is no mirroring of documents to ask for and no keyhive round
+//! to drive.
 //!
-//! Blobs are not part of the arena yet: the blob sync is the blobs lane's, and its scenarios
-//! (`add_blob`, `blob_arrives`) return to the arena with it.
+//! Of blobs the arena has only [`Cluster::mirror_blobs`], as the bytes a drawer's documents
+//! reference are mirrored by the nodes that ask for them: the blob sync is the blobs lane's, and
+//! its scenarios (`add_blob`, `blob_arrives`) return to the arena with it.
 
 use super::*;
 use big_cabinet_core::doc::BranchDoc;
@@ -486,6 +488,27 @@ impl Cluster {
     /// read it.
     pub(super) async fn admit_relay(&self, owner: usize, relay: usize, drawer: &SharedDrawer) {
         self.admit_as(owner, relay, drawer, AdmittedAs::Relay).await;
+    }
+
+    /// Node `index` asks to mirror `drawer`'s main blob inventory. Which inventories a node
+    /// mirrors is its own choice ([`big_blobs::InventoryMirrors::select_drawer`]) and nothing
+    /// makes it for a node: standing in a drawer brings its documents, and the bytes they reference
+    /// only once the node asks. Safe to call before the node follows the drawer: the selection
+    /// is kept and takes the inventory when the drawer's descriptor names it.
+    pub(super) async fn mirror_blobs(&self, index: usize, drawer: &SharedDrawer) {
+        self.node(index)
+            .core
+            .blob_workers
+            .mirrors
+            .select_drawer(
+                DocId::new(drawer.id().node().0),
+                Some(big_blobs::InventorySelection {
+                    root: big_cabinet_core::drawer::MetaRoot::Public,
+                    name: big_cabinet_core::drawer::node::MAIN_INVENTORY.into(),
+                }),
+            )
+            .await
+            .unwrap();
     }
 
     async fn admit_as(

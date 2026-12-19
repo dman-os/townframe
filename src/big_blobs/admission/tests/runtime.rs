@@ -107,3 +107,97 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
     hive.shutdown().await;
     Ok(())
 }
+
+/// Discovery holds an interest in each selected inventory, and an interest wakes for every move of
+/// the hive's Hub, whatever document it is about. An inventory is enqueued when its interest is
+/// taken. A wake that finds it as ready as it was must not enqueue it again, or the worker's read
+/// of it (a move of the Hub) is its own next wake and the node reads the inventory in a loop; and
+/// neither must one that finds it ready again with nothing new in it, which is what a document
+/// whose machine starts again looks like.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_selected_inventory_is_enqueued_once_while_nothing_in_it_moves() -> Res<()> {
+    let runtime = Arc::new(sqlite_rs::SqliteRuntime::new(Default::default()));
+    let hive = crate::test_hive::TestHive::open(&runtime, 122).await;
+    let sql = hive.sql.clone();
+    let (blobs, blobs_stop) = crate::boot(crate::Config {
+        upload_hold_grace: None,
+        storage: crate::Storage::memory().unwrap(),
+        sql: sql.clone(),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
+        namespace: Namespace {
+            namespace_id: Uuid7::new(),
+            capability: CapId::from_bytes([123; 16]),
+        },
+    })
+    .await?;
+    let inventory = hive.create_doc().await;
+    // ready before discovery sees it, so that it never becomes ready under the test
+    let held = hive
+        .hive
+        .get_doc(
+            &big_cabinet::hive::document_id(&inventory)?,
+            big_hive::OpenOptions::default(),
+        )
+        .await?;
+    held.ready().await.expect("the hive is running");
+    let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
+    let (mirrors, mirrors_stop) = InventoryMirrors::boot(
+        sql.clone(),
+        blobs.service,
+        hive.parts().await,
+        Arc::clone(&hive.hive),
+        hive.acting.clone(),
+        queue.clone(),
+    )
+    .await?;
+    let datum_set = Arc::new(
+        big_cabinet::index::DatumSetStore::new(
+            runtime.ephemeral(&[])?,
+            Arc::new(big_cabinet::SchemaRepo::open(Vec::new()).expect("the core schemas open")),
+        )
+        .await?,
+    );
+    let (policy, policy_changes) = watch::channel(0);
+    let (stop, tasks) = service_utils_rs::StopToken::new();
+    mirrors.start_discovery(&tasks, datum_set, sql.clone(), policy_changes);
+    let mut wakes = mirrors.discovery_wakes.subscribe();
+    mirrors
+        .select_inventory(inventory.clone(), "test".into())
+        .await?;
+
+    // The selection enqueued the inventory once and discovery enqueues it again when it takes its
+    // interest: the second generation is the interest being held.
+    loop {
+        let changed = queue.changed.notified();
+        if matches!(queue.next().await?, Some((_, generation)) if generation >= 2) {
+            break;
+        }
+        changed.await;
+    }
+    // Taking the interest starts a catch-up of the inventory: it is not ready until that ends,
+    // and is ready again with nothing new in it. Nothing touches the inventory after that, so it
+    // stays ready. Each move of the Hub below is waited for, so the wake of every one but the
+    // last has been handled when the loop ends: discovery has seen the inventory become ready
+    // again, and then as ready as it was.
+    held.ready().await.expect("the hive is running");
+    for _ in 0..4 {
+        hive.create_doc().await;
+        wakes.changed().await?;
+    }
+    assert_eq!(
+        queue.next().await?,
+        Some((inventory.clone(), 2)),
+        "an inventory with nothing new in it was enqueued again"
+    );
+
+    drop(held);
+    stop.stop().await;
+    mirrors_stop.stop().await;
+    blobs_stop.stop().await;
+    drop(policy);
+    hive.shutdown().await;
+    Ok(())
+}
