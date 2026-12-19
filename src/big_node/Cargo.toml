@@ -16,6 +16,11 @@ test-support = ["big_cartridges_core/test-support"]
 [dependencies]
 #
 # internal
+big_hive.workspace = true
+big_hive_iroh.workspace = true
+big_automata.workspace = true
+big_automata_rpc_core.workspace = true
+big_automata_sqlite.workspace = true
 big_blobs.workspace = true
 big_blobs_core.workspace = true
 big_cabinet.workspace = true
@@ -28,10 +33,7 @@ big_nodule.workspace = true
 big_nodule_wasm.workspace = true
 big_cartridges.workspace = true
 big_cartridges_core.workspace = true
-big_repo.workspace = true
 big_nodule_core.workspace = true
-big_sync.workspace = true
-big_sync_core.workspace = true
 method_core.workspace = true
 secrets_rs.workspace = true
 service_client_native_rs = { workspace = true, features = ["xrpc"] }
@@ -51,13 +53,20 @@ thiserror.workspace = true
 serde_json.workspace = true
 data-encoding.workspace = true
 iroh-blobs.workspace = true
-subduction_iroh.workspace = true
 tracing.workspace = true
+ed25519-dalek.workspace = true
+keyhive_sqlite.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 #
 # internal
 big_cartridges_core = { workspace = true, features = ["test-support"] }
+# The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
+big_sync_core.workspace = true
 tracing-subscriber.workspace = true
 
 #

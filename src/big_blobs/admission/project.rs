@@ -2,10 +2,12 @@ use super::*;
 use crate::BlobService;
 use crate::encrypt::TAG_CT_PREFIX;
 use crate::encrypt::TAG_PT_PREFIX;
-use big_repo::SharedBigRepo;
-use big_repo::SharedPartStore;
-use big_repo::keyhive_core::access::Access;
-use big_repo::keyhive_core::principal::identifier::Identifier;
+use crate::parts::Parts;
+use big_automata_rpc_core::ObjKey;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use iroh_blobs::BlobFormat;
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
@@ -16,21 +18,19 @@ use utils_rs::prelude::eyre;
 #[derive(Clone)]
 pub(crate) struct Projection {
     pub service: Arc<BlobService>,
-    pub parts: SharedPartStore,
-    pub repo: SharedBigRepo,
+    pub parts: Parts,
+    pub hive: Arc<Hive>,
+    pub acting: Acting,
 }
 
 impl Projection {
     pub async fn readable(&self, inventory: &DocId) -> Res<bool> {
-        let local =
-            ed25519_dalek::VerifyingKey::from_bytes(&self.repo.local_peer_id().to_bytes32()?)?;
-        let document = ed25519_dalek::VerifyingKey::from_bytes(&inventory.to_bytes32()?)?;
+        let document = Identifier::from_bytes(inventory.to_bytes32()?)?;
         Ok(self
-            .repo
-            .keyhive()
-            .agent_access_on(&Identifier::from(local), Identifier::from(document))
+            .hive
+            .agent_access_on(Identifier::from(self.acting.for_node()), document)
             .await
-            .is_some_and(|access| access >= Access::Read))
+            .is_some_and(|power| power >= Power::Read))
     }
 
     /// Publish the pair as decided at `generation`; see `Admission::publish`.
@@ -73,23 +73,19 @@ impl Projection {
                                         info.length_octets == length,
                                         "inventory pin length disagrees with verified blob size"
                                     );
-                                    projection.parts.ensure_part(part.clone()).await?;
                                     projection
                                         .parts
-                                        .set_obj_payload(
-                                            digest.into(),
+                                        .publish(
+                                            ObjKey::from(digest),
                                             serde_json::json!({"lengthOctets": length}),
+                                            part,
                                         )
-                                        .await?;
-                                    projection
-                                        .parts
-                                        .add_obj_to_parts(digest.into(), vec![part])
                                         .await?;
                                     projection.service.announce(digest).await?;
                                 } else {
                                     projection
                                         .parts
-                                        .remove_obj_from_part(digest.into(), part)
+                                        .withdraw(ObjKey::from(digest), part)
                                         .await?;
                                 }
                                 if !state.retains_bytes() {

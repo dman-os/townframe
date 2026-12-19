@@ -4,9 +4,8 @@
 #
 # `wit/deps` is gitignored, so a flake source never contains it; without this FOD a
 # sandboxed build cannot resolve `wit_bindgen::generate!` imports (wasi:*, wasmcloud:*).
-# The wash binary is pinned to the same version CI installs (v2.6.1) and downloaded
-# from the wasmCloud release; the whole output is content-addressed by `outputHash`,
-# so network access inside the builder is safe.
+# The wash binary is ./wash.nix (pinned to the version CI installs); the whole output is
+# content-addressed by `outputHash`, so network access inside the builder is safe.
 #
 # Refresh procedure when a wkg.lock or local .wit changes: set `outputHash` to
 # `lib.fakeHash`, `nix build .#wit-deps`, and copy the "got" hash back.
@@ -14,33 +13,8 @@
 let
   inherit (pkgs) lib;
   repoRoot = ../..;
-  washRelease = "v2.6.1";
-  washAsset = {
-    x86_64-linux = {
-      name = "wash-x86_64-unknown-linux-musl";
-      hash = "sha256-CuNI0aSTQIXt9WTF0nIxABr+ffKdetdqlTtCgGCxmZU=";
-    };
-    aarch64-linux = {
-      name = "wash-aarch64-unknown-linux-musl";
-      hash = "sha256-2pWmbyRanSQIDg8t4KJgq87QkqLbu2JoNKTloeTv+5I=";
-    };
-    x86_64-darwin = {
-      name = "wash-x86_64-apple-darwin";
-      hash = "sha256-NCgH6VEpo0JspV/0PltyJVunI6upIC3EUkVRfPUBMnU=";
-    };
-    aarch64-darwin = {
-      name = "wash-aarch64-apple-darwin";
-      hash = "sha256-tyiP0W9P37MtG4Hhs4IRDG6l2jQkA5QmL3cSmUt0mS8=";
-    };
-  };
-  system = pkgs.stdenv.hostPlatform.system;
-  asset =
-    washAsset.${system}
-      or (throw "no pinned wash asset for system ${system}; add one to src/nix/wit-deps.nix");
-  washFile = pkgs.fetchurl {
-    url = "https://github.com/wasmCloud/wasmCloud/releases/download/${washRelease}/${asset.name}";
-    inherit (asset) hash;
-  };
+  # the same pinned binary the dev shell carries
+  wash = import ./wash.nix { inherit pkgs; };
   # Input tree: every wkg manifest/lock plus every .wit file. Local override
   # targets (../foo/wit) resolve because the whole src/ tree is mirrored. Any
   # locally present wit/deps is irrelevant: the fetch runs with --clean, so the
@@ -56,7 +30,7 @@ pkgs.runCommand "townframe-wit-deps"
   {
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-LLKdrqHMfYujlbrFcPDl78CTQB74a9Moxe09iSCUBm0=";
+    outputHash = "sha256-flu0pXRn6Q6/IuB5nP/+lPAniE15ZKTimi75RIVfx6E=";
   }
   ''
     export HOME="$TMPDIR"
@@ -64,9 +38,7 @@ pkgs.runCommand "townframe-wit-deps"
     # The sandbox has no /etc/ssl; wash's reqwest client reads SSL_CERT_FILE
     # (verified: pointing it at an unloadable file reproduces the panic).
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-    cp ${washFile} ./wash
-    chmod +x ./wash
-    WASH="$PWD/wash"
+    WASH=${wash}/bin/wash
 
     cp -r ${witFetchInputs} tree
     chmod -R u+w tree

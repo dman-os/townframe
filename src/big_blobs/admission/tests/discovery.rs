@@ -84,7 +84,7 @@ async fn candidate(admission: &Admission, inventory: u8) -> Res<()> {
         .observe(
             &doc(inventory),
             BlobId::new([90; 32]),
-            &PeerKey::new([91; 32]),
+            &PeerKey::new(&[91; 32]),
             1,
             true,
             None,
@@ -506,7 +506,7 @@ async fn coverage_is_inventory_specific_and_never_caches_authority_or_byte_succe
         }]
     );
     admission
-        .observe(&doc(22), digest, &PeerKey::new([91; 32]), 1, true, None)
+        .observe(&doc(22), digest, &PeerKey::new(&[91; 32]), 1, true, None)
         .await?;
     publish_pairs(&admission).await?;
     assert!(admission.coverage(&doc(1)).await?.is_complete());
@@ -713,13 +713,14 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
         let state = admission
             .run(|state| Box::pin(async move { Ok(state) }))
             .await?;
-        let parts: big_repo::SharedPartStore = Arc::new(big_sync::MemoryPartStore::new());
+        let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+        let hive = crate::test_hive::TestHive::open(&runtime, 90).await;
+        let parts = hive.parts(&runtime, runtime.ephemeral(&[])?).await;
         let part = crate::workers::inventory_part(&doc(20));
-        parts.ensure_part(part.clone()).await?;
         let (started, entered) = tokio::sync::oneshot::channel();
         let (release, resume) = tokio::sync::oneshot::channel();
         let publisher = admission.clone();
-        let effects = Arc::clone(&parts);
+        let effects = parts.clone();
         let target = part.clone();
         let generation = admission.state(&doc(20), digest).await?.unwrap().generation;
         let publication = tokio::spawn(async move {
@@ -731,10 +732,7 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
                         started.send(()).unwrap();
                         resume.await?;
                         effects
-                            .set_obj_payload(digest.into(), serde_json::json!({"lengthOctets": 42}))
-                            .await?;
-                        effects
-                            .add_obj_to_parts(digest.into(), vec![target])
+                            .publish(digest.into(), serde_json::json!({"lengthOctets": 42}), target)
                             .await?;
                         Ok(true)
                     })
@@ -743,7 +741,7 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
         });
         entered.await?;
         assert_eq!(state.coverage(&doc(1)).await?.gaps, pending);
-        assert_eq!(parts.member_count(part.clone()).await?, 0);
+        assert_eq!(parts.member_count(&part).await?, 0);
         assert!(parts.obj_payload(digest.into()).await?.is_none());
         assert!(!changes.has_changed()?);
         let mut wake = Box::pin(changes.changed());
@@ -754,13 +752,13 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
         release.send(()).unwrap();
         wake.await?;
         assert!(state.coverage(&root).await?.is_complete());
-        assert_eq!(parts.member_count(part.clone()).await?, 1);
+        assert_eq!(parts.member_count(&part).await?, 1);
         assert!(admission.changed.notified().now_or_never().is_none());
         publication.await??;
         assert!(coverage.await?.is_complete());
         assert_eq!(*changes.borrow_and_update(), before + 2);
         assert!(admission.dirty().await?.is_empty());
-        assert_eq!(parts.member_count(part).await?, 1);
+        assert_eq!(parts.member_count(&part).await?, 1);
         assert_eq!(
             parts.obj_payload(digest.into()).await?,
             Some(serde_json::json!({"lengthOctets": 42}))
@@ -779,7 +777,7 @@ async fn pair_fact_commits_broadcast_but_reads_and_duplicate_receipts_are_silent
     admission.select_root(&doc(1), Some(ciphertext())).await?;
     drain(&admission, &BTreeMap::from([(doc(1), snapshot(20, &[]))])).await?;
     let digest = BlobId::new([90; 32]);
-    let peer = PeerKey::new([91; 32]);
+    let peer = PeerKey::new(&[91; 32]);
     let pins = BTreeMap::from([(digest, 42)]);
     let mut changes = admission.subscribe_changes();
     let mut subscriptions = admission.subscribe_changes();
@@ -866,7 +864,7 @@ async fn pair_fact_rollbacks_do_not_broadcast_or_acknowledge_publication() -> Re
             "authorization" => admission.authorize(&doc(20), false).await,
             "source" => {
                 admission
-                    .observe(&doc(20), digest, &PeerKey::new([91; 32]), 2, false, None)
+                    .observe(&doc(20), digest, &PeerKey::new(&[91; 32]), 2, false, None)
                     .await
             }
             "producer" => admission.produce(&doc(20), digest, "writer", true).await,

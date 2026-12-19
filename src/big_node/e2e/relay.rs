@@ -1,97 +1,54 @@
-//! A relay-access member of a drawer (ADR 038): it stores what it is sent and cannot read it.
-//! These tests pin what the node and keyhive do for a member that holds `Access::Relay`, under [`RelayPolicy`].
+//! A relay of a drawer (ADR 038, ADR 073): a node in the drawer's Relays role stores what it is
+//! sent and cannot read it. These tests pin what the node and keyhive do for such a member.
 
 use super::harness::Cluster;
 use super::harness::Topology;
 use super::*;
-use crate::peers::PolicyChoice;
-use crate::peers::RelayPolicy;
 use big_cabinet_core::doc::DocsError;
-use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::protocol::InvitePrincipal;
-use big_cabinet_core::drawer::protocol::Principal;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_hive::OpenOptions;
 use service_utils_rs::ClientError;
 
-/// The node nicknamed `relay` runs the relay policy; every other node the default one.
-fn relay_policy(nickname: &'static str) -> PolicyChoice {
-    match nickname {
-        "relay" => PolicyChoice::Custom(std::sync::Arc::new(RelayPolicy::new(Vec::new()))),
-        _ => PolicyChoice::default(),
-    }
+/// Whether `node` holds the document's history, readable or not.
+async fn holds(node: &BigNode, doc: &DocId) -> bool {
+    let document = big_cabinet::hive::document_id(doc).unwrap();
+    node.hive
+        .get_doc(node.acting.for_doc(doc), &document, OpenOptions::default())
+        .await
+        .unwrap()
+        .is_held()
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_relay_access_member_holds_a_drawer_it_cannot_read() {
-    let mut cluster = Cluster::boot_with(&["dev", "relay"], relay_policy).await;
-    // dev dials the relay, and a keyhive round runs across the link. The test hands over no
-    // contact card: the invite below resolves the relay's agent from what the connection
-    // carried.
+async fn a_relay_member_holds_a_drawer_it_cannot_read() {
+    let mut cluster = Cluster::boot(&["dev", "relay"]).await;
     cluster.connect(Topology::Pair).await;
     let drawer = cluster.share_drawer(0, &[]).await;
     let note = cluster
         .create_note(0, &drawer, "for the relay's eyes only")
         .await;
-
-    let dev = cluster.node(0);
-    let relay = cluster.node(1);
-    dev.drawers
-        .client
-        .call(
-            RequestContext::root(),
-            InvitePrincipal {
-                capability: super::blobs::drawer_cap(dev, &drawer.id).await,
-                drawer_id: drawer.id.clone(),
-                principal: Principal::Peer {
-                    peer_id: GroupKey(relay.repo.local_peer_id().to_bytes32().unwrap()),
-                },
-                access: Access::Relay,
-            },
-        )
-        .await
-        .unwrap();
-    cluster.sync_keyhive().await;
+    cluster.admit_relay(0, 1, &drawer).await;
 
     cluster
-        .until(async |cluster| {
-            cluster
-                .node(1)
-                .repo
-                .contains_sedimentree_id(note.clone())
-                .await
-                .unwrap()
-        })
+        .until(async |cluster| holds(cluster.node(1), &note).await)
         .await;
 
-    let capability = capability(
-        cluster.node(1),
+    let relay = cluster.node(1);
+    // The relay holds the document's ciphertext but stands in the drawer only as a relay, with no key for
+    // its entries: it cannot even mint a handle that reads it.
+    let minted = try_mint_capability(
+        relay,
+        Authorization::identity(relay.drawers_actor.capability),
         DocScope {
             read: DocScope::read_all([note.clone()]),
             ..DocScope::default()
         },
     )
     .await;
-    let read = cluster
-        .node(1)
-        .docs
-        .client
-        .call(
-            RequestContext::root(),
-            ReadDatums {
-                capability,
-                doc_id: note.clone(),
-                at: At::Current,
-                datums: None,
-                optimistic: false,
-            },
-        )
-        .await;
-    // The relay is not refused: it holds the document's ciphertext but has no key for its
-    // entries, so materializing never completes and a read stays pending.
     assert!(
-        matches!(read, Err(ClientError::Method(DocsError::Pending { .. }))),
-        "{read:?}"
+        matches!(minted, Err(ClientError::Method(DocsError::Denied))),
+        "{minted:?}"
     );
     cluster.stop_all().await;
 }
@@ -99,39 +56,20 @@ async fn a_relay_access_member_holds_a_drawer_it_cannot_read() {
 /// The phone is linked only to the relay, so everything it reads reaches it through the relay. Dev
 /// goes away once the phone can read, and the phone's read then holds with dev offline.
 ///
-/// Dev must not stop before the phone can read. The phone's access is more than its delegation:
-/// after the grant dev seats the phone in each document's key tree and writes a checkpoint that
-/// re-keys the history for it, both asynchronously, and the checkpoint reaches the relay as a
-/// separate sync step. The relay cannot read, so it has no way to say it holds them; the phone
-/// reading is the observable that does. Stopping dev as soon as the relay held the note's
-/// sedimentree left the phone, under load, with the history it had no key for and no peer that
-/// could produce the checkpoint.
+/// Dev must not stop before the phone can read. The phone's access is more than its delegation: the
+/// relay cannot read, so it has no way to say it holds everything the phone needs, and the phone
+/// reading is the observable that does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reads_a_drawer_through_a_relay_while_the_dev_node_is_offline() {
-    let mut cluster = Cluster::boot_with(&["dev", "relay", "phone"], relay_policy).await;
+    let mut cluster = Cluster::boot(&["dev", "relay", "phone"]).await;
     cluster.connect(Topology::Line).await;
     let drawer = cluster.share_drawer(0, &[]).await;
     let note = cluster
         .create_note(0, &drawer, "written on the dev machine")
         .await;
 
-    let dev = cluster.node(0);
-    dev.drawers
-        .client
-        .call(
-            RequestContext::root(),
-            InvitePrincipal {
-                capability: super::blobs::drawer_cap(dev, &drawer.id).await,
-                drawer_id: drawer.id.clone(),
-                principal: Principal::Peer {
-                    peer_id: GroupKey(cluster.node(1).repo.local_peer_id().to_bytes32().unwrap()),
-                },
-                access: Access::Relay,
-            },
-        )
-        .await
-        .unwrap();
-    cluster.admit(0, 2, &drawer.id, Access::Read).await;
+    cluster.admit_relay(0, 1, &drawer).await;
+    cluster.admit(0, 2, &drawer, MemberLevel::Read).await;
 
     cluster
         .until(async |cluster| cluster.read_note(2, &note).await.is_some())

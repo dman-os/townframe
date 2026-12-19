@@ -56,7 +56,9 @@ use utils_rs::prelude::eyre;
 #[derive(Clone)]
 pub struct DocumentBlobs {
     docs: Client<DocsProtocol>,
-    capability: CapId,
+    /// The docs capability the node reads and writes with. It is re-minted when the drawers it
+    /// reaches change, so each call takes the current one.
+    capability: tokio::sync::watch::Receiver<CapId>,
     store: Store,
     provider: Arc<CipherBlobProvider>,
     roots: PairRoots,
@@ -207,7 +209,7 @@ type Attempt<T> = Res<Result<T, DeferralReason>>;
 impl DocumentBlobs {
     pub fn new(
         docs: Client<DocsProtocol>,
-        capability: CapId,
+        capability: tokio::sync::watch::Receiver<CapId>,
         store: Store,
         provider: Arc<CipherBlobProvider>,
         roots: PairRoots,
@@ -378,12 +380,13 @@ impl DocumentBlobs {
         at: At,
         datums: Option<BTreeSet<DatumKey>>,
     ) -> Attempt<DatumsRead> {
+        let capability = *self.capability.borrow();
         match self
             .docs
             .call(
                 context.child(),
                 ReadDatums {
-                    capability: self.capability,
+                    capability,
                     doc_id: doc_id.clone(),
                     at,
                     datums,
@@ -406,8 +409,9 @@ impl DocumentBlobs {
     ) -> Attempt<()> {
         let mut expected = heads.clone();
         expected.sort();
+        let capability = *self.capability.borrow();
         let mut request = WriteDatums {
-            capability: self.capability,
+            capability,
             command: None,
             doc_id: doc_id.clone(),
             mode: WriteMode::IfDocUnchanged { heads: expected },

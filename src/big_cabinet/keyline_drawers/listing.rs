@@ -67,6 +67,7 @@ use sqlite_rs::Database;
 
 use super::members::OpenDrawer;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 pub mod sqlite {
     include!("listing/sqlite/gen.rs");
@@ -74,6 +75,10 @@ pub mod sqlite {
 
 /// Certificates read per [`Listing::step`].
 const PAGE: usize = 256;
+
+/// Commits a slow consumer of [`Listing::subscribe_moves`] may fall behind by before it is told to read
+/// everything again.
+const MOVES_BACKLOG: usize = 256;
 
 const DRAWER: &str = "drawer";
 const SHARED: &str = "shared";
@@ -95,6 +100,8 @@ pub struct Entry {
 pub enum ListingError {
     #[error("the listing's storage failed: {0}")]
     Storage(#[from] sqlite_rs::SqlError),
+    #[error("the index could not record the listing's move: {0}")]
+    Index(String),
 }
 
 /// What the graph says of one doc in one drawer right now: the signer that lists it, if a current
@@ -109,6 +116,15 @@ struct Verdict {
 pub struct Listing {
     hive: Arc<Hive>,
     db: Database,
+    /// Told in the transaction that writes an entry, so a poll that follows the drawer sees the
+    /// doc join or leave as a fact of the frontier ([`DatumSetStore::listing_moved`]).
+    index: Arc<DatumSetStore>,
+    /// Advances whenever the worker writes or removes a row, so a consumer of [`Self::entries`]
+    /// learns that what a drawer lists may have changed.
+    changes: tokio::sync::watch::Sender<u64>,
+    /// The docs each commit wrote or removed a row for, so a consumer that keeps something per doc
+    /// reads those and not every drawer ([`Self::subscribe_moves`]).
+    moves: tokio::sync::broadcast::Sender<Arc<[DocId]>>,
 }
 
 fn bytes(id: Identifier) -> Vec<u8> {
@@ -130,13 +146,48 @@ fn doc_id(doc: Identifier) -> DocId {
 
 impl Listing {
     /// A listing over `db`, the node's one database (the hive's own), applying its migrations.
-    pub async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, ListingError> {
+    pub async fn open(
+        hive: &Arc<Hive>,
+        db: Database,
+        index: Arc<DatumSetStore>,
+    ) -> Result<Self, ListingError> {
         db.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await?;
         Ok(Self {
             hive: Arc::clone(hive),
             db,
+            index,
+            changes: tokio::sync::watch::channel(0).0,
+            moves: tokio::sync::broadcast::channel(MOVES_BACKLOG).0,
         })
+    }
+
+    /// A signal that advances whenever a row of any drawer's listing is written or removed. The
+    /// worker is driven, not spawned ([module docs](self)), so it advances when whoever drives
+    /// [`Self::catch_up`] (every `KeylineDrawers` call that reads the listing, a consumer that
+    /// wakes on this) finds certificates it has not judged. It is a hint to re-read
+    /// [`Self::entries`], never a record of what changed.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// The docs of each commit that wrote or removed a row of a drawer's listing. A receiver that lags
+    /// is told so and reads the listing whole: the docs it missed are not named again.
+    pub fn subscribe_moves(&self) -> tokio::sync::broadcast::Receiver<Arc<[DocId]>> {
+        self.moves.subscribe()
+    }
+
+    /// The drawers that list `doc` (not delisted) now.
+    pub async fn drawers_listing(&self, doc: &DocId) -> Result<Vec<DrawerId>, ListingError> {
+        Ok(sqlite::visible_drawers_with_doc(&self.db, doc.as_bytes().to_vec())
+            .await?
+            .into_iter()
+            .map(|drawer| {
+                DrawerId::new(GroupKey(
+                    drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+                ))
+            })
+            .collect())
     }
 
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
@@ -299,6 +350,7 @@ impl Listing {
         let doc = Identifier::from_bytes(doc.to_bytes32().expect("a doc id is 32 bytes"))
             .expect("a doc id is a valid key");
         sqlite::dismiss_lapsed(&self.db, bytes(node(drawer.node())), bytes(doc)).await?;
+        self.changes.send_modify(|changes| *changes += 1);
         Ok(())
     }
 
@@ -405,8 +457,10 @@ impl Listing {
         at: u64,
         cursor: Option<u64>,
     ) -> Result<(), ListingError> {
-        let tx = self.db.begin_write().await?;
+        let mut moved = Vec::new();
+        let mut tx = self.db.begin_write().await?;
         for verdict in verdicts {
+            let doc_id = doc_id(verdict.doc);
             let (drawer, doc) = (verdict.drawer, bytes(verdict.doc));
             let before = sqlite::entry(&tx, drawer.clone(), doc.clone()).await?;
             let (kind, state, signer, lapsed_at) = match (verdict.listed, before) {
@@ -436,18 +490,33 @@ impl Listing {
                 &tx,
                 drawer,
                 doc,
+                doc_id.to_string(),
                 kind.to_owned(),
                 state.to_owned(),
                 signer,
                 lapsed_at,
             )
             .await?;
+            moved.push(doc_id);
+        }
+        let written = !moved.is_empty();
+        if written {
+            self.index
+                .listing_moved(&mut tx, moved.iter().cloned())
+                .await
+                .map_err(|error| ListingError::Index(format!("{error:#}")))?;
         }
         if let Some(cursor) = cursor {
             sqlite::set_position(&tx, i64::try_from(cursor).expect("a cursor fits an integer"))
                 .await?;
         }
         tx.commit().await?;
+        if written {
+            self.index.listing_committed();
+            self.changes.send_modify(|changes| *changes += 1);
+            // Whoever follows the moves is not owed one: with no receiver there is nobody to tell.
+            drop(self.moves.send(moved.into()));
+        }
         Ok(())
     }
 }
@@ -537,7 +606,9 @@ mod tests {
         let shared = open.descriptor().role(&RoleKind::Shared).unwrap();
         let drawer_node = node(reference.drawer.node());
 
-        let listing = Listing::open(&hive, db).await.unwrap();
+        let listing = Listing::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap();
         listing.track(&open).await.unwrap();
         assert!(listed(&listing, reference.drawer).await.is_empty());
 

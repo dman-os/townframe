@@ -184,11 +184,11 @@ mod library {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_node_id_is_the_repos_peer_id() {
+    async fn the_node_id_is_the_hive_individual() {
         let (_tmp, dir) = new_node().await;
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         let booted = Booted::boot(&dir, lock, LockRole::Command).await.unwrap();
-        let peer = booted.node.repo.local_peer_id().to_bytes32().unwrap();
+        let peer = booted.node.contact_card().await.id().to_bytes();
         assert_eq!(
             dir.settings().unwrap().node_id(),
             data_encoding::HEXLOWER.encode(&peer)

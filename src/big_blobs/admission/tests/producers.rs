@@ -8,12 +8,11 @@ async fn state() -> Res<State> {
         "CREATE TABLE big_blobs_writer_claims (
              doc_id TEXT NOT NULL
            , drawer_id TEXT NOT NULL
-           , root TEXT NOT NULL CHECK (root IN ('public', 'sensitive'))
            , name TEXT NOT NULL
            , inventory_id TEXT NOT NULL
            , digest TEXT NOT NULL
            , length_octets INTEGER NOT NULL
-           , PRIMARY KEY (doc_id, drawer_id, root, name, inventory_id, digest)
+           , PRIMARY KEY (doc_id, drawer_id, name, inventory_id, digest)
          ) STRICT",
         (),
     )
@@ -25,7 +24,7 @@ async fn insert_claim(
     state: &State,
     inventory: &DocId,
     digest: BlobId,
-    [document, drawer, root, name]: [&str; 4],
+    [document, drawer, name]: [&str; 3],
 ) -> Res<()> {
     state
         .sql
@@ -33,16 +32,14 @@ async fn insert_claim(
             "INSERT INTO big_blobs_writer_claims (
                  doc_id
                , drawer_id
-               , root
                , name
                , inventory_id
                , digest
                , length_octets
-             ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 document,
                 drawer,
-                root,
                 name,
                 inventory.to_string(),
                 digest.to_string(),
@@ -79,12 +76,11 @@ async fn producer_refresh_preserves_each_source_identity_and_unrelated_pairs() -
     let other_document = DocId::new([116; 32]).to_string();
     let drawer = DocId::new([117; 32]).to_string();
     let other_drawer = DocId::new([118; 32]).to_string();
-    let sources: [[&str; 4]; 5] = [
-        [&document, &drawer, "public", "slot:\"one\"\\two\n"],
-        [&other_document, &drawer, "public", "slot:\"one\"\\two\n"],
-        [&document, &other_drawer, "public", "slot:\"one\"\\two\n"],
-        [&document, &drawer, "sensitive", "slot:\"one\"\\two\n"],
-        [&document, &drawer, "public", "another-slot"],
+    let sources: [[&str; 3]; 4] = [
+        [&document, &drawer, "slot:\"one\"\\two\n"],
+        [&other_document, &drawer, "slot:\"one\"\\two\n"],
+        [&document, &other_drawer, "slot:\"one\"\\two\n"],
+        [&document, &drawer, "another-slot"],
     ];
     for source in sources {
         insert_claim(&state, &inventory, digest, source).await?;
@@ -101,19 +97,18 @@ async fn producer_refresh_preserves_each_source_identity_and_unrelated_pairs() -
         .map(serde_json::to_string)
         .collect::<Result<BTreeSet<_>, _>>()?;
     assert_eq!(owners(&state, &inventory, digest).await?, expected);
-    for (index, source @ [document, drawer, root, name]) in sources.into_iter().enumerate() {
+    for (index, source @ [document, drawer, name]) in sources.into_iter().enumerate() {
         state
             .sql
             .execute(
                 "DELETE FROM big_blobs_writer_claims
                   WHERE inventory_id = ? AND digest = ?
-                    AND doc_id = ? AND drawer_id = ? AND root = ? AND name = ?",
+                    AND doc_id = ? AND drawer_id = ? AND name = ?",
                 (
                     inventory.to_string(),
                     digest.to_string(),
                     document,
                     drawer,
-                    root,
                     name,
                 ),
             )
@@ -144,7 +139,7 @@ async fn producer_no_op_refresh_preserves_attempt_and_does_not_rearm_or_notify()
         &state,
         &inventory,
         digest,
-        [&document, &drawer, "public", "slot"],
+        [&document, &drawer, "slot"],
     )
     .await?;
     state.select(&inventory, "mirror", true).await?;
@@ -153,7 +148,7 @@ async fn producer_no_op_refresh_preserves_attempt_and_does_not_rearm_or_notify()
         .pins(&inventory, 1, &BTreeMap::from([(digest, 42)]), true)
         .await?;
     state
-        .observe(&inventory, digest, &PeerKey::new([123; 32]), 1, true, None)
+        .observe(&inventory, digest, &PeerKey::new(&[123; 32]), 1, true, None)
         .await?;
     let mut changes = state.changes.subscribe();
     state.refresh_producers(&inventory).await?;

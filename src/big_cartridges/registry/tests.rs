@@ -458,3 +458,17 @@ async fn unavailable_pinned_heads_are_unreadable_until_they_arrive() {
         Some(&json!("ready"))
     );
 }
+
+#[test]
+fn a_rejected_write_of_the_registrys_own_fails_fast() {
+    let read = |datum| DatumsRead {
+        datums: BTreeMap::from([(identity_key(), datum)]),
+        heads: Vec::new(),
+    };
+    assert!(refuse_rejected(&read(accepted(json!({})))).is_ok());
+    let error = refuse_rejected(&read(DatumRead::Rejected {
+        reason: "attribution issuer does not match the expected issuer".into(),
+    }))
+    .unwrap_err();
+    assert!(matches!(&error, CartridgesError::Storage(message) if message.contains("rejected")));
+}

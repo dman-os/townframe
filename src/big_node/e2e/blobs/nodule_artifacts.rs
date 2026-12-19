@@ -45,7 +45,6 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();

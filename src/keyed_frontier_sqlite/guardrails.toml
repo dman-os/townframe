@@ -1,0 +1,9 @@
+version = 1
+role = "runtime"
+dependency_reason = "A keyed frontier on SQLite: the datum-set index and the blob projection keep their revisioned projections in it."
+allowed_dependencies = [
+    "big_sync_core",
+    "sqlite_rs",
+    "utils_rs",
+]
+allow_external_api_types = false

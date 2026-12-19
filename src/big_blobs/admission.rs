@@ -1,7 +1,7 @@
 use big_blobs_core::BlobId;
 use big_cabinet_core::DocId;
-use big_sync_core::PartKey;
-use big_sync_core::PeerKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use sqlite_rs::Database;
 use sqlite_rs::Tx;
 use std::collections::BTreeMap;
@@ -22,6 +22,7 @@ pub use discovery::CoverageGap;
 pub(crate) use discovery::DrawerSnapshot;
 pub use discovery::InventorySelection;
 pub use runtime::InventoryMirrors;
+pub use runtime::RouteSink;
 
 pub(crate) use coordinator::Admission;
 
@@ -502,7 +503,7 @@ impl State {
             sqlite::queries::source_peers(&tx, inventory.to_string(), digest.to_string()).await?;
         let Some(peer) = sources
             .into_iter()
-            .map(PeerKey::new)
+            .map(|bytes| PeerKey::new(&bytes))
             .find(|peer| peers.is_none_or(|peers| peers.contains(peer)))
         else {
             tx.rollback().await?;

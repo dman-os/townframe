@@ -6,7 +6,6 @@
 //! is what lets it keep serving that content after a synced write changes the datum.
 
 use crate::sqlite;
-use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Revision;
@@ -30,31 +29,6 @@ pub(crate) async fn migrate(database: &Database) -> Result<(), CartridgesError> 
         .apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
         .await
         .map_err(storage)
-}
-
-pub(crate) async fn registry_drawer(
-    database: &Database,
-) -> Result<Option<DrawerId>, CartridgesError> {
-    let transaction = database.begin_read().await.map_err(storage)?;
-    let drawer = sqlite::registry_drawer(&transaction)
-        .await
-        .map_err(storage)?;
-    Ok(drawer.map(|drawer| {
-        drawer
-            .parse()
-            .expect("the registry drawer id this node stored is a doc id")
-    }))
-}
-
-pub(crate) async fn set_registry_drawer(
-    database: &Database,
-    drawer: &DrawerId,
-) -> Result<(), CartridgesError> {
-    let transaction = database.begin_write().await.map_err(storage)?;
-    sqlite::set_registry_drawer(&transaction, drawer.to_string())
-        .await
-        .map_err(storage)?;
-    transaction.commit().await.map_err(storage)
 }
 
 pub(crate) async fn first_seen(

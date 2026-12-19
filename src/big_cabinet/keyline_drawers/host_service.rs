@@ -17,9 +17,12 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::AddInventory;
+use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -63,6 +66,7 @@ use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
 use crate::hive::Acting;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 /// What the service is made of.
 pub struct DrawerHostConfig {
@@ -73,6 +77,9 @@ pub struct DrawerHostConfig {
     pub authority: Client<AuthorityProtocol>,
     /// The namespace this service mints its handles in.
     pub namespace: Namespace,
+    /// The node's datum-set index: a doc joining or leaving a drawer is recorded in its frontier,
+    /// which is how a poll that follows a drawer learns of it.
+    pub index: Arc<DatumSetStore>,
 }
 
 #[derive(Clone)]
@@ -170,7 +177,7 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawerHostError {
         }
         HostError::NotADoc(doc) => DrawerHostError::InvalidDoc(doc.clone()),
         HostError::Storage(_)
-        | HostError::Listing(ListingError::Storage(_))
+        | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
         | HostError::Doc(_) => DrawerHostError::Failed(error.to_string()),
@@ -192,10 +199,12 @@ struct Caller {
 }
 
 impl Caller {
-    /// A scoped handle may name only the drawers its scope lists.
-    fn names(&self, drawer: DrawerId) -> Result<(), DrawerHostError> {
+    /// A scoped handle may name only the drawers its scope lists, and act on one only at the level
+    /// the scope gives it: `Read` to open, `Write` to put docs, `Admin` to change members, links and
+    /// the listing.
+    fn names(&self, drawer: DrawerId, needs: DrawerAccess) -> Result<(), DrawerHostError> {
         match &self.authority {
-            DomainAuthority::Scoped(scope) if !scope.drawers.contains(&drawer) => {
+            DomainAuthority::Scoped(scope) if scope.drawers.get(&drawer) < Some(&needs) => {
                 Err(DrawerHostError::Denied)
             }
             _ => Ok(()),
@@ -215,13 +224,14 @@ impl DrawerHostService {
         &self,
         context: &RequestContext,
         metadata: &HttpMetadata,
-        capability: CapId,
+        capability: Option<CapId>,
     ) -> Result<Caller, DrawerHostError> {
-        let invocation: Invocation<HostScope> = self
-            .capabilities
-            .resolve(context, metadata, capability)
-            .await
-            .map_err(authority_error)?;
+        let invocation: Invocation<HostScope> = match capability {
+            Some(capability) => self.capabilities.resolve(context, metadata, capability).await,
+            // no handle: the request's own credential, which is how the operator calls
+            None => self.capabilities.minter(context, metadata, None).await,
+        }
+        .map_err(authority_error)?;
         Ok(Caller {
             individual: self.acting.for_invocation(&invocation.signer),
             authority: invocation.authority,
@@ -266,7 +276,7 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: CreateDrawer,
     ) -> Result<DrawerRef, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.may_create()?;
         let reference = self
             .drawers
@@ -286,7 +296,7 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: DefaultDrawer,
     ) -> Result<DrawerRef, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.may_create()?;
         self.drawers
             .default_drawer(caller.individual)
@@ -300,14 +310,14 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: ListDrawers,
     ) -> Result<DrawerViews, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
         let mut drawers = self
             .drawers
             .list_drawers(caller.individual)
             .await
             .map_err(|error| host_error(error, None))?;
         if let DomainAuthority::Scoped(scope) = &caller.authority {
-            drawers.retain(|view| scope.drawers.contains(&view.drawer.drawer));
+            drawers.retain(|view| scope.drawers.contains_key(&view.drawer.drawer));
         }
         Ok(DrawerViews { drawers })
     }
@@ -318,8 +328,8 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: KnowDrawer,
     ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Write)?;
         self.drawers
             .know(caller.individual, params.drawer.clone(), params.realm_default)
             .await
@@ -332,8 +342,8 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: DismissDrawer,
     ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer, DrawerAccess::Write)?;
         self.drawers
             .dismiss(caller.individual, params.drawer)
             .await
@@ -346,8 +356,8 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: PutDoc,
     ) -> Result<AddedDoc, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.request.drawer.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.request.drawer.drawer, DrawerAccess::Write)?;
         let drawer = params.request.drawer.clone();
         self.drawers
             .add_doc(caller.individual, params.request)
@@ -361,8 +371,8 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: ChangeMembers,
     ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
             .get(caller.individual, params.drawer.clone())
@@ -385,6 +395,8 @@ impl DrawerHostService {
                 open.add_member_manager(individual_key(who)?).await
             }
             MemberChange::RemoveMemberManager { who } => open.rotate(individual_key(who)?).await,
+            MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
+            MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
         };
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }
@@ -395,8 +407,8 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: ChangeLinks,
     ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
             .get(caller.individual, params.drawer.clone())
@@ -409,7 +421,7 @@ impl DrawerHostService {
                 level,
                 through_links,
             } => {
-                caller.names(parent)?;
+                caller.names(parent, DrawerAccess::Read)?;
                 open.include(parent, level, through_links).await
             }
             LinkChange::Cut {
@@ -420,14 +432,34 @@ impl DrawerHostService {
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }
 
+    async fn add_inventory(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: AddInventory,
+    ) -> Result<AddedInventory, DrawerHostError> {
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        let mut open = self
+            .drawers
+            .get(caller.individual, params.drawer.clone())
+            .await
+            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        let doc = open
+            .add_inventory(&params.name)
+            .await
+            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+        Ok(AddedInventory { doc })
+    }
+
     async fn change_listing(
         &self,
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: ChangeListing,
     ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer)?;
+        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let open = self
             .drawers
             .get(caller.individual, params.drawer.clone())
@@ -475,6 +507,7 @@ handle! {
     ChangeMembers => (), change_members;
     ChangeLinks => (), change_links;
     ChangeListing => (), change_listing;
+    AddInventory => AddedInventory, add_inventory;
 }
 
 service_utils_rs::bind_service_protocol! {
@@ -489,7 +522,8 @@ service_utils_rs::bind_service_protocol! {
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
             ChangeLinks(ChangeLinks),
-            ChangeListing(ChangeListing)
+            ChangeListing(ChangeListing),
+            AddInventory(AddInventory)
         }
         stream {}
     }
@@ -508,7 +542,7 @@ pub async fn boot_host(
     );
     let namespace_stop = capabilities.stop_token();
     let drawers = Arc::new(
-        KeylineDrawers::open(&config.hive, config.db)
+        KeylineDrawers::open(&config.hive, config.db, config.index)
             .await
             .map_err(|error| host_error(error, None))?,
     );
@@ -554,7 +588,7 @@ mod tests {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
         let (authority, authority_stop) =
-            crate::authority::boot(&secrets, "test-node", runtime.ephemeral(&[]).unwrap())
+            crate::authority::boot(&secrets, "test-node", [7; 32], runtime.ephemeral(&[]).unwrap())
                 .await
                 .unwrap();
         let actor = authority
@@ -576,6 +610,7 @@ mod tests {
             .unwrap();
         let (service, stop) = boot_host(DrawerHostConfig {
             hive: Arc::clone(&hive),
+            index: crate::keyline_drawers::test_hive::index(&db).await,
             db,
             acting: Acting::node(who[0]),
             authority: authority.client.clone(),
@@ -595,7 +630,10 @@ mod tests {
                     operator.metadata(),
                     MintHostCapability {
                         capability: None,
-                        scope: HostScope { drawers: drawers.into_iter().collect(), create },
+                        scope: HostScope {
+                            drawers: drawers.into_iter().map(|drawer| (drawer, DrawerAccess::Admin)).collect(),
+                            create,
+                        },
                         rights: Rights::USE | Rights::NARROW,
                         subject: None,
                     },
@@ -608,11 +646,11 @@ mod tests {
         let creator = mint(Vec::new(), true).await;
         let as_creator = Authorization::identity(creator);
         let default = client
-            .call_with(call(), as_creator.metadata(), DefaultDrawer { capability: creator })
+            .call_with(call(), as_creator.metadata(), DefaultDrawer { capability: Some(creator) })
             .await
             .unwrap();
         let again = client
-            .call_with(call(), as_creator.metadata(), DefaultDrawer { capability: creator })
+            .call_with(call(), as_creator.metadata(), DefaultDrawer { capability: Some(creator) })
             .await
             .unwrap();
         assert_eq!(default, again, "the call's individual owns one default drawer");
@@ -620,16 +658,23 @@ mod tests {
             .call_with(
                 call(),
                 as_creator.metadata(),
-                CreateDrawer { capability: creator, accepts: None },
+                CreateDrawer { capability: Some(creator), accepts: None },
             )
             .await
             .unwrap();
+
+        // the operator's own credential lists everything the acting individual stands in, with no handle
+        let everything = client
+            .call_with(call(), operator.metadata(), ListDrawers { capability: None })
+            .await
+            .unwrap();
+        assert_eq!(everything.drawers.len(), 2);
 
         // a handle narrowed to one drawer names it and sees it; the individual acting is the node's
         let handle = mint(vec![default.drawer], false).await;
         let as_handle = Authorization::identity(handle);
         let listed = client
-            .call_with(call(), as_handle.metadata(), ListDrawers { capability: handle })
+            .call_with(call(), as_handle.metadata(), ListDrawers { capability: Some(handle) })
             .await
             .unwrap();
         assert_eq!(listed.drawers.len(), 1, "the other drawer is not in scope");
@@ -690,7 +735,7 @@ mod tests {
             .call_with(
                 call(),
                 as_handle.metadata(),
-                CreateDrawer { capability: handle, accepts: None },
+                CreateDrawer { capability: Some(handle), accepts: None },
             )
             .await;
         assert!(matches!(created, Err(ClientError::Method(DrawerHostError::Denied))), "{created:?}");
@@ -707,6 +752,54 @@ mod tests {
             )
             .await;
         assert!(wider.is_err(), "{wider:?}");
+
+        // a read-level handle lists and opens the drawer but puts no doc in it and changes no members
+        let reader = client
+            .call_with(
+                call(),
+                operator.metadata(),
+                MintHostCapability {
+                    capability: None,
+                    scope: HostScope {
+                        drawers: [(default.drawer, DrawerAccess::Read)].into(),
+                        create: false,
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap()
+            .capability_id;
+        let as_reader = Authorization::identity(reader);
+        let listed = client
+            .call_with(call(), as_reader.metadata(), ListDrawers { capability: Some(reader) })
+            .await
+            .unwrap();
+        assert_eq!(listed.drawers.len(), 1);
+        let put = client
+            .call_with(
+                call(),
+                as_reader.metadata(),
+                PutDoc {
+                    capability: reader,
+                    request: big_cabinet_core::drawer::views::AddDoc { drawer: default.clone(), doc: None },
+                },
+            )
+            .await;
+        assert!(matches!(put, Err(ClientError::Method(DrawerHostError::Denied))), "{put:?}");
+        let members = client
+            .call_with(
+                call(),
+                as_reader.metadata(),
+                ChangeMembers {
+                    capability: reader,
+                    drawer: default.clone(),
+                    change: MemberChange::RemoveMember { who: bob },
+                },
+            )
+            .await;
+        assert!(matches!(members, Err(ClientError::Method(DrawerHostError::Denied))), "{members:?}");
 
         drop(service);
         stop.stop().await;

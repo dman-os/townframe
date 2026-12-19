@@ -108,6 +108,12 @@ pub trait DocAccess: Send + Sync + 'static {
         })
     }
 
+    /// Brings what the policy knows of drawer membership up to date, for a reader that is about to
+    /// ask what a drawer lists. A policy with no drawers has nothing to catch up.
+    fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// A watch receiver that ticks whenever drawer membership or standing grants change, or `None`
     /// when the policy has no drawer membership changes to report.
     fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
