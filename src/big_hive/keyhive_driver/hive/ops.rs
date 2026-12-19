@@ -207,7 +207,7 @@ where
 /// `IsKnownAgent` is the one read the trait implementation makes by loading the agent as a
 /// document too; here a document is known by Keyline's subjects, which cover every one the
 /// store holds.
-pub(super) async fn serve<D, S, R>(
+pub(in crate::keyhive_driver) async fn serve<D, S, R>(
     keyhive: &Kh<D, S, R>,
     request: ServeRequest,
 ) -> Result<Served, Fail>
@@ -467,4 +467,42 @@ where
         membership(keyhive, Membership::Add { who, resource, can }).await?;
     }
     Ok(founded)
+}
+
+/// The ephemeral key of `doc` for the epoch `epoch` encodes, or for the current epoch if it is
+/// `None`, as [`codec::encode_epoch_key`] writes it; `None` if keyhive holds no secret for it. A
+/// read of keyhive that changes none of its CGKA.
+pub(in crate::keyhive_driver) async fn epoch_key<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    doc: DocumentId,
+    epoch: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let asked = epoch.map(|bytes| {
+        super::super::codec::EpochId::from_bytes(
+            bytes
+                .try_into()
+                .expect("the handle encodes an epoch as 64 bytes"),
+        )
+        .to_keyhive()
+    });
+    let keyed = match asked {
+        None => keyhive.ephemeral_key(doc).await,
+        Some(epoch) => keyhive
+            .ephemeral_key_for(doc, &epoch)
+            .await
+            .map(|key| key.map(|key| (epoch, key))),
+    };
+    match keyed {
+        Ok(keyed) => {
+            Ok(keyed.map(|(epoch, key)| super::super::codec::encode_epoch_key(&epoch, &key)))
+        }
+        // the machine hydrates before it asks, so a document that is not loaded is a bug of the
+        // machine's, and anything else is the store failing; keyhive refuses nothing here
+        Err(error) => Err(super::fault(error)),
+    }
 }

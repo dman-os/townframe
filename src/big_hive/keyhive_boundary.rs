@@ -42,6 +42,16 @@
 //! [`Command::Decrypted`]. It holds the shared lock only while the call is out, because it
 //! prepares nothing that a later commit settles.
 //!
+//! **Ephemeral keys** (shared lock) are read the same way: [`KeyhiveBoundary::epoch_key`] hydrates
+//! the document, issues [`Command::EpochKey`] and answers [`Command::EpochKeyed`]. The key an
+//! ephemeral message is sealed under comes from the document's group secret, so a sender asks for
+//! the current epoch (`None`) and a receiver for the epoch a message names. The call reads keyhive
+//! and changes none of its CGKA, so it prepares nothing and holds the lock only while out. The
+//! answer is `None` when keyhive holds no key for the epoch, which is how a document that has had
+//! no write since its last membership change reads: not an error, and no rotation (a rotation is
+//! a CGKA operation and commits with a write). The model's decryption slot stands for either
+//! read, since the machine treats them alike.
+//!
 //! **Serving** (shared lock) is how a peer's keyhive round reads our keyhive: [`KeyhiveBoundary::serve`]
 //! carries a typed [`ServeRequest`] (one variant per read of `subduction_keyhive`'s `KeyhiveAccess`:
 //! the events an agent is sent, whether an agent is known, the counts, our signature, our contact
@@ -149,7 +159,7 @@
 //! 4. **Notifications are targeted and once.** A [`Command::Notify`] goes only to a connected
 //!    session, only with events the latest Keyline answer granted it, never with an event from
 //!    that session, and no event goes to a session twice.
-//! 5. **Hydrate before use.** Every [`Command::Encrypt`], [`Command::Decrypt`] and
+//! 5. **Hydrate before use.** Every [`Command::Encrypt`], [`Command::Decrypt`], [`Command::EpochKey`] and
 //!    [`Command::ApplyEncrypt`] names a document that is loaded.
 //! 6. **The prekey floor is restored.** A `Run` issued with the level below the floor carries
 //!    `refill`, so the next locked operation restores the floor.
@@ -351,6 +361,7 @@ pub enum Step {
     Hydrate,
     Encrypt,
     Decrypt,
+    EpochKey,
     Serve,
     Apply,
     Begin,
@@ -380,6 +391,15 @@ pub enum Command {
         call: CallId,
         doc: DocId,
         payload: Vec<u8>,
+    },
+    /// Read a document's ephemeral key: the key of the epoch named by `epoch` (the machine does
+    /// not look inside), or of the current epoch if it is `None`. A read of keyhive that changes
+    /// none of it, so it holds the shared lock while out like a decryption. Answer:
+    /// [`KeyhiveBoundary::epoch_keyed`].
+    EpochKey {
+        call: CallId,
+        doc: DocId,
+        epoch: Option<Vec<u8>>,
     },
     /// Serve a read of a peer's round. Holds the shared lock while out. Answer:
     /// [`KeyhiveBoundary::served`].
@@ -432,6 +452,13 @@ pub enum Command {
     Decrypted {
         call: CallId,
         outcome: Outcome<Vec<u8>>,
+    },
+    /// The answer to a [`KeyhiveBoundary::epoch_key`]: the key and its epoch as the driver
+    /// encodes them, or `None` when keyhive holds no key for the epoch (not an error: the caller
+    /// has none yet, or never will).
+    EpochKeyed {
+        call: CallId,
+        outcome: Outcome<Option<Vec<u8>>>,
     },
     /// The answer to a [`KeyhiveBoundary::serve`].
     Served {
@@ -522,6 +549,7 @@ struct Token {
 enum Work {
     Encrypt(Vec<Vec<u8>>),
     Decrypt(Vec<u8>),
+    EpochKey(Option<Vec<u8>>),
 }
 
 struct Request {
@@ -581,6 +609,8 @@ pub struct KeyhiveBoundary {
     /// Decryptions out, by their call: the request's call (which the answer echoes) and the
     /// document.
     decrypting: BTreeMap<CallId, (CallId, DocId)>,
+    /// Epoch-key reads out, as `decrypting` holds decryptions.
+    keying: BTreeMap<CallId, (CallId, DocId)>,
     /// Serves asked for and not yet issued, with the asker's call.
     serving_held: VecDeque<(CallId, ServeRequest)>,
     /// Serves out, by their call: the asker's call, which the answer echoes.
@@ -617,6 +647,7 @@ impl KeyhiveBoundary {
             tokens: BTreeMap::new(),
             held: VecDeque::new(),
             decrypting: BTreeMap::new(),
+            keying: BTreeMap::new(),
             serving_held: VecDeque::new(),
             serving: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -659,6 +690,20 @@ impl KeyhiveBoundary {
             call,
             doc,
             work: Work::Decrypt(payload),
+        });
+    }
+
+    /// Read the ephemeral key of `doc` for the epoch `epoch` names, or the current one if `None`.
+    /// The caller's `call` is echoed by the [`Command::EpochKeyed`] answer, which is all the answer
+    /// is routed by, so the caller keeps its calls unique.
+    pub fn epoch_key(&mut self, call: CallId, doc: DocId, epoch: Option<Vec<u8>>) {
+        if self.trapped {
+            return;
+        }
+        self.held.push_back(Request {
+            call,
+            doc,
+            work: Work::EpochKey(epoch),
         });
     }
 
@@ -811,6 +856,7 @@ impl KeyhiveBoundary {
             && self.active.is_none()
             && self.tokens.is_empty()
             && self.decrypting.is_empty()
+            && self.keying.is_empty()
             && self.serving_held.is_empty()
             && self.serving.is_empty()
             && self.refill_due.is_none()

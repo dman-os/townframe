@@ -171,6 +171,9 @@ struct Rig {
     hydrating: BTreeMap<usize, CallId>,
     encrypting: BTreeMap<usize, CallId>,
     decrypting: Option<CallId>,
+    /// The read out is an epoch-key read (the model's decryption slot stands for either, and the
+    /// replay alternates which one it asks).
+    reading_key: bool,
     serving: Option<CallId>,
     /// The document the locked operation asked for founds, while it is out.
     founding: Option<u64>,
@@ -210,6 +213,7 @@ impl Rig {
             hydrating: BTreeMap::new(),
             encrypting: BTreeMap::new(),
             decrypting: None,
+            reading_key: false,
             serving: None,
             founding: None,
             applying: BTreeMap::new(),
@@ -281,11 +285,20 @@ impl Rig {
             })
             .collect();
         let held_decrypt = self.m.held.iter().find_map(|request| match &request.work {
-            Work::Decrypt(_) => Some(request.doc),
+            Work::Decrypt(_) | Work::EpochKey(_) => Some(request.doc),
             Work::Encrypt(_) => None,
         });
-        assert!(self.m.decrypting.len() <= 1, "one decryption at a time");
-        let out_decrypt = self.m.decrypting.values().next().map(|(_, doc)| *doc);
+        assert!(
+            self.m.decrypting.len() + self.m.keying.len() <= 1,
+            "one decryption at a time"
+        );
+        let out_decrypt = self
+            .m
+            .decrypting
+            .values()
+            .chain(self.m.keying.values())
+            .next()
+            .map(|(_, doc)| *doc);
         let dec = match (held_decrypt, out_decrypt) {
             (None, None) => "free".to_string(),
             (Some(doc), None) => format!("held@{doc}"),
@@ -435,7 +448,7 @@ impl Rig {
                 .m
                 .held
                 .iter()
-                .all(|r| !matches!(r.work, Work::Decrypt(_)))
+                .all(|r| !matches!(r.work, Work::Decrypt(_) | Work::EpochKey(_)))
                 && self.decrypting.is_none()
             {
                 for doc in 0..self.shape.docs {
@@ -539,7 +552,11 @@ impl Rig {
             }
             "req_dec" => {
                 let call = self.fresh_call();
-                self.m.decrypt(call, doc, vec![DECRYPT_PAYLOAD]);
+                if call.is_multiple_of(2) {
+                    self.m.decrypt(call, doc, vec![DECRYPT_PAYLOAD]);
+                } else {
+                    self.m.epoch_key(call, doc, Some(vec![DECRYPT_PAYLOAD]));
+                }
             }
             "req_srv" => {
                 let call = self.fresh_call();
@@ -604,7 +621,11 @@ impl Rig {
             }
             "decrypt" => {
                 let call = self.decrypting.take().unwrap();
-                self.m.decrypted(call, Self::ended(res, vec![]));
+                if self.reading_key {
+                    self.m.epoch_keyed(call, Self::ended(res, None));
+                } else {
+                    self.m.decrypted(call, Self::ended(res, vec![]));
+                }
             }
             "apply" => {
                 let call = self.applying.remove(&slot).unwrap();
@@ -718,6 +739,13 @@ impl Rig {
             Command::Decrypt { call, doc, payload } => {
                 assert_eq!(payload, [DECRYPT_PAYLOAD]);
                 self.decrypting = Some(call);
+                self.reading_key = false;
+                json!({"kind": "Decrypt", "doc": doc})
+            }
+            Command::EpochKey { call, doc, epoch } => {
+                assert_eq!(epoch, Some(vec![DECRYPT_PAYLOAD]));
+                self.decrypting = Some(call);
+                self.reading_key = true;
                 json!({"kind": "Decrypt", "doc": doc})
             }
             Command::ApplyEncrypt { call, token } => {
@@ -764,6 +792,11 @@ impl Rig {
                 Outcome::Failed => json!({"kind": "Decrypted", "arg": "failed"}),
                 other => panic!("a decryption never answers {other:?}"),
             },
+            Command::EpochKeyed { outcome, .. } => match outcome {
+                Outcome::Done(_) => json!({"kind": "Decrypted", "arg": "done"}),
+                Outcome::Failed => json!({"kind": "Decrypted", "arg": "failed"}),
+                other => panic!("an epoch-key read never answers {other:?}"),
+            },
             Command::Serve { call, request } => {
                 assert_eq!(request, ServeRequest::TotalOps);
                 self.serving = Some(call);
@@ -774,7 +807,15 @@ impl Rig {
                 Outcome::Failed => json!({"kind": "Served", "arg": "failed"}),
                 other => panic!("a serve never answers {other:?}"),
             },
-            Command::Trap { during } => json!({"kind": "Trap", "arg": format!("{during:?}")}),
+            // an epoch-key read is the model's decryption slot
+            Command::Trap { during } => {
+                let step = if during == Step::EpochKey {
+                    Step::Decrypt
+                } else {
+                    during
+                };
+                json!({"kind": "Trap", "arg": format!("{step:?}")})
+            }
             other
             @ (Command::Eligible { .. } | Command::Notify { .. } | Command::Cancel { .. }) => {
                 panic!("the model has no peers: {other:?}")

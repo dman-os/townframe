@@ -424,13 +424,13 @@ blitz-dom = "=0.3.0-beta.4"
 # version) resolve to the fork's `townframe-changes` tip, which `big_hive` names directly. One
 # source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound. `big_repo`
 # takes the older keyhive by git rev and is unaffected.
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
-beekem = { git = "https://github.com/dman-os/keyhive", rev = "d0e93acda5ed98764b726620762cbafd5975e387" }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
+beekem = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
 # hyper 1.12.0 plus a fix: the h1 server refreshed its cached Date value on every connection even
 # with `auto_date_header(false)`, and the refresh reads `SystemTime::now()`, which panics on
 # wasm32-unknown-unknown, so a browser node could not serve HTTP/1. The fix skips the refresh when

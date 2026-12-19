@@ -72,12 +72,14 @@ use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use futures::future::BoxFuture;
 use n0_future::task::JoinSet;
+use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::SqliteDb;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
 
 use super::directory::DocDirectory;
 use super::net::Node;
+use crate::sedimentree::SedimentreeStore;
 use crate::sync::HiveSync;
 use crate::sync::SubductionPull;
 
@@ -186,7 +188,8 @@ impl BigSyncRpcClient for Rpc {
 type SessionOf = Box<dyn Fn(&PeerKey) -> Option<Session> + Send + Sync>;
 
 /// What `Peers` pulls with: a subduction pull over the node.
-pub(super) type Puller<D> = SubductionPull<Node<D>, SessionOf>;
+pub(super) type Puller<D> =
+    SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>;
 
 type SyncOf<D> = HiveSync<D, Puller<D>, DocDirectory<D>>;
 
@@ -214,6 +217,7 @@ impl<D: SqliteDb> Content<D> {
         clock: Clock,
         directory: DocDirectory<D>,
         node: Arc<Node<D>>,
+        trees: SedimentreeStore<D, CountLeadingZeroBytes>,
         us: PeerId,
         ours: PartKey,
         primary: bool,
@@ -248,7 +252,7 @@ impl<D: SqliteDb> Content<D> {
         });
         let sync = HiveSync::open(
             parts.clone(),
-            SubductionPull::new(node, sessions),
+            SubductionPull::new(node, sessions, trees),
             directory,
             (!primary).then(|| PeerKey::new(us.as_bytes())),
             now_ms,

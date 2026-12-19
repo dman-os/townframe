@@ -162,5 +162,6 @@ pub use policy::KeylinePolicy;
 pub(crate) use policy::serves;
 pub use pull::NotServed;
 pub use pull::Pull;
+pub use pull::Holds;
 pub use pull::SubductionPull;
 pub use timeout::Timer;
