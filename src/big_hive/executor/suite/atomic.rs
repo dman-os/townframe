@@ -14,24 +14,24 @@ use super::Rig;
 use super::committed;
 use super::dump;
 use super::file_db;
-use super::flaky::Break;
-use super::flaky::Flaky;
 use super::fresh_db;
 use super::plan;
 use super::rich_plan;
 use crate::executor::Stage;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 /// A rig on `db` that already holds one committed plan (revision 1), so a failing plan changes
 /// state that exists (trees with rows, a frontier) and not just an empty file.
-async fn with_history(db: &Database) -> Rig<Flaky> {
-    let rig = Rig::on(Flaky::new(db.clone())).await;
+async fn with_history(db: &Database) -> Rig<FaultyDb<Database>> {
+    let rig = Rig::on(FaultyDb::new(db.clone())).await;
     let earlier = plan(vec![
         Doc::new(0).commits(&[5]).frontier(&[9], 0),
         Doc::new(2).commits(&[6]),
     ])
     .await;
     committed(rig.exec.execute(earlier).await.unwrap());
-    rig.db.control.disarm();
+    rig.db.disarm();
     rig
 }
 
@@ -39,7 +39,7 @@ async fn with_history(db: &Database) -> Rig<Flaky> {
 async fn rich_writes() -> usize {
     let rig = with_history(&fresh_db().await).await;
     committed(rig.exec.execute(rich_plan().await).await.unwrap());
-    rig.db.control.writes()
+    rig.db.writes()
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn a_failure_at_every_write_of_a_plan_leaves_nothing_behind() {
             let feed = rig.feed().await;
             let parts_rev = rig.parts.latest_rev().await.unwrap();
 
-            rig.db.control.arm(at, Break::Fail);
+            rig.db.arm_statement(at, Statement::Fail);
             let fault = rig
                 .exec
                 .execute(rich_plan().await)
@@ -76,7 +76,7 @@ fn a_failure_at_every_write_of_a_plan_leaves_nothing_behind() {
 
             // The database is as good as it was: the same plan now lands, on the revision after
             // the history's.
-            rig.db.control.disarm();
+            rig.db.disarm();
             let executed = committed(rig.exec.execute(rich_plan().await).await.unwrap());
             assert_eq!(executed.tree_rev, Some(2), "after a fault at write {at}");
         }
@@ -100,10 +100,10 @@ fn a_dropped_connection_mid_plan_leaves_nothing_and_the_file_reopens_clean() {
 
             // Stop the plan in the middle of its writes and abandon it: its task is gone, as in
             // a crash, and takes the transaction with it.
-            rig.db.control.arm(at, Break::Hang);
+            rig.db.arm_statement(at, Statement::Hang);
             {
                 let stuck = rig.exec.execute(rich_plan().await);
-                let reached = rig.db.control.reached.notified();
+                let reached = rig.db.reached();
                 futures::pin_mut!(stuck, reached);
                 let Either::Right(_) = select(stuck, reached).await else {
                     panic!("the plan finished before it stopped at write {at}");
@@ -142,7 +142,7 @@ fn a_plan_that_names_a_tree_twice_is_refused() {
 fn a_fault_goes_to_the_supervisor_and_the_plan_is_never_answered() {
     block_on(async {
         let rig = with_history(&fresh_db().await).await;
-        rig.db.control.arm(0, Break::Fail);
+        rig.db.arm_statement(0, Statement::Fail);
         let (trap, mut faults) = crate::executor::Trap::new();
         let run = rig.exec.run_or_trap(rich_plan().await, &trap);
         let fault = faults.recv();

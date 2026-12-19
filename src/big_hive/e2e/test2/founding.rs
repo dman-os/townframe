@@ -288,7 +288,7 @@ async fn a_history_that_cannot_be_stored_is_refused_before_anything_is_founded()
 /// A node's storage whose writes can be made to fail at the n-th statement of a transaction: the
 /// embedder of the crash test, over a database that outlives the hives opened on it.
 pub(super) struct Shaky {
-    pub(super) db: crate::executor::suite::flaky::Flaky,
+    pub(super) db: sqlite_rs::FaultyDb<sqlite_rs::Database>,
     seed: [u8; 32],
 }
 
@@ -306,7 +306,7 @@ impl Shaky {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         std::sync::Arc::new(Self {
-            db: crate::executor::suite::flaky::Flaky::new(db),
+            db: sqlite_rs::FaultyDb::new(db),
             seed: [1; 32],
         })
     }
@@ -320,7 +320,7 @@ impl Shaky {
 }
 
 impl crate::Embedder for Shaky {
-    type Db = crate::executor::suite::flaky::Flaky;
+    type Db = sqlite_rs::FaultyDb<sqlite_rs::Database>;
     type Keks = keyhive_sqlite::Kek;
     type Rng = rand08::rngs::OsRng;
 
@@ -362,7 +362,7 @@ impl crate::Embedder for Shaky {
 /// writes afterwards is what the test asks of it.
 pub(super) async fn settled(
     embedder: &std::sync::Arc<Shaky>,
-) -> std::sync::Arc<crate::BigHive<crate::executor::suite::flaky::Flaky>> {
+) -> std::sync::Arc<crate::BigHive<sqlite_rs::FaultyDb<sqlite_rs::Database>>> {
     let me = embedder.individual();
     let hive = crate::BigHive::open(std::sync::Arc::clone(embedder), Node::config()).await;
     hive.register_individual(me)
@@ -388,12 +388,12 @@ pub(super) async fn settled(
 /// document whole afterwards.
 #[tokio::test]
 async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_retry_leaves_all() {
-    use crate::executor::suite::flaky::Break;
+    use sqlite_rs::Statement;
 
     let history = forked_history();
     let embedder = Shaky::new().await;
     let me = embedder.individual();
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
 
     // how many statements a founding with this content writes
     let total = {
@@ -416,11 +416,11 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
 
     // a fresh database for the crashes, so that the document above is not in it
     let embedder = Shaky::new().await;
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
     for at in 0..total {
         let hive = settled(&embedder).await;
         let reservation = hive.reserve_doc();
-        control.arm(at, Break::Fail);
+        control.arm_statement(at, Statement::Fail);
         let died = hive
             .create_doc(
                 me,

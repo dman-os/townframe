@@ -586,10 +586,20 @@ impl DbInner {
 }
 
 impl Database {
+    // The lint reports at the function, not the binding, so the expectation sits here; the only guard
+    // this function holds across an await is `init_lock`'s, for the reason at the `lock()`.
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "init_lock only orders migrations; a writer-lease holder never waits on it (docs/scratch/lock-audit.md S3)"
+    )]
     async fn ensure_initialized(&self) -> SqlResult<()> {
         if *self.inner.initialized.lock().expect(ERROR_MUTEX) {
             return Ok(());
         }
+        // Held across the writer-lease wait and the migration on purpose: it serializes the
+        // one-time migrations of this database. No cycle is possible: whoever holds the writer lease
+        // has passed this function with `initialized == true` (eviction, the only thing that clears
+        // it, needs the writer permit itself), so nothing that holds the writer ever waits here.
         let _guard = self.inner.init_lock.lock().await;
         if *self.inner.initialized.lock().expect(ERROR_MUTEX) {
             return Ok(());

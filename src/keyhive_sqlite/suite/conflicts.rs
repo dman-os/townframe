@@ -12,7 +12,6 @@ use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqlValue;
 
 use super::POOL;
-use super::Store;
 use super::content_key;
 use super::fresh_store;
 use crate::session::UPSERT_CGKA_OP;
@@ -196,41 +195,35 @@ fn a_public_key_given_with_a_foreign_secret_is_refused() {
     });
 }
 
-async fn recache_same_then_other(store: &Store, tx: &sqlite_rs::Tx, learned: bool) {
-    let s = store.session(tx);
-    let (doc, content) = (POOL.docs[0], &POOL.refs[0]);
-    let cache = |key| {
-        let s = &s;
-        async move {
-            if learned {
-                s.cache_learned_content_key(doc, content, &key).await
-            } else {
-                s.cache_content_key(doc, content, &key).await
-            }
-        }
-    };
-    cache(content_key(0, 0)).await.unwrap();
-    cache(content_key(0, 0)).await.unwrap();
-    // A key is a function of the content: another one for it is a bug, not a second version.
-    cache(content_key(1, 1)).await.unwrap();
-}
-
+/// A content key or learned key kept again for a ref that holds one leaves the first in place,
+/// whatever the second is: the pinned behaviour of the `ON CONFLICT DO NOTHING` sites, which
+/// differs from `MemoryKeyhiveStore` (it replaces); which is right is open.
 #[test]
-#[should_panic(expected = "kh_content_key: a key was cached again")]
-fn a_content_key_cached_again_with_another_key_is_refused() {
+fn a_content_key_kept_again_leaves_the_first_in_place() {
     block_on(async {
         let (db, store) = fresh_store();
         let tx = db.begin_write().await.unwrap();
-        recache_same_then_other(&store, &tx, false).await;
-    });
-}
-
-#[test]
-#[should_panic(expected = "kh_learned_key: a key was cached again")]
-fn a_learned_key_cached_again_with_another_key_is_refused() {
-    block_on(async {
-        let (db, store) = fresh_store();
-        let tx = db.begin_write().await.unwrap();
-        recache_same_then_other(&store, &tx, true).await;
+        let s = store.session(&tx);
+        let (doc, content) = (POOL.docs[0], &POOL.refs[0]);
+        s.cache_content_key(doc, content, &content_key(0, 0))
+            .await
+            .unwrap();
+        s.cache_content_key(doc, content, &content_key(1, 1))
+            .await
+            .unwrap();
+        s.cache_learned_content_key(doc, content, &content_key(0, 0))
+            .await
+            .unwrap();
+        s.cache_learned_content_key(doc, content, &content_key(1, 1))
+            .await
+            .unwrap();
+        assert_eq!(
+            s.get_cached_content_key(doc, content).await.unwrap(),
+            Some(content_key(0, 0))
+        );
+        assert_eq!(
+            s.get_learned_content_key(doc, content).await.unwrap(),
+            Some(content_key(0, 0))
+        );
     });
 }

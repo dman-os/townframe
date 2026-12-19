@@ -366,7 +366,16 @@ impl Mine {
         from: crate::keyhive_boundary::SessionId,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), crate::keyhive_driver::MembershipError> {
-        self.handle.ingest(self.us, from, events).await
+        // Test sessions are never opened, so there is no peer to name: the batch is taken to come
+        // from whoever issued its first event, as a peer's honest round leads with its own.
+        let peer = events.first().map_or([0; 32], |event| match event {
+            StaticEvent::PrekeysExpanded(signed) => signed.issuer().to_bytes(),
+            StaticEvent::PrekeyRotated(signed) => signed.issuer().to_bytes(),
+            StaticEvent::CgkaOperation(signed) => signed.issuer().to_bytes(),
+            StaticEvent::Delegated(signed) => signed.issuer().to_bytes(),
+            StaticEvent::Revoked(signed) => signed.issuer().to_bytes(),
+        });
+        self.handle.ingest(self.us, from, peer, events).await
     }
 
     pub(crate) async fn serve(

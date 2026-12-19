@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use super::hub_keyhive::Db;
 use future_form::Sendable;
 use futures::FutureExt;
 use keyhive_core::principal::document::id::DocumentId;
@@ -50,8 +51,8 @@ use crate::ephemeral::Topic;
 use crate::executor::suite::fresh_db;
 use crate::executor::suite::tree;
 
-type Eph = NodeEphemeral<Database>;
-type Sub = NodeSubscription<Database>;
+type Eph = NodeEphemeral<Db>;
+type Sub = NodeSubscription<Db>;
 
 fn peer_of(node: &Node) -> PeerId {
     PeerId::new(node.local_peer_id().to_bytes())

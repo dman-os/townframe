@@ -1,6 +1,7 @@
 //! The laws of `sedimentree.rs`, one named test each: what a hand-built history does to the
 //! rows, the `rev` and the caller's transaction.
 
+use super::TestDb;
 use future_form::Sendable;
 use futures::executor::block_on;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -58,7 +59,7 @@ async fn save(store: &Store, tree: u8, specs: &[Spec]) -> (usize, Option<u64>) {
         .apply_in(&tx, &mut batch, id, Mutation::Save { commits, fragments })
         .await
         .expect("save");
-    Database::commit(tx).await.expect("commit");
+    TestDb::commit(tx).await.expect("commit");
     let outcome = (applied.saved, batch.rev());
     store.committed(batch);
     outcome
@@ -305,9 +306,12 @@ fn law_3_a_rolled_back_mutation_leaves_no_row_no_rev_and_no_feed_entry() {
                 .unwrap();
             assert!(applied.changed);
         }
-        // The transaction reads its own writes; nobody else does.
-        assert_eq!(store.latest_rev().await.unwrap(), rev);
-        Database::rollback(tx).await.unwrap();
+        // The transaction reads its own writes; nobody else does. Where a snapshot cannot be open beside
+        // the writer (the browser backend) there is no one else to ask.
+        if db.supports_concurrent_readers() {
+            assert_eq!(store.latest_rev().await.unwrap(), rev);
+        }
+        TestDb::rollback(tx).await.unwrap();
 
         assert_eq!(store.latest_rev().await.unwrap(), rev);
         assert_eq!(commit_heads(&store, 1).await, vec![pooled(C0)]);
@@ -345,7 +349,7 @@ fn law_3_the_trees_of_one_batch_share_a_rev_and_two_batches_of_one_transaction_d
                     .unwrap();
             }
         }
-        Database::commit(tx).await.unwrap();
+        TestDb::commit(tx).await.unwrap();
         assert_eq!((first.rev(), second.rev()), (Some(1), Some(2)));
         store.committed(first);
         store.committed(second);
