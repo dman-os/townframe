@@ -17,7 +17,7 @@ use super::rounds::Pair;
 /// Read the string at `key` of `hive`'s copy of `doc`, waiting for the document to arrive and
 /// for its content to decrypt.
 pub(super) async fn read(
-    hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>>,
+    hive: &super::nodes::Acting,
     doc: &keyhive_core::principal::document::id::DocumentId,
     key: &'static str,
 ) -> Option<String> {

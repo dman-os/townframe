@@ -10,8 +10,9 @@
 //! - [`interest::Interest`] holds the leases on objects (and the 30 s grace after the last one)
 //!   and decides on which open sessions each object is routed, and which sessions it needs.
 //! - [`session::Sessions`] holds the sessions: dialing with backoff, caps per peer and in total,
-//!   and closing after an idle grace. A peer's *default* session (our own principal) stays for as
-//!   long as the peer is connected; any other session exists only while some object needs it.
+//!   and closing after an idle grace. A *default* session (a peer connected as one of our own
+//!   principals: one per principal it is connected as) stays for as long as that connection
+//!   stands; any other session exists only while some object needs it.
 //!
 //! The owner of both (the Hub in `big_hive`) wires them: `Interest`'s
 //! [`NeedSession`](interest::Command::NeedSession) and

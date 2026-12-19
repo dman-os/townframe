@@ -78,6 +78,7 @@ use big_automata::ObjKey;
 use big_automata::rev::Rev;
 use future_form::FutureForm;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::blob::Blob;
 use sedimentree_core::blob::verified::VerifiedBlobMeta;
 use sedimentree_core::fragment::Fragment;
@@ -113,10 +114,14 @@ use crate::executor::KeyhiveRows;
 use crate::executor::Verdict;
 use crate::sedimentree::Save;
 
-/// What the store names a hive document by.
+/// What the store names a hive document by: the names of one *view*, a keyhive document as one of
+/// our individuals acts on it (what a [`DocId`] names).
 #[derive(Debug, Clone)]
 pub struct DocNames {
-    /// The document's sedimentree.
+    /// The individual of ours the view is of: whose keys decrypt it, whose signature its writes
+    /// carry and whose standing decides whether it is readable.
+    pub individual: IndividualId,
+    /// The document's sedimentree (shared by every view of the document).
     pub tree: SedimentreeId,
     /// The keyhive document whose key epoch a commit is validated against.
     pub keyhive: DocumentId,
@@ -131,13 +136,22 @@ pub struct DocNames {
 /// The hub's registry of its documents: the one place a document is told from its names, read
 /// by the translator and the Hub driver (through [`Catalog`](crate::hub::driver::Catalog)) and by
 /// sync's keyline policy. Implemented by whatever owns the registry of documents.
+///
+/// A [`DocId`] names a *view*: one keyhive document as one of our individuals acts on it. A
+/// document held by several individuals is several views, which share its tree, its frontier and
+/// its keyhive document and differ in everything the individual decides.
 pub trait Directory {
-    /// The store's names for `doc`.
+    /// The store's names for the view `doc`.
     fn names(&self, doc: DocId) -> DocNames;
 
-    /// The document whose sedimentree is `tree`, or `None` if this hive has no such document (yet).
-    /// A tree is named by [`DocNames::tree`], not assumed to be its document's own id.
-    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
+    /// The keyhive document whose sedimentree is `tree`, or `None` if this hive holds no such
+    /// document (yet), in any view. A tree is named by [`DocNames::tree`], not assumed to be its
+    /// document's own id.
+    fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId>;
+
+    /// The views registered of the document whose sedimentree is `tree`: where a change of the
+    /// tree is delivered.
+    fn views_of(&self, tree: SedimentreeId) -> Vec<DocId>;
 }
 
 /// What an encryption leaves for the commit of one of its changes, besides the ciphertext.
@@ -177,21 +191,26 @@ pub struct Write {
     pub if_epoch: Option<Epoch>,
 }
 
-/// Turns [`Write`]s into the executor's rows, signing with the node's signer.
+/// The signer of an individual of ours: how a [`Translator`] signs a write as the individual of
+/// the view it is of. An individual whose keys the hive has not opened has none, and asking for it
+/// is a programming error: a write is encrypted by the individual's keyhive first, which opens it.
+pub type Signers<S> = std::sync::Arc<dyn Fn(IndividualId) -> S + Send + Sync>;
+
+/// Turns [`Write`]s into the executor's rows, signing each as the individual of its view.
 ///
 /// `K` is the future form the signer runs in: [`Sendable`](future_form::Sendable) for a signer
 /// whose futures are `Send` (so a native embedder can spawn the loops that sign with it on a
 /// multi-thread runtime), [`Local`](future_form::Local) for one that is not (the browser's).
 pub struct Translator<K, S, N> {
-    signer: S,
+    signers: Signers<S>,
     directory: N,
     form: std::marker::PhantomData<fn() -> K>,
 }
 
 impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
-    pub fn new(signer: S, directory: N) -> Self {
+    pub fn new(signers: Signers<S>, directory: N) -> Self {
         Self {
-            signer,
+            signers,
             directory,
             form: std::marker::PhantomData,
         }
@@ -208,6 +227,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
         let mut keyhive = KeyhiveRows::default();
         for write in writes {
             let names = self.directory.names(write.doc);
+            let signer = (self.signers)(names.individual);
             let mut commits = Vec::new();
             let mut fragments = Vec::new();
             if let Some((encrypted, extras)) = write.changes {
@@ -235,7 +255,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                         fragment,
                     } = item;
                     let verified = VerifiedMeta::<LooseCommit>::seal::<K, _>(
-                        &self.signer,
+                        &signer,
                         (names.tree, head, parents),
                         VerifiedBlobMeta::new(Blob::new(ciphertext)),
                     )
@@ -248,7 +268,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                     match (fragment, blob) {
                         (Some(shape), Some(blob)) => {
                             let verified = VerifiedMeta::<Fragment>::seal::<K, _>(
-                                &self.signer,
+                                &signer,
                                 (names.tree, head, shape.boundary, shape.checkpoints),
                                 VerifiedBlobMeta::new(Blob::new(blob)),
                             )

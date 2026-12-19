@@ -47,10 +47,7 @@ const ERROR_MUTEX: &str = "the memo mutex is not poisoned: nothing panics under 
 
 fn key(id: CertificateId) -> Key {
     let (kind, digest) = rows::kind_and_digest(id);
-    (
-        kind,
-        digest.try_into().expect("a digest is 32 bytes"),
-    )
+    (kind, digest.try_into().expect("a digest is 32 bytes"))
 }
 
 impl<W: Encode + Decode> Memo<W> {
@@ -86,6 +83,12 @@ impl<W: Encode + Decode> Memo<W> {
         if entries.len() >= CAPACITY {
             entries.clear();
         }
-        entries.insert(key, Entry { signed, certificate });
+        entries.insert(
+            key,
+            Entry {
+                signed,
+                certificate,
+            },
+        );
     }
 }

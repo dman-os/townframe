@@ -10,6 +10,7 @@ pub(crate) mod documents;
 mod ephemeral_keys;
 mod founding;
 mod generative;
+mod individuals;
 pub(crate) mod keys;
 mod laws;
 mod locked;

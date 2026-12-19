@@ -22,6 +22,18 @@ impl<O> Document<O> {
             return;
         }
         assert!(self.handles.remove(&handle.id), "a handle is dropped once");
+        // A handle is dropped only when nothing borrows it, so a read it asked for that is still
+        // waiting (for keys of a parked document, for a hydration, for a write) has a caller that
+        // gave up. Left queued, the read would keep the machine from being evictable for as long
+        // as the document stays unreadable, and a draining Hub waits for eviction. Writes are
+        // different: a write that was asked for is committed whoever waits for it.
+        let (dropped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.reads)
+            .into_iter()
+            .partition(|(_, asked_by, _)| *asked_by == handle);
+        self.reads = kept;
+        for (ticket, _, _) in dropped {
+            self.reply(ticket, Err(Rejected::StaleHandle));
+        }
     }
 
     pub fn interest_acquired(&mut self) {
@@ -85,7 +97,7 @@ impl<O> Document<O> {
         if !self.is_open(handle) {
             self.reply(ticket, Err(Rejected::StaleHandle));
         } else {
-            self.reads.push_back((ticket, op));
+            self.reads.push_back((ticket, handle, op));
         }
     }
 

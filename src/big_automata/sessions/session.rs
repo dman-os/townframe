@@ -11,9 +11,10 @@
 //! - It is *needed*: the Interest machine asked for it ([`Sessions::need`]) and has not released
 //!   it ([`Sessions::release`]). Needs are an edge, not a count: the Interest machine reports
 //!   the first object that needs a session and the last that stops.
-//! - It is the peer's *default* session: [`Sessions::peer_connected`] names the principal of the
-//!   session that exists toward a connected peer whatever anyone asks for (our own node
-//!   principal). It stays for as long as the peer is connected, and is never closed for
+//! - It is a *default* session: [`Sessions::peer_connected`] names a principal of ours the peer is
+//!   connected as, and the session `(peer, principal)` exists whatever anyone asks for. A peer may
+//!   be connected as several of our principals (P9: one connection per individual served), each
+//!   independently. It stays for as long as that connection stands, and is never closed for
 //!   idleness. Every other session is closed once nobody needs it.
 //!
 //! # The states of a session
@@ -64,6 +65,7 @@
 //! 8. **No close without an open.** [`Command::Close`] is for sessions that were open or idle.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use super::Grace;
@@ -129,8 +131,9 @@ impl Entry {
 #[derive(Debug)]
 pub struct Sessions<P, L> {
     cfg: Config,
-    /// Connected peers and the principal of their default session.
-    peers: BTreeMap<P, L>,
+    /// Connected peers, and the principals they are connected as: the default session of each
+    /// `(peer, principal)` is that connection's.
+    peers: BTreeMap<P, BTreeSet<L>>,
     entries: BTreeMap<(P, L), Entry>,
     /// One task per admitted session that is queued, backing off or dialing.
     dials: KeyedScheduler<(P, L), ()>,
@@ -182,11 +185,17 @@ where
         }
     }
 
-    /// A peer is connected, and `default` is the principal of the session that exists toward it
-    /// whatever anyone needs.
+    /// A peer is connected as our principal `default`: the session `(peer, default)` exists
+    /// whatever anyone needs. A peer may be connected as several of our principals at once, each
+    /// a connection of its own (one per individual that is served), and each comes and goes
+    /// independently.
     pub fn peer_connected(&mut self, peer: P, default: L) {
-        let previous = self.peers.insert(peer.clone(), default.clone());
-        assert!(previous.is_none(), "a peer was connected twice");
+        let fresh = self
+            .peers
+            .entry(peer.clone())
+            .or_default()
+            .insert(default.clone());
+        assert!(fresh, "a peer was connected twice as one principal");
         let entry = self.entry(peer, default);
         entry.default = true;
         if matches!(entry.phase, Phase::Idle(_)) {
@@ -194,16 +203,26 @@ where
         }
     }
 
-    /// The peer's connection is gone, and its sessions with it. What is still needed waits for
-    /// the peer to connect again.
-    pub fn peer_disconnected(&mut self, peer: &P) {
-        self.peers
-            .remove(peer)
+    /// The peer's connection as `principal` is gone, and its session with it. The peer's other
+    /// connections stand; when it was the peer's last, every session of the peer is gone with
+    /// it. What is still needed waits for the peer to connect again.
+    pub fn peer_disconnected(&mut self, peer: &P, principal: &L) {
+        let principals = self
+            .peers
+            .get_mut(peer)
             .expect("a peer that was not connected");
+        assert!(
+            principals.remove(principal),
+            "a peer that was not connected as the principal"
+        );
+        let gone = principals.is_empty();
+        if gone {
+            self.peers.remove(peer);
+        }
         let keys: Vec<_> = self
             .entries
             .keys()
-            .filter(|(p, _)| p == peer)
+            .filter(|(p, l)| p == peer && (gone || l == principal))
             .cloned()
             .collect();
         for key in keys {

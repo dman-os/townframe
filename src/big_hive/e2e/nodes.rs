@@ -38,11 +38,20 @@ use big_automata::sync::rpc::summary::PartSummariesResponse;
 use big_automata_sqlite::SqlitePartStore;
 
 use super::hub_keyhive::TestEmbedder;
+use crate::BigDocHandle;
 use crate::BigHive;
 use crate::Config;
+use crate::DocLookup;
 use crate::Embedder as _;
 use crate::PeerRpc;
 use crate::ServingNode;
+use crate::hub::Draining;
+use crate::keyhive_driver::LockedError;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
@@ -117,19 +126,148 @@ pub(super) async fn until(what: &str, mut condition: impl AsyncFnMut() -> bool) 
     assert!(waited.is_ok(), "never held: {what}");
 }
 
+/// A hive as one of its individuals: the fixture of the tests that have one of them, so a test
+/// says what it does and not who does it. It calls the hive's service methods with its
+/// individual as the acting one (`by`, `of`) and derefs to the hive for everything that names no
+/// individual. A test of several individuals calls the hive itself.
+pub(super) struct Acting {
+    hive: Arc<BigHive<Database>>,
+    pub(super) me: IndividualId,
+}
+
+impl Acting {
+    /// A hive on `embedder` with the individual of seed `[seed; 32]` registered, acting as it.
+    pub(super) async fn open(embedder: &Arc<TestEmbedder>, seed: u8) -> Self {
+        Self::open_with(embedder, seed, Node::config()).await
+    }
+
+    /// [`open`](Self::open) with `config`.
+    pub(super) async fn open_with(embedder: &Arc<TestEmbedder>, seed: u8, config: Config) -> Self {
+        let me = embedder.individual(seed);
+        let hive = BigHive::open(Arc::clone(embedder), config).await;
+        hive.register_individual(me)
+            .await
+            .expect("the embedder holds the seed");
+        Self { hive, me }
+    }
+
+    pub(super) async fn shutdown(self) {
+        self.hive.shutdown().await;
+    }
+
+    /// The individual's id as peers and Keyline name it.
+    pub(super) fn local_peer_id(&self) -> Identifier {
+        self.me.into()
+    }
+
+    pub(super) async fn local_keyhive_contact_card(
+        &self,
+    ) -> keyhive_core::contact_card::ContactCard {
+        self.hive.local_keyhive_contact_card(self.me).await
+    }
+
+    pub(super) async fn receive_keyhive_contact_card(
+        &self,
+        card: &keyhive_core::contact_card::ContactCard,
+    ) -> Result<(), LockedError> {
+        self.hive.receive_keyhive_contact_card(self.me, card).await
+    }
+
+    pub(super) async fn keyhive_events_for(
+        &self,
+        agent: Identifier,
+    ) -> std::collections::BTreeSet<[u8; 32]> {
+        self.hive.keyhive_events_for(self.me, agent).await
+    }
+
+    pub(super) async fn create_doc(&self) -> Result<DocumentId, LockedError> {
+        self.hive.create_doc(self.me).await
+    }
+
+    pub(super) async fn create_doc_with_parents(
+        &self,
+        parents: Vec<Identifier>,
+    ) -> Result<DocumentId, LockedError> {
+        self.hive.create_doc_with_parents(self.me, parents).await
+    }
+
+    pub(super) async fn get_doc(
+        &self,
+        document_id: &DocumentId,
+    ) -> Result<DocLookup<BigDocHandle<Database>>, Draining> {
+        self.hive.get_doc(self.me, document_id).await
+    }
+
+    pub(super) async fn grant_doc_access(
+        &self,
+        doc: DocumentId,
+        principal: Identifier,
+        access: Power,
+    ) -> Result<(), LockedError> {
+        self.hive
+            .grant_doc_access(self.me, doc, principal, access)
+            .await
+    }
+
+    pub(super) async fn revoke_doc_access(
+        &self,
+        doc: DocumentId,
+        principal: Identifier,
+    ) -> Result<(), LockedError> {
+        self.hive.revoke_doc_access(self.me, doc, principal).await
+    }
+
+    pub(super) async fn create_group_with_parents(
+        &self,
+        parents: Vec<Identifier>,
+    ) -> Result<GroupId, LockedError> {
+        self.hive.create_group_with_parents(self.me, parents).await
+    }
+
+    pub(super) async fn add_member_to_group(
+        &self,
+        member: Identifier,
+        group: GroupId,
+        access: Power,
+    ) -> Result<(), LockedError> {
+        self.hive
+            .add_member_to_group(self.me, member, group, access)
+            .await
+    }
+
+    pub(super) async fn remove_member_from_group(
+        &self,
+        member: Identifier,
+        group: GroupId,
+    ) -> Result<(), LockedError> {
+        self.hive
+            .remove_member_from_group(self.me, member, group)
+            .await
+    }
+}
+
+impl std::ops::Deref for Acting {
+    type Target = Arc<BigHive<Database>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.hive
+    }
+}
+
 /// One hive on its own database, which outlives the hive: [`restart`](Self::restart) opens a
-/// new hive on it. Derefs to the running hive, and [`node`](Self::node) is the node that serves
-/// it (the hive opened, then served, as production does).
+/// new hive on it. Derefs to the running hive as its individual ([`Acting`]), and
+/// [`node`](Self::node) is the node that serves it (the hive opened, then served, as production
+/// does).
 pub(super) struct Node {
-    embedder: TestEmbedder,
+    embedder: Arc<TestEmbedder>,
     seed: u8,
-    hive: Option<Arc<BigHive<Database>>>,
+    hive: Option<Acting>,
     node: Option<ServingNode<Database>>,
 }
 
 impl Node {
-    /// A node whose hive is seeded with `seed` (its identity is made once, from it, and loaded
-    /// on every later open).
+    /// A node whose hive has the individual of `seed` (its keys are the embedder's, made once and
+    /// held across restarts, and the individual is registered once).
     pub(super) async fn open(seed: u8) -> Self {
         let embedder = TestEmbedder::new().await;
         let (hive, node) = Self::boot(&embedder, seed).await;
@@ -141,28 +279,33 @@ impl Node {
         }
     }
 
-    pub(super) fn config(seed: u8) -> Config {
-        let mut config = Config::new([seed; 32]);
-        config.backoff = crate::Backoff {
-            min: Duration::from_millis(20),
-            max: Duration::from_millis(200),
-        };
-        config
+    pub(super) fn config() -> Config {
+        Config {
+            backoff: crate::Backoff {
+                min: Duration::from_millis(20),
+                max: Duration::from_millis(200),
+            },
+            ..Config::default()
+        }
     }
 
-    async fn boot(
-        embedder: &TestEmbedder,
-        seed: u8,
-    ) -> (Arc<BigHive<Database>>, ServingNode<Database>) {
-        let hive = BigHive::open(embedder, Self::config(seed)).await;
-        let node = hive.serve().await;
+    async fn boot(embedder: &Arc<TestEmbedder>, seed: u8) -> (Acting, ServingNode<Database>) {
+        let hive = Acting::open(embedder, seed).await;
+        let node = hive
+            .serve(hive.me)
+            .await
+            .expect("the embedder holds the seed");
         (hive, node)
     }
 
-    /// The node that serves the hive as its own identity.
     /// The node's database, to look at what the hive stored.
     pub(super) fn db(&self) -> Database {
         self.embedder.db()
+    }
+
+    /// The node's embedder, which holds the seed of every individual its tests make.
+    pub(super) fn embedder(&self) -> &Arc<TestEmbedder> {
+        &self.embedder
     }
 
     pub(super) fn node(&self) -> &ServingNode<Database> {
@@ -197,7 +340,7 @@ impl Node {
 }
 
 impl std::ops::Deref for Node {
-    type Target = Arc<BigHive<Database>>;
+    type Target = Acting;
 
     fn deref(&self) -> &Self::Target {
         self.hive.as_ref().expect("the node is running")

@@ -256,7 +256,10 @@
 //!    its keys present and nothing to wake it.
 //! 7. **Eviction.** [`Document::evictable`] holds only with no handles, no interest, nothing in
 //!    flight and nothing held, and no catch-up work left. Evicting loses nothing, because
-//!    everything live is committed (no write is in flight to leave an uncommitted change).
+//!    everything live is committed (no write is in flight to leave an uncommitted change). A
+//!    read that waits belongs to the handle that asked, and dropping the handle refuses it
+//!    ([`Rejected::StaleHandle`]): nobody can be waiting for it, and a parked document would
+//!    otherwise stay unevictable (so a draining Hub would wait) until keys that may never come.
 //! 8. **Unreadable documents are never hydrated.** No `Hydrate` or `Decrypt` is issued while
 //!    the machine has been told the document is unreadable.
 //! 9. **Subscribers hear every move of the heads.** A holder of a handle is told, by
@@ -873,7 +876,9 @@ pub struct Document<O> {
     frontier: Frontier,
     writes: Writes<O>,
     queue: VecDeque<Queued<O>>,
-    reads: VecDeque<(Ticket, ReadOp<O>)>,
+    /// Reads waiting for a live document, each with the handle that asked: a dropped handle's
+    /// reads are let go with it ([`Document::handle_dropped`]).
+    reads: VecDeque<(Ticket, Handle, ReadOp<O>)>,
     next_call: CallId,
     /// Cancelled calls the driver has yet to report; their outcomes change nothing.
     stopping: BTreeSet<CallId>,

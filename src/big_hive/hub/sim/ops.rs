@@ -138,7 +138,7 @@ impl Sim {
             }
             Op::Disconnect(p) => {
                 if self.connected.remove(&p) {
-                    self.hub.peer_disconnected(&p);
+                    self.hub.peer_disconnected(&p, &0);
                 }
             }
             Op::Dial(pick, ok) => self.dial(pick, ok),
@@ -164,7 +164,7 @@ impl Sim {
                     self.waiters.insert(self.next_waiter, p);
                     self.next_waiter
                 });
-                self.hub.keyhive_wanted(&p, waiter);
+                self.hub.keyhive_wanted(&p, &0, waiter);
             }
             Op::RoundDone(pick, ok) => self.round_done(pick, ok),
             Op::Admit(n) => {

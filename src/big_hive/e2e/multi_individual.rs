@@ -1,9 +1,10 @@
-//! One hive serving the same graph from several perspectives: a host that serves as its own
-//! identity and, beside it, as two serving-only identities (R1 and R2), each on an endpoint of
-//! its own over the one store. Users U1 and U2 delegate to them, and a prober (a bare subduction
-//! node standing for "a third peer with standing", whose own policy is open, so that a refusal
-//! can only be the host's) fetches through each endpoint. Driven through the public surface of
-//! the hive and its nodes.
+//! One hive serving the same graph from several perspectives: a host with three individuals (its
+//! own, and two relays R1 and R2), each served on an endpoint of its own over the one store. A
+//! relay is an individual like any other, with keyhive secrets of its own, that users delegate
+//! `Relay` to. Users U1 and U2 delegate to them, and a prober (a bare subduction node standing
+//! for "a third peer with standing", whose own policy is open, so that a refusal can only be the
+//! host's) fetches through each endpoint. Driven through the public surface of the hive and its
+//! nodes.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use sedimentree_core::depth::CountLeadingZeroBytes;
@@ -41,11 +43,10 @@ use subduction_crypto::nonce::Nonce;
 use subduction_crypto::signer::memory::MemorySigner;
 use subduction_keyhive::KeyhiveMessage;
 
+use super::nodes::Acting;
 use super::nodes::Node;
 use super::nodes::link;
 use super::nodes::until;
-use crate::BigHive;
-use crate::Config;
 use crate::DocLookup;
 use big_automata::replay::wire::CloseSession;
 use big_automata::replay::wire::PageSession;
@@ -67,7 +68,6 @@ use big_automata::sync::rpc::summary::PartSummariesResponse;
 use crate::PeerRpc;
 use crate::ServingNode;
 use crate::facade::NodeSpawn;
-use crate::keyhive_driver::serving_card;
 use crate::sync::Timer;
 
 type ProbeConn = MessageTransport<ChannelTransport>;
@@ -192,7 +192,7 @@ impl Prober {
                 Wire(ours),
                 |wire, _| (MessageTransport::new(wire.0), ()),
                 &self.signer,
-                Audience::known(PeerId::new(relay.identity().to_bytes())),
+                Audience::known(PeerId::new(Identifier::from(relay.individual()).to_bytes())),
                 TimestampSeconds::new(
                     web_time::SystemTime::now()
                         .duration_since(web_time::UNIX_EPOCH)
@@ -219,7 +219,7 @@ impl Prober {
     /// if it refused (it answered unauthorized).
     async fn fetch(&self, relay: &ServingNode<Database>, tree: SedimentreeId) -> Option<usize> {
         let session = Session::new(
-            PeerId::new(relay.identity().to_bytes()),
+            PeerId::new(Identifier::from(relay.individual()).to_bytes()),
             PeerId::from(self.signer.verifying_key()),
         );
         let (served, stats, _) = self
@@ -231,8 +231,25 @@ impl Prober {
     }
 }
 
-const R1: [u8; 32] = [0x11; 32];
-const R2: [u8; 32] = [0x22; 32];
+const R1: u8 = 0x11;
+const R2: u8 = 0x22;
+
+/// The contact card of a bare key (the prober's): a signed prekey operation nobody holds the
+/// secret of, which is what makes a key a known agent to the keyhive that takes it so that it can
+/// be delegated to. Only `Relay` is delegated to it, which keyhive does not make a CGKA member.
+async fn bare_card(seed: &[u8; 32]) -> ContactCard {
+    let signer =
+        keyhive_crypto::signer::memory::MemorySigner(ed25519_dalek::SigningKey::from_bytes(seed));
+    let share_key =
+        keyhive_crypto::share_key::ShareSecretKey::generate(&mut rand08::rngs::OsRng).share_key();
+    let op = keyhive_crypto::verified::Verified::sign::<Sendable, _>(
+        &keyhive_core::principal::individual::op::add_key::AddKeyOp { share_key },
+        &signer,
+    )
+    .await
+    .expect("a memory signer signs");
+    ContactCard::from(keyhive_core::principal::individual::op::KeyOp::Add(op))
+}
 
 /// U1 owns D1, U2 owns D2; the host holds both as a relay (it never decrypts them) and serves
 /// them through R1 and R2 as they were delegated.
@@ -272,15 +289,18 @@ impl Scene {
     /// The host learns it all from the users that are linked to it, and holds both documents.
     async fn open() -> Self {
         let host = Node::open(1).await;
-        let r1 = host.serve_as(R1).await;
-        let r2 = host.serve_as(R2).await;
+        let relays = [R1, R2].map(|seed| host.embedder().individual(seed));
+        for relay in relays {
+            host.register_individual(relay)
+                .await
+                .expect("the embedder holds the relay's seed");
+        }
+        let r1 = host.serve(relays[0]).await.expect("R1 serves");
+        let r2 = host.serve(relays[1]).await.expect("R2 serves");
         let (u1, u2) = (Node::open(2).await, Node::open(3).await);
         let prober = Prober::new([0x33; 32]);
         let prober2 = Prober::new([0x34; 32]);
-        let prober_cards = [
-            serving_card(&[0x33; 32]).await,
-            serving_card(&[0x34; 32]).await,
-        ];
+        let prober_cards = [bare_card(&[0x33; 32]).await, bare_card(&[0x34; 32]).await];
 
         for user in [&u1, &u2] {
             for card in [r1.contact_card(), r2.contact_card()]
@@ -319,9 +339,9 @@ impl Scene {
         }
 
         // the host learns the standing, and pulls what it relays
-        for (doc, who) in [(d1, r1.identity()), (d2, r2.identity())] {
+        for (doc, who) in [(d1, r1.individual()), (d2, r2.individual())] {
             until("the host learns the delegation", async || {
-                host.agent_access_on(who, doc.into()).await == Some(Power::Relay)
+                host.agent_access_on(who.into(), doc.into()).await == Some(Power::Relay)
             })
             .await;
         }
@@ -400,13 +420,13 @@ async fn a_revocation_stops_a_relay_serving() {
 
     scene
         .u1
-        .revoke_doc_access(scene.d1, scene.r1.identity())
+        .revoke_doc_access(scene.d1, scene.r1.individual().into())
         .await
         .expect("U1 revokes R1");
     until("the host learns the revocation", async || {
         scene
             .host
-            .agent_access_on(scene.r1.identity(), scene.d1.into())
+            .agent_access_on(scene.r1.individual().into(), scene.d1.into())
             .await
             .is_none()
     })
@@ -482,7 +502,7 @@ async fn one_copy_of_each_tree_serves_every_identity() {
 #[tokio::test]
 async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network() {
     let embedder = super::hub_keyhive::TestEmbedder::new().await;
-    let hive = BigHive::open(&embedder, Config::new([5; 32])).await;
+    let hive = Acting::open(&embedder, 5).await;
     let doc = hive.create_doc().await.expect("founds a document");
     {
         let handle = hive
@@ -501,7 +521,12 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
     }
     hive.shutdown().await;
 
-    let hive = BigHive::open(&embedder, Config::new([5; 32])).await;
+    let hive = Acting::open(&embedder, 5).await;
+    assert_eq!(
+        hive.individuals(),
+        [hive.me],
+        "the individual is loaded, not made again"
+    );
     let DocLookup::Ready(handle) = hive.get_doc(&doc).await.unwrap() else {
         panic!("the document survived the restart");
     };
@@ -516,5 +541,178 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
         .expect("reads with no node");
     assert_eq!(read.as_deref(), Some("v"));
     drop(handle);
+    hive.shutdown().await;
+}
+
+/// A hive that holds the individuals of `seeds`, each registered, over one database.
+async fn hive_of(seeds: &[u8]) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
+    let embedder = super::hub_keyhive::TestEmbedder::new().await;
+    let hive = crate::BigHive::open(std::sync::Arc::clone(&embedder), Node::config()).await;
+    let mut who = Vec::new();
+    for seed in seeds {
+        let individual = embedder.individual(*seed);
+        hive.register_individual(individual)
+            .await
+            .expect("the embedder holds the seed");
+        who.push(individual);
+    }
+    (hive, who)
+}
+
+/// `by` takes `of`'s card, as a peer would be handed it out of band.
+async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
+    hive.receive_keyhive_contact_card(by, &hive.local_keyhive_contact_card(of).await)
+        .await
+        .expect("an individual takes another's card");
+}
+
+async fn read(
+    hive: &std::sync::Arc<crate::BigHive<Database>>,
+    by: IndividualId,
+    doc: DocumentId,
+    key: &'static str,
+) -> Option<String> {
+    let DocLookup::Ready(handle) = hive.get_doc(by, &doc).await.expect("the hive runs") else {
+        panic!("the hive holds the document");
+    };
+    handle
+        .with_document_read(move |doc| {
+            use automerge::ReadDoc;
+            doc.get(ROOT, key)
+                .unwrap()
+                .map(|(value, _)| value.into_string().unwrap())
+        })
+        .await
+        .expect("reads")
+}
+
+#[tokio::test]
+async fn the_hive_lists_its_individuals_and_which_of_them_hold_standing_over_documents() {
+    let (hive, who) = hive_of(&[1, 2, 3]).await;
+    let [a, b, c] = [who[0], who[1], who[2]];
+    assert_eq!(
+        hive.individuals().len(),
+        3,
+        "every registered individual is listed"
+    );
+    // registering again changes nothing
+    hive.register_individual(a).await.unwrap();
+    assert_eq!(hive.individuals().len(), 3);
+
+    introduce(&hive, a, b).await;
+    let (d1, d2) = (
+        hive.create_doc(a).await.unwrap(),
+        hive.create_doc(a).await.unwrap(),
+    );
+    hive.grant_doc_access(a, d1, b.into(), Power::Read)
+        .await
+        .unwrap();
+
+    // one snapshot answers every document: A holds both, B one, C none
+    let with = hive.individuals_with_access(&[d1, d2], Power::Read).await;
+    let held = |of: usize| -> Vec<IndividualId> {
+        let mut who: Vec<_> = with[of].iter().map(|(who, _)| *who).collect();
+        who.sort();
+        who
+    };
+    let mut expected = vec![a, b];
+    expected.sort();
+    assert_eq!(held(0), expected);
+    assert_eq!(held(1), vec![a]);
+    assert!(
+        !with.iter().flatten().any(|(who, _)| *who == c),
+        "an individual with no standing is not listed"
+    );
+    // the floor filters
+    let editors = hive.individuals_with_access(&[d1], Power::Edit).await;
+    assert_eq!(
+        editors[0].iter().map(|(who, _)| *who).collect::<Vec<_>>(),
+        vec![a]
+    );
+    hive.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
+    let (hive, who) = hive_of(&[1, 2]).await;
+    let [a, b] = [who[0], who[1]];
+    introduce(&hive, a, b).await;
+    let doc = hive.create_doc(a).await.unwrap();
+    hive.grant_doc_access(a, doc, b.into(), Power::Edit)
+        .await
+        .unwrap();
+
+    // A writes in its view, and B's view reads it: a change of the shared tree reaches every
+    // view of the document
+    let DocLookup::Ready(through_a) = hive.get_doc(a, &doc).await.unwrap() else {
+        panic!("A holds the document");
+    };
+    assert_eq!(through_a.individual(), a);
+    through_a
+        .with_document(|tx| tx.put(ROOT, "from_a", "1"))
+        .await
+        .unwrap();
+    until("B's view reads A's write", async || {
+        read(&hive, b, doc, "from_a").await.as_deref() == Some("1")
+    })
+    .await;
+
+    // B writes in its own, and A's view reads that
+    let DocLookup::Ready(through_b) = hive.get_doc(b, &doc).await.unwrap() else {
+        panic!("B holds the document");
+    };
+    assert_eq!(through_b.individual(), b);
+    through_b
+        .with_document(|tx| tx.put(ROOT, "from_b", "2"))
+        .await
+        .unwrap();
+    until("A's view reads B's write", async || {
+        read(&hive, a, doc, "from_b").await.as_deref() == Some("2")
+    })
+    .await;
+
+    // the two views are two writers of one document: each change names the actor of its view
+    let actors = through_a
+        .with_document_read(|doc| {
+            doc.get_changes(&[])
+                .iter()
+                .map(|change| change.actor_id().clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .await
+        .unwrap();
+    assert_eq!(actors.len(), 2, "one actor per view: {actors:?}");
+    drop((through_a, through_b));
+    hive.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_individual_without_standing_does_not_read_the_document() {
+    let (hive, who) = hive_of(&[1, 2]).await;
+    let [a, c] = [who[0], who[1]];
+    let doc = hive.create_doc(a).await.unwrap();
+    let DocLookup::Ready(through_a) = hive.get_doc(a, &doc).await.unwrap() else {
+        panic!("A holds the document");
+    };
+    through_a
+        .with_document(|tx| tx.put(ROOT, "secret", "x"))
+        .await
+        .unwrap();
+
+    // C holds the hive's copy of the tree and the Keyline, and has no standing: it is handed a
+    // view that refuses it
+    let DocLookup::Ready(through_c) = hive.get_doc(c, &doc).await.unwrap() else {
+        panic!("the hive holds the document, whoever asks");
+    };
+    let refused = through_c
+        .with_document(|tx| tx.put(ROOT, "intrusion", "y"))
+        .await;
+    assert!(refused.is_err(), "C may not write: {refused:?}");
+    assert_eq!(
+        read(&hive, a, doc, "intrusion").await,
+        None,
+        "nothing of C's reached the document"
+    );
+    drop((through_a, through_c));
     hive.shutdown().await;
 }

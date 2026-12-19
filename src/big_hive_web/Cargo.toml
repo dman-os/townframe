@@ -17,10 +17,12 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }
 sqlite_rs.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "8f330c059bfad661c348ec7e879cc00b0fbd4086", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "841571bdd39621b0764d95cff177a67d47fbab1e", default-features = false, features = ["std"] }
 automerge = "0.12.0"
 getrandom.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+ed25519-dalek.workspace = true
 futures.workspace = true
 web-time.workspace = true
 serde = { workspace = true, features = ["derive"] }

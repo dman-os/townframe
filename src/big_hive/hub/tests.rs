@@ -350,10 +350,10 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
     let now = Instant::now();
     let mut h = hub();
     h.peer_connected(1, 0);
-    h.keyhive_wanted(&1, Some(10));
-    h.keyhive_wanted(&1, Some(11));
-    h.keyhive_wanted(&1, None);
-    h.keyhive_wanted(&1, Some(12));
+    h.keyhive_wanted(&1, &0, Some(10));
+    h.keyhive_wanted(&1, &0, Some(11));
+    h.keyhive_wanted(&1, &0, None);
+    h.keyhive_wanted(&1, &0, Some(12));
     let out = flush(&mut h, now);
     let [Command::StartRound { call, .. }] = out
         .iter()
@@ -366,7 +366,7 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
     // the round completes ahead of the admitted head: it is deferred, nobody is told yet
     h.round_done(call, Outcome::Done(5));
     assert!(matches!(
-        h.round_of(&1),
+        h.round_of(&1, &0),
         Some(rounds::RoundState::Deferred { .. })
     ));
     assert!(
@@ -402,7 +402,7 @@ fn law_10_draining_ends_when_nothing_is_in_flight_and_says_so_once() {
     let now = Instant::now();
     let mut h = hub();
     h.peer_connected(1, 0);
-    h.keyhive_wanted(&1, Some(1));
+    h.keyhive_wanted(&1, &0, Some(1));
     h.demand(1).unwrap();
     let g = h.doc(1).generation.unwrap();
     let out = flush(&mut h, now);
@@ -658,4 +658,61 @@ fn availability_tells_missing_pending_parked_and_ready() {
     h.feed(stale(2, 5));
     assert_eq!(h.availability(2, true), Availability::Pending);
     assert_eq!(h.availability(2, false), Availability::Missing);
+}
+
+/// P9: one peer connected as two of our principals has two rounds, two default sessions, and
+/// loses one without the other.
+#[test]
+fn p9_a_peer_connected_as_two_principals_has_independent_rounds_and_sessions() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0);
+    h.peer_connected(1, 1);
+    h.keyhive_wanted(&1, &0, Some(10));
+    h.keyhive_wanted(&1, &1, Some(11));
+    let out = flush(&mut h, now);
+    let rounds: Vec<_> = out
+        .iter()
+        .filter_map(|c| match c {
+            Command::StartRound {
+                call,
+                peer,
+                principal,
+            } => Some((*call, *peer, *principal)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rounds.len(), 2, "a round per connection: {out:?}");
+    assert!(rounds.iter().any(|(_, p, l)| (*p, *l) == (1, 0)));
+    assert!(rounds.iter().any(|(_, p, l)| (*p, *l) == (1, 1)));
+    let dials = out
+        .iter()
+        .filter(|c| matches!(c, Command::Dial { .. }))
+        .count();
+    assert_eq!(dials, 2, "a default session per connection: {out:?}");
+
+    // the connection as principal 0 goes: its round is cancelled and its waiter resolved, and
+    // the other connection's round runs on
+    h.peer_disconnected(&1, &0);
+    assert_eq!(h.round_of(&1, &0), None);
+    assert!(matches!(
+        h.round_of(&1, &1),
+        Some(rounds::RoundState::Active { .. })
+    ));
+    let out = flush(&mut h, now);
+    assert!(
+        out.iter().any(|c| matches!(
+            c,
+            Command::RoundResolved {
+                waiter: 10,
+                ok: false
+            }
+        )),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter()
+            .any(|c| matches!(c, Command::RoundResolved { waiter: 11, .. })),
+        "the other connection's waiter is not resolved: {out:?}"
+    );
 }

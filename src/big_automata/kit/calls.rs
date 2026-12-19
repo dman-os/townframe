@@ -280,7 +280,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use futures::FutureExt as _;
     use tokio::sync::Semaphore;
 
     use super::*;

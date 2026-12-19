@@ -487,6 +487,16 @@ impl Rig {
                 push(json!({"kind": "hydrate", "doc": doc, "res": res}));
             }
         }
+        // The instance is replaced or closed by the driver, which does so with no keyhive call
+        // of this machine out, and no locked operation of its past the wait for the lock.
+        let calls_out = !self.hydrating.is_empty()
+            || !self.encrypting.is_empty()
+            || !self.applying.is_empty()
+            || self.decrypting.is_some()
+            || self.serving.is_some();
+        if !calls_out && self.locked_call.is_none_or(|(kind, _)| kind == "lock") {
+            push(json!({"kind": "lost"}));
+        }
         if let Some((kind, _)) = self.locked_call {
             match kind {
                 "lock" => push(json!({"kind": "lock"})),
@@ -691,6 +701,7 @@ impl Rig {
                 self.m.settle_encrypt(token, event["ok"].as_bool().unwrap());
             }
             "evict" => self.m.evict(doc),
+            "lost" => self.m.instance_lost(),
             other => panic!("unknown event kind {other}"),
         }
         self.flush()

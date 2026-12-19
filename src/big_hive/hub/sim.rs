@@ -352,7 +352,12 @@ impl Sim {
             } => {
                 self.routes.remove(&(doc as usize, (peer, principal)));
             }
-            Command::StartRound { call, peer } => {
+            Command::StartRound {
+                call,
+                peer,
+                principal,
+            } => {
+                assert_eq!(principal, 0, "the sim connects as one principal");
                 assert!(
                     !self
                         .round_flights

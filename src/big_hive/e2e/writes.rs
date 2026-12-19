@@ -438,7 +438,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             panic!("the fake cipher encrypts");
         };
         let translator = Translator::<future_form::Local, _, _>::new(
-            MemorySigner::from_bytes(&SIGNER_SEED),
+            std::sync::Arc::new(|_| MemorySigner::from_bytes(&SIGNER_SEED)),
             TestDirectory::default(),
         );
         let (docs, keyhive) = translator
@@ -454,7 +454,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             .await;
 
         // ...and the document moves to another part before the plan runs
-        let mut moved = plan(vec![]).await;
+        let mut moved = world.rig.plan(vec![]).await;
         moved.parts.add = vec![(doc_obj(0), extra_part())];
         moved.parts.remove = vec![(doc_obj(0), group())];
         committed(world.rig.exec.execute(moved).await.unwrap());
@@ -464,6 +464,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                 .rig
                 .exec
                 .execute(CommitPlan {
+                    individual: world.rig.who,
                     docs,
                     certificates: Vec::new(),
                     keyhive,

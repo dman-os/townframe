@@ -142,7 +142,7 @@ fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
             .unwrap();
         let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
             .publishing(parts.clone());
-        let rig = Rig::over(db, trees).await;
+        let rig = Rig::over(db, trees, super::fixture_individual()).await;
         rig.run(vec![Doc::new(0).commits(&[0, 1])]).await;
 
         let payload = rig

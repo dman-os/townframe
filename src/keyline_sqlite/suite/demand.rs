@@ -6,7 +6,6 @@
 //! Rows and statements are counted at the database wrapper (`recording.rs`), so the counts are
 //! what the database was asked, not what the code believes it asked.
 
-
 use ed25519_dalek::SigningKey;
 use future_form::Local;
 use futures::executor::block_on;
@@ -30,9 +29,9 @@ use sqlite_rs::SqliteDb;
 use super::fresh_db;
 use super::recording::Recording;
 use super::sign;
-use crate::SqliteKeyline;
 use crate::Extension;
 use crate::Refresh;
+use crate::SqliteKeyline;
 use crate::planted::PLANTED;
 use crate::planted::Planted;
 
@@ -162,7 +161,9 @@ fn a_point_query_is_constant_and_members_is_its_output() {
         let first = recording.counts.take();
         block_on(Keyline::<Local>::effective_power(&store, doc, member)).unwrap();
         let point = recording.counts.take();
-        let answer = block_on(Keyline::<Local>::members(&store, doc)).unwrap().value;
+        let answer = block_on(Keyline::<Local>::members(&store, doc))
+            .unwrap()
+            .value;
         let all = recording.counts.take();
         (first, point, all, answer.len())
     };
@@ -174,12 +175,27 @@ fn a_point_query_is_constant_and_members_is_its_output() {
              second {point_small:?} / {point_large:?} (statements, rows) at 200 / 2000 members; \
              members {all_small:?} / {all_large:?} for {size_small} / {size_large} members"
         );
-        assert_eq!(point_small, point_large, "a point query grew with the document");
+        assert_eq!(
+            point_small, point_large,
+            "a point query grew with the document"
+        );
         assert!(point_small.0 <= 5 && point_small.1 <= 5, "{point_small:?}");
-        assert_eq!(first_small, point_small, "the first question paid to compute something");
-        assert_eq!(first_large, point_large, "the first question paid to compute something");
-        assert!(all_large.1 >= size_large, "members reads at least its answer");
-        assert!(all_large.1 <= 2 * size_large, "{all_large:?} for {size_large} members");
+        assert_eq!(
+            first_small, point_small,
+            "the first question paid to compute something"
+        );
+        assert_eq!(
+            first_large, point_large,
+            "the first question paid to compute something"
+        );
+        assert!(
+            all_large.1 >= size_large,
+            "members reads at least its answer"
+        );
+        assert!(
+            all_large.1 <= 2 * size_large,
+            "{all_large:?} for {size_large} members"
+        );
     }
 }
 
@@ -224,11 +240,23 @@ fn an_insert_costs_its_rounds_and_its_facts() {
     println!(
         "DEMAND insert, no revocation: 101 grants: {statements1} statements, {} rounds, {} facts, \
          {} live subjects; 1001 grants: {statements2} statements, {} rounds, {} facts, {} live subjects",
-        small.rounds, small.facts, small.refresh.subjects, large.rounds, large.facts, large.refresh.subjects
+        small.rounds,
+        small.facts,
+        small.refresh.subjects,
+        large.rounds,
+        large.facts,
+        large.refresh.subjects
     );
-    assert_eq!(statements1, statements2, "statements follow rounds, not certificates");
+    assert_eq!(
+        statements1, statements2,
+        "statements follow rounds, not certificates"
+    );
     assert_eq!(small.rounds, large.rounds);
-    assert_eq!(small.refresh, Refresh::default(), "nothing is disputed, nothing to refresh");
+    assert_eq!(
+        small.refresh,
+        Refresh::default(),
+        "nothing is disputed, nothing to refresh"
+    );
     assert!(large.facts < 12 * small.facts, "{small:?} {large:?}");
 
     // Revocations in the batch: the document is disputed and its live set computed.
@@ -242,7 +270,10 @@ fn an_insert_costs_its_rounds_and_its_facts() {
         small.rounds, small.facts, small.refresh, large.rounds, large.facts, large.refresh
     );
     assert_eq!(small.refresh.subjects, 1);
-    assert_eq!(statements_r1, statements_r2, "statements follow rounds, not certificates");
+    assert_eq!(
+        statements_r1, statements_r2,
+        "statements follow rounds, not certificates"
+    );
 
     // One revocation into a large, already disputed closure, and into an undisputed one.
     for (label, base) in [("undisputed", grants(1000)), ("disputed", unrelated(1000))] {
@@ -252,7 +283,9 @@ fn an_insert_costs_its_rounds_and_its_facts() {
         let target = base
             .iter()
             .find_map(|cert| match cert.id() {
-                CertificateId::Delegation(digest) if cert.issuer() == identifier(&admin) => Some(digest),
+                CertificateId::Delegation(digest) if cert.issuer() == identifier(&admin) => {
+                    Some(digest)
+                }
                 _ => None,
             })
             .expect("the admin issued a grant");
@@ -265,13 +298,20 @@ fn an_insert_costs_its_rounds_and_its_facts() {
              {} reach facts, live {:?}",
             one.rounds, one.facts, one.refresh
         );
-        assert_eq!(one.refresh.subjects, 1, "the touched disputed subject is refreshed");
+        assert_eq!(
+            one.refresh.subjects, 1,
+            "the touched disputed subject is refreshed"
+        );
     }
 
     // One grant to an unrelated document, with the large one disputed: nothing recomputed.
     let (store, recording) = fresh();
     let _: (usize, Extension) = insert_cost(&store, &recording, unrelated(1000));
-    let (statements, unrelated_grant) = insert_cost(&store, &recording, small_doc().into_iter().take(2).collect());
+    let (statements, unrelated_grant) = insert_cost(
+        &store,
+        &recording,
+        small_doc().into_iter().take(2).collect(),
+    );
     println!(
         "DEMAND an unrelated grant beside a disputed 1001-member document: {statements} statements, \
          live {:?}",
@@ -300,25 +340,49 @@ fn a_read_only_handle_answers_a_disputed_subject_right_after_another_handles_ins
         .write_transactions
         .load(std::sync::atomic::Ordering::SeqCst);
 
-    let sqlite = block_on(Keyline::<Local>::members(&reader, id(DOC))).unwrap().value;
-    let reference = block_on(Keyline::<Local>::members(&memory, id(DOC))).unwrap().value;
+    let sqlite = block_on(Keyline::<Local>::members(&reader, id(DOC)))
+        .unwrap()
+        .value;
+    let reference = block_on(Keyline::<Local>::members(&memory, id(DOC)))
+        .unwrap()
+        .value;
     assert_eq!(sqlite, reference);
     for cert in &certs {
         if let CertificateId::Delegation(digest) = cert.id() {
             assert_eq!(
-                block_on(Keyline::<Local>::is_live(&reader, digest)).unwrap().value,
-                block_on(Keyline::<Local>::is_live(&memory, digest)).unwrap().value,
+                block_on(Keyline::<Local>::is_live(&reader, digest))
+                    .unwrap()
+                    .value,
+                block_on(Keyline::<Local>::is_live(&memory, digest))
+                    .unwrap()
+                    .value,
             );
             assert_eq!(
-                block_on(Keyline::<Local>::conveyed_power(&reader, digest)).unwrap().value,
-                block_on(Keyline::<Local>::conveyed_power(&memory, digest)).unwrap().value,
+                block_on(Keyline::<Local>::conveyed_power(&reader, digest))
+                    .unwrap()
+                    .value,
+                block_on(Keyline::<Local>::conveyed_power(&memory, digest))
+                    .unwrap()
+                    .value,
             );
         }
     }
     for audience in 1..=8 {
         assert_eq!(
-            block_on(Keyline::<Local>::effective_power(&reader, id(DOC), id(audience))).unwrap().value,
-            block_on(Keyline::<Local>::effective_power(&memory, id(DOC), id(audience))).unwrap().value,
+            block_on(Keyline::<Local>::effective_power(
+                &reader,
+                id(DOC),
+                id(audience)
+            ))
+            .unwrap()
+            .value,
+            block_on(Keyline::<Local>::effective_power(
+                &memory,
+                id(DOC),
+                id(audience)
+            ))
+            .unwrap()
+            .value,
         );
     }
     let writes = recording
@@ -327,7 +391,10 @@ fn a_read_only_handle_answers_a_disputed_subject_right_after_another_handles_ins
         .load(std::sync::atomic::Ordering::SeqCst)
         - writes_before;
     // The writer's inserts begin write transactions; the reader's questions do not.
-    assert_eq!(writes, 0, "answering a disputed subject began a write transaction");
+    assert_eq!(
+        writes, 0,
+        "answering a disputed subject began a write transaction"
+    );
 }
 
 /// The ladder: rung `i` is the root of its own graph and supplies rung `i + 1`, which has a member.
@@ -376,7 +443,9 @@ fn gift_facts(rungs: usize) -> (u64, usize) {
 #[test]
 fn a_gift_certificate_derives_nothing_and_the_ladder_is_not_walked() {
     let (short, tall) = (gift_facts(10), gift_facts(60));
-    println!("DEMAND gift certificate: (facts, members of the document) {short:?} (10 rungs), {tall:?} (60 rungs)");
+    println!(
+        "DEMAND gift certificate: (facts, members of the document) {short:?} (10 rungs), {tall:?} (60 rungs)"
+    );
     assert_eq!(short, (0, short.1), "the gift derived facts");
     assert_eq!(short, tall, "the ladder behind the gift mattered");
 }
@@ -386,7 +455,9 @@ fn agree_on_members(certs: &[VerifiedCertificate<()>], subject: Identifier) -> b
     let (store, _) = store_with(certs.to_vec());
     let memory = MemoryKeyline::<()>::new();
     block_on(Keyline::<Local>::insert(&memory, certs.to_vec())).unwrap();
-    let sqlite = block_on(Keyline::<Local>::members(&store, subject)).unwrap().value;
+    let sqlite = block_on(Keyline::<Local>::members(&store, subject))
+        .unwrap()
+        .value;
     let reference = block_on(Keyline::<Local>::members(&memory, subject))
         .unwrap()
         .value;
@@ -402,8 +473,12 @@ fn agree_in_batches(batches: &[Vec<VerifiedCertificate<()>>], subject: Identifie
         block_on(Keyline::<Local>::insert(&store, batch.clone())).unwrap();
         block_on(Keyline::<Local>::insert(&memory, batch.clone())).unwrap();
     }
-    block_on(Keyline::<Local>::members(&store, subject)).unwrap().value
-        == block_on(Keyline::<Local>::members(&memory, subject)).unwrap().value
+    block_on(Keyline::<Local>::members(&store, subject))
+        .unwrap()
+        .value
+        == block_on(Keyline::<Local>::members(&memory, subject))
+            .unwrap()
+            .value
 }
 
 /// Roles nested two deep: `ALICE` stands over the document only as a member of `OWNERS`, and is a
@@ -449,7 +524,9 @@ fn the_loader_agrees_with_the_reference_on_roles_and_on_a_deep_revocation() {
     assert!(agree_on_members(&role_with_member(), id(DOC)));
     assert!(agree_on_members(&deep_revocation(), id(DOC)));
     let (store, _) = store_with(deep_revocation());
-    let members = block_on(Keyline::<Local>::members(&store, id(DOC))).unwrap().value;
+    let members = block_on(Keyline::<Local>::members(&store, id(DOC)))
+        .unwrap()
+        .value;
     assert_eq!(members.get(&id(6)), Some(&Power::Read), "{members:?}");
     assert_eq!(members.get(&id(7)), None, "{members:?}");
 }
@@ -462,11 +539,20 @@ fn the_checks_fail_when_the_evaluation_is_wrong() {
         PLANTED.set(bug);
         let agreed = run();
         PLANTED.set(Planted::None);
-        assert!(!agreed, "{bug:?}: a wrong evaluation still agreed with the reference");
+        assert!(
+            !agreed,
+            "{bug:?}: a wrong evaluation still agreed with the reference"
+        );
     };
-    plant(Planted::NoComposition, &|| agree_on_members(&role_with_member(), id(DOC)));
-    plant(Planted::IgnoreOwnContext, &|| agree_on_members(&deep_revocation(), id(DOC)));
-    plant(Planted::IgnoreExclusion, &|| agree_on_members(&deep_revocation(), id(DOC)));
+    plant(Planted::NoComposition, &|| {
+        agree_on_members(&role_with_member(), id(DOC))
+    });
+    plant(Planted::IgnoreOwnContext, &|| {
+        agree_on_members(&deep_revocation(), id(DOC))
+    });
+    plant(Planted::IgnoreExclusion, &|| {
+        agree_on_members(&deep_revocation(), id(DOC))
+    });
     // An insert that does not refresh the live set of a disputed subject it touched: once when a
     // revocation newly disputes the document, once when a later grant touches the disputed one.
     let (delegations, revocations): (Vec<_>, Vec<_>) = deep_revocation()
@@ -477,7 +563,10 @@ fn the_checks_fail_when_the_evaluation_is_wrong() {
     });
     plant(Planted::SkipRefresh, &|| {
         agree_in_batches(
-            &[deep_revocation(), vec![sign(d(OWNERS, 8, DOC, Power::Read))]],
+            &[
+                deep_revocation(),
+                vec![sign(d(OWNERS, 8, DOC, Power::Read))],
+            ],
             id(DOC),
         )
     });
@@ -485,9 +574,11 @@ fn the_checks_fail_when_the_evaluation_is_wrong() {
     PLANTED.set(Planted::Ungrounded);
     let (facts, _) = gift_facts(10);
     PLANTED.set(Planted::None);
-    assert_ne!(facts, 0, "an ungrounded evaluation derived nothing from a gift");
+    assert_ne!(
+        facts, 0,
+        "an ungrounded evaluation derived nothing from a gift"
+    );
 }
-
 
 /// A batch of subjects is answered as the questions one at a time are, from one read transaction
 /// instead of one each.
@@ -504,11 +595,46 @@ fn a_batch_of_effective_powers_is_the_questions_one_at_a_time_in_one_read() {
         );
     }
     let one_by_one = recording.counts.take();
-    let batch = block_on(store.effective_powers(id(3), &subjects)).unwrap();
+    let asks: Vec<_> = subjects.iter().map(|subject| (id(3), *subject)).collect();
+    let batch = block_on(store.effective_powers(&asks)).unwrap();
     let batched = recording.counts.take();
     assert_eq!(batch, each);
     assert!(
         batched.0 < one_by_one.0,
         "a batch asks the database less than the questions one at a time: {batched:?} against {one_by_one:?}"
     );
+}
+
+/// The members of a batch of subjects are the questions one at a time, and a grid of audiences and
+/// subjects is answered as each pair is.
+#[test]
+fn a_batch_of_members_and_a_grid_of_powers_are_the_questions_one_at_a_time() {
+    let (store, _) = store_with(small_doc());
+    let subjects = [id(DOC), id(OWNERS), id(77)];
+    let mut each = Vec::new();
+    for subject in subjects {
+        each.push(
+            block_on(Keyline::<Local>::members(&store, subject))
+                .unwrap()
+                .value,
+        );
+    }
+    assert_eq!(block_on(store.members_of(&subjects)).unwrap(), each);
+
+    let audiences = [id(3), id(ALICE), id(77)];
+    let asks: Vec<_> = audiences
+        .iter()
+        .flat_map(|audience| subjects.iter().map(move |subject| (*audience, *subject)))
+        .collect();
+    let mut each = Vec::new();
+    for (audience, subject) in &asks {
+        each.push(
+            block_on(Keyline::<Local>::effective_power(
+                &store, *subject, *audience,
+            ))
+            .unwrap()
+            .value,
+        );
+    }
+    assert_eq!(block_on(store.effective_powers(&asks)).unwrap(), each);
 }

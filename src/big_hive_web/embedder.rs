@@ -1,23 +1,29 @@
 //! The browser's [`Embedder`] for [`BigHive`]: what a node brings to the hive that the hive does
-//! not own (database, key-encryption keys, clock), over `sqlite_rs`'s OPFS databases.
+//! not own (database, seed, key-encryption keys, entropy, clock), over `sqlite_rs`'s OPFS
+//! databases.
 //!
 //! # Two databases
 //!
 //! The hive's replicated state lives in the OPFS database [`HIVE_DATABASE`], which this brings to
 //! the schema of [`BigHive::migrations`] (the embedder's job, see [`Embedder::Db`]). The node's
 //! secret material, which the hive keeps out of its own database, is in a second one,
-//! [`SECRETS_DATABASE`]: the Ed25519 seed the node's identity is derived from, and the
-//! key-encryption key of the keyhive store's secret columns. Both are generated on first start and
-//! loaded on every start after, so a reloaded page is the same node.
+//! [`SECRETS_DATABASE`]: the Ed25519 seed of the node's one individual, and the key-encryption
+//! key of the keyhive store's secret columns. Both are generated on first start and loaded on
+//! every start after, so a reloaded page is the same node.
 //!
 //! The secrets database is a **placeholder** until a non-extractable WebCrypto key or signer exists:
 //! OPFS is private to the origin but not encrypted, so anything that can read the origin's files
-//! reads the identity seed and the key-encryption key. Moving them (a WebCrypto-held key wrapping
-//! the secrets, or a signer that never exposes the seed) changes only this module.
+//! reads the seed and the key-encryption key. Moving them (a WebCrypto-held key wrapping the
+//! secrets, or a signer that never exposes the seed) changes only this module.
 
 use big_automata::kit::Clock;
 use big_hive::BigHive;
 use big_hive::Embedder;
+use big_hive::KeyUnavailable;
+use big_hive::Seed;
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
@@ -34,14 +40,15 @@ const KEK_VERSION: u64 = 1;
 
 pub(crate) struct BrowserEmbedder {
     db: WebDb,
+    seed: [u8; 32],
+    me: IndividualId,
     kek: Kek,
 }
 
 impl BrowserEmbedder {
     /// Open the node's databases in the installed OPFS pool, migrate the hive's to the current
-    /// schemas, and load the node's secrets (generating them if this is the first start). Returns
-    /// the embedder and the identity seed for [`big_hive::Config`].
-    pub(crate) async fn open() -> (Self, [u8; 32]) {
+    /// schemas, and load the node's secrets (generating them if this is the first start).
+    pub(crate) async fn open() -> Self {
         let db = WebDb::open_opfs(HIVE_DATABASE).expect("the hive database opens");
         for (table, migrations) in BigHive::<WebDb>::migrations() {
             db.apply_migrations(table, migrations)
@@ -50,18 +57,25 @@ impl BrowserEmbedder {
         }
         let (seed, kek) =
             secrets(&WebDb::open_opfs(SECRETS_DATABASE).expect("the secrets open")).await;
-        (
-            Self {
-                db,
-                kek: Kek::new(KEK_VERSION, kek),
-            },
+        let me =
+            IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
+                .expect("a signing key is a valid key");
+        Self {
+            db,
             seed,
-        )
+            me,
+            kek: Kek::new(KEK_VERSION, kek),
+        }
+    }
+
+    /// The browser's one individual, which the page acts as.
+    pub(crate) fn me(&self) -> IndividualId {
+        self.me
     }
 }
 
-/// The identity seed and the key-encryption key, made on the first call over this database and
-/// read back by every later one.
+/// The seed and the key-encryption key, made on the first call over this database and read back
+/// by every later one.
 async fn secrets(db: &WebDb) -> ([u8; 32], [u8; 32]) {
     db.write(|tx| {
         Box::pin(async move {
@@ -108,16 +122,28 @@ async fn secrets(db: &WebDb) -> ([u8; 32], [u8; 32]) {
 impl Embedder for BrowserEmbedder {
     type Db = WebDb;
     type Keks = Kek;
+    type Rng = rand08::rngs::OsRng;
 
     fn db(&self) -> WebDb {
         self.db.clone()
     }
 
-    fn keks(&self) -> Kek {
-        self.kek.clone()
-    }
-
     fn clock(&self) -> Clock {
         std::sync::Arc::new(web_time::Instant::now)
+    }
+
+    fn rng(&self) -> Self::Rng {
+        rand08::rngs::OsRng
+    }
+
+    /// The browser holds the seed of its one individual and no other.
+    fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
+        let found = (who == self.me).then(|| Seed::new(self.seed));
+        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+    }
+
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+        let found = (who == self.me).then(|| self.kek.clone());
+        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
     }
 }

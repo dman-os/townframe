@@ -120,7 +120,7 @@ async fn run(steps: Vec<Step>) {
         }
         // the founder's events so far, and the principals' prekeys
         let mut known = BTreeSet::new();
-        let mut sync = async |handle: &crate::keyhive_driver::Handle| {
+        let mut sync = async |handle: &super::world::Mine| {
             let fresh: Vec<StaticEvent<_>> = founder
                 .events_for_agent(us)
                 .await

@@ -49,8 +49,8 @@ mod memo;
 mod planted;
 mod read;
 mod rows;
-mod stratum2;
 mod store;
+mod stratum2;
 mod write;
 
 mod sqlite {
@@ -66,8 +66,8 @@ pub use error::Error;
 pub use error::StoredFault;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
-pub use stratum2::Refresh;
 pub use store::SqliteKeyline;
+pub use stratum2::Refresh;
 pub use write::Staged;
 
 #[cfg(test)]

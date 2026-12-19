@@ -79,7 +79,9 @@ pub async fn ask(q: &impl QueryExecutor, question: &Question) -> Result<Reply, E
                 return Ok(Reply::Power(Some(Power::Admin)));
             }
             let level = match source(q, subject).await? {
-                Source::Reach => queries::reach_standing(q, bytes(subject), bytes(audience)).await?,
+                Source::Reach => {
+                    queries::reach_standing(q, bytes(subject), bytes(audience)).await?
+                }
                 Source::Live => live_standing(q, subject, 0, audience).await?,
             };
             Ok(Reply::Power(level.map(rows::power_from_sql)))

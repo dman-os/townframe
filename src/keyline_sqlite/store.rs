@@ -225,25 +225,44 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         .map(rows::power_from_sql))
     }
 
-    /// `audience`'s effective power over each of `subjects`, in the order given, all read in one
-    /// snapshot: one read transaction however many subjects, so every answer is of the same
-    /// version of the set. For a caller that asks one audience about a batch of subjects, which
-    /// through [`effective_power`](Keyline::effective_power) is a snapshot each.
+    /// The effective power of each `(audience, subject)` of `asks`, in the order given, all read
+    /// in one snapshot: one read transaction however many asks, so every answer is of the same
+    /// version of the set. For a caller that asks about a batch, which through
+    /// [`effective_power`](Keyline::effective_power) is a snapshot each. The asks may name any
+    /// mix of audiences and subjects (one audience over many subjects, many audiences over one
+    /// subject, or a grid of them).
     pub async fn effective_powers(
         &self,
-        audience: Identifier,
-        subjects: &[Identifier],
+        asks: &[(Identifier, Identifier)],
     ) -> Result<Vec<Option<Power>>, Error> {
         let snapshot = self.snapshot().await?;
-        let mut powers = Vec::with_capacity(subjects.len());
-        for subject in subjects {
-            match read::ask(&snapshot.tx, &Question::EffectivePower(*subject, audience)).await? {
+        let mut powers = Vec::with_capacity(asks.len());
+        for (audience, subject) in asks {
+            match read::ask(&snapshot.tx, &Question::EffectivePower(*subject, *audience)).await? {
                 Reply::Power(power) => powers.push(power),
                 other => unreachable!("effective_power answered with {other:?}"),
             }
         }
         snapshot.finish().await?;
         Ok(powers)
+    }
+
+    /// The members of each of `subjects` with their powers, in the order given, in one snapshot
+    /// (see [`effective_powers`](Self::effective_powers)).
+    pub async fn members_of(
+        &self,
+        subjects: &[Identifier],
+    ) -> Result<Vec<BTreeMap<Identifier, Power>>, Error> {
+        let snapshot = self.snapshot().await?;
+        let mut members = Vec::with_capacity(subjects.len());
+        for subject in subjects {
+            match read::ask(&snapshot.tx, &Question::Members(*subject)).await? {
+                Reply::Members(of) => members.push(of),
+                other => unreachable!("members answered with {other:?}"),
+            }
+        }
+        snapshot.finish().await?;
+        Ok(members)
     }
 
     /// Answer `question` through `tx`: the answer is a read, and sees what `tx` sees.
