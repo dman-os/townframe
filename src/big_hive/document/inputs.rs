@@ -163,7 +163,11 @@ impl<O> Document<O> {
         match &mut self.phase {
             Phase::Parked { .. } => self.phase = Phase::Cold,
             Phase::Live(live) => {
-                if let Remote::Blocked { .. } = live.remote {
+                // A keyhive move may be a grant that makes the author of a withheld item an
+                // editor: read again, which finds only what was not given before.
+                if matches!(live.remote, Remote::Blocked { .. })
+                    || (live.withheld && matches!(live.remote, Remote::UpToDate))
+                {
                     live.remote = Remote::Behind;
                 }
             }
@@ -298,6 +302,7 @@ impl<O> Document<O> {
                     stuck,
                     applied_rev: found.rev,
                     remote: Remote::UpToDate,
+                    withheld: found.withheld,
                 };
                 settle(&mut live, self.known_rev);
                 // A hydration is a document appearing, or reappearing after a park, a failed
@@ -345,6 +350,7 @@ impl<O> Document<O> {
                 let before = live.doc.get_heads();
                 apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
                 live.applied_rev = found.rev;
+                live.withheld = found.withheld;
                 self.known_rev = self.known_rev.max(found.rev);
                 // (a tree that moved on while this was read is asked again, blocked or not)
                 live.remote = if self.known_rev > live.applied_rev {

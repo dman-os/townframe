@@ -368,6 +368,7 @@ impl Doc {
                 .as_ref()
                 .map(|(heads, if_prior_rev)| FrontierWrite {
                     obj: frontier_obj(self.id),
+                    like: doc_obj(self.id),
                     heads: heads.iter().copied().map(head).collect(),
                     if_prior_rev: *if_prior_rev,
                 }),

@@ -29,6 +29,7 @@ use super::flaky::Break;
 use super::flaky::Flaky;
 use super::fresh_db;
 use super::frontier_obj;
+use super::group;
 use super::head;
 use super::plan;
 use super::tree;
@@ -37,6 +38,7 @@ use crate::executor::DocReport;
 use crate::executor::Frontier;
 use crate::executor::FrontierOutcome;
 use crate::executor::Verdict;
+use crate::executor::frontier_part;
 use crate::sedimentree::suite::pooled;
 use crate::sqlite::queries;
 
@@ -297,8 +299,9 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
 
     for doc in 0..DOCS {
         let wanted = model.frontier.get(&doc).map(|(heads, rev)| {
-            // the executor joins a frontier to no part (law 6): only what a plan says
-            let mut parts = BTreeSet::new();
+            // the frontier follows the document's object into the frontier scope (law 6), plus
+            // what a plan says
+            let mut parts = BTreeSet::from([frontier_part(&group())]);
             if model.extra.contains(&doc) {
                 parts.insert(extra_part());
             }

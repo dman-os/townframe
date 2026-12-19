@@ -34,6 +34,8 @@ The caller's actor is established by the channel the request arrives on. The req
 | Native test harness (`big_ndk_testing`) | the actor bound at `ensure` |
 | Plain TCP (HTTP) | nobody: anonymous, and limited to public reads |
 
+**Amended 2026-11-28 by [ADR 066](066-open-versus-serve-and-identity-above-nodes.md):** for connections between big_hive nodes the iroh row no longer holds as written. The subduction handshake authenticates the connection as a *keyhive identity*, not as the iroh endpoint key, and a node can hold several identities (one connection each). The node-to-actor mapping decided on 2026-11-10 (a node identity is not an actor identity) stands; what "the peer node" is, and so what an actor is keyed by, is the open question ADR 066 records.
+
 Plain HTTP is stateless, so it has no per-connection table to bind to. If TCP ever needs authenticated callers, the precedents are a bootstrap `login` method that returns a scoped handle (Cap'n Proto) or proof-of-possession tokens (DPoP, RFC 9449). Neither is needed for the alpha.
 
 ### 2. Every handle is bound to its holder, in every domain

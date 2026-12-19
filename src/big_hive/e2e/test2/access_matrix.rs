@@ -14,6 +14,8 @@ use super::super::content::read;
 use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::link;
+use super::super::nodes::until;
+use super::peek;
 use super::stored_anywhere;
 use super::write;
 use crate::DocLookup;
@@ -104,8 +106,9 @@ async fn found(
 }
 
 /// `b` holds `power` over `doc` of `a` and exactly that: it reads the content, writes back if
-/// and only if `power` is an editor's (what it writes reaches `a`), and was told of nothing else
-/// `a` holds. (A reader's write is not exercised: see the ledger's note on what a reader may write.)
+/// and only if `power` is an editor's (what it writes reaches `a`, while what a reader writes
+/// reaches `a`'s tree and is never applied: a direct reader's write appears once `a` grants it
+/// `Edit`), and was told of nothing else `a` holds.
 async fn standing_is_exactly_its_power(
     standing: Standing,
     power: Power,
@@ -135,6 +138,31 @@ async fn standing_is_exactly_its_power(
     if power.is_editor() {
         write(&b, doc, "note", "from-b").await;
         assert_eq!(read(&a, &doc, "note").await.as_deref(), Some("from-b"));
+    } else {
+        // keyhive lets a reader encrypt, so `b` writes and its commit reaches the owner's tree,
+        // but the owner never applies a change whose author has never held `Edit`
+        let before = a.doc_head_state(&doc).await.unwrap().loose_commits;
+        write(&b, doc, "note", "from-b").await;
+        until(
+            "the owner holds b's commit and has caught up with its tree",
+            async || {
+                let state = a.doc_head_state(&doc).await.unwrap();
+                state.loose_commits > before && state.frontier_rev >= state.tree_rev
+            },
+        )
+        .await;
+        assert_eq!(
+            peek(&a, doc, "note").await,
+            None,
+            "the owner shows a write of a member who may only read"
+        );
+        // once the member is made an editor the write appears, with no sync asked for
+        if matches!(standing, Standing::Direct) {
+            a.grant_doc_access(doc, b.local_peer_id(), Power::Edit)
+                .await
+                .unwrap();
+            assert_eq!(read(&a, &doc, "note").await.as_deref(), Some("from-b"));
+        }
     }
     a.shutdown().await;
     b.shutdown().await;

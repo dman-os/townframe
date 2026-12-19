@@ -26,6 +26,7 @@ use keyline::delegation::Delegation;
 use keyline::power::Power;
 use keyline::revocation::RevocationId;
 use sqlite_rs::Executor;
+use sqlite_rs::QueryExecutor;
 use sqlite_rs::Reader;
 use sqlite_rs::SharedTx;
 
@@ -201,6 +202,27 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
             Reply::Power(power) => Ok(power),
             other => unreachable!("effective_power answered with {other:?}"),
         }
+    }
+
+    /// `positive_power(subject, audience)` through `tx`, as [`members_in`](Self::members_in): the
+    /// strongest power `audience` ever held over `subject`, which no revocation lowers (it only
+    /// grows as certificates arrive, in any order).
+    pub async fn positive_power_in(
+        &self,
+        tx: &impl QueryExecutor,
+        subject: Identifier,
+        audience: Identifier,
+    ) -> Result<Option<Power>, Error> {
+        if subject == audience {
+            return Ok(Some(Power::Admin));
+        }
+        Ok(queries::reach_standing(
+            tx,
+            subject.to_bytes().to_vec(),
+            audience.to_bytes().to_vec(),
+        )
+        .await?
+        .map(rows::power_from_sql))
     }
 
     /// `audience`'s effective power over each of `subjects`, in the order given, all read in one

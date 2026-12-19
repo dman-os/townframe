@@ -197,21 +197,78 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         "the relay holds ciphertext only"
     );
 
-    // a frontier (automerge heads, which only a node that materializes has) is local: the owner
-    // and the reader published one, and it is in no part a peer may replay, anywhere
+    // a frontier (automerge heads, which only a node that materializes has) is local. The owner
+    // and the reader publish one, listed by the frontier scope of the document's group parts; the
+    // relay, which has no heads, publishes none
     let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+    let object = ObjKey::new(&doc.to_bytes());
     for node in [&owner, &relay, &reader] {
-        let state = node
-            .node()
-            .part_store()
+        let store = node.frontier_part_store();
+        let frontier_state = store
             .obj_states(std::slice::from_ref(&frontier))
             .await
             .unwrap()
             .remove(0);
-        assert!(
-            state.is_none_or(|state| state.parts.is_empty()),
-            "a frontier is in a part"
-        );
+        let object_parts = store
+            .obj_states(std::slice::from_ref(&object))
+            .await
+            .unwrap()
+            .remove(0)
+            .map(|state| state.parts)
+            .unwrap_or_default();
+        let listed: std::collections::BTreeSet<_> =
+            frontier_state.map(|state| state.parts).unwrap_or_default();
+        if std::ptr::eq(node, &relay) {
+            assert!(listed.is_empty(), "a relay publishes no frontier");
+        } else {
+            let wanted: std::collections::BTreeSet<_> = object_parts
+                .iter()
+                .map(crate::BigHive::<sqlite_rs::Database>::frontier_part)
+                .collect();
+            assert_eq!(listed, wanted, "frontiers are listed by group part");
+            assert!(!wanted.is_empty());
+        }
+    }
+    // and no peer is served one: the owner's own part is served to the reader, a frontier-scope
+    // part is not (nobody is granted it), whoever asks
+    let ask = async |from: &Node, asker: &Node, part: big_automata::PartKey| {
+        let client = super::super::nodes::Client::to(from.node(), asker.local_peer_id());
+        crate::PeerRpc::part_summaries(
+            &client,
+            big_automata::sync::rpc::summary::PartSummariesRequest {
+                parts: [(part, 0)].into_iter().collect(),
+            },
+        )
+        .await
+        .expect("the part store answers")
+        .expect("the request is well formed")
+    };
+    let group_part: Vec<big_automata::PartKey> = owner
+        .frontier_part_store()
+        .obj_states(std::slice::from_ref(&object))
+        .await
+        .unwrap()
+        .remove(0)
+        .expect("the owner's object is in parts")
+        .parts
+        .into_iter()
+        .collect();
+    assert!(!group_part.is_empty());
+    let reader_part = big_automata::PartKey::new(&reader.local_peer_id().to_bytes());
+    assert!(
+        !ask(&owner, &reader, reader_part).await.is_empty(),
+        "the reader is served its own part (the control: the asker is allowed)"
+    );
+    for node in [&owner, &relay] {
+        for asker in [&reader, &relay] {
+            for part in &group_part {
+                let local = crate::BigHive::<sqlite_rs::Database>::frontier_part(part);
+                assert!(
+                    ask(node, asker, local).await.is_empty(),
+                    "a peer was told of a frontier-scope part"
+                );
+            }
+        }
     }
     owner.shutdown().await;
     relay.shutdown().await;
