@@ -21,6 +21,8 @@ use keyhive_crypto::share_key::ShareKey;
 use keyhive_crypto::share_key::ShareSecretKey;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyhive_crypto::verified::Verified;
+use sqlite_rs::Reader;
+use sqlite_rs::SharedTx;
 use sqlite_rs::SqliteDb;
 
 use crate::KekSource;
@@ -36,6 +38,8 @@ use crate::session::Session;
 pub struct SqliteKeyhiveStore<T, D: SqliteDb> {
     db: D,
     keks: Arc<dyn KekSource>,
+    /// Set on a handle made by [`routed`](Self::routed).
+    route: Option<SharedTx<D::Write>>,
     _content: PhantomData<fn() -> T>,
 }
 
@@ -44,6 +48,7 @@ impl<T, D: SqliteDb> Clone for SqliteKeyhiveStore<T, D> {
         Self {
             db: self.db.clone(),
             keks: Arc::clone(&self.keks),
+            route: self.route.clone(),
             _content: PhantomData,
         }
     }
@@ -57,6 +62,25 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Self {
             db,
             keks: Arc::new(keks),
+            route: None,
+            _content: PhantomData,
+        }
+    }
+
+    /// A handle to the same state whose trait calls run inside the transaction opened on `tx`,
+    /// while one is open: reads see its rows, and writes land in it for the caller to commit.
+    /// While none is open it behaves as `self`, and `self` and its other clones are unaffected.
+    /// See [`SharedTx`].
+    ///
+    /// A keyhive reads its store while it runs an operation (hydrating a document a membership
+    /// change affects), and a backend without concurrent readers cannot open a snapshot under the
+    /// writer it is running beneath, so a keyhive that is given a routed handle reads through the
+    /// transaction its operation runs in.
+    pub fn routed(&self, tx: SharedTx<D::Write>) -> Self {
+        Self {
+            db: self.db.clone(),
+            keks: Arc::clone(&self.keks),
+            route: Some(tx),
             _content: PhantomData,
         }
     }
@@ -68,24 +92,34 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
     }
 }
 
-/// Run `$body` over a session of a fresh read snapshot, then end the snapshot. An error before the
+/// Run `$body` over a session of a fresh read snapshot, then end the snapshot. A routed handle
+/// with a transaction open reads through that one instead, and leaves it open. An error before the
 /// end drops the snapshot, which releases it.
 macro_rules! read {
     ($store:ident, $session:ident => $body:expr) => {{
-        let tx = $store.db.begin_read().await?;
+        let tx = match &$store.route {
+            Some(route) => route.reader(&$store.db).await?,
+            None => Reader::snapshot(&$store.db).await?,
+        };
         let out = {
             let $session = $store.session(&tx);
             $body.await?
         };
-        D::end_read(tx).await?;
+        tx.end().await?;
         Ok(out)
     }};
 }
 
 /// Run `$body` over a session of a fresh writer transaction, and commit it. An error before the
-/// commit drops the transaction, which rolls it back.
+/// commit drops the transaction, which rolls it back. A routed handle with a transaction open
+/// writes into that one instead, and its owner commits.
 macro_rules! write {
     ($store:ident, $session:ident => $body:expr) => {{
+        if let Some(shared) = $store.route.as_ref().and_then(SharedTx::current) {
+            let $session = $store.session(&*shared);
+            $body.await?;
+            return Ok(());
+        }
         let tx = $store.db.begin_write().await?;
         {
             let $session = $store.session(&tx);

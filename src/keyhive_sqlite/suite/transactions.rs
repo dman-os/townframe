@@ -274,3 +274,55 @@ async fn epoch_of(
 ) -> u64 {
     store.session(tx).doc_epoch(doc).await.unwrap()
 }
+
+#[test]
+fn a_routed_handle_runs_its_trait_calls_inside_the_open_transaction() {
+    block_on(async {
+        let (db, store) = fresh_store();
+        let shared = sqlite_rs::SharedTx::new();
+        let routed = store.routed(shared.clone());
+        let pool = &*POOL;
+
+        // With nothing open a routed handle is an ordinary one: the write is its own transaction.
+        KeyhiveStore::<Local, Ref>::put_key_pairs(&routed, &pool.key_pairs[..1])
+            .await
+            .unwrap();
+        assert_eq!(rows(&db).await[1], ("kh_key_pair", 1));
+
+        shared.open(db.begin_write().await.unwrap());
+        KeyhiveStore::<Local, Ref>::put_key_pairs(&routed, &pool.key_pairs)
+            .await
+            .unwrap();
+        // The routed handle reads what it wrote, and the transaction is still open: the rows are
+        // for nobody else yet, not even through the unrouted handle.
+        assert_eq!(
+            KeyhiveStore::<Local, Ref>::load_key_pairs(&routed)
+                .await
+                .unwrap()
+                .len(),
+            pool.key_pairs.len()
+        );
+        assert_eq!(
+            KeyhiveStore::<Local, Ref>::load_key_pairs(&store)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        Database::rollback(shared.close()).await.unwrap();
+        assert_eq!(rows(&db).await[1], ("kh_key_pair", 1));
+        shared.open(db.begin_write().await.unwrap());
+        KeyhiveStore::<Local, Ref>::put_key_pairs(&routed, &pool.key_pairs)
+            .await
+            .unwrap();
+        Database::commit(shared.close()).await.unwrap();
+        assert_eq!(
+            KeyhiveStore::<Local, Ref>::load_key_pairs(&store)
+                .await
+                .unwrap()
+                .len(),
+            pool.key_pairs.len()
+        );
+    });
+}

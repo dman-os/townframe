@@ -54,6 +54,10 @@ mod handle;
 pub use handle::ScopedFuture;
 pub use handle::SqliteDb;
 
+mod shared;
+pub use shared::Reader;
+pub use shared::SharedTx;
+
 mod wit;
 pub use wit::WitConnection;
 pub use wit::WitDb;

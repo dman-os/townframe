@@ -146,15 +146,19 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sqlite::queries;
 
 #[cfg(test)]
-mod suite;
+pub(crate) mod suite;
 
 /// A document's frontier row: `heads` published into the frontier part-store scope as the payload
-/// of `obj`, which is made a member of `parts` (the document's group parts) in the same
-/// transaction. The caller names the keys; the executor does not derive them.
+/// of `obj`, which is made a member of every part `like` (the document's own object) is a member
+/// of. The parts are read **inside the transaction, after the plan's own membership rows are
+/// written**, so a membership change that landed between building the plan and running it (or
+/// that is part of it) is what the frontier follows. The caller names the two objects; the
+/// executor does not derive them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontierWrite {
     pub obj: ObjKey,
-    pub parts: Vec<PartKey>,
+    /// The object whose parts the frontier joins.
+    pub like: ObjKey,
     pub heads: Vec<ChangeHash>,
     /// Written only if the tree's revision before this plan is this one.
     pub if_prior_rev: Rev,
@@ -183,6 +187,7 @@ pub struct PartRows {
 }
 
 /// The keyhive rows of a plan, written through `keyhive_sqlite`'s session.
+#[derive(Clone)]
 pub struct KeyhiveRows<T: ContentRef> {
     /// The leaf secrets of a rotation.
     pub key_pairs: Vec<(ShareKey, ShareSecretKey)>,
@@ -501,7 +506,9 @@ where
 
         // Validation first, over the plan's own documents only.
         for doc in &docs {
-            let Some(if_epoch) = doc.if_epoch else { continue };
+            let Some(if_epoch) = doc.if_epoch else {
+                continue;
+            };
             let now = session
                 .doc_epoch(doc.keyhive_doc)
                 .await
@@ -563,7 +570,7 @@ where
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
         let mut payloads = Vec::new();
-        let mut members = parts.add;
+        let mut joins = Vec::new();
         for doc in docs {
             let tree_id = doc.tree.as_bytes().to_vec();
             let prior = queries::tree_state(x, tree_id)
@@ -607,7 +614,7 @@ where
                         heads: row.heads,
                         rev: landed.rev,
                     };
-                    members.extend(row.parts.into_iter().map(|part| (row.obj.clone(), part)));
+                    joins.push((row.obj.clone(), row.like));
                     payloads.push((row.obj, frontier.to_payload()));
                     FrontierOutcome::Written
                 }
@@ -619,15 +626,29 @@ where
             });
         }
 
-        if !payloads.is_empty() {
+        self.write_parts(tx, parts, payloads, joins).await?;
+
+        Ok(Written {
+            batch,
+            certificates: staged_certificates,
+            docs: reports,
+        })
+    }
+
+    /// The part store's rows of a plan: its own membership first (additions before removals), so
+    /// that the parts the frontiers join are read after them, in this transaction; then the
+    /// frontier payloads; then each frontier's membership, which is that of the object it is
+    /// `like`.
+    async fn write_parts(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        parts: PartRows,
+        payloads: Vec<(ObjKey, ObjPayload)>,
+        joins: Vec<(ObjKey, ObjKey)>,
+    ) -> Result<(), Fault> {
+        if !parts.add.is_empty() {
             self.parts
-                .set_payloads(tx, payloads)
-                .await
-                .map_err(at(Stage::Frontier))?;
-        }
-        if !members.is_empty() {
-            self.parts
-                .add_members(tx, &members)
+                .add_members(tx, &parts.add)
                 .await
                 .map_err(at(Stage::Membership))?;
         }
@@ -637,12 +658,37 @@ where
                 .await
                 .map_err(at(Stage::Membership))?;
         }
-
-        Ok(Written {
-            batch,
-            certificates: staged_certificates,
-            docs: reports,
-        })
+        if !payloads.is_empty() {
+            self.parts
+                .set_payloads(tx, payloads)
+                .await
+                .map_err(at(Stage::Frontier))?;
+        }
+        if !joins.is_empty() {
+            let likes: Vec<_> = joins.iter().map(|(_, like)| like.clone()).collect();
+            let states = self
+                .parts
+                .obj_states_in(tx, &likes)
+                .await
+                .map_err(at(Stage::Membership))?;
+            let members: Vec<_> = joins
+                .into_iter()
+                .zip(states)
+                .flat_map(|((obj, _), state)| {
+                    state
+                        .into_iter()
+                        .flat_map(|state| state.parts)
+                        .map(move |part| (obj.clone(), part))
+                })
+                .collect();
+            if !members.is_empty() {
+                self.parts
+                    .add_members(tx, &members)
+                    .await
+                    .map_err(at(Stage::Membership))?;
+            }
+        }
+        Ok(())
     }
 }
 

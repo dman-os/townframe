@@ -15,10 +15,11 @@ pub(in crate::document) enum Op {
     Read {
         doc: u8,
     },
-    /// An external author sends a change (or the last one again).
+    /// An external author sends a chain of `count` changes (or the last chain again).
     Ingest {
         doc: u8,
         dup: bool,
+        count: u8,
     },
     Open {
         doc: u8,
@@ -86,8 +87,8 @@ impl Sim {
                 };
                 self.write(doc(d), kind);
             }
-            Op::Ingest { doc: d, dup } => {
-                self.ingest(doc(d), dup);
+            Op::Ingest { doc: d, dup, count } => {
+                self.ingest(doc(d), dup, u64::from(count));
             }
             Op::Read { doc: d } => {
                 self.read(doc(d));
@@ -126,11 +127,17 @@ impl Sim {
     }
 }
 
+/// How many changes an ingest carries: none, one or most often, several.
+fn ingest_size() -> impl Strategy<Value = u8> {
+    prop_oneof![1 => Just(0), 4 => Just(1), 3 => 2..=4u8]
+}
+
 pub(in crate::document) fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         8 => (any::<u8>(), any::<u8>()).prop_map(|(doc, kind)| Op::Write { doc, kind }),
         4 => any::<u8>().prop_map(|doc| Op::Read { doc }),
-        5 => (any::<u8>(), any::<bool>()).prop_map(|(doc, dup)| Op::Ingest { doc, dup }),
+        5 => (any::<u8>(), any::<bool>(), ingest_size())
+            .prop_map(|(doc, dup, count)| Op::Ingest { doc, dup, count }),
         3 => any::<u8>().prop_map(|doc| Op::Open { doc }),
         3 => (any::<u8>(), any::<u8>()).prop_map(|(doc, pick)| Op::DropHandle { doc, pick }),
         2 => (any::<u8>(), any::<bool>()).prop_map(|(doc, acquire)| Op::Interest { doc, acquire }),

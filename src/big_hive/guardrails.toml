@@ -21,3 +21,30 @@ default_features = true
 
 [migrations]
 "src/big_hive/sqlite/migrations/001_init.sql" = "f5a701df42cb8029734dabc4c941fe78485042d014b0284f3908ea1ccb30ae22"
+
+[[exemptions]]
+code = "ERROR_SEND_DISCARDED"
+path = "src/big_hive/document/driver.rs"
+symbol = "module::Driver < B , C , O >::input"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a handle's open request is answered through a oneshot; a closed receiver means the caller stopped waiting before the loop answered, so there is nobody to tell and no handle to close (a handle that nobody holds is closed by its owner's drop, which is an input like any other)"
+reference = "docs/scratch/big-hive-runtime.md"
+
+[[exemptions]]
+code = "ERROR_SEND_DISCARDED"
+path = "src/big_hive/document/driver.rs"
+symbol = "module::Driver < B , C , O >::flush"
+ceiling = 3
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "two are a caller's one-shot answer (a read, write or ingest whose caller dropped its future before the answer, which is the caller's right: the write itself already happened or failed), and one is the broadcast of a heads notification, which has zero or more subscribers and is not a lifecycle signal"
+reference = "docs/scratch/big-hive-runtime.md"
+
+[[exemptions]]
+code = "ERROR_SEND_DISCARDED"
+path = "src/big_hive/coordinator/driver.rs"
+symbol = "module::Driver < B , C , R , O >::flush"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a plan's answer goes through a oneshot; a closed receiver means the caller dropped its future before the plan was decided, so there is nobody to tell and the plan's outcome stands in storage"
+reference = "docs/scratch/big-hive-runtime.md"

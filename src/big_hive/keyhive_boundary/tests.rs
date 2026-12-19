@@ -579,6 +579,46 @@ fn law_3_a_settlement_during_a_locked_operation_applies_after_it() {
 }
 
 #[test]
+fn law_10_a_documents_next_encryption_waits_for_the_apply_of_the_one_before() {
+    let mut sim = Sim::new(1, None);
+    prepared(&mut sim, 0);
+    // the first change's commit landed, and the document's next change is asked for at once
+    sim.settle(0, 0);
+    sim.encrypt(0);
+    assert_eq!(
+        sim.kinds(),
+        ["apply"],
+        "the encryption is held behind the apply"
+    );
+    // another document is not held back
+    sim.encrypt(1);
+    assert_eq!(sim.kinds(), ["apply", "hydrate"]);
+    sim.complete_all("hydrate");
+    assert_eq!(sim.kinds(), ["apply", "encrypt"]);
+    // the apply is answered, and the held encryption goes
+    assert!(sim.complete_kind("apply", 0));
+    assert_eq!(sim.kinds(), ["encrypt", "encrypt"]);
+    sim.complete_all("encrypt");
+    sim.settle(0, 0);
+    sim.settle(0, 0);
+    sim.complete_all("apply");
+    sim.quiesce();
+}
+
+#[test]
+fn a_refused_apply_releases_the_held_encryption_after_the_document_is_reloaded() {
+    let mut sim = Sim::new(1, None);
+    prepared(&mut sim, 0);
+    sim.settle(0, 0);
+    sim.encrypt(0);
+    assert_eq!(sim.kinds(), ["apply"]);
+    // a locked operation ran since the commit: the apply is refused and the document evicted
+    assert!(sim.complete_kind("apply", 1));
+    assert_eq!(sim.kinds(), ["hydrate"]);
+    sim.quiesce();
+}
+
+#[test]
 fn the_epoch_the_encryption_was_made_under_travels_with_its_answer() {
     let mut sim = Sim::new(1, None);
     prepared(&mut sim, 0);

@@ -35,6 +35,8 @@ pub(super) struct Oracle {
     /// Keyhive calls out (encrypt, decrypt, apply) with their document: they hold the shared
     /// lock while out, and nothing else does.
     dec: BTreeMap<u64, DocId>,
+    /// Applies out, with their document (law 10).
+    applying: BTreeMap<u64, DocId>,
     /// Preparations settled as applied, whose apply has not been issued.
     apply_pending: BTreeSet<u64>,
     token_epoch: BTreeMap<u64, u64>,
@@ -64,6 +66,7 @@ impl Oracle {
             hydrating: BTreeSet::new(),
             enc: BTreeMap::new(),
             dec: BTreeMap::new(),
+            applying: BTreeMap::new(),
             apply_pending: BTreeSet::new(),
             token_epoch: BTreeMap::new(),
             token_events: BTreeMap::new(),
@@ -124,6 +127,10 @@ impl Oracle {
             Command::Encrypt { call, doc, .. } => {
                 keyhive_call(self, "an encryption");
                 assert!(
+                    !self.applying.values().any(|d| d == doc),
+                    "an encryption on document {doc} starts while an apply of it is out (law 10)"
+                );
+                assert!(
                     self.loaded.contains(doc),
                     "an encryption on document {doc} that was not hydrated (law 5)"
                 );
@@ -153,6 +160,7 @@ impl Oracle {
                     "an apply on document {doc} that is not loaded (law 5)"
                 );
                 self.dec.insert(*call, doc);
+                self.applying.insert(*call, doc);
             }
             Command::DropEncrypt { token } => {
                 assert!(
@@ -309,6 +317,7 @@ impl Oracle {
 
     pub fn applied(&mut self, call: u64, token: u64, ended: &Ended<()>) {
         self.dec.remove(&call);
+        self.applying.remove(&call);
         // a stale apply is refused, and the change is durable all the same
         if matches!(ended, Ended::Done(()) | Ended::Refused) {
             self.commit_token(token);

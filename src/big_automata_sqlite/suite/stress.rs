@@ -751,10 +751,16 @@ impl Cluster {
         }
     }
 
-    /// Let the drivers run: nudge the virtual clock and give the loops turns, and fail if a
-    /// loop has ended (a driver loop only ends by panicking).
+    /// Let the drivers run, and fail if a loop has ended (a driver loop only ends by panicking).
+    ///
+    /// One step of the script: nudge the virtual clock, let the tasks it woke run, and wait for every
+    /// statement they handed to a SQLite worker thread to finish. Those run on real threads, so
+    /// without the barrier how much a step achieves depends on how loaded the machine is, and
+    /// a fixed number of steps settles the cluster on a quiet machine only.
     async fn look(&self) {
         self.time.advance(LOOK).await;
+        tokio::task::yield_now().await;
+        RUNTIME.drain_workers().await;
         tokio::task::yield_now().await;
         for node in &self.nodes {
             for pull in node.pulls.values() {

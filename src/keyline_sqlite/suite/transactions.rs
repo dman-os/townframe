@@ -323,3 +323,53 @@ async fn reference(
         .unwrap()
         .value
 }
+
+#[test]
+fn a_routed_handle_writes_and_reads_inside_the_open_transaction_and_nobody_else_does() {
+    block_on(async {
+        let db = fresh_db();
+        let store = Store::new(db.clone());
+        let shared = sqlite_rs::SharedTx::new();
+        let routed = store.routed(shared.clone());
+        let v1 = Keyline::<Local>::insert(&store, root()).await.unwrap();
+
+        // With nothing open a routed handle is an ordinary one: the insert is its own transaction.
+        let v2 = Keyline::<Local>::insert(&routed, vec![sign(d(ALICE, CAROL, DOC, Power::Read))])
+            .await
+            .unwrap();
+        assert_eq!(v2, v1.next());
+        assert_eq!(count(&db).await, 3);
+
+        shared.open(db.begin_write().await.unwrap());
+        let v3 = Keyline::<Local>::insert(&routed, vec![sign(d(ALICE, BOB, DOC, Power::Edit))])
+            .await
+            .unwrap();
+        assert_eq!(
+            v3,
+            v2.next(),
+            "the version the set will have once the transaction commits"
+        );
+        // The routed handle reads what it just wrote, and the version it moved.
+        assert!(members(&routed, DOC).await.contains_key(&id(BOB)));
+        assert_eq!(Keyline::<Local>::version(&routed).await.unwrap(), v3);
+        // A handle that is not routed, and a reader that starts now, see committed state only.
+        assert!(!members(&store, DOC).await.contains_key(&id(BOB)));
+        assert_eq!(Keyline::<Local>::version(&store).await.unwrap(), v2);
+        assert_eq!(count(&db).await, 3);
+
+        Database::rollback(shared.close()).await.unwrap();
+        routed.rolled_back_routed();
+        assert!(!members(&routed, DOC).await.contains_key(&id(BOB)));
+        assert_eq!(count(&db).await, 3, "the rollback erased the routed insert");
+
+        // The same again, committed: the rows are there for everyone, and the memo is warmed.
+        shared.open(db.begin_write().await.unwrap());
+        Keyline::<Local>::insert(&routed, vec![sign(d(ALICE, BOB, DOC, Power::Edit))])
+            .await
+            .unwrap();
+        Database::commit(shared.close()).await.unwrap();
+        routed.committed_routed();
+        assert!(members(&store, DOC).await.contains_key(&id(BOB)));
+        assert_eq!(count(&db).await, 4);
+    });
+}
