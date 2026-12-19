@@ -68,7 +68,7 @@ use subduction_keyhive::NotIngested;
 use subduction_keyhive::Undecodable;
 
 use super::Handle;
-use super::LockedError;
+use super::MembershipError;
 use super::Ref;
 use crate::cipher::Refused;
 use crate::keyhive_boundary::ServeRequest;
@@ -81,9 +81,9 @@ pub enum AccessError {
     /// Keyhive refused (it could not sign, or it does not accept what it was given).
     #[error("keyhive refused")]
     Refused,
-    /// The driver ended: the store failed and the hive is being torn down.
-    #[error("the keyhive driver trapped")]
-    Trapped,
+    /// The driver ended: the hive is being torn down (a store fault is the supervisor's panic).
+    #[error("the hive is draining")]
+    Draining,
     /// The frame names a peer that has no open session (the connection was lost meanwhile).
     #[error("no open session with {0}")]
     NoSession(KeyhivePeerId),
@@ -98,11 +98,11 @@ impl From<Refused> for AccessError {
     }
 }
 
-impl From<LockedError> for AccessError {
-    fn from(error: LockedError) -> Self {
+impl From<MembershipError> for AccessError {
+    fn from(error: MembershipError) -> Self {
         match error {
-            LockedError::Refused => Self::Refused,
-            LockedError::Trapped => Self::Trapped,
+            MembershipError::Refused => Self::Refused,
+            MembershipError::Draining => Self::Draining,
         }
     }
 }

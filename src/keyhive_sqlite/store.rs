@@ -103,6 +103,16 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(registered)
     }
 
+    /// Whether `db` holds a CGKA operation of `doc`: it is a document whose group state this
+    /// replica has begun to learn. A group, or a document this replica was only granted over, has
+    /// none. A point read of `kh_doc_epoch` in a snapshot of its own.
+    pub async fn has_cgka_ops(db: &D, doc: DocumentId) -> Result<bool, Error> {
+        let tx = Reader::snapshot(db).await?;
+        let epoch = crate::sqlite::queries::doc_epoch(&tx, doc.to_bytes().to_vec()).await?;
+        tx.end().await?;
+        Ok(epoch.is_some())
+    }
+
     /// The individual whose secrets this handle reads and writes.
     pub fn individual(&self) -> IndividualId {
         self.individual

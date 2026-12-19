@@ -24,13 +24,22 @@
 //! held also stays alive while it is leased. It never reads or writes the subject: a handle
 //! does ([`BigHive::get_doc`]), and a handle opened with [`OpenOptions::interest`] holds one.
 //!
-//! # What an interest does not do yet
+//! # What a document's interest fetches
 //!
-//! A document's interest fetches nothing the part pull would not fetch anyway: the content path
-//! serves whole-part routes only, and the Hub's per-document object routes are accepted and do
-//! nothing (`facade/content.rs`, "Routes"). So today a document interest keeps the document alive
-//! while it is held, puts it in the demand set, and is the wait for it to arrive and be applied;
-//! asking one peer for one document that no part of ours carries is ADR 066 section 4's work.
+//! A document's interest is an **object route** to each connected peer that stands over the
+//! document in our Keyline (`facade/content.rs`, "Routes"): the document's tree object, which
+//! the peer serves to whoever stands at Relay or above over the document, **whether or not any
+//! declared part of the peer holds it**. So a document granted to us outside every declared part
+//! arrives through interest alone, and a change the peer makes to it follows for as long as the
+//! interest (and the Hub's grace after it) lasts. The route is asked again after a reconnect, is
+//! refused by a peer that does not serve it (no standing yet, or it does not hold the document),
+//! keeping its cursor, and goes when the lease and its grace do. A document no peer holds yet is
+//! routed when a peer's standing over it reaches our Keyline: the node judges the subjects it
+//! wants again whenever a frame ingested keyhive events.
+//!
+//! A document a declared part already carries is fetched by the part's pull as well; the fetch
+//! is one (a tree already held at the advertised heads settles without a pull), and the object
+//! route is what remains when the part is not declared.
 //!
 //! # When a group is ready
 //!
@@ -40,6 +49,10 @@
 //! the first read that finds the individual standing makes the node confirm the part against the
 //! peer's head again (`Network::verify`), and the part is not synced until it has. Ready then
 //! means the documents the group governs are stored, not that each has been applied.
+//!
+//! A [`Subject::Document`] is `Ready` when the hive holds a view of it that has applied what is
+//! stored (the Hub's availability of the view), which for a document fetched by its object route
+//! is once the fetch has stored the tree and the Document has caught up with it.
 //!
 //! Waiting follows the rule that every watch is a wake-up and then a read of state:
 //! [`Interest::changed`] resolves when anything the Hub or the network saw may have changed the

@@ -69,13 +69,17 @@
 //! with the hive's handle. A peer may have several at once (a redial that lands before the old
 //! one is torn down); the hive speaks over the newest and each one ends on its own.
 //!
-//! [`IrohConnection::ended`] resolves when **that** connection's QUIC connection closed, whichever
-//! way: the peer left, the network broke, [`IrohHive::close`] closed it (lane 85's
-//! [`ServingNode::close_connection`], which disconnects the transport and so the QUIC connection,
-//! and applies the end to the node before it returns), or a newer connection of the same peer's
-//! owner closed it. Closing a superseded connection leaves the newer one standing, and its
-//! `ended` stays pending. This is the "connection finished" signal `big_repo`'s
-//! `TransportConnect` returned as an end future for the hub to turn into `ConnLost`.
+//! [`IrohConnection::ended`] resolves when **that** connection is over, on either of two events:
+//! its QUIC connection closed, whichever way (the peer left, the network broke,
+//! [`IrohHive::close`] closed it through [`ServingNode::close_connection`], which disconnects the
+//! transport and so the QUIC connection, and applies the end to the node before it returns), or the
+//! hive's session over it ended for any reason ([`big_hive::Connection::ended`]). The second is
+//! the one the QUIC connection cannot report: subduction drops a session (a handler's failure)
+//! while the transport stays up, and the hive applies that. The crate then closes the QUIC
+//! connection itself, so the transport and the session end together. Closing a superseded
+//! connection leaves the newer one standing, and its `ended` stays pending. This is the
+//! "connection finished" signal `big_repo`'s `TransportConnect` returned as an end future for the
+//! hub to turn into `ConnLost`.
 //!
 //! The part-store connection has no signal of its own: `IrohHttp` retains it, re-dials it on the
 //! first call after it closes, and drops it with the hive's connection. It is opened lazily, by
@@ -186,7 +190,7 @@ pub enum DialError {
 pub struct IdentityMismatch;
 
 /// One connection of an [`IrohHive`] to a peer: the hive's [`big_hive::Connection`] and the QUIC
-/// connection of the subduction ALPN underneath it, which is what ends it.
+/// connection of the subduction ALPN underneath it. Either ends it.
 #[derive(Debug, Clone)]
 pub struct IrohConnection {
     hive: big_hive::Connection,
@@ -194,6 +198,20 @@ pub struct IrohConnection {
 }
 
 impl IrohConnection {
+    /// The connection the hive made over `quic`. The QUIC connection is closed when the hive's
+    /// session over it ends, so the transport and the session end together: a session the hive
+    /// drops while the transport is up (`big_hive::Ended::SessionDropped`) leaves no half-dead
+    /// link behind.
+    fn new(hive: big_hive::Connection, quic: Connection) -> Self {
+        let (ended, closing) = (hive.clone(), quic.clone());
+        drop(n0_future::task::spawn(async move {
+            ended.ended().await;
+            // closing a closed connection changes nothing
+            closing.close(0u32.into(), b"the hive ended the session");
+        }));
+        Self { hive, quic }
+    }
+
     /// The peer, which is whoever signed the handshake.
     pub fn peer(&self) -> Identifier {
         self.hive.peer
@@ -204,10 +222,25 @@ impl IrohConnection {
         &self.hive
     }
 
-    /// Resolves when this connection, and not another of the same peer, has ended, with why. It
-    /// resolves at once for a connection that already has.
-    pub async fn ended(&self) -> ConnectionError {
-        self.quic.closed().await
+    /// Resolves when this connection, and not another of the same peer, has ended, with why: the
+    /// QUIC connection closed (the peer left, the network broke, a close), or the hive's session
+    /// over it ended for any reason ([`big_hive::Connection::ended`]), which includes the hive
+    /// dropping the session while the transport stayed up. It resolves at once for a connection
+    /// that already has.
+    pub async fn ended(&self) -> big_hive::Ended {
+        match futures::future::select(Box::pin(self.hive.ended()), Box::pin(self.quic.closed()))
+            .await
+        {
+            futures::future::Either::Left((ended, _)) => ended,
+            futures::future::Either::Right((closed, _)) => {
+                big_hive::Ended::Transport(closed.to_string())
+            }
+        }
+    }
+
+    /// Whether the connection is over: its QUIC connection closed, or the hive's session ended.
+    pub fn is_closed(&self) -> bool {
+        self.hive.is_closed() || self.quic.close_reason().is_some()
     }
 }
 
@@ -219,7 +252,7 @@ pub struct IrohHive<D: SqliteDb> {
     endpoint: Endpoint,
     serving: Arc<ServingNode<D>>,
     accepted: Option<Accepted>,
-    replay: Replay<big_automata_sqlite::SqlitePartStore<D>>,
+    replay: Replay<big_hive::HivePartStore<D>>,
     /// The part-store service's host, which outlives the router that serves its bindings.
     rpc_stop: StopToken,
 }
@@ -315,7 +348,7 @@ async fn open<D: SqliteDb>(
     let transport = wire_up(quic.clone(), send, recv);
     let rpc = IrohRpc::to(endpoint, addr);
     let hive = serving.connect(transport, rpc, peer).await?;
-    Ok(IrohConnection { hive, quic })
+    Ok(IrohConnection::new(hive, quic))
 }
 
 /// The handler of [`subduction_iroh::ALPN`]: a peer's connection, made a session of the node.
@@ -350,7 +383,7 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
             return Err(AcceptError::from_err(PeerIsNotItsEndpoint));
         }
         if let Some(accepted) = &self.accepted {
-            accepted(IrohConnection { hive, quic });
+            accepted(IrohConnection::new(hive, quic));
         }
         Ok(())
     }

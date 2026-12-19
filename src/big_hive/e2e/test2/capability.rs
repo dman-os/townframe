@@ -30,7 +30,7 @@ use super::until_power;
 use super::write;
 use crate::SyncDocReceipt;
 use crate::coordinator::PlanError;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 
 /// The events `node`'s keyhive would send each of `agents`: the keyhive state as far as a peer can
 /// tell, which a refused operation must leave exactly as it was.
@@ -255,13 +255,13 @@ async fn a_reader_cannot_grant_or_revoke_what_it_does_not_hold() {
         .await;
     assert_eq!(
         escalation,
-        Err(LockedError::Refused),
+        Err(MembershipError::Refused),
         "a reader cannot give Edit"
     );
     let revoking_the_owner = b.revoke_doc_access(doc, a.local_peer_id()).await;
     assert_eq!(
         revoking_the_owner,
-        Err(LockedError::Refused),
+        Err(MembershipError::Refused),
         "a reader cannot take the owner's standing away"
     );
     assert_eq!(
@@ -311,7 +311,7 @@ async fn a_reader_cannot_revoke_another_reader() {
 
     assert_eq!(
         b.revoke_doc_access(doc, c.local_peer_id()).await,
-        Err(LockedError::Refused)
+        Err(MembershipError::Refused)
     );
     assert_eq!(keyhive_state(&b, &everyone).await, before);
     for reader in [&b, &c] {
@@ -813,11 +813,11 @@ async fn a_reader_through_nested_groups_cannot_escalate() {
     assert_eq!(
         b.grant_doc_access(doc, c.local_peer_id(), Power::Edit)
             .await,
-        Err(LockedError::Refused)
+        Err(MembershipError::Refused)
     );
     assert_eq!(
         b.revoke_doc_access(doc, c.local_peer_id()).await,
-        Err(LockedError::Refused),
+        Err(MembershipError::Refused),
         "a reader's revocation of someone it never granted is refused too"
     );
     assert_eq!(

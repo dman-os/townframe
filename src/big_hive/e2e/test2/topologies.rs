@@ -202,8 +202,12 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             .remove(0)
             .map(|state| state.parts)
             .unwrap_or_default();
-        let listed: std::collections::BTreeSet<_> =
-            frontier_state.map(|state| state.parts).unwrap_or_default();
+        // a frontier is published once it has a payload: the worker pre-creates its membership
+        // (pending) for documents the node holds, which lists nothing
+        let listed: std::collections::BTreeSet<_> = frontier_state
+            .filter(|state| state.content.is_some())
+            .map(|state| state.parts)
+            .unwrap_or_default();
         if std::ptr::eq(node, &relay) {
             assert!(listed.is_empty(), "a relay publishes no frontier");
         } else {

@@ -17,6 +17,7 @@ use sqlite_rs::Database;
 use subduction_core::connection::test_utils::ChannelTransport;
 use subduction_core::transport::Transport;
 
+use crate::HivePartStore;
 use big_automata::PeerKey;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::replay::wire::CloseSession;
@@ -37,7 +38,6 @@ use big_automata::sync::rpc::in_process::InProcessServer;
 use big_automata::sync::rpc::summary::PartSummariesError;
 use big_automata::sync::rpc::summary::PartSummariesRequest;
 use big_automata::sync::rpc::summary::PartSummariesResponse;
-use big_automata_sqlite::SqlitePartStore;
 
 use super::hub_keyhive::TestEmbedder;
 use crate::BigDocHandle;
@@ -51,7 +51,7 @@ use crate::NewDoc;
 use crate::PeerRpc;
 use crate::ServingNode;
 use crate::hub::Draining;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -60,7 +60,7 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(InProcessClient<SqlitePartStore<Database>, RuntimeTimer>);
+pub(super) struct Client(InProcessClient<HivePartStore<Database>, RuntimeTimer>);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
@@ -174,7 +174,7 @@ impl Acting {
     pub(super) async fn receive_keyhive_contact_card(
         &self,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive.receive_keyhive_contact_card(self.me, card).await
     }
 
@@ -222,7 +222,7 @@ impl Acting {
         doc: DocumentId,
         principal: Identifier,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .grant_doc_access(self.me, doc, principal, access)
             .await
@@ -232,14 +232,14 @@ impl Acting {
         &self,
         doc: DocumentId,
         principal: Identifier,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive.revoke_doc_access(self.me, doc, principal).await
     }
 
     pub(super) async fn create_group_with_parents(
         &self,
         parents: Vec<Identifier>,
-    ) -> Result<GroupId, LockedError> {
+    ) -> Result<GroupId, MembershipError> {
         self.hive.create_group_with_parents(self.me, parents).await
     }
 
@@ -248,7 +248,7 @@ impl Acting {
         member: Identifier,
         group: GroupId,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .add_member_to_group(self.me, member, group, access)
             .await
@@ -258,7 +258,7 @@ impl Acting {
         &self,
         member: Identifier,
         group: GroupId,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .remove_member_from_group(self.me, member, group)
             .await
@@ -392,6 +392,13 @@ pub(super) async fn introduce(a: &Node, b: &Node) {
     b.receive_keyhive_contact_card(&a.local_keyhive_contact_card().await)
         .await
         .expect("b takes a's card");
+    // A node pulls the part of its own principal from a peer, which serves it only if it
+    // declared it: the higher layer declares the same parts on both nodes.
+    a.declare(&[b.local_peer_id()]).await;
+    b.declare(&[a.local_peer_id()]).await;
+    // a declared part is served once the worker has derived it (it is `Ready`)
+    a.group_parts_ready().await;
+    b.group_parts_ready().await;
 }
 
 /// `a` dials `b` over an in-process channel pair: the handshake is the real one, each side

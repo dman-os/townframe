@@ -112,13 +112,13 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::HivePartStore;
 use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
@@ -281,7 +281,7 @@ fn changed<'a>(
 /// (its first CGKA operation arrived after its delegations) is rewritten as a document with the
 /// set the entry already holds.
 pub(crate) async fn write<D: SqliteDb>(
-    parts: &SqlitePartStore<D>,
+    parts: &HivePartStore<D>,
     tx: &mut SqlitePartTx<D>,
     partitions: &Partitions,
     [before, after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],

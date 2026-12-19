@@ -11,8 +11,8 @@ use super::world::driven;
 use super::world::peer;
 use super::world::quick;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 
 const SOURCE: u64 = 7;
 
@@ -32,7 +32,7 @@ async fn a_peer_we_hold_no_card_of_cannot_be_added_and_the_card_makes_it_possibl
         handle.ingest(SOURCE, &events).await.unwrap();
         assert_eq!(
             handle.membership(add).await,
-            Err(LockedError::Refused),
+            Err(MembershipError::Refused),
             "keyhive does not know the individual"
         );
         handle.receive_contact_card(1, &card).await.unwrap();

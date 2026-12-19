@@ -154,8 +154,10 @@
 //! # Not here
 //!
 //! The Hub (which sessions exist, when to open a `PeerDriver`) and the registry that
-//! implements [`Documents`] are other lanes'. Content jobs (object-route events with no
-//! parts) are not served: the hive opens no object routes yet.
+//! implements [`Documents`] are other lanes'. A content job (an object-route event with no
+//! part) is a fetch of the tree like a part member's, with the same heads-equality shortcut and
+//! refusal kinds: the hive opens an object route for each document interest (`facade/content.rs`,
+//! "Routes").
 
 mod backend;
 mod policy;

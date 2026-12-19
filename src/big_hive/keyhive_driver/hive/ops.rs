@@ -257,6 +257,14 @@ where
                 .map_err(hydrate_fault)?;
             Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
         }
+        ServeRequest::IsKnownIndividual(id) => {
+            let id = IndividualId::from(agent(id));
+            keyhive
+                .hydrate_individuals(&[id])
+                .await
+                .map_err(hydrate_fault)?;
+            Served::IsKnownIndividual(keyhive.has_individual(id).await)
+        }
         ServeRequest::EventsForAgent { agent: id, within } => {
             let mut events =
                 KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
@@ -708,14 +716,4 @@ pub(super) async fn epochs<D: SqliteDb>(
         epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
     }
     Ok(epochs)
-}
-
-/// The readers `standing` lists, without their powers.
-pub(super) fn readers_of(
-    standing: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
-) -> BTreeMap<DocumentId, BTreeSet<Identifier>> {
-    standing
-        .iter()
-        .map(|(doc, members)| (*doc, members.keys().copied().collect()))
-        .collect()
 }

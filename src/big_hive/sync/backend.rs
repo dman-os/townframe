@@ -329,25 +329,16 @@ where
     /// rest, so the part's cursor passes a notification only once its fetch has finished (old
     /// `sync_obj`'s place in `big_sync`, `big_repo/backend.rs:99`).
     async fn record(&self, job: ObjJob) -> Res<Settle> {
-        if job.add.is_empty() {
-            // A removal moves nothing, and a membership is not ours to change.
-            if job.remove.is_empty() {
-                // A job with neither adds nor removes is a *route-only* job: the machine builds
-                // one only from an object route of ours (`ObjectJobs::build` yields a job when a
-                // want of a part or the object's content route exists, and every part want is an
-                // add or a remove). A content want is made by `ObjectJobs::want_content`, which
-                // `PeerDriver::apply_round` calls only for an event whose target id resolves, in
-                // *our own* route table, to a `Route::Object`. The hive adds parts only
-                // (`Content::attach` sends `RouteUpdate { added_parts }`, and `Network::add_route`
-                // is a no-op), so no such route exists, and the peer cannot make one: it names
-                // targets by ids we registered, and an id of ours that is a part route is a part
-                // event. A payload-only change, a re-stamp (same payload, new revision) and a
-                // malformed replay all arrive as `Changed` events on the part route, hence as
-                // an add (a payload that is malformed is rejected below). So this is an
-                // invariant of the hive, not a peer's input; the day the hive opens object
-                // routes, this is where their content wants are handled.
-                unimplemented!("content jobs: the hive opens no object routes yet");
-            }
+        // A job that adds no part is a removal, which moves nothing (a membership is not ours to
+        // change), unless it carries a payload: the machine gives a job no payload but a part
+        // want's (an add's) or the object route's, so the payload of a job with no add is the
+        // content want of our own object route for it (`ObjectJobs::want_content`, made from an
+        // event whose target resolves, in our own route table, to a `Route::Object`: a route of
+        // a document interest, `facade/content.rs`, "Routes"; a peer cannot make one, it
+        // names targets by ids we registered). A job with no add, no removal and no payload is
+        // such a route's before any event, wanting the content whatever its heads are.
+        let content = job.add.is_empty() && (job.remove.is_empty() || job.payload.is_some());
+        if job.add.is_empty() && !content {
             return Ok(Settle::Done);
         }
         // A malformed notification is settled here, not failed, because a failed call holds the

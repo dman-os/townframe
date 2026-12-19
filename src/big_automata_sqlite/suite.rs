@@ -161,6 +161,11 @@ fn a_policy_decides_every_serving_path() -> Res<()> {
 }
 
 #[test]
+fn an_object_grant_serves_its_route_outside_every_granted_part() -> Res<()> {
+    block_on(laws::an_object_grant_serves_its_route_outside_every_granted_part(&SqlitePolicy))
+}
+
+#[test]
 fn a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted() -> Res<()> {
     block_on(
         laws::a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted(&SqlitePolicy),

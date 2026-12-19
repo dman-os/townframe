@@ -144,7 +144,7 @@ async fn a_sync_with_a_peer_that_is_not_connected_fails_at_once() {
             .sync_keyhive_with_peer(a.local_peer_id())
             .await
             .expect_err("b is not connected to a"),
-        SyncKeyhiveError::NotConnected
+        SyncKeyhiveError::Disconnected
     );
 
     pair.close().await;
@@ -298,7 +298,7 @@ async fn a_reconnect_that_lands_before_the_old_connection_ends_replaces_it() {
             .sync_keyhive_with_peer(a.local_peer_id())
             .await
             .expect_err("b has no connection left to a"),
-        SyncKeyhiveError::NotConnected
+        SyncKeyhiveError::Disconnected
     );
     assert!(!b.node().has_session(a.local_peer_id()));
     // (closing it again is no second end)

@@ -1,0 +1,285 @@
+//! Law 8: a tree is never without its arrival marker, nor a marker without its tree. The marker
+//! is written in the transaction that writes the tree, at both sites that write one: the
+//! executor's plan (a local write) and `SedimentreeStore::apply` (a remote ingest).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_automata::ObjKey;
+use big_automata::part_store::AccessPolicy as _;
+use big_automata::part_store::PartStoreRead as _;
+use big_automata::part_store::Verdict;
+use big_automata_sqlite::SqlitePartStore;
+use big_automata_sqlite::keys::BlobKey as _;
+use futures::executor::block_on;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sqlite_rs::Database;
+use sqlite_rs::QueryExecutor;
+use sqlite_rs::SqliteDb;
+
+use super::Doc;
+use super::Rig;
+use super::flaky::Break;
+use super::flaky::Flaky;
+use super::fresh_db;
+use super::plan;
+use super::tree;
+use crate::sedimentree::Mutation;
+use crate::sedimentree::SedimentreeStore;
+use crate::sedimentree::arrival_obj;
+use crate::sedimentree::arrivals_part;
+
+async fn parts_over<D: SqliteDb>(db: D) -> crate::HivePartStore<D> {
+    SqlitePartStore::open(
+        db,
+        Arc::new(web_time::Instant::now),
+        big_automata::kit::Rng::os(),
+        crate::GroupPartPolicy,
+    )
+    .await
+    .unwrap()
+}
+
+/// A rig whose trees publish, as a hive's do, over the plain database.
+async fn publishing_rig(db: Database) -> Rig<Database> {
+    let parts = parts_over(db.clone()).await;
+    let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes).publishing(parts);
+    Rig::over(db, trees, super::fixture_individual()).await
+}
+
+/// The trees that live, and the trees whose marker is a live member of the arrivals part. A
+/// pending member would be a marker the part store does not show, so it is counted apart.
+async fn arrivals(db: &impl QueryExecutor) -> (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>, i64) {
+    let trees = db
+        .query("SELECT tree_id FROM sedimentree_trees WHERE live = 1", ())
+        .await
+        .unwrap()
+        .all::<Vec<u8>>()
+        .unwrap();
+    let part = arrivals_part().blob();
+    let markers = db
+        .query(
+            "SELECT obj_key FROM big_automata_members WHERE part_key = ? AND live = 1",
+            (part.clone(),),
+        )
+        .await
+        .unwrap()
+        .all::<Vec<u8>>()
+        .unwrap();
+    let pending = db
+        .query(
+            "SELECT count(*) FROM big_automata_pending WHERE part_key = ?",
+            (part,),
+        )
+        .await
+        .unwrap()
+        .one::<i64>()
+        .unwrap();
+    (
+        trees.into_iter().collect(),
+        markers
+            .into_iter()
+            .map(|marker| {
+                ObjKey::from_blob(&marker)
+                    .as_bytes()
+                    .strip_prefix(b"arrival/")
+                    .expect("a marker key")
+                    .to_vec()
+            })
+            .collect(),
+        pending,
+    )
+}
+
+/// Every live tree has its marker, every marker its live tree, and none is left pending.
+async fn assert_paired(db: &impl QueryExecutor, when: &str) {
+    let (trees, markers, pending) = arrivals(db).await;
+    assert_eq!(trees, markers, "a tree and its marker part ways {when}");
+    assert_eq!(pending, 0, "a marker is pending {when}");
+}
+
+#[test]
+fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_once() {
+    block_on(async {
+        let db = fresh_db().await;
+        let rig = publishing_rig(db.clone()).await;
+        rig.run(vec![Doc::new(0).commits(&[0]), Doc::new(1).commits(&[1])])
+            .await;
+        assert_paired(&db, "after the first plan").await;
+
+        let marker = rig
+            .parts
+            .obj_states(&[arrival_obj(&tree(0))])
+            .await
+            .unwrap()
+            .remove(0)
+            .expect("the marker has a payload");
+        assert_eq!(marker.content.unwrap().0, serde_json::json!({}));
+        assert_eq!(marker.parts, [arrivals_part()].into());
+
+        // A later write of the same tree changes its heads, not its arrival: the marker's member
+        // row keeps the revision it was stamped at.
+        let stamped = |db: Database| async move {
+            db.query(
+                "SELECT rev FROM big_automata_members WHERE part_key = ? AND obj_key = ?",
+                (arrivals_part().blob(), arrival_obj(&tree(0)).blob()),
+            )
+            .await
+            .unwrap()
+            .one::<i64>()
+            .unwrap()
+        };
+        let before = stamped(db.clone()).await;
+        rig.run(vec![Doc::new(0).commits(&[2])]).await;
+        assert_eq!(
+            stamped(db.clone()).await,
+            before,
+            "a hot tree is not an arrival"
+        );
+        assert_paired(&db, "after the second plan").await;
+    });
+}
+
+#[test]
+fn the_arrivals_part_is_no_declared_principals_so_no_peer_is_served_it() {
+    block_on(async {
+        let db = fresh_db().await;
+        let rig = publishing_rig(db.clone()).await;
+        rig.run(vec![Doc::new(0).commits(&[0])]).await;
+        // the part is keyed by no principal, so the policy refuses it to every peer, whatever
+        // standing the peer holds: it is `UnknownPart`, never `Granted`
+        for peer in [[7u8; 32], [0; 32]] {
+            let verdict = crate::GroupPartPolicy
+                .verdict(&db, &arrivals_part(), &big_automata::PeerKey::new(&peer))
+                .await
+                .unwrap();
+            assert_eq!(verdict, Verdict::UnknownPart);
+        }
+    });
+}
+
+/// A failure at every write of a local plan: nothing of it is visible, and what was there stays
+/// paired.
+#[test]
+fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
+    block_on(async {
+        let writes = {
+            let db = fresh_db().await;
+            let flaky = Flaky::new(db);
+            let rig = flaky_rig(flaky.clone()).await;
+            flaky.control.disarm();
+            super::committed(rig.exec.execute(two_trees().await).await.unwrap());
+            flaky.control.writes()
+        };
+        assert!(
+            writes >= 6,
+            "the plan writes trees, markers and heads: {writes}"
+        );
+        for at in 0..writes {
+            let db = fresh_db().await;
+            let flaky = Flaky::new(db.clone());
+            let rig = flaky_rig(flaky.clone()).await;
+            flaky.control.arm(at, Break::Fail);
+            rig.exec
+                .execute(two_trees().await)
+                .await
+                .expect_err("the armed write fails the plan");
+            assert_paired(&db, &format!("after a fault at write {at}")).await;
+            assert!(
+                arrivals(&db).await.0.is_empty(),
+                "a tree survived the fault at {at}"
+            );
+            flaky.control.disarm();
+            super::committed(rig.exec.execute(two_trees().await).await.unwrap());
+            assert_paired(
+                &db,
+                &format!("after the plan retried past a fault at write {at}"),
+            )
+            .await;
+            assert_eq!(arrivals(&db).await.0.len(), 2);
+        }
+    });
+}
+
+/// The same for a remote ingest, which writes the tree in a transaction of its own.
+#[test]
+fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
+    block_on(async {
+        let ingest = |store: SedimentreeStore<Flaky, CountLeadingZeroBytes>| async move {
+            let doc = Doc::new(0).commits(&[0, 1]).build().await;
+            store
+                .apply(
+                    doc.tree,
+                    Mutation::Save {
+                        commits: doc.commits,
+                        fragments: Vec::new(),
+                    },
+                )
+                .await
+        };
+        let writes = {
+            let flaky = Flaky::new(fresh_db().await);
+            let store = flaky_store(flaky.clone()).await;
+            flaky.control.disarm();
+            ingest(store).await.unwrap();
+            flaky.control.writes()
+        };
+        assert!(
+            writes >= 3,
+            "an ingest writes a tree, its heads and its marker: {writes}"
+        );
+        for at in 0..writes {
+            let db = fresh_db().await;
+            let flaky = Flaky::new(db.clone());
+            let store = flaky_store(flaky.clone()).await;
+            flaky.control.arm(at, Break::Fail);
+            ingest(store.clone())
+                .await
+                .expect_err("the armed write fails the ingest");
+            assert_paired(&db, &format!("after a fault at write {at}")).await;
+            assert!(
+                arrivals(&db).await.0.is_empty(),
+                "a tree survived the fault at {at}"
+            );
+            flaky.control.disarm();
+            ingest(store).await.unwrap();
+            assert_paired(
+                &db,
+                &format!("after the ingest retried past a fault at write {at}"),
+            )
+            .await;
+            assert_eq!(arrivals(&db).await.0.len(), 1);
+        }
+    });
+}
+
+/// A retired tree's marker leaves with it, and exists again with the tree.
+#[test]
+fn a_retired_tree_takes_its_marker_and_a_returning_one_gets_it_back() {
+    block_on(async {
+        let db = fresh_db().await;
+        let rig = publishing_rig(db.clone()).await;
+        rig.run(vec![Doc::new(0).commits(&[0])]).await;
+        assert_eq!(arrivals(&db).await.1.len(), 1);
+        rig.trees.apply(tree(0), Mutation::Retire).await.unwrap();
+        assert_paired(&db, "after the retirement").await;
+        assert!(arrivals(&db).await.1.is_empty());
+        rig.run(vec![Doc::new(0).commits(&[3])]).await;
+        assert_paired(&db, "after it returned").await;
+        assert_eq!(arrivals(&db).await.1.len(), 1);
+    });
+}
+
+async fn flaky_store(flaky: Flaky) -> SedimentreeStore<Flaky, CountLeadingZeroBytes> {
+    let parts = parts_over(flaky.clone()).await;
+    SedimentreeStore::unauthored(flaky, CountLeadingZeroBytes).publishing(parts)
+}
+
+async fn flaky_rig(flaky: Flaky) -> Rig<Flaky> {
+    let trees = flaky_store(flaky.clone()).await;
+    Rig::over(flaky, trees, super::fixture_individual()).await
+}
+
+async fn two_trees() -> crate::executor::CommitPlan<super::Ref, ()> {
+    plan(vec![Doc::new(0).commits(&[0]), Doc::new(1).commits(&[1])]).await
+}

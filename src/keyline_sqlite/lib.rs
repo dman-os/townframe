@@ -65,12 +65,13 @@ use sqlite_rs as sqlite_rs_alias;
 pub use engine::Extension;
 pub use error::Error;
 pub use error::StoredFault;
-pub use sqlite::queries::MIGRATION_TABLE;
-pub use sqlite::queries::MIGRATIONS;
-pub use store::SqliteKeyline;
+pub use read::effective_power;
 pub use sequence::Entry;
 pub use sequence::Page;
 pub use sequence::Touched;
+pub use sqlite::queries::MIGRATION_TABLE;
+pub use sqlite::queries::MIGRATIONS;
+pub use store::SqliteKeyline;
 pub use stratum2::Refresh;
 pub use write::Staged;
 
