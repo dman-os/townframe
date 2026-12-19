@@ -72,6 +72,7 @@ pub use self::claim_history::reconstruct_claim_for_marker;
 pub use self::claim_history::reconstruct_current_claims;
 
 use self::commands::Commands;
+use self::pipeline::Codec;
 use self::gate::DMETA_KEY;
 use self::gate::Gate;
 use self::gate::Verdict;
@@ -168,9 +169,10 @@ use big_cabinet_core::doc::VerifiedSignatureEvidence;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
-use big_repo::BigDocHandle;
-use big_repo::DocLookup;
-use big_repo::SharedBigRepo;
+use crate::hive::Acting;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
+use keyhive_core::principal::individual::id::IndividualId;
 use method_core::ContextError;
 use method_core::EventStream;
 use serde_json::Value as Json;
@@ -193,15 +195,16 @@ use std::sync::Arc;
 
 /// Everything DocsRepo is booted with.
 pub struct DocsConfig {
-    pub big_repo: SharedBigRepo,
+    pub hive: Arc<Hive>,
+    /// Which individual of `hive` acts on a document; see [`Acting`].
+    /// Every change is authored under the acting individual's key as its Automerge actor, which
+    /// is what lets a verifier find the expected issuer of the attribution certificates the
+    /// change carries: the hive must be opened with [`actor_base`] as its `Config::actor_base`.
+    pub acting: Acting,
     pub schema_repo: Arc<SchemaRepo>,
     pub authority: Client<AuthorityProtocol>,
     pub issuer: CapId,
     pub namespace: Namespace,
-    /// This node's attribution issuer. Every change DocsRepo makes is authored under this key
-    /// as its Automerge actor, which is what lets a verifier find the expected issuer of the
-    /// attribution certificates the change carries.
-    pub node_issuer: MultibaseKey,
     pub access: Arc<dyn DocAccess>,
     pub sql: Database,
     /// The datum-set projection backing `PollDatums`, if the embedder runs one.
@@ -213,9 +216,25 @@ pub struct DocsConfig {
     pub datum_ref: Option<Arc<DatumRefStore>>,
 }
 
+/// The automerge actor every view of a document is written under: the acting individual's key,
+/// then a tag of the document ([`gate::doc_actor`]). A verifier reads the individual back out of
+/// a change's actor to find the expected issuer of the attribution certificates it carries, so
+/// the hive a cabinet runs on must be opened with this as its `Config::actor_base`.
+pub fn actor_base() -> big_hive::facade::ActorBase {
+    big_hive::facade::ActorBase::new(|individual, document| {
+        doc_actor(
+            &keyhive_crypto::identifier::Identifier::from(individual).to_bytes(),
+            &crate::hive::doc_id(document),
+        )
+    })
+}
+
 pub struct DocsService {
-    big_repo: SharedBigRepo,
-    schema_repo: Arc<SchemaRepo>,
+    hive: Arc<Hive>,
+    acting: Acting,
+    /// What a closure that runs on a document's own loop needs of this service: it must be
+    /// `'static`, which `&self` is not.
+    codec: Arc<Codec>,
     authority: Client<AuthorityProtocol>,
     access: Arc<dyn DocAccess>,
     issuer: CapId,
@@ -226,10 +245,6 @@ pub struct DocsService {
     /// signing them as the
     /// repository is what lets crash recovery finish a branch without the caller's capability.
     system_actor: Actor,
-    node_issuer: MultibaseKey,
-    raw: CompiledSchema,
-    dmeta: DmetaSchema,
-    branch: SchemaHandle,
     commands: Commands,
     datum_set: Option<Arc<DatumSetStore>>,
     datum_ref: Option<Arc<DatumRefStore>>,
@@ -278,16 +293,11 @@ fn repository(error: impl std::fmt::Display) -> DocsError {
     DocsError::Repository(error.to_string())
 }
 
-/// The refusal for a document commit big_repo rejected. A capability can authorize a write
-/// this node cannot make: the operator is a cabinet superuser on every drawer it knows, but
-/// keyhive enforces the node's own standing at commit time, and a drawer synced in from a peer
-/// may hold only Read. That rejection ([`big_repo::NoWriteAccess`]) is the caller's write being
-/// denied, and it never persisted, so it is `Some(Denied)`, a definite refusal. `None` for any
-/// other failure: a repository fault whose outcome the caller cannot know.
-fn commit_refusal(error: &utils_rs::prelude::eyre::Report) -> Option<DocsError> {
-    error
-        .downcast_ref::<big_repo::NoWriteAccess>()
-        .map(|_| DocsError::Denied)
+/// A request the hive refused that no caller of cabinet can tell apart from a repository fault:
+/// the refusals a caller can act on (a denied write, heads the document does not hold) are
+/// matched where they are made.
+fn rejected(error: impl std::fmt::Debug) -> DocsError {
+    DocsError::Repository(format!("{error:?}"))
 }
 
 fn sorted(mut heads: Vec<ChangeHash>) -> Vec<ChangeHash> {
@@ -628,16 +638,52 @@ impl DocsService {
         }
     }
 
-    async fn handle(&self, doc_id: &DocId) -> Result<BigDocHandle, DocsError> {
-        match self.big_repo.get_doc(doc_id).await.map_err(repository)? {
-            DocLookup::Missing => Err(DocsError::DocNotFound {
+    /// A handle on `doc_id` once it is readable here.
+    ///
+    /// The hive answers a handle for any id, held or not, and its waiting verbs wait for a missing
+    /// document indefinitely, which a request must not do: so an id the hive does not hold is
+    /// `DocNotFound`, and a held document that is not readable (it has no content this node can
+    /// read, or is parked on keys that have not arrived) is `Pending`. A document catching up
+    /// is waited for, which ends by itself.
+    async fn handle(&self, doc_id: &DocId) -> Result<DocHandle, DocsError> {
+        let document = crate::hive::document_id(doc_id)?;
+        let handle = self
+            .hive
+            .get_doc(
+                self.acting.for_doc(doc_id),
+                &document,
+                big_hive::OpenOptions::default(),
+            )
+            .await
+            .map_err(repository)?;
+        if !handle.is_held().await {
+            return Err(DocsError::DocNotFound {
                 doc_id: doc_id.clone(),
-            }),
-            DocLookup::PendingMaterialization => Err(DocsError::Pending {
-                reason: format!("materialization of document {doc_id}"),
-            }),
-            DocLookup::Ready(document) => Ok(document),
+            });
         }
+        match handle.availability().await {
+            big_hive::Availability::Ready => {}
+            big_hive::Availability::Pending => handle.ready().await.map_err(repository)?,
+            state @ (big_hive::Availability::Missing | big_hive::Availability::Parked) => {
+                return Err(DocsError::Pending {
+                    reason: format!("document {doc_id} is {state:?}"),
+                });
+            }
+        }
+        Ok(handle)
+    }
+
+    /// Run `operation` on the live document. The closure runs on the document's own loop, so it
+    /// is `'static`: what it needs of the request is cloned into it.
+    async fn on_doc<R: Send + 'static>(
+        handle: &DocHandle,
+        operation: impl FnOnce(&Automerge) -> R + Send + 'static,
+    ) -> Result<R, DocsError> {
+        handle.read(operation).await.map_err(rejected)
+    }
+
+    async fn heads_of(handle: &DocHandle) -> Result<Vec<ChangeHash>, DocsError> {
+        Self::on_doc(handle, |doc| sorted(doc.get_heads())).await
     }
 }
 
@@ -764,8 +810,15 @@ pub async fn prepare(config: DocsConfig) -> Result<(DocsRepo, StopToken), DocsEr
     let (dmeta, branch) = (core(Dmeta::ID), core(BranchPath::ID));
     let (service_stop, service_spawner) = StopToken::new();
     let service = Arc::new(DocsService {
-        big_repo: config.big_repo,
-        schema_repo: config.schema_repo,
+        hive: config.hive,
+        acting: config.acting,
+        codec: Arc::new(Codec {
+            schema_repo: config.schema_repo,
+            raw: CompiledSchema::compile(serde_json::json!({})).expect("the empty schema compiles"),
+            dmeta: DmetaSchema::new(dmeta.compiled().clone())
+                .expect("dmeta's member declarations compile on their own"),
+            branch,
+        }),
         capabilities: DomainCapabilities::new(
             config.authority.clone(),
             config.namespace,
@@ -780,11 +833,6 @@ pub async fn prepare(config: DocsConfig) -> Result<(DocsRepo, StopToken), DocsEr
         access: config.access,
         issuer: config.issuer,
         system_actor: actor,
-        node_issuer: config.node_issuer,
-        raw: CompiledSchema::compile(serde_json::json!({})).expect("the empty schema compiles"),
-        dmeta: DmetaSchema::new(dmeta.compiled().clone())
-            .expect("dmeta's member declarations compile on their own"),
-        branch,
         commands: Commands::open(config.sql).await?,
         datum_set: config.datum_set,
         datum_ref: config.datum_ref,

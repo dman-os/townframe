@@ -1,0 +1,309 @@
+//! The `big_hive` this cabinet runs on, and the one place that decides who acts.
+//!
+//! Every verb of the hive names the individual it acts as (`by`): the hive serves several
+//! individuals out of one database, each with its own keys and its own view of a document. A
+//! cabinet's callers hold capabilities, not individuals, so cabinet's API never takes one. A
+//! document's acting individual is decided here, from the document, by [`Acting::for_doc`].
+//!
+//! Today a node has exactly one individual, so the answer is that one for every document. The
+//! drawer redesign (ADR 073) decides it from the document: a document rooted in one of this
+//! node's realm proxies acts as that realm's device individual, and a document in a drawer acts
+//! as the realm proxy this node holds standing in that drawer through. That needs a
+//! document-to-realm index which does not exist yet, so it is this type's to grow, and no caller
+//! changes when it does.
+
+use big_cabinet_core::DocId;
+use big_cabinet_core::doc::DocsError;
+use big_hive::BigDocHandle;
+use big_hive::BigHive;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use sqlite_rs::Database;
+
+/// The hive of a cabinet: its database is the node's one SQLite database.
+pub type Hive = BigHive<Database>;
+pub type DocHandle = BigDocHandle<Database>;
+
+/// Which individual of the hive acts on a document ([module docs](self)).
+#[derive(Debug, Clone, Copy)]
+pub struct Acting {
+    node: IndividualId,
+}
+
+impl Acting {
+    /// A node whose every document is acted on by its one individual.
+    pub fn node(individual: IndividualId) -> Self {
+        Self { node: individual }
+    }
+
+    pub fn for_doc(&self, _doc: &DocId) -> IndividualId {
+        self.node
+    }
+
+    /// The individual that acts when no document is named: group and membership operations.
+    pub fn for_node(&self) -> IndividualId {
+        self.node
+    }
+}
+
+/// `changes` in causal order: every change after the ones it depends on. `get_changes_added`
+/// answers in the order it walked the history, which is not one; the hive takes a burst in causal
+/// order.
+pub(crate) fn in_causal_order(changes: Vec<automerge::Change>) -> Vec<automerge::Change> {
+    let mut remaining: std::collections::BTreeMap<_, _> = changes
+        .into_iter()
+        .map(|change| (change.hash(), change))
+        .collect();
+    let mut ordered = Vec::with_capacity(remaining.len());
+    let mut emitted = std::collections::BTreeSet::new();
+    while !remaining.is_empty() {
+        let ready: Vec<_> = remaining
+            .iter()
+            .filter(|(_, change)| {
+                change
+                    .deps()
+                    .iter()
+                    .all(|dep| emitted.contains(dep) || !remaining.contains_key(dep))
+            })
+            .map(|(hash, _)| *hash)
+            .collect();
+        assert!(!ready.is_empty(), "the changes of a document are acyclic");
+        for hash in ready {
+            emitted.insert(hash);
+            ordered.push(remaining.remove(&hash).expect("a ready change is remaining"));
+        }
+    }
+    ordered
+}
+
+/// The keyhive identity of a cabinet document. A `DocId` that is not 32 bytes of a valid key is
+/// no document of any hive, which a caller that took it from a request answers as an invalid id.
+pub fn document_id(doc: &DocId) -> Result<DocumentId, DocsError> {
+    let bytes = doc
+        .to_bytes32()
+        .map_err(|_| DocsError::InvalidDocId {
+            doc_id: doc.clone(),
+        })?;
+    let identifier = Identifier::from_bytes(bytes).map_err(|_| DocsError::InvalidDocId {
+        doc_id: doc.clone(),
+    })?;
+    Ok(DocumentId::from(identifier))
+}
+
+/// The cabinet name of a hive document: the same 32 bytes.
+pub fn doc_id(document: DocumentId) -> DocId {
+    DocId::new(document.to_bytes())
+}
+
+/// A hive for the tests of this crate: the production wiring on an in-memory database, one
+/// individual whose seed the test holds in place of a keyring.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Acting;
+    use super::Hive;
+    use big_hive::BigHive;
+    use big_hive::Embedder;
+    use big_hive::KeyUnavailable;
+    use big_hive::Seed;
+    use futures::FutureExt;
+    use futures::future::BoxFuture;
+    use keyhive_core::principal::individual::id::IndividualId;
+    use keyhive_sqlite::Kek;
+    use sqlite_rs::Database;
+    use std::sync::Arc;
+
+    struct Storage {
+        db: Database,
+        who: IndividualId,
+        seed: [u8; 32],
+    }
+
+    impl Embedder for Storage {
+        type Db = Database;
+        type Keks = Kek;
+        type Rng = rand08::rngs::OsRng;
+
+        fn db(&self) -> Database {
+            self.db.clone()
+        }
+
+        fn clock(&self) -> big_automata::kit::Clock {
+            Arc::new(web_time::Instant::now)
+        }
+
+        fn wall(&self) -> big_hive::WallClock {
+            big_hive::WallClock::system()
+        }
+
+        fn rng(&self) -> Self::Rng {
+            rand08::rngs::OsRng
+        }
+
+        fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
+            let found = (who == self.who).then(|| Seed::new(self.seed));
+            futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        }
+
+        fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+            futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+        }
+    }
+
+    /// One hive serving one individual, opened with the cabinet's actor base.
+    pub(crate) struct TestHive {
+        pub(crate) hive: Arc<Hive>,
+        pub(crate) acting: Acting,
+        pub(crate) who: IndividualId,
+    }
+
+    impl TestHive {
+        pub(crate) async fn open(seed: u8) -> Self {
+            Self::open_with_seed([seed; 32]).await
+        }
+
+        /// A hive whose individual is the key `seed` makes: a node's is its authority's node key
+        /// ([`AuthorityService::node_seed`](crate::authority::AuthorityService::node_seed)).
+        pub(crate) async fn open_with_seed(seed: [u8; 32]) -> Self {
+            let db = sqlite_rs::test_support::db(&[])
+                .expect("an in-memory database")
+                .clone();
+            for (table, migrations) in BigHive::<Database>::migrations() {
+                db.apply_migrations(table, migrations)
+                    .await
+                    .expect("the hive's schema applies");
+            }
+            let who = IndividualId::try_from(
+                ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key(),
+            )
+            .expect("a signing key is a valid key");
+            let hive = BigHive::open(
+                Arc::new(Storage {
+                    db,
+                    who,
+                    seed,
+                }),
+                big_hive::Config {
+                    actor_base: Some(crate::doc::actor_base()),
+                    ..big_hive::Config::default()
+                },
+            )
+            .await;
+            hive.register_individual(who)
+                .await
+                .expect("the embedder holds the seed");
+            Self {
+                hive,
+                acting: Acting::node(who),
+                who,
+            }
+        }
+
+        pub(crate) async fn shutdown(self) {
+            // the tasks of a stopped service let go of the hive as they end, a moment after the stop
+            // returns; a reference that never goes is a leak, and the test runner's timeout says so
+            while Arc::strong_count(&self.hive) > 1 {
+                tokio::task::yield_now().await;
+            }
+            self.hive.shutdown().await;
+        }
+
+        /// Apply a raw Automerge edit, bypassing the cabinet: built on a copy of the live
+        /// document and ingested as an external author's changes. Returns the heads after it.
+        pub(crate) async fn sabotage(
+            &self,
+            doc_id: &big_cabinet_core::DocId,
+            edit: impl FnOnce(&mut automerge::Automerge),
+        ) -> Vec<automerge::ChangeHash> {
+            self.amend(doc_id, edit).await.1
+        }
+
+        /// [`sabotage`](Self::sabotage) that also hands back what `edit` answered.
+        pub(crate) async fn amend<R>(
+            &self,
+            doc_id: &big_cabinet_core::DocId,
+            edit: impl FnOnce(&mut automerge::Automerge) -> R,
+        ) -> (R, Vec<automerge::ChangeHash>) {
+            let handle = self
+                .hive
+                .get_doc(
+                    self.who,
+                    &crate::hive::document_id(doc_id).unwrap(),
+                    big_hive::OpenOptions::default(),
+                )
+                .await
+                .unwrap();
+            let mut fork = handle.read(|doc| doc.fork()).await.unwrap();
+            let before = fork.clone();
+            let answer = edit(&mut fork);
+            let mut heads = handle
+                .ingest(super::in_causal_order(before.get_changes_added(&fork)))
+                .await
+                .unwrap()
+                .heads;
+            heads.sort();
+            let mut live = handle.read(|doc| doc.get_heads()).await.unwrap();
+            live.sort();
+            assert_eq!(live, heads, "the ingested changes are the live document's heads");
+            (answer, heads)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::TestHive;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+
+    /// The fixture's raw edits reach the hive's live document: its heads are the ingest's, and
+    /// the value is there to read.
+    #[tokio::test]
+    async fn an_amendment_lands_in_the_live_document() {
+        let hive = TestHive::open(3).await;
+        let mut content = automerge::Automerge::new();
+        let mut tx = content.transaction();
+        tx.put(automerge::ROOT, "a", 1).unwrap();
+        tx.commit();
+        let doc = super::doc_id(
+            hive.hive
+                .create_doc(
+                    hive.who,
+                    big_hive::NewDoc {
+                        content: Some(content),
+                        ..big_hive::NewDoc::default()
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+        let (_, heads) = hive
+            .amend(&doc, |doc| {
+                let mut tx = doc.transaction();
+                tx.put(automerge::ROOT, "b", 2).unwrap();
+                tx.commit();
+            })
+            .await;
+        let handle = hive
+            .hive
+            .get_doc(
+                hive.who,
+                &super::document_id(&doc).unwrap(),
+                big_hive::OpenOptions::default(),
+            )
+            .await
+            .unwrap();
+        let (live, has_b) = handle
+            .read(|doc| (doc.get_heads(), doc.get(automerge::ROOT, "b").unwrap().is_some()))
+            .await
+            .unwrap();
+        assert!(has_b);
+        assert_eq!(live, heads);
+        handle
+            .read_at(heads, |tx| assert!(tx.get(automerge::ROOT, "b").unwrap().is_some()))
+            .await
+            .unwrap();
+        drop(handle);
+        hive.shutdown().await;
+    }
+}

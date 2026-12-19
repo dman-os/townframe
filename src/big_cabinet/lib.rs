@@ -15,6 +15,7 @@ pub mod datum_store;
 pub mod doc;
 pub mod drawer;
 pub mod grants;
+pub mod hive;
 pub mod index;
 #[cfg(test)]
 mod peer_net;

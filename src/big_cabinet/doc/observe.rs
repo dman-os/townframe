@@ -93,8 +93,11 @@ impl Handler<PollDatums> for DocsService {
         for anchor in &anchors {
             if let Anchor::Doc { doc_id } = anchor {
                 interests.push(
-                    self.big_repo
-                        .interest(doc_id.clone())
+                    self.hive
+                        .interest(
+                            self.acting.for_doc(doc_id),
+                            big_hive::Subject::Document(crate::hive::document_id(doc_id)?),
+                        )
                         .await
                         .map_err(repository)?,
                 );

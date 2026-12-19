@@ -682,7 +682,10 @@ async fn signed_outside(
 }
 
 fn node_actor(node: &Node, document: &DocId) -> ActorId {
-    crate::doc::gate::doc_actor(&node.authority.node_issuer, document)
+    crate::doc::gate::doc_actor(
+        &keyhive_crypto::identifier::Identifier::from(node.hive().who).to_bytes(),
+        document,
+    )
 }
 
 #[tokio::test]
@@ -850,13 +853,10 @@ async fn an_attribution_from_a_node_other_than_the_author_is_rejected() {
     let (alice, created) = seeded(&node).await;
     let bob = node.writer("bob").await;
     let impostor = crate::doc::gate::doc_actor(
-        &big_cabinet_core::dmeta::MultibaseKey::try_from(
-            ed25519_dalek::SigningKey::from_bytes(&[5; 32])
-                .verifying_key()
-                .as_bytes()
-                .as_slice(),
-        )
-        .unwrap(),
+        ed25519_dalek::SigningKey::from_bytes(&[5; 32])
+            .verifying_key()
+            .as_bytes()
+            .as_slice(),
         &created.doc_id,
     );
     signed_outside(

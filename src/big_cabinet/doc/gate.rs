@@ -356,8 +356,8 @@ const DOCUMENT_TAG_BYTES: usize = 16;
 /// by its actor and sequence number: a branch starts as its origin's changes, and if both were then
 /// written under the bare node key, each would hold a different change at the same sequence number
 /// and merging the branch back would be refused.
-pub(super) fn doc_actor(node: &MultibaseKey, document: &DocId) -> ActorId {
-    let mut bytes = node.as_bytes().to_vec();
+pub(super) fn doc_actor(node: &[u8], document: &DocId) -> ActorId {
+    let mut bytes = node.to_vec();
     bytes.extend_from_slice(&blake3::hash(document.as_bytes()).as_bytes()[..DOCUMENT_TAG_BYTES]);
     ActorId::from(bytes)
 }
