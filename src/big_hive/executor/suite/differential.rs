@@ -174,10 +174,11 @@ impl Model {
             .map(|doc| (doc_key(doc), cgka_chain(doc, self.epoch_of(doc) + 1)))
             .collect();
         let extra: BTreeSet<_> = step.extra.iter().copied().collect();
-        plan.parts.add = extra
-            .into_iter()
-            .map(|doc| (frontier_obj(doc), extra_part()))
-            .collect();
+        plan.parts.add.extend(
+            extra
+                .into_iter()
+                .map(|doc| (frontier_obj(doc), extra_part())),
+        );
         plan
     }
 

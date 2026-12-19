@@ -164,9 +164,12 @@ impl<O> Document<O> {
             match queued {
                 Queued::Write { ticket, work } => self.answer(
                     ticket,
-                    matches!(work, Work::Changes(_)),
+                    matches!(work, Work::Change(_)),
                     Err(Rejected::Unreadable),
                 ),
+                Queued::Burst { ticket, .. } => {
+                    self.answer(ticket, true, Err(Rejected::Unreadable))
+                }
                 Queued::Plan { plan, .. } => self.pending.push(Command::Prepared {
                     plan,
                     result: Err(Rejected::Unreadable),
@@ -205,10 +208,10 @@ impl<O> Document<O> {
         }
     }
 
-    /// A write ended without a commit: forget its change by throwing the live document away, and
-    /// tell the listeners again once the new one is there.
+    /// A write ended without a commit: forget its change by throwing the live document away.
+    /// Remote changes applied during the write were not announced, so the hydration that
+    /// replaces the document tells the listeners (law 9).
     pub(super) fn forget_write(&mut self, undecided: bool) {
-        self.renotify = true;
         self.go_cold();
         #[cfg(test)]
         let ask = undecided && self.plant != Some(Plant::ReuseActor);
@@ -363,7 +366,7 @@ impl<O> Document<O> {
         let next = self.queue.pop_front();
         match next.expect("a write is due") {
             Queued::Write { ticket, work } => {
-                let ingest = matches!(work, Work::Changes(_));
+                let ingest = matches!(work, Work::Change(_));
                 match self.build(work) {
                     Err(error) => {
                         self.answer(ticket, ingest, Err(error));
@@ -376,28 +379,35 @@ impl<O> Document<O> {
                         true
                     }
                     Ok(Drafted {
-                        bytes: Some(change),
+                        bytes: Some(bytes),
                         frontier,
                         out,
                     }) => {
-                        let call = self.fresh_call();
-                        self.pending.push(Command::PrepareEncrypt {
-                            call,
-                            change: change.clone(),
-                        });
-                        self.writes = Writes::Encrypting {
-                            call,
-                            ticket,
-                            built: Built {
-                                bytes: change,
-                                frontier,
-                                out,
-                            },
-                            attempts: 0,
-                        };
+                        self.start_encrypt(ticket, bytes, frontier, out, VecDeque::new());
                         false
                     }
                 }
+            }
+            Queued::Burst {
+                ticket,
+                mut changes,
+            } => {
+                // The next change the document does not hold already is made on its own, the rest
+                // of the burst going along with it (a change sent again is a no-op).
+                while let Some(change) = changes.pop_front() {
+                    let Ok(Drafted {
+                        bytes: Some(bytes),
+                        frontier,
+                        ..
+                    }) = self.build(Work::Change(Box::new(change)))
+                    else {
+                        continue;
+                    };
+                    self.start_encrypt(ticket, bytes, frontier, None, changes);
+                    return false;
+                }
+                self.answer(ticket, true, Ok(None));
+                true
             }
             Queued::Plan { plan, work } => match self.build(work) {
                 Err(error) => {
@@ -432,6 +442,33 @@ impl<O> Document<O> {
         }
     }
 
+    /// The change `bytes` is made: send it for encryption, and wait for it.
+    fn start_encrypt(
+        &mut self,
+        ticket: Ticket,
+        bytes: Vec<u8>,
+        frontier: Option<FrontierRow>,
+        out: Option<O>,
+        burst: VecDeque<Change>,
+    ) {
+        let call = self.fresh_call();
+        self.pending.push(Command::PrepareEncrypt {
+            call,
+            change: bytes.clone(),
+        });
+        self.writes = Writes::Encrypting {
+            call,
+            ticket,
+            built: Built {
+                bytes,
+                frontier,
+                out,
+                burst,
+            },
+            attempts: 0,
+        };
+    }
+
     /// Make the work on the live document: run the closure in a transaction and commit it, or
     /// apply the author's changes, and take the bytes of what changed. The change is in the live
     /// document from here until the write ends, which is why nothing may look at it.
@@ -452,32 +489,28 @@ impl<O> Document<O> {
                         out: Some(out),
                     });
                 }
-                let change = live
+                // the chunk form: automerge DEFLATEs a change over 256 bytes, and ciphertext cannot
+                // be compressed afterwards. Its hash (the commit id) covers the uncompressed form.
+                let mut change = live
                     .doc
                     .get_last_local_change()
-                    .expect("the change just made");
-                (change.raw_bytes().to_vec(), Some(out))
+                    .expect("the change just made")
+                    .clone();
+                (change.bytes().into_owned(), Some(out))
             }
-            Work::Changes(changes) => {
-                let new: Vec<Change> = changes
-                    .into_iter()
-                    .filter(|change| live.doc.get_change_meta_by_hash(&change.hash()).is_none())
-                    .collect();
-                if new.is_empty() {
+            Work::Change(mut change) => {
+                if live.doc.get_change_meta_by_hash(&change.hash()).is_some() {
                     return Ok(Drafted {
                         bytes: None,
                         frontier: None,
                         out: None,
                     });
                 }
-                let bytes = new
-                    .iter()
-                    .flat_map(|change| change.raw_bytes())
-                    .copied()
-                    .collect();
+                // the chunk form, as for a closure's change
+                let bytes = change.bytes().into_owned();
                 live.doc
-                    .apply_changes(new)
-                    .expect("an author's changes apply");
+                    .apply_changes([*change])
+                    .expect("an author's change applies");
                 (bytes, None)
             }
         };

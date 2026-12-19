@@ -58,10 +58,26 @@ impl<O> Document<O> {
     /// They are applied, persisted and released like a write, and the answer is
     /// [`Command::Ingested`]. Changes the document already holds are a no-op. Needs no handle:
     /// the author is not one of ours.
+    ///
+    /// `changes` come in causal order (a change after those it depends on, as automerge's
+    /// `get_changes` gives them). They are a burst: each is made, encrypted and committed as a
+    /// sedimentree commit of its own (named by its hash, parented by its dependencies) before
+    /// the next is made, and the answer comes after the last. One at a time because a change's
+    /// encryption is prepared only after the key of every in-hive predecessor is applied, which
+    /// the predecessor's commit is what makes possible (see the module docs). A change that
+    /// fails ends the burst, since the changes after it depend on it.
     pub fn ingest(&mut self, ticket: Ticket, changes: Vec<Change>) {
-        self.queue.push_back(Queued::Write {
+        let mut later = BTreeSet::new();
+        for change in changes.iter().rev() {
+            assert!(
+                change.deps().iter().all(|dep| !later.contains(dep)),
+                "an author's changes come in causal order"
+            );
+            later.insert(change.hash());
+        }
+        self.queue.push_back(Queued::Burst {
             ticket,
-            work: Work::Changes(changes),
+            changes: changes.into(),
         });
     }
 
@@ -138,6 +154,14 @@ impl<O> Document<O> {
             return;
         }
         self.retry = Retry::default();
+        // A read in flight began under the keys from before this move, and may answer
+        // `blocked` for content whose key has just arrived. Nothing would wake the document
+        // from that answer (a park or a block waits for an epoch move, and this was it), so the
+        // read is cancelled and asked again under the new keys, as for lost access. That
+        // costs one read that would often have been fine, but needs no state of its own:
+        // marking the answer stale instead would add a flag to both `Hydrating` and `Applying`
+        // and end in the same second read.
+        self.cancel_reading();
         match &mut self.phase {
             Phase::Parked { .. } => self.phase = Phase::Cold,
             Phase::Live(live) => {
@@ -187,15 +211,17 @@ impl<O> Document<O> {
     pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
         match work {
             Work::Op(op) => self.prepare(plan, op),
-            Work::Changes(changes) => self.prepare_ingest(plan, changes),
+            Work::Change(change) => self.prepare_ingest(plan, *change),
         }
     }
 
-    /// As [`Document::prepare`], for changes an external author built.
-    pub fn prepare_ingest(&mut self, plan: PlanId, changes: Vec<Change>) {
+    /// As [`Document::prepare`], for a change an external author built. A plan carries at most
+    /// one change per document: its encryptions are all prepared before any commits, so a second
+    /// change could not name the first as a predecessor with a stored key.
+    pub fn prepare_ingest(&mut self, plan: PlanId, change: Change) {
         self.queue.push_back(Queued::Plan {
             plan,
-            work: Work::Changes(changes),
+            work: Work::Change(Box::new(change)),
         });
     }
 
@@ -257,8 +283,8 @@ impl<O> Document<O> {
             Outcome::Done(found) => {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
-                doc.apply_changes(found.changes)
-                    .expect("committed changes apply");
+                let mut stuck = Stuck::default();
+                apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
                 // (a publication still out settles itself when it reports)
@@ -271,14 +297,22 @@ impl<O> Document<O> {
                 }
                 let mut live = Live {
                     doc,
+                    stuck,
                     applied_rev: found.rev,
                     remote: Remote::UpToDate,
                 };
                 settle(&mut live, self.known_rev);
-                if std::mem::take(&mut self.renotify) {
+                // A hydration is a document appearing, or reappearing after a park, a failed
+                // write or an eviction. Its heads are news to whoever holds a handle unless
+                // they are what was last announced (law 9). The origin is `Remote`: the
+                // content came from the tree, not from a write of a handle that is waiting
+                // for its own answer.
+                let heads = live.doc.get_heads();
+                if !self.handles.is_empty() && heads != self.told {
+                    self.told.clone_from(&heads);
                     self.pending.push(Command::Notify {
                         origin: Origin::Remote,
-                        heads: live.doc.get_heads(),
+                        heads,
                     });
                 }
                 self.phase = Phase::Live(Box::new(live));
@@ -310,9 +344,7 @@ impl<O> Document<O> {
                 );
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
-                live.doc
-                    .apply_changes(found.changes)
-                    .expect("committed changes apply");
+                apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
                 live.applied_rev = found.rev;
                 self.known_rev = self.known_rev.max(found.rev);
                 // (a tree that moved on while this was read is asked again, blocked or not)
@@ -339,6 +371,7 @@ impl<O> Document<O> {
                 #[cfg(not(test))]
                 let quiet = !matches!(self.writes, Writes::Idle);
                 if heads != before && !quiet {
+                    self.told.clone_from(&heads);
                     self.pending.push(Command::Notify {
                         origin: Origin::Remote,
                         heads,
@@ -370,7 +403,7 @@ impl<O> Document<O> {
         let Outcome::Done(enc) = outcome else {
             // (an encryption is never stale: only a commit checks an epoch)
             self.forget_write(false);
-            self.answer(ticket, built.out.is_none(), Err(Rejected::Failed));
+            self.end_write(ticket, built, Err(Rejected::Failed));
             return;
         };
         let call = self.fresh_call();
@@ -414,8 +447,7 @@ impl<O> Document<O> {
                 });
                 self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
                 // the change is committed before the caller hears of it (law 3)
-                let ingest = built.out.is_none();
-                self.answer(ticket, ingest, Ok(built.out));
+                self.end_write(ticket, built, Ok(()));
             }
             Outcome::Failed | Outcome::Cancelled => {
                 self.pending.push(Command::SettleEncrypt {
@@ -424,7 +456,7 @@ impl<O> Document<O> {
                 });
                 // a commit that failed may have landed: the next change takes a fresh actor
                 self.forget_write(true);
-                self.answer(ticket, built.out.is_none(), Err(Rejected::Failed));
+                self.end_write(ticket, built, Err(Rejected::Failed));
             }
         }
     }
@@ -447,14 +479,13 @@ impl<O> Document<O> {
                 _ => unreachable!("a write holds a live document"),
             };
             self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
-            let ingest = built.out.is_none();
-            self.answer(ticket, ingest, Ok(built.out));
+            self.end_write(ticket, built, Ok(()));
             return;
         }
         if attempts >= self.config.max_stale_retries {
             // the commit wrote nothing, so no actor is at risk: the change is just forgotten
             self.forget_write(false);
-            self.answer(ticket, built.out.is_none(), Err(Rejected::Stale));
+            self.end_write(ticket, built, Err(Rejected::Stale));
             return;
         }
         let call = self.fresh_call();
@@ -468,6 +499,22 @@ impl<O> Document<O> {
             built,
             attempts: attempts + 1,
         };
+    }
+
+    /// A write of the queue ended with `result`. A closure or an ingest's last change answers its
+    /// ticket; a change that is not the last of a burst, once landed, answers nothing, and the
+    /// burst goes on from the front of the queue. A burst that fails ends, the changes after the
+    /// failed one being dropped (they depend on it), and is answered with the failure.
+    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected>) {
+        let ingest = built.out.is_none();
+        match result {
+            Ok(()) if !built.burst.is_empty() => self.queue.push_front(Queued::Burst {
+                ticket,
+                changes: built.burst,
+            }),
+            Ok(()) => self.answer(ticket, ingest, Ok(built.out)),
+            Err(error) => self.answer(ticket, ingest, Err(error)),
+        }
     }
 
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {
@@ -546,9 +593,11 @@ impl<O> Document<O> {
         } else if matches!(self.frontier, Frontier::Current) {
             self.frontier = Frontier::Stale;
         }
+        let heads = live.doc.get_heads();
+        self.told.clone_from(&heads);
         self.pending.push(Command::Notify {
             origin: Origin::Local,
-            heads: live.doc.get_heads(),
+            heads,
         });
     }
 
@@ -567,4 +616,64 @@ fn settle(live: &mut Live, known_rev: Rev) {
     {
         live.remote = Remote::Behind;
     }
+}
+
+/// Apply what a read found to `doc`, and keep in `stuck` whatever cannot be applied yet.
+///
+/// automerge queues a change whose dependencies are missing and applies it when they arrive, so
+/// on a document that has content nothing needs keeping here. An *empty* document is the
+/// exception: `load_incremental` on it replaces the document, which drops everything an earlier
+/// change or bundle had queued in it. So while the document would still be empty after
+/// everything given so far, all of it stays in `stuck` (and the document is reset, to hold no
+/// half-applied queue), and every later call tries it all again together with what is new.
+/// Bundles that start the document go first, then the changes, which may depend on them, then
+/// the bundles that waited. Nothing is ever dropped: it leaves `stuck` once the document has
+/// content, because from then on the document's own queue holds it.
+///
+/// Bundles were checked loadable by the driver, so a failure to load one is a bug.
+fn apply_found(
+    doc: &mut Automerge,
+    stuck: &mut Stuck,
+    bundles: Vec<Vec<u8>>,
+    changes: Vec<Change>,
+) {
+    stuck.bundles.extend(bundles);
+    stuck.changes.extend(changes);
+    if stuck.bundles.is_empty() && stuck.changes.is_empty() {
+        return;
+    }
+    let actor = doc.get_actor().clone();
+    let mut waiting = std::mem::take(&mut stuck.bundles);
+    // bundles that can start an empty document, in as many passes as it takes
+    while doc.get_heads().is_empty() && !waiting.is_empty() {
+        let before = waiting.len();
+        waiting = load_bundles(doc, waiting);
+        if waiting.len() == before {
+            break;
+        }
+    }
+    let changes = std::mem::take(&mut stuck.changes);
+    doc.apply_changes(changes.iter().cloned())
+        .expect("committed changes apply");
+    if doc.get_heads().is_empty() {
+        // still nothing to stand on: keep it all, and drop the half-applied queue
+        stuck.bundles = waiting;
+        stuck.changes = changes;
+        *doc = Automerge::new().with_actor(actor);
+    } else {
+        load_bundles(doc, waiting);
+    }
+}
+
+/// Load `bundles` into `doc`; those that left it empty are returned.
+fn load_bundles(doc: &mut Automerge, bundles: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut deferred = Vec::new();
+    for bundle in bundles {
+        doc.load_incremental(&bundle)
+            .expect("a committed fragment loads");
+        if doc.get_heads().is_empty() {
+            deferred.push(bundle);
+        }
+    }
+    deferred
 }

@@ -60,6 +60,7 @@ use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
 
+pub use storage::Unseen;
 pub use tree::Generation;
 pub use write::Applied;
 pub use write::Batch;

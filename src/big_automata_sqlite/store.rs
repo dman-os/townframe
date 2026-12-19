@@ -97,6 +97,13 @@ impl<D: SqliteDb> SqlitePartStore<D> {
     /// Start a write transaction. It holds the database's writer until it ends.
     pub async fn begin(&self) -> Res<SqlitePartTx<D>> {
         let tx = self.db.begin_write().await?;
+        self.adopt(tx).await
+    }
+
+    /// Make a write transaction that someone else began, and may have written through (a routed
+    /// keyhive operation does), the part store's. It holds the writer as [`begin`](Self::begin)'s
+    /// does. `tx` must be a writer transaction of this store's database.
+    pub async fn adopt(&self, tx: D::Write) -> Res<SqlitePartTx<D>> {
         let rev = sql::rev_from_sql(queries::meta_rev(&tx).await?) + 1;
         Ok(SqlitePartTx {
             store: self.clone(),
@@ -105,6 +112,17 @@ impl<D: SqliteDb> SqlitePartStore<D> {
             stamped: BTreeSet::new(),
             okv: BTreeMap::new(),
         })
+    }
+
+    /// The objects' states as `tx` sees them: its own earlier writes included, the writer held. For
+    /// a decision that must be made against what this transaction commits, such as which parts an
+    /// object joins because another object is in them.
+    pub async fn obj_states_in(
+        &self,
+        tx: &SqlitePartTx<D>,
+        objs: &[ObjKey],
+    ) -> Res<Vec<Option<ObjState>>> {
+        read::obj_states(&tx.tx, None, objs).await
     }
 
     /// One read snapshot for the duration of `D::end_read`.

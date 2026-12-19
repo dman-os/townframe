@@ -128,6 +128,19 @@
 //!    floor is restored once the driver lets it.
 //! 9. **The epoch travels with the encryption.** [`Command::Encrypted`] carries the epoch the
 //!    driver reported for the preparation, unchanged.
+//! 10. **A document's encryption waits for the applies before it.** A change names its causal
+//!     predecessors, and keyhive loads each predecessor's content key from the keys it has
+//!     *stored*, which the apply of the predecessor's preparation is what stores (until then the
+//!     key exists only in the preparation, and the encryption is refused with
+//!     `NoKeyForPredecessor`). Settling a preparation as applied and asking for the next
+//!     encryption of the same document arrive in that order, but the apply is a call of its own
+//!     and the next encryption would otherwise be issued in the same flush, running beside it.
+//!     So [`Command::Encrypt`] is not issued for a document while a preparation of it waits to be
+//!     applied or its [`Command::ApplyEncrypt`] is out; it is held, in order, and issued when the
+//!     apply is answered. The askers' part of the invariant (a change's encryption is prepared
+//!     only after every in-hive predecessor's key is applied) is that they ask for a document's
+//!     next encryption only after settling the previous one: the Document machine does, one
+//!     change at a time, and so does a plan, which holds its documents until it has settled.
 //!
 //! # Where its neighbours come in
 //!
@@ -372,6 +385,8 @@ pub(crate) enum Plant {
     DecryptWithoutHydrate,
     /// A refused refill is never retried (law 8).
     NoRefillRetry,
+    /// An encryption starts while an apply of the same document is out (law 10).
+    EncryptBeforeApply,
 }
 
 /// What the machine knows of a document in the keyhive instance. Absent means not loaded.

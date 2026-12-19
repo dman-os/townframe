@@ -87,7 +87,12 @@ impl KeyhiveBoundary {
         for request in held {
             let load = self.docs.get(&request.doc).copied();
             let ready = match load {
-                Some(Load::Loaded) => !self.evict_wanted.contains(&request.doc),
+                Some(Load::Loaded) => {
+                    !self.evict_wanted.contains(&request.doc)
+                        && !(matches!(request.work, Work::Encrypt(_))
+                            && self.awaiting_apply(request.doc)
+                            && !self.planted_encrypt_before_apply())
+                }
                 None => match request.work {
                     Work::Encrypt(_) => self.planted_skip_hydrate(),
                     Work::Decrypt(_) => self.planted_decrypt_without_hydrate(),
@@ -137,6 +142,17 @@ impl KeyhiveBoundary {
             }
             self.held.push_back(request);
         }
+    }
+
+    /// Whether a preparation of `doc` is settled as applied and its apply has not ended (law 10).
+    fn awaiting_apply(&self, doc: DocId) -> bool {
+        self.tokens.values().any(|token| {
+            token.doc == doc
+                && matches!(
+                    token.state,
+                    TokenState::ApplyWanted { .. } | TokenState::Applying { .. }
+                )
+        })
     }
 
     /// Evict the documents the hub said moved, when nothing prepared refers to them. A document
@@ -327,6 +343,14 @@ impl KeyhiveBoundary {
     }
     #[cfg(not(test))]
     pub(super) fn planted_skip_hydrate(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub(super) fn planted_encrypt_before_apply(&self) -> bool {
+        self.plant == Some(Plant::EncryptBeforeApply)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_encrypt_before_apply(&self) -> bool {
         false
     }
     #[cfg(test)]

@@ -108,6 +108,10 @@ impl Sim {
 
     /// After the callers let go and everything was answered.
     pub(super) fn check_quiet(&self) {
+        // no machine is left to compare with, so the world's own DAG is what there is
+        for doc in 0..self.world.docs.len() {
+            self.world.assert_dag(doc, None);
+        }
         assert!(
             self.machines.is_empty(),
             "machines still run: {:?}",
