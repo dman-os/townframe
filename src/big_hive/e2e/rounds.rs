@@ -18,6 +18,8 @@ use super::nodes::introduce;
 use super::nodes::link_over;
 use super::nodes::until;
 
+mod sync_api;
+
 /// A channel transport that can be cut: from then on its reads and writes fail, including a read
 /// that is already waiting (which is how a dead socket looks to the node's reader).
 #[derive(Clone)]

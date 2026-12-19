@@ -266,8 +266,13 @@ fn scenario_strategy() -> impl Strategy<Value = Vec<Step>> {
 
 /// The fake cipher, with the two ways a keyhive can refuse to answer: locked (an operation holds
 /// it, so an encryption waits) and denying a document.
+///
+/// This whole file stays on the fake: its scenarios are generated faults (a stale epoch at a
+/// chosen write, a held lock, a forced denial, a commit that fails or half lands, withheld keys)
+/// that real keyhive cannot produce on demand, and the property compares the two write routes
+/// under them.
 struct Gated {
-    inner: FakeCipher,
+    inner: Watched<FakeCipher>,
     locked: watch::Sender<bool>,
     denied: Mutex<BTreeSet<DocId>>,
     /// How many encryptions have reached the lock and wait on it.
@@ -299,7 +304,7 @@ impl Cipher for Gated {
 
 type World = HubWorld<Gated>;
 
-async fn world_on(db: Database, rig: Arc<Rig<Database>>, plant: Option<Plant>) -> World {
+fn hub_config(plant: Option<Plant>) -> Config {
     let mut config = Config::default();
     config.document.machine = MachineConfig {
         // a boundary change would be stored as a fragment instead of a commit, and which change is
@@ -308,8 +313,13 @@ async fn world_on(db: Database, rig: Arc<Rig<Database>>, plant: Option<Plant>) -
         plant,
         ..MachineConfig::default()
     };
+    config
+}
+
+async fn world_on(db: Database, rig: Arc<Rig<Database>>, plant: Option<Plant>) -> World {
+    let config = hub_config(plant);
     let cipher = Arc::new(Gated {
-        inner: FakeCipher::new(Arc::clone(&rig)),
+        inner: Watched::new(FakeCipher::new(Arc::clone(&rig))),
         locked: watch::Sender::new(false),
         denied: Mutex::default(),
         waiting: AtomicUsize::new(0),
@@ -1185,9 +1195,9 @@ fn parked_write_waits_alone_and_a_plan_of_one_refuses() {
 fn ingest_whose_dependency_is_not_held_is_not_ready_rather_than_denied() {
     for route in [Route::AsRouted, Route::ThroughCoordinator] {
         local(async move {
-            let db = fresh_db().await;
-            let rig = Arc::new(Rig::authored(db.clone()).await);
-            let world = world_on(db, rig, None).await;
+            // no injected fault: on the real keyhive
+            let world = HubWorld::real(hub_config(None), &[0]).await;
+            world.enroll(0).await;
             let hub = match route {
                 Route::AsRouted => world.hub.clone(),
                 Route::ThroughCoordinator => world.hub.clone().through_coordinator(),
@@ -1212,7 +1222,7 @@ fn ingest_whose_dependency_is_not_held_is_not_ready_rather_than_denied() {
                 .unwrap()
                 .expect("the whole burst lands");
             drop(hub);
-            drop(world.finish_loops().await);
+            world.finish().await;
         });
     }
 }

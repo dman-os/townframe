@@ -104,6 +104,7 @@ impl Real {
                         notice = notices.recv() => match notice.expect("the keyhive driver outlives the pump") {
                             Notice::EpochMoved { docs } => hub.epoch_moved(docs),
                             Notice::Notify { .. } => unreachable!("no session is open"),
+                            Notice::Barrier(reply) => reply.send(()).unwrap(),
                         },
                         _ = &mut stopped => break notices,
                     }

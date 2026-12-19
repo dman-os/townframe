@@ -84,6 +84,7 @@ async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() 
                 Notice::EpochMoved { docs } => {
                     assert!(moved.replace(docs).is_none(), "one move per commit");
                 }
+                Notice::Barrier(_) => unreachable!("nobody asked for one"),
             }
         }
         assert_eq!(
@@ -98,6 +99,42 @@ async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() 
             "the founder (an admin) and the new reader are told; the stranger is not"
         );
         assert!(notices.try_recv().is_err(), "each is told once");
+    })
+    .await;
+}
+
+/// The barrier behind `sync_keyhive_with_peer` (the Hub "has been told"): a [`Notice::Barrier`] is
+/// sent behind every notice that was sent before the request, so a reader that answers it has
+/// handed on the commit's [`Notice::EpochMoved`] that an ingest answered before the request. Missed
+/// before because nothing could ask whether the notice pump had caught up with a commit: the
+/// notice follows the commit by a task hop.
+#[tokio::test]
+async fn a_barrier_comes_behind_the_epoch_move_of_every_commit_that_was_answered_before_it() {
+    let world = World::on(fresh_db().await).await;
+    let Scene { doc, events, .. } = world.founded().await;
+    driven(&world, quick(), async |handle, notices| {
+        handle.name_doc(DOC, doc).await;
+        handle.session_opened(SOURCE, peer().await.id().into());
+        // the ingest is answered once it committed, and its move is already on the channel
+        handle.ingest(SOURCE, &events).await.unwrap();
+        let (barrier, seen) = futures::join!(handle.notices_handed_on(), async {
+            let mut before = Vec::new();
+            loop {
+                match notices.recv().await.unwrap() {
+                    Notice::Barrier(reply) => {
+                        reply.send(()).unwrap();
+                        return before;
+                    }
+                    other => before.push(other),
+                }
+            }
+        });
+        let () = barrier;
+        assert!(
+            seen.iter()
+                .any(|notice| matches!(notice, Notice::EpochMoved { docs } if docs == &[DOC])),
+            "the move of the commit answered before the barrier was asked for came before it: {seen:?}"
+        );
     })
     .await;
 }

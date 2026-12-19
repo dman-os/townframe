@@ -43,6 +43,7 @@ const PREKEY_OP: &str = "kh_prekey_op";
 const CGKA_OP: &str = "kh_cgka_op";
 const CONTENT_HEADS: &str = "kh_content_heads";
 const CONTENT_KEY: &str = "kh_content_key";
+const LEARNED_KEY: &str = "kh_learned_key";
 const PENDING_EVENT: &str = "kh_pending_event";
 const INDIVIDUAL: &str = "kh_individual";
 
@@ -431,6 +432,34 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             })
     }
 
+    /// The key this individual learned of `content_ref` through a later write's envelope and
+    /// checked by opening the content with it (see [`Self::cache_learned_content_key`]).
+    pub async fn get_learned_content_key(
+        &self,
+        doc: DocumentId,
+        content_ref: &T,
+    ) -> Result<Option<SymmetricKey>, Error> {
+        let doc = document_bytes(doc);
+        let content_ref = encoded(content_ref);
+        let Some(row) =
+            queries::learned_key_get(self.tx, self.who(), doc.clone(), content_ref.clone()).await?
+        else {
+            return Ok(None);
+        };
+        let dek = self.dek(LEARNED_KEY, &row.dek_id, row.dek_version).await?;
+        let aad = row_aad(LEARNED_KEY, &[&self.individual, &doc, &content_ref]);
+        let key = open(&dek, &aad, &row.nonce, &row.sealed).map_err(|source| Error::Secret {
+            table: LEARNED_KEY,
+            source,
+        })?;
+        SymmetricKey::try_from_slice(&key)
+            .map(Some)
+            .ok_or(Error::Secret {
+                table: LEARNED_KEY,
+                source: SecretFault::Shape,
+            })
+    }
+
     pub async fn load_pending_events(&self) -> Result<Vec<StaticEvent<T>>, Error> {
         queries::pending_events_all(self.tx, self.who())
             .await?
@@ -554,6 +583,34 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc, &content_ref]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
         queries::content_key_put(
+            self.tx,
+            self.who(),
+            doc,
+            content_ref,
+            sealed,
+            nonce,
+            dek.id,
+            dek.version,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Keep `key` as the key of `content_ref` that was learned through a descendant and opened
+    /// it. Content this individual wrote is never kept here: its key is in `kh_content_key`,
+    /// which does not open anything (a write is unopenable until its rotation is applied).
+    pub async fn cache_learned_content_key(
+        &self,
+        doc: DocumentId,
+        content_ref: &T,
+        key: &SymmetricKey,
+    ) -> Result<(), Error> {
+        let dek = self.dek_for_write(LEARNED_KEY, Kind::ContentKey).await?;
+        let doc = document_bytes(doc);
+        let content_ref = encoded(content_ref);
+        let aad = row_aad(LEARNED_KEY, &[&self.individual, &doc, &content_ref]);
+        let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
+        queries::learned_key_put(
             self.tx,
             self.who(),
             doc,

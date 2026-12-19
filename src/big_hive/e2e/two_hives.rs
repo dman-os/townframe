@@ -176,8 +176,8 @@ where
         a.nodes[i].connect(ours, Client::to(&b.nodes[j], a.id(i)), b.id(j)),
         b.nodes[j].accept(theirs, Client::to(&a.nodes[i], b.id(j))),
     );
-    assert_eq!(dialed.expect("dials"), b.id(j));
-    assert_eq!(accepted.expect("accepts"), a.id(i));
+    assert_eq!(dialed.expect("dials").peer, b.id(j));
+    assert_eq!(accepted.expect("accepts").peer, a.id(i));
 }
 
 /// [`dial`] over a plain channel.

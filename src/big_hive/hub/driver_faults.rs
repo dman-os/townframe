@@ -50,7 +50,7 @@ fn after_a_commit_of_unknown_outcome_the_document_writes_under_a_derived_actor_t
         let mut config = Config::default();
         config.document.machine.idle_ttl = Duration::from_millis(30);
         config.hub.actor_base = Some(ActorBase::new(base));
-        let world = HubWorld::new(config).await;
+        let world = HubWorld::real(config, &[0]).await;
         world.enroll(0).await;
 
         let held = world.hub.open(0).await.unwrap();

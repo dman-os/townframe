@@ -26,7 +26,7 @@ use crate::executor::suite::fresh_db;
 
 /// A commit that depends only on `parents`, to encrypt. Its bytes are not an automerge change:
 /// the keyhive boundary encrypts the bytes it is given and names the commit by `head`.
-fn child_of(parents: &[CommitId], head: u8) -> Plain {
+pub(super) fn child_of(parents: &[CommitId], head: u8) -> Plain {
     Plain {
         head: CommitId::new([head; 32]),
         parents: parents.iter().copied().collect(),

@@ -62,6 +62,7 @@ use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::share_key::ShareKey;
 use keyhive_crypto::share_key::ShareSecretKey;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyhive_crypto::verified::Signed;
 use keyhive_crypto::verified::Verified;
 use keyhive_sqlite::KekSource;
@@ -136,6 +137,33 @@ pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
 
 /// A signature that cannot be made is keyhive saying no; any other failure of a served read is the
 /// store's.
+/// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
+/// what each opened item lists as its ancestors to `listed`. Answers the references it opened,
+/// with the key. A key that does not open its item leaves it closed.
+fn open_with(
+    doc: DocumentId,
+    items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
+    plains: &mut [Option<Vec<u8>>],
+    listed: &mut BTreeMap<Ref, SymmetricKey>,
+    key_of: impl Fn(&Ref) -> Option<SymmetricKey>,
+) -> Vec<(Ref, SymmetricKey)> {
+    let mut opened = Vec::new();
+    for (plain, encrypted) in plains.iter_mut().zip(items) {
+        if plain.is_some() {
+            continue;
+        }
+        let Some(key) = key_of(&encrypted.content_ref) else {
+            continue;
+        };
+        if let Ok((envelope, _)) = Envelope::<Ref, Vec<u8>>::open(encrypted, &key, doc.into()) {
+            listed.extend(envelope.ancestors);
+            *plain = Some(envelope.plaintext);
+            opened.push((encrypted.content_ref, key));
+        }
+    }
+    opened
+}
+
 fn read_fault<E: Error + Send + Sync + 'static>(error: NativeKeyhiveError<E>) -> Fail {
     match error {
         NativeKeyhiveError::Sign(_) => Fail::Refused,
@@ -346,6 +374,16 @@ pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     store: SqliteKeyhiveStore<Ref, D>,
     /// The waiting events the store holds, so a locked operation writes only what is new.
     persisted_pending: Mutex<HashSet<Digest<StaticEvent<Ref>>>>,
+    /// The keys opened items listed for content whose key we do not hold: it is in no batch yet,
+    /// and the batch it arrives in may hold nothing that names it (its descendant was read
+    /// earlier). Memory only: a restart starts a document's reading over from the whole tree, so
+    /// a batch then holds both. An entry leaves when its content is opened, and only content with
+    /// no key of ours is kept, so what stays is what has not arrived.
+    ///
+    /// Not the key cache of the store: that one holds the keys of content we wrote (opened
+    /// before its rotation is applied) and read, and opening from it would make a write's own
+    /// content readable early (law 9 of the [`Cipher`](crate::cipher)).
+    listed: Mutex<BTreeMap<(DocumentId, Ref), SymmetricKey>>,
 }
 
 impl<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng + rand08::RngCore>
@@ -560,6 +598,7 @@ where
             capture,
             store,
             persisted_pending: Mutex::new(persisted_pending),
+            listed: Mutex::default(),
         });
         self.state
             .lock()
@@ -804,40 +843,195 @@ where
             .expect("a drop is issued for a preparation that is held");
     }
 
-    /// Decrypt `payload`, an encoded ciphertext, of `doc`. A key that had to be derived is kept
-    /// in the store: it is the only way to name this content as a predecessor of a later write.
-    /// Keyhive not having the key is [`Decrypted::NoKey`]; ciphertext it rejects for any other
-    /// reason is refused.
+    /// Decrypt `payload`, a [batch](codec::encode_batch) of encoded ciphertexts of `doc`, answering
+    /// one [`Decrypted`] per item, in order. Keyhive not having an item's key is
+    /// [`Decrypted::NoKey`]; ciphertext it rejects for any other reason refuses the batch.
+    ///
+    /// **Causally.** An item whose key the CGKA group cannot derive (content written in an epoch
+    /// our membership was not part of, as when it was written concurrently with our grant) is
+    /// still opened if another item of the batch lists it as an ancestor: a write's envelope
+    /// carries the key of each predecessor it names. So the batch is opened in two steps. Every
+    /// item is tried under the key the CGKA group derives, and each one that opens says which
+    /// ancestors it lists, with their keys. The listed ones that are still closed are where keyhive's
+    /// causal walk ([`Keyhive::try_causal_decrypt_from_keys`], over a store of the batch's closed
+    /// items) starts, and it follows their own ancestors in turn. This visits a descendant's
+    /// ancestors, as walking from the descendants did, whatever order the batch is in: the
+    /// entrypoints are the ancestors listed by what opened, so nothing is opened twice and
+    /// nothing opens from an item that is itself closed.
+    ///
+    /// The walk's results are only the keys: each closed item is opened by the key the walk found
+    /// for its reference, which is also right for a fragment, whose blob shares its head's
+    /// reference and key with the commit's but not its bytes. An item the walk could not open
+    /// with the key it was listed under (a malformed envelope, from a peer that holds a key) stays
+    /// [`Decrypted::NoKey`], as old big_repo treated a partial walk: the rest of the batch opens.
+    ///
+    /// Every key opened, derived or learned, is kept in the store, in one transaction: it is the
+    /// only way to name this content as a predecessor of a later write. Keyhive remembers the
+    /// walk's keys in memory itself.
     pub(crate) async fn decrypt(
         &self,
         who: IndividualId,
         doc: DocumentId,
         payload: Vec<u8>,
-    ) -> Result<Decrypted, Fail> {
+    ) -> Result<Vec<Decrypted>, Fail> {
         let _call = self.shared();
         self.note("decrypt");
-        let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&payload) else {
-            return Err(Fail::Refused);
-        };
-        let inst = self.inst(who).await?;
-        let (envelope, key) = match inst
-            .keyhive
-            .try_decrypt_content_keyed(doc, &encrypted)
-            .await
-        {
-            Ok(opened) => opened,
-            Err(DecryptError::KeyNotFound) => return Ok(Decrypted::NoKey),
-            Err(DecryptError::Store(message) | DecryptError::KeylineStorage(message)) => {
-                return Err(Fail::Store(message.into()));
-            }
-            Err(_) => return Err(Fail::Refused),
-        };
-        let cached = self.cached_key(&inst, doc, &encrypted.content_ref).await?;
-        if !cached {
-            self.store_key(&inst, doc, &encrypted.content_ref, &key)
-                .await?;
+        let mut items = Vec::new();
+        for blob in codec::decode_batch(payload) {
+            let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&blob) else {
+                return Err(Fail::Refused);
+            };
+            items.push(Arc::new(encrypted));
         }
-        Ok(Decrypted::Plain(envelope.plaintext))
+        let inst = self.inst(who).await?;
+        let keyhive = &inst.keyhive;
+        let mut plains: Vec<Option<Vec<u8>>> = vec![None; items.len()];
+        let mut keys: Vec<(Ref, SymmetricKey)> = Vec::new();
+        let mut learned_out: Vec<(Ref, SymmetricKey)> = Vec::new();
+        // A refusal ends the batch, and the keys of the items opened before it are still kept.
+        let mut verdict: Result<(), Fail> = Ok(());
+        // what opened items list as their ancestors
+        let mut listed: BTreeMap<Ref, SymmetricKey> = BTreeMap::new();
+        for (plain, encrypted) in plains.iter_mut().zip(&items) {
+            match keyhive.try_decrypt_content_keyed(doc, encrypted).await {
+                Ok((envelope, key)) => {
+                    keys.push((encrypted.content_ref, key));
+                    listed.extend(envelope.ancestors);
+                    *plain = Some(envelope.plaintext);
+                }
+                Err(DecryptError::KeyNotFound) => {}
+                Err(DecryptError::Store(message) | DecryptError::KeylineStorage(message)) => {
+                    verdict = Err(Fail::Store(message.into()));
+                    break;
+                }
+                Err(_) => {
+                    verdict = Err(Fail::Refused);
+                    break;
+                }
+            }
+        }
+        if verdict.is_ok() {
+            // A key learned before through a descendant, and kept, opens its content on its own
+            // (the learned keys are kept apart from the cached ones, see `Inst`).
+            let wanted: Vec<Ref> = items
+                .iter()
+                .zip(&plains)
+                .filter(|(_, plain)| plain.is_none())
+                .map(|(item, _)| item.content_ref)
+                .collect();
+            if !wanted.is_empty() {
+                let kept = self.kept_keys(&inst, doc, &wanted, true).await?;
+                open_with(doc, &items, &mut plains, &mut listed, |content_ref| {
+                    kept.get(content_ref).cloned()
+                });
+            }
+            // What items of earlier batches listed (kept below) opens what is closed here: a
+            // descendant that was read first has no need to be in this batch. A key a peer's
+            // envelope listed and nobody checked that does not open the content it was listed
+            // for leaves it closed, as a malformed walk does.
+            let mut remembered = inst.listed.lock().expect("never held across a panic");
+            let opened = open_with(doc, &items, &mut plains, &mut listed, |content_ref| {
+                remembered.get(&(doc, *content_ref)).cloned()
+            });
+            for (content_ref, key) in opened {
+                remembered.remove(&(doc, content_ref));
+                keys.push((content_ref, key.clone()));
+                learned_out.push((content_ref, key));
+            }
+        }
+        let closed: Vec<usize> = (0..items.len())
+            .filter(|&at| plains[at].is_none())
+            .collect();
+        let start: Vec<(Ref, SymmetricKey)> = closed
+            .iter()
+            .filter_map(|&at| {
+                let content_ref = items[at].content_ref;
+                listed.remove(&content_ref).map(|key| (content_ref, key))
+            })
+            .collect();
+        if verdict.is_ok() && !start.is_empty() {
+            let store = MemoryCiphertextStore::new();
+            for &at in &closed {
+                store.insert(Arc::clone(&items[at])).await;
+            }
+            let walked = match keyhive
+                .try_causal_decrypt_from_keys::<Sendable, _, Vec<u8>>(doc, &start, &store)
+                .await
+            {
+                Ok(walked) => walked,
+                Err(error) => {
+                    tracing::warn!(
+                        cannot = error.cannot.len(),
+                        "causal decrypt left items closed under the keys listed for them"
+                    );
+                    *error.progress
+                }
+            };
+            for &at in &closed {
+                let encrypted = &items[at];
+                let Some(learned) = walked.keys.get(&encrypted.content_ref) else {
+                    continue;
+                };
+                let Ok((envelope, _)) =
+                    Envelope::<Ref, Vec<u8>>::open(encrypted, learned.key_ref(), doc.into())
+                else {
+                    verdict = Err(Fail::Refused);
+                    break;
+                };
+                keys.push((encrypted.content_ref, learned.key_ref().clone()));
+                learned_out.push((encrypted.content_ref, learned.key_ref().clone()));
+                plains[at] = Some(envelope.plaintext);
+            }
+            // the walk's ancestors that no batch has
+            listed.extend(walked.next);
+        }
+        let still_closed = plains.iter().filter(|plain| plain.is_none()).count();
+        if still_closed > 0 {
+            let hex_prefix = |content_ref: &Ref| {
+                format!(
+                    "{:02x}{:02x}{:02x}{:02x}",
+                    content_ref[0], content_ref[1], content_ref[2], content_ref[3]
+                )
+            };
+            tracing::info!(
+                ?doc,
+                items = items.len(),
+                closed_after_cgka = closed.len(),
+                start = start.len(),
+                still_closed,
+                closed_refs = ?plains.iter().zip(&items).filter(|(plain, _)| plain.is_none()).map(|(_, item)| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
+                listed_but_absent = ?listed.keys().map(hex_prefix).collect::<Vec<_>>(),
+                "INSTR decrypt left items closed"
+            );
+        }
+        // The keys listed for content this batch does not hold and we have no key for: it may
+        // arrive later, when nothing will name it (see the limit this closes, in the driver docs).
+        // The store is asked which of them are new, which is one read per listed reference.
+        let in_batch: BTreeSet<Ref> = items.iter().map(|item| item.content_ref).collect();
+        listed.retain(|content_ref, _| !in_batch.contains(content_ref));
+        let unseen: Vec<Ref> = listed.keys().copied().collect();
+        let known = if verdict.is_ok() && !unseen.is_empty() {
+            self.kept_keys(&inst, doc, &unseen, false).await?
+        } else {
+            BTreeMap::new()
+        };
+        inst.listed
+            .lock()
+            .expect("never held across a panic")
+            .extend(
+                listed
+                    .into_iter()
+                    .filter(|(content_ref, _)| !known.contains_key(content_ref))
+                    .map(|(content_ref, key)| ((doc, content_ref), key)),
+            );
+        let stored = self.store_keys(&inst, doc, &keys, &learned_out).await;
+
+        verdict?;
+        stored?;
+        Ok(plains
+            .into_iter()
+            .map(|plain| plain.map_or(Decrypted::NoKey, Decrypted::Plain))
+            .collect())
     }
 
     /// Run `read`, a read of `who`'s keyhive that changes none of it (a peer's round reading what
@@ -905,36 +1099,77 @@ where
         Ok(epoch)
     }
 
-    async fn cached_key(
+    /// The keys of `doc`'s content among `refs` the store holds, in one read: what is closed in a
+    /// batch, so the cost is the closed set's, not the tree's. The cached keys (those of content
+    /// written or read) or, with `learned`, the keys found through a descendant.
+    async fn kept_keys(
         &self,
         inst: &Inst<D, S, R>,
         doc: DocumentId,
-        content_ref: &Ref,
-    ) -> Result<bool, Fail> {
+        refs: &[Ref],
+        learned: bool,
+    ) -> Result<BTreeMap<Ref, SymmetricKey>, Fail> {
+        let mut found = BTreeMap::new();
         let reader = self.db.begin_read().await.map_err(fault)?;
-        let key = inst
-            .store
-            .session(&reader)
-            .get_cached_content_key(doc, content_ref)
-            .await
+        for content_ref in refs {
+            let session = inst.store.session(&reader);
+            let kept = if learned {
+                session.get_learned_content_key(doc, content_ref).await
+            } else {
+                session.get_cached_content_key(doc, content_ref).await
+            }
             .map_err(fault)?;
+            if let Some(key) = kept {
+                found.insert(*content_ref, key);
+            }
+        }
         D::end_read(reader).await.map_err(fault)?;
-        Ok(key.is_some())
+        Ok(found)
     }
 
-    async fn store_key(
+    /// Keep `keys` of `doc`'s content in the store, and `learned` (those of them found through a
+    /// descendant) as learned keys too. A read finds the cached ones it lacks first, so that a
+    /// batch that opened nothing new takes no write lock; what is put goes in one transaction.
+    async fn store_keys(
         &self,
         inst: &Inst<D, S, R>,
         doc: DocumentId,
-        content_ref: &Ref,
-        key: &keyhive_crypto::symmetric_key::SymmetricKey,
+        keys: &[(Ref, SymmetricKey)],
+        learned: &[(Ref, SymmetricKey)],
     ) -> Result<(), Fail> {
+        let mut missing = Vec::new();
+        let reader = self.db.begin_read().await.map_err(fault)?;
+        for (content_ref, key) in keys {
+            let cached = inst
+                .store
+                .session(&reader)
+                .get_cached_content_key(doc, content_ref)
+                .await
+                .map_err(fault)?;
+            if cached.is_none() {
+                missing.push((content_ref, key));
+            }
+        }
+        D::end_read(reader).await.map_err(fault)?;
+        if missing.is_empty() && learned.is_empty() {
+            return Ok(());
+        }
         let tx = self.db.begin_write().await.map_err(fault)?;
-        inst.store
-            .session(&tx)
-            .cache_content_key(doc, content_ref, key)
-            .await
-            .map_err(fault)?;
+        for (content_ref, key) in missing {
+            inst.store
+                .session(&tx)
+                .cache_content_key(doc, content_ref, key)
+                .await
+                .map_err(fault)?;
+        }
+        // (a key already kept is ignored by the insert)
+        for (content_ref, key) in learned {
+            inst.store
+                .session(&tx)
+                .cache_learned_content_key(doc, content_ref, key)
+                .await
+                .map_err(fault)?;
+        }
         D::commit(tx).await.map_err(fault)
     }
 

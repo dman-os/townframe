@@ -49,6 +49,52 @@ fn bytes(id: IndividualId) -> Vec<u8> {
     Identifier::from(id).to_bytes().to_vec()
 }
 
+/// A key learned through a descendant is kept apart from the cached content keys: caching a
+/// content key does not make a learned one, and one individual's does not open for another.
+#[test]
+fn a_learned_key_is_its_own_row_and_its_individuals_alone() {
+    block_on(async {
+        let (db, a, b) = two();
+        let (doc, content) = (POOL.docs[0], &POOL.refs[0]);
+        let tx = db.begin_write().await.unwrap();
+        a.session(&tx)
+            .cache_content_key(doc, content, &content_key(0, 0))
+            .await
+            .unwrap();
+        assert_eq!(
+            a.session(&tx)
+                .get_learned_content_key(doc, content)
+                .await
+                .unwrap(),
+            None,
+            "a content key is not a learned key"
+        );
+        a.session(&tx)
+            .cache_learned_content_key(doc, content, &content_key(0, 1))
+            .await
+            .unwrap();
+        Database::commit(tx).await.unwrap();
+
+        let read = db.begin_read().await.unwrap();
+        assert_eq!(
+            a.session(&read)
+                .get_learned_content_key(doc, content)
+                .await
+                .unwrap(),
+            Some(content_key(0, 1))
+        );
+        assert_eq!(
+            b.session(&read)
+                .get_learned_content_key(doc, content)
+                .await
+                .unwrap(),
+            None,
+            "a key one individual learned does not open content for another"
+        );
+        Database::end_read(read).await.unwrap();
+    });
+}
+
 #[test]
 fn an_individual_reads_none_of_anothers_secrets() {
     block_on(async {

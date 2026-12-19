@@ -24,7 +24,7 @@ fn outputs(answer: coordinator::Answer<Out>) -> Vec<(DocId, Option<String>)> {
 #[test]
 fn a_plan_over_two_documents_lands_in_one_transaction() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0, 1]).await;
         let (zero, one) = (world.start(0).await, world.start(1).await);
 
         let answer = world
@@ -69,7 +69,7 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
 #[test]
 fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0, 1]).await;
         let (zero, one) = (world.start(0).await, world.start(1).await);
         let before = dump(&world.db).await;
 
@@ -116,6 +116,8 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
 }
 
 #[test]
+// Fake cipher: needs a membership change of one document between its encryption and the commit
+// (`bump_epoch_after_next_encryption`).
 fn a_stale_plan_encrypts_again_only_the_document_whose_epoch_moved() {
     local(async {
         let mut world = World::new().await;
@@ -153,6 +155,7 @@ fn a_stale_plan_encrypts_again_only_the_document_whose_epoch_moved() {
 }
 
 #[test]
+// Fake cipher: needs a document whose content has no key on this node (`withheld`).
 fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
     local(async {
         let mut world = World::new().await;

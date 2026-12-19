@@ -19,6 +19,7 @@ use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Ref;
 use crate::keyhive_driver::access::Access;
 use crate::keyhive_driver::access::AccessError;
+use crate::keyhive_driver::access::Closed;
 use crate::keyhive_driver::access::Sessions;
 
 fn bytes(events: &[StaticEvent<Ref>]) -> Vec<Vec<u8>> {
@@ -116,10 +117,38 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
 
         // closing the session refuses the peer again, and a reconnect is a new session
         let first = sessions
-            .close(&handle, &from)
+            .of(from.verifying_key())
             .expect("the session was open");
+        assert_eq!(
+            sessions.close(&handle, first),
+            Some((*from.verifying_key(), Closed::Last))
+        );
         assert!(sessions.of(from.verifying_key()).is_none());
-        assert_ne!(sessions.open(&handle, &from, handle.us), first);
+        assert_eq!(
+            sessions.close(&handle, first),
+            None,
+            "an end is not repeated"
+        );
+        let second = sessions.open(&handle, &from, handle.us);
+        assert_ne!(second, first);
+
+        // a reconnect that lands before the old session ended replaces it (a peer's second
+        // connection used to panic here): the replaced one's end leaves the replacement, and the
+        // current one's end promotes the survivor
+        let third = sessions.open(&handle, &from, handle.us);
+        assert_eq!(sessions.of(from.verifying_key()), Some(third));
+        assert_eq!(sessions.all_of(from.verifying_key()), vec![second, third]);
+        assert_eq!(
+            sessions.close(&handle, second),
+            Some((*from.verifying_key(), Closed::Superseded))
+        );
+        assert_eq!(sessions.of(from.verifying_key()), Some(third));
+        let fourth = sessions.open(&handle, &from, handle.us);
+        assert_eq!(
+            sessions.close(&handle, fourth),
+            Some((*from.verifying_key(), Closed::Promoted(third)))
+        );
+        assert_eq!(sessions.of(from.verifying_key()), Some(third));
     })
     .await;
 }

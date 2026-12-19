@@ -297,6 +297,51 @@ pub(crate) fn decode_plain(mut payload: Vec<u8>) -> Plain {
 const NO_KEY: u8 = 0;
 const PLAIN: u8 = 1;
 
+/// A decryption's request as the machine carries it: the batch's ciphertexts, each a length (4
+/// bytes, little endian) and its bytes, in order. A batch is one call so that keyhive can open
+/// an item through another's envelope (see [`Hive::decrypt`](super::hive::Hive::decrypt)).
+pub(crate) fn encode_batch(blobs: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for blob in blobs {
+        out.extend_from_slice(
+            &u32::try_from(blob.len())
+                .expect("a ciphertext is shorter than 2^32 bytes")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&blob);
+    }
+    out
+}
+
+/// The ciphertexts [`encode_batch`] framed.
+pub(crate) fn decode_batch(payload: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut rest = payload.as_slice();
+    let mut blobs = Vec::new();
+    while !rest.is_empty() {
+        let (len, tail) = rest
+            .split_first_chunk::<4>()
+            .expect("a batch item has its length");
+        let (blob, tail) = tail
+            .split_at_checked(u32::from_le_bytes(*len) as usize)
+            .expect("a batch item is as long as it says");
+        blobs.push(blob.to_vec());
+        rest = tail;
+    }
+    blobs
+}
+
+/// A decryption batch's answer: each item's [`encode_decrypted`], framed as [`encode_batch`] does.
+pub(crate) fn encode_decrypted_batch(decrypted: Vec<Decrypted>) -> Vec<u8> {
+    encode_batch(decrypted.into_iter().map(encode_decrypted))
+}
+
+pub(crate) fn decode_decrypted_batch(payload: Vec<u8>) -> Vec<Opened> {
+    decode_batch(payload)
+        .into_iter()
+        .map(decode_decrypted)
+        .collect()
+}
+
 /// A decryption's answer as the machine carries it, in the plaintext's place: the plaintext and
 /// a tag after it, or the tag alone when the key has not arrived. The machine answers `Failed`
 /// for anything keyhive refused, and cannot tell this apart from that.

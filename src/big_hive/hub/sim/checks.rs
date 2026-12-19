@@ -35,6 +35,7 @@ impl Sim {
             self.hub.catching_up()
         );
         self.check_stale();
+        self.check_connections();
         self.check_routes();
         self.check_drain();
     }
@@ -67,6 +68,13 @@ impl Sim {
                 "doc {doc}: stale and readable (tree {told_tree}, frontier {}), and neither running, queued nor parked (law 3)",
                 self.world.frontier_rev(doc)
             );
+            // D-2: a stale readable document is never read as applied, so a settled wait cannot
+            // answer `Applied` for it
+            assert_ne!(
+                self.hub.availability(doc as u64, true),
+                Availability::Ready,
+                "doc {doc}: stale and readable, and read as applied (D-2)"
+            );
             match catch {
                 Some(Catch::Running) => assert!(
                     self.machines.contains_key(&doc) || self.stopping.contains(&doc),
@@ -78,6 +86,22 @@ impl Sim {
                 ),
                 _ => {}
             }
+        }
+    }
+
+    /// Law 14: a peer is connected exactly while it has a connection, and its current connection
+    /// is its newest: the end of a replaced connection, or of one reported twice, changes
+    /// nothing, and the end of the current one promotes the newest that remains.
+    fn check_connections(&self) {
+        if self.draining {
+            return;
+        }
+        for peer in 0..PEERS {
+            assert_eq!(
+                self.hub.connection_of(&peer, &0),
+                self.conns.get(&peer).and_then(|open| open.last().copied()),
+                "peer {peer}: the Hub's current connection is not the newest one that stands (law 14)"
+            );
         }
     }
 
@@ -146,7 +170,7 @@ impl Sim {
             }
         }
         assert!(
-            self.waiters.keys().all(|w| self.resolved.contains(w)),
+            self.waiters.keys().all(|w| self.answered(w)),
             "a waiter was never resolved (law 9)"
         );
         if self.draining {

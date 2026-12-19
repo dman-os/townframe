@@ -137,7 +137,6 @@ use crate::keyhive_driver::KeyUnavailable;
 
 use super::directory::DocDirectory;
 use super::directory::NodeDocs;
-use crate::document::Outcome;
 use crate::ephemeral;
 use crate::ephemeral::Ephemeral;
 use crate::ephemeral::EphemeralConfig;
@@ -147,6 +146,7 @@ use crate::ephemeral::PublishError;
 use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
 use crate::ephemeral::WallClock;
+use crate::hub::RoundFailure;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Network;
 use crate::hub::driver::Peering;
@@ -180,6 +180,17 @@ pub enum NetError {
     /// The node refused the connection (its policy does not accept the peer).
     #[error("the connection was refused: {0}")]
     Refused(String),
+}
+
+/// One connection of a node to a peer: what [`ServingNode::connect`] and [`accept`](ServingNode::accept)
+/// make, and what [`ServingNode::close_connection`] closes. A peer may have several at once (a
+/// reconnect that lands before the old one is torn down): the newest is the one the node speaks
+/// over, and each ends on its own.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    /// The peer, which is whoever signed the handshake.
+    pub peer: Identifier,
+    id: SessionId,
 }
 
 /// A transport's failure, which is all that is kept of it once the transport is erased.
@@ -226,20 +237,81 @@ where
     }
 }
 
+/// What a node's pump hears of its connections ending.
+pub(super) enum Lost {
+    /// One connection ended, by its id: its transport failed or was disconnected. Subduction
+    /// says nothing of a connection that is not its peer's last, so the node tells it itself
+    /// ([`ConnEnd`]).
+    Connection(SessionId),
+    /// Subduction dropped its last connection with a peer (which it also does for a handler's
+    /// failure, with the transport still up): every connection of the session is gone.
+    Peer(Session),
+}
+
+/// How one connection tells the node it ended. It is made before the handshake and named when
+/// the connection becomes a session ([`identify`](Self::identify)): a transport that fails in
+/// between is reported then. The first failure or disconnect of the [`Link`] ends the connection,
+/// and the report is once, whatever fails after.
+pub(super) struct ConnEnd {
+    id: std::sync::OnceLock<SessionId>,
+    ended: std::sync::atomic::AtomicBool,
+    lost: async_channel::Sender<Lost>,
+}
+
+impl ConnEnd {
+    fn new(lost: async_channel::Sender<Lost>) -> Arc<Self> {
+        Arc::new(Self {
+            id: std::sync::OnceLock::new(),
+            ended: std::sync::atomic::AtomicBool::new(false),
+            lost,
+        })
+    }
+
+    fn tell(&self, id: SessionId) {
+        // the pump holds the receiver until the node's connections have ended
+        self.lost
+            .try_send(Lost::Connection(id))
+            .expect("the notice pump outlives the node");
+    }
+
+    /// The link failed or was disconnected.
+    fn mark(&self) {
+        if !self.ended.swap(true, std::sync::atomic::Ordering::SeqCst)
+            && let Some(id) = self.id.get()
+        {
+            self.tell(*id);
+        }
+    }
+
+    /// The connection is the session `id`. A link that ended before this is reported now.
+    fn identify(&self, id: SessionId) {
+        self.id.set(id).expect("a connection is named once");
+        if self.ended.load(std::sync::atomic::Ordering::SeqCst) {
+            self.tell(id);
+        }
+    }
+}
+
 /// The embedder's transport, erased, which is what the node's connections are made of. Two links
 /// are equal when they are clones of one transport.
 #[derive(Clone)]
-pub(super) struct Link(Arc<dyn Wires>);
+pub(super) struct Link {
+    wires: Arc<dyn Wires>,
+    end: Arc<ConnEnd>,
+}
 
 impl Link {
-    fn new(transport: impl Transport<Sendable> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(transport))
+    fn new(transport: impl Transport<Sendable> + Send + Sync + 'static, end: Arc<ConnEnd>) -> Self {
+        Self {
+            wires: Arc::new(transport),
+            end,
+        }
     }
 }
 
 impl PartialEq for Link {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.wires, &other.wires)
     }
 }
 
@@ -255,15 +327,37 @@ impl Transport<Sendable> for Link {
     type DisconnectionError = LinkError;
 
     fn send_bytes(&self, bytes: &[u8]) -> BoxFuture<'_, Result<(), LinkError>> {
-        self.0.send(bytes.to_vec())
+        let send = self.wires.send(bytes.to_vec());
+        async move {
+            let sent = send.await;
+            if sent.is_err() {
+                self.end.mark();
+            }
+            sent
+        }
+        .boxed()
     }
 
     fn recv_bytes(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
-        self.0.recv()
+        let recv = self.wires.recv();
+        async move {
+            let received = recv.await;
+            if received.is_err() {
+                self.end.mark();
+            }
+            received
+        }
+        .boxed()
     }
 
     fn disconnect(&self) -> BoxFuture<'_, Result<(), LinkError>> {
-        self.0.disconnect()
+        let disconnect = self.wires.disconnect();
+        async move {
+            let result = disconnect.await;
+            self.end.mark();
+            result
+        }
+        .boxed()
     }
 }
 
@@ -321,7 +415,7 @@ pub(super) type Node<D> =
 /// The handler stack with a report of each session subduction drops, to the notice pump.
 pub(super) struct Hooked<H> {
     inner: H,
-    lost: async_channel::Sender<Session>,
+    lost: async_channel::Sender<Lost>,
 }
 
 impl<H: RemoteHeadsNotifier> RemoteHeadsNotifier for Hooked<H> {
@@ -358,7 +452,7 @@ where
             self.inner.on_peer_disconnect(session).await;
             // the pump holds the receiver until the node has stopped
             self.lost
-                .send(session)
+                .send(Lost::Peer(session))
                 .await
                 .expect("the notice pump outlives the node");
         }
@@ -466,18 +560,18 @@ pub(super) struct NetRounds {
 
 impl NetRounds {
     /// A keyhive round with `peer`, over the node this runs for.
-    pub(super) async fn round(&self, peer: PeerId) -> Outcome<u64> {
+    pub(super) async fn round(&self, peer: PeerId) -> Result<u64, RoundFailure> {
         let id = Identifier::from_bytes(*peer.as_bytes())
             .expect("a peer that signed a handshake has a valid key");
         match self.access.is_known_agent(id).await {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(%peer, "no keyhive round: we hold no contact card of the peer");
-                return Outcome::Failed;
+                return Err(RoundFailure::NoContactCard);
             }
             Err(error) => {
                 tracing::warn!(%peer, %error, "no keyhive round: keyhive could not be asked");
-                return Outcome::Failed;
+                return Err(RoundFailure::Unavailable);
             }
         }
         let mut pending = self.waits.expect(peer);
@@ -488,11 +582,11 @@ impl NetRounds {
             .await
         {
             tracing::warn!(%peer, %error, "a keyhive round could not be started");
-            return Outcome::Failed;
+            return Err(RoundFailure::NotStarted);
         }
         match pending.settled().await {
-            Round::Answered => Outcome::Done(0),
-            Round::Failed => Outcome::Failed,
+            Round::Answered => Ok(0),
+            Round::Failed => Err(RoundFailure::PeerFailed),
             Round::Waiting => unreachable!("settled waits for an outcome"),
         }
     }
@@ -517,6 +611,10 @@ struct Active<D: SqliteDb> {
     principal: PeerId,
     node: Arc<Node<D>>,
     rounds: Arc<NetRounds>,
+    /// The node's content path, which a caller's pull of a document goes through
+    /// ([`BigHive::sync_doc_with_peer`]). Taken from a node that is shutting down, it is the
+    /// caller's to have finished with first: the node's stop expects to hold the only one.
+    content: Arc<Content<D>>,
     /// What the keyhive driver told the hive that the node follows: the node's own pump reads it.
     events: async_channel::Sender<Event>,
 }
@@ -584,6 +682,16 @@ impl<D: SqliteDb> Slot<D> {
             .map(|active| Arc::clone(&active.node))
     }
 
+    /// The content path of the node serving as `principal`.
+    pub(super) fn content(&self, principal: PeerId) -> Option<Arc<Content<D>>> {
+        self.nodes
+            .lock()
+            .expect("never held across a panic")
+            .iter()
+            .find(|active| active.principal == principal)
+            .map(|active| Arc::clone(&active.content))
+    }
+
     /// The rounds of the node serving as `principal`: a connection is of one node, and the Hub
     /// names it by `(peer, principal)`.
     fn rounds(&self, principal: PeerId) -> Option<Arc<NetRounds>> {
@@ -626,10 +734,11 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 pub(super) struct SlotRounds<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 
 impl<D: SqliteDb> Rounds<PeerId, PeerId> for SlotRounds<D> {
-    async fn round(&self, peer: PeerId, principal: PeerId) -> Outcome<u64> {
+    async fn round(&self, peer: PeerId, principal: PeerId) -> Result<u64, RoundFailure> {
         match self.0.rounds(principal) {
             Some(rounds) => rounds.round(peer).await,
-            None => Outcome::Failed,
+            // the node ended between the Hub's start of the round and now
+            None => Err(RoundFailure::NotStarted),
         }
     }
 }
@@ -652,6 +761,15 @@ pub(super) struct Peers<D: SqliteDb> {
     directory: DocDirectory<D>,
     parts: SqlitePartStore<D>,
     ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
+    /// Where a connection's [`Link`] reports its end, and subduction its last connection's.
+    lost: async_channel::Sender<Lost>,
+    /// A connection is made a session ([`established`](Self::established)) or ended
+    /// ([`ended`](Self::ended)) one at a time, so an end that is reported while the connection is
+    /// still being registered is applied after it, not into it.
+    lifecycle: Arc<async_lock::Mutex<()>>,
+    /// The node's connections by id, for [`ServingNode::close_connection`]: the handle subduction
+    /// disconnects exactly this one by.
+    links: Arc<Mutex<BTreeMap<SessionId, Authenticated<Conn, Sendable>>>>,
 }
 
 impl<D: SqliteDb> Clone for Peers<D> {
@@ -670,6 +788,9 @@ impl<D: SqliteDb> Clone for Peers<D> {
             directory: self.directory.clone(),
             parts: self.parts.clone(),
             ephemeral: self.ephemeral.clone(),
+            lost: self.lost.clone(),
+            lifecycle: Arc::clone(&self.lifecycle),
+            links: Arc::clone(&self.links),
         }
     }
 }
@@ -733,7 +854,8 @@ impl<D: SqliteDb> Peers<D> {
         directory: DocDirectory<D>,
         keyhive: Handle,
         me: IndividualId,
-    ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Session>) {
+        hub: HubHandle<super::Output, PeerId, PeerId>,
+    ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Lost>) {
         let us = PeerId::from(signer.verifying_key());
         let policy = KeylinePolicy::new(
             keyline_sqlite::SqliteKeyline::new(db.clone()),
@@ -748,6 +870,7 @@ impl<D: SqliteDb> Peers<D> {
         ));
         let waits = Waits::default();
         let (lost, lost_rx) = async_channel::unbounded();
+        let lost_tx = lost.clone();
         let ephemeral_policy = KeylineEphemeralPolicy::new(
             keyline_sqlite::SqliteKeyline::new(db.clone()),
             directory.clone(),
@@ -801,9 +924,10 @@ impl<D: SqliteDb> Peers<D> {
             trees,
             us,
             PartKey::new(us.as_bytes()),
+            keyhive.clone(),
+            hub,
             backoff,
-        )
-        .await;
+        );
         let rounds = NetRounds {
             handler: handler.clone(),
             access: access.dupe(),
@@ -824,6 +948,9 @@ impl<D: SqliteDb> Peers<D> {
                 directory,
                 parts,
                 ephemeral,
+                lost: lost_tx,
+                lifecycle: Arc::new(async_lock::Mutex::new(())),
+                links: Arc::default(),
             },
             rounds,
             tasks,
@@ -834,63 +961,120 @@ impl<D: SqliteDb> Peers<D> {
     /// Make `authenticated` a session: open the keyhive session before the node can deliver a
     /// frame of it, then register it with the node and the keyhive handler, and tell the Hub the
     /// peer is connected and that its keyhive is wanted.
+    ///
+    /// A peer that connects again before the old connection's end is reported **replaces** it: the
+    /// new connection is the peer's current one, the old stays until it ends (see
+    /// [`Sessions::open`], [`Content::attach`], [`Hub::peer_connected`](crate::hub::Hub::peer_connected)).
+    /// This is the case that used to panic ("a peer has one session at a time"). `end` is the
+    /// connection's [`Link`] end, which the session names here.
     async fn established(
         &self,
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         authenticated: Authenticated<Conn, Sendable>,
         rpc: Arc<dyn PeerRpc>,
-    ) -> Result<PeerId, NetError> {
+        end: Arc<ConnEnd>,
+    ) -> Result<Connection, NetError> {
+        let _serial = self.lifecycle.lock().await;
         let peer = authenticated.peer_id();
         let session = authenticated.session();
         let ours = session.local();
-        self.sessions.open(
+        let id = self.sessions.open(
             &self.keyhive,
             &KeyhivePeerId::from_bytes(*peer.as_bytes()),
             self.me,
         );
-        if let Err(error) = self.node.add_connection(authenticated).await {
-            self.sessions
-                .close(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
+        // an end that was reported before this is applied after it, by `ended`, which waits for
+        // the lifecycle
+        end.identify(id);
+        if let Err(error) = self.node.add_connection(authenticated.clone()).await {
+            self.sessions.close(&self.keyhive, id);
             return Err(NetError::Refused(format!("{error:?}")));
         }
+        self.links
+            .lock()
+            .expect("never held across a panic")
+            .insert(id, authenticated);
         self.handler
             .add_peer(session)
             .await
             .expect("the keyhive handler speaks for the node's principal");
         self.ephemeral.peer_connected(session).await;
-        self.content.attach(peer, rpc).await;
+        self.content.attach(peer, id, rpc).await;
         hub.peering(Peering::Connected {
             peer,
             default_principal: ours,
+            connection: id,
         });
         self.standing(hub, &self.directory.views_of_individual(self.me))
             .await;
         hub.keyhive_changed(peer, self.us);
-        Ok(peer)
+        Ok(Connection {
+            peer: Identifier::from_bytes(*peer.as_bytes())
+                .expect("a handshake verified the peer's key"),
+            id,
+        })
     }
 
-    /// Subduction dropped `session`: end its keyhive session and tell the Hub, unless the peer
-    /// connected again in between (a new connection is a new session of the same peer, which
-    /// the node would have reported first).
+    /// Connection `id` ended, by its transport or by a close: end its keyhive session, stop
+    /// the content driver that was on it (another connection of the peer, if one stands, takes
+    /// over), and tell the Hub, which takes the peer down only if it was its last. An end of a
+    /// connection that already ended is no second end.
+    pub(super) async fn ended(
+        &self,
+        hub: &HubHandle<super::Output, PeerId, PeerId>,
+        id: SessionId,
+    ) {
+        let _serial = self.lifecycle.lock().await;
+        let Some((key, _closed)) = self.sessions.close(&self.keyhive, id) else {
+            return;
+        };
+        let peer = PeerId::new(key);
+        self.links
+            .lock()
+            .expect("never held across a panic")
+            .remove(&id);
+        self.content.detach(peer, id).await;
+        hub.peering(Peering::Disconnected {
+            peer,
+            principal: self.us,
+            connection: id,
+        });
+    }
+
+    /// Subduction dropped its last connection of `session`: every connection of the peer is gone,
+    /// whether or not its link reported it (a handler's failure drops a connection with its
+    /// transport up).
     pub(super) async fn lost(
         &self,
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         session: Session,
     ) {
-        if self.node.get_connection(&session).await.is_some() {
-            return;
+        for id in self.sessions.all_of(session.remote().as_bytes()) {
+            self.ended(hub, id).await;
         }
-        let peer = session.remote();
-        let closed = self
-            .sessions
-            .close(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
-        if closed.is_some() {
-            self.content.detach(peer);
-            hub.peering(Peering::Disconnected {
-                peer,
-                principal: self.us,
-            });
+    }
+
+    /// Close one connection: disconnect exactly its transport and apply its end **before this
+    /// returns**, so a sync issued the instant it does cannot start a round against the
+    /// connection that was closed (the old `CloseConn`, `hub.rs:866-900`, deregistered before it
+    /// resolved the caller). Closing a replaced connection leaves the one that replaced it.
+    async fn close_connection(
+        &self,
+        hub: &HubHandle<super::Output, PeerId, PeerId>,
+        id: SessionId,
+    ) {
+        let link = self
+            .links
+            .lock()
+            .expect("never held across a panic")
+            .get(&id)
+            .cloned();
+        if let Some(link) = link
+            && let Err(error) = self.node.disconnect(&link).await
+        {
+            tracing::warn!(%error, "a connection could not be disconnected cleanly");
         }
+        self.ended(hub, id).await;
     }
 
     /// Tell the Hub which connected peers may serve each of `docs` (the views among them that are
@@ -1089,6 +1273,7 @@ impl<D: SqliteDb> BigHive<D> {
             self.directory.clone(),
             self.keyhive.clone(),
             me,
+            self.hub.clone(),
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();
@@ -1096,6 +1281,7 @@ impl<D: SqliteDb> BigHive<D> {
             principal: peers.us,
             node: Arc::clone(&peers.node),
             rounds: Arc::new(rounds),
+            content: Arc::clone(&peers.content),
             events: events_tx,
         });
         let (stop_pump, stopped) = oneshot::channel();
@@ -1125,7 +1311,7 @@ async fn node_pump<D: SqliteDb>(
     hub: HubHandle<super::Output, PeerId, PeerId>,
     peers: Peers<D>,
     events: async_channel::Receiver<Event>,
-    lost: async_channel::Receiver<Session>,
+    lost: async_channel::Receiver<Lost>,
     stopped: oneshot::Receiver<()>,
 ) -> NodePumped {
     let mut stopped = stopped.fuse();
@@ -1136,8 +1322,9 @@ async fn node_pump<D: SqliteDb>(
                 Event::Reevaluate(docs) => peers.reevaluate(&docs).await,
                 Event::Notified(session) => peers.notified(&hub, session),
             },
-            session = lost.recv().fuse() => {
-                peers.lost(&hub, session.expect("the node outlives the pump")).await
+            gone = lost.recv().fuse() => match gone.expect("the node outlives the pump") {
+                Lost::Connection(id) => peers.ended(&hub, id).await,
+                Lost::Peer(session) => peers.lost(&hub, session).await,
             },
             stopped = stopped => {
                 stopped.expect("the node outlives the pump");
@@ -1159,7 +1346,7 @@ struct NodePumped {
         dead_code,
         reason = "held so the node's loss reports find it open until the node stops"
     )]
-    lost: async_channel::Receiver<Session>,
+    lost: async_channel::Receiver<Lost>,
 }
 
 /// A node's ephemeral topics (see [`ephemeral`](crate::ephemeral)): publish to the peers connected
@@ -1338,11 +1525,12 @@ impl<D: SqliteDb> ServingNode<D> {
         transport: T,
         rpc: impl PeerRpc,
         peer: Identifier,
-    ) -> Result<Identifier, NetError>
+    ) -> Result<Connection, NetError>
     where
         T: Transport<Sendable> + Send + Sync + 'static,
     {
-        let link = Link::new(transport);
+        let end = ConnEnd::new(self.peers.lost.clone());
+        let link = Link::new(transport, Arc::clone(&end));
         let audience = Audience::known(PeerId::new(peer.to_bytes()));
         let (authenticated, ()) = handshake::initiate::<Sendable, _, _, _, _>(
             Hand(link),
@@ -1354,20 +1542,19 @@ impl<D: SqliteDb> ServingNode<D> {
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
-        let peer = self
-            .peers
-            .established(&self.hive.hub, authenticated, Arc::new(rpc))
-            .await?;
-        Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
+        self.peers
+            .established(&self.hive.hub, authenticated, Arc::new(rpc), end)
+            .await
     }
 
     /// Accept a peer that dialed over `transport`: verify its signed handshake and make the
-    /// connection a session. Returns the peer, which is whoever signed.
-    pub async fn accept<T>(&self, transport: T, rpc: impl PeerRpc) -> Result<Identifier, NetError>
+    /// connection a session. Returns the connection, whose peer is whoever signed.
+    pub async fn accept<T>(&self, transport: T, rpc: impl PeerRpc) -> Result<Connection, NetError>
     where
         T: Transport<Sendable> + Send + Sync + 'static,
     {
-        let link = Link::new(transport);
+        let end = ConnEnd::new(self.peers.lost.clone());
+        let link = Link::new(transport, Arc::clone(&end));
         let us = PeerId::from(self.peers.signer.verifying_key());
         let (authenticated, ()) = handshake::respond::<Sendable, _, _, _, _>(
             Hand(link),
@@ -1381,11 +1568,44 @@ impl<D: SqliteDb> ServingNode<D> {
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
-        let peer = self
-            .peers
-            .established(&self.hive.hub, authenticated, Arc::new(rpc))
-            .await?;
-        Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
+        self.peers
+            .established(&self.hive.hub, authenticated, Arc::new(rpc), end)
+            .await
+    }
+
+    /// Close one connection of this node, and only it: its transport is disconnected and its end
+    /// is applied **before this returns**, so a sync issued the instant it does cannot start a
+    /// round against the connection that was closed. Closing a connection that a newer one of
+    /// the same peer replaced leaves the newer one, and closing the current one promotes the
+    /// newest that remains (old `close_connection`, `big_repo/lib.rs:1385-1430`, whose
+    /// replacement gate was the connection's end flag). Closing a connection that already ended
+    /// does nothing.
+    pub async fn close_connection(&self, connection: &Connection) {
+        self.peers
+            .close_connection(&self.hive.hub, connection.id)
+            .await;
+    }
+
+    /// [`BigHive::sync_doc_with_peer`] as this node's individual: a node *is* an individual, so
+    /// this only fills in who acts.
+    pub async fn sync_doc_with_peer(
+        &self,
+        doc: DocumentId,
+        peer: Identifier,
+    ) -> Result<super::SyncDocReceipt, super::SyncDocError> {
+        self.hive
+            .sync_doc_with_peer(self.individual(), doc, peer)
+            .await
+    }
+
+    /// [`BigHive::sync_keyhive_with_peer`] as this node's individual.
+    pub async fn sync_keyhive_with_peer(
+        &self,
+        peer: Identifier,
+    ) -> Result<(), super::SyncKeyhiveError> {
+        self.hive
+            .sync_keyhive_with_peer(self.individual(), peer)
+            .await
     }
 
     /// Stop the node: its pump, then its connections and the content path and the node's tasks. The
