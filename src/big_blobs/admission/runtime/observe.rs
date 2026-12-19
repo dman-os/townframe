@@ -1,12 +1,12 @@
 use super::*;
 use crate::admission::discovery::DrawerSnapshot;
-use big_cabinet_core::drawer::MetaRoot;
 use big_cabinet::index::DatumSetStore;
+use big_cabinet_core::drawer::MetaRoot;
 use big_hive::Availability;
+use big_hive::Subject;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
-use big_hive::Subject;
 use futures::FutureExt;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -67,11 +67,11 @@ impl InventoryMirrors {
                 };
                 if let Some(document) = woken {
                     // `changed` is a wake-up, not a fact: act only on a document that is ready now.
-                    if interests[&document].availability().await == Availability::Ready {
-                        if runtime.admission.selected_inventories().await?.contains(&document) {
+                    if interests[&document].availability().await == Availability::Ready
+                        && runtime.admission.selected_inventories().await?.contains(&document)
+                    {
                             runtime.refresh_authorization(&document).await?;
                             runtime.queue.enqueue(&document).await?;
-                        }
                     }
                 }
             }

@@ -13,49 +13,56 @@ use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use sqlite_rs::SqliteRuntime;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use tokio::sync::Notify;
 
-#[derive(Default)]
-struct GcControl {
-    request: Notify,
-    complete: Notify,
-    started: AtomicBool,
+/// Counts the collector's completed mark phases, so a test can let whole gc cycles run
+/// concurrently with the code under test.
+///
+/// The collector runs on a timer and its `add_protected` callback only counts: a gc session
+/// holds back imports and tag changes until it ends, so a callback that awaited the code
+/// under test would deadlock the run.
+struct GcCycles {
+    cycles: tokio::sync::watch::Sender<u64>,
 }
 
-impl GcControl {
-    fn config(self: Arc<Self>) -> iroh_blobs::store::GcConfig {
+impl GcCycles {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cycles: tokio::sync::watch::channel(0).0,
+        })
+    }
+
+    fn config(self: &Arc<Self>) -> iroh_blobs::store::GcConfig {
+        let counter = Arc::clone(self);
         iroh_blobs::store::GcConfig {
-            interval: std::time::Duration::ZERO,
+            interval: std::time::Duration::from_millis(1),
             add_protected: Some(Arc::new(move |_| {
-                let control = Arc::clone(&self);
+                let counter = Arc::clone(&counter);
                 Box::pin(async move {
-                    if control.started.swap(true, Ordering::Relaxed) {
-                        control.complete.notify_one();
-                    }
-                    control.request.notified().await;
+                    counter.cycles.send_modify(|cycles| *cycles += 1);
                     iroh_blobs::store::ProtectOutcome::Continue
                 })
             })),
         }
     }
 
-    /// Drives the collector through one cycle that marks after everything the caller has
-    /// already written.
-    ///
-    /// Since iroh-blobs v0.104 (#240) the protect callback runs after the mark phase, just before
-    /// the sweep, so the cycle the collector is parked in was marked before this call. Blobs
-    /// written since are kept by that cycle (#324) and its sweep leaves any garbage alone. The
-    /// first release therefore only retires the parked cycle, and the second releases the cycle
-    /// that marked after it, which is the one that can sweep garbage and would sweep anything the
-    /// caller failed to protect.
-    async fn run_once(&self) {
-        for _ in 0..2 {
-            self.request.notify_one();
-            self.complete.notified().await;
-        }
+    /// Waits until `count` more cycles have reached their sweep. The first of them may have
+    /// started before this call; the rest started after it.
+    async fn after_cycles(&self, count: u64) {
+        let target = *self.cycles.borrow() + count;
+        self.cycles
+            .subscribe()
+            .wait_for(|cycles| *cycles >= target)
+            .await
+            .unwrap();
     }
+}
+
+/// What the document stub does before it applies a write: let the collector run whole cycles
+/// with only the reconciler's own protection holding the plaintext.
+struct BeforeWrite {
+    gc: Arc<GcCycles>,
+    /// The test's own protection of the plaintext, released here.
+    release: Option<TempTag>,
 }
 
 struct State {
@@ -65,7 +72,7 @@ struct State {
     writes: Vec<WriteDatums>,
     conflict_at: Option<usize>,
     read_error: Option<DocsError>,
-    gc_on_write: Option<Arc<GcControl>>,
+    before_write: Option<BeforeWrite>,
 }
 
 struct DocsStub {
@@ -90,7 +97,7 @@ impl DocsStub {
                 writes: Vec::new(),
                 conflict_at: None,
                 read_error: None,
-                gc_on_write: None,
+                before_write: None,
             }),
         })
     }
@@ -183,9 +190,11 @@ impl InlineRoute<DocsProtocol> for DocsStub {
                         .unwrap();
                 }
                 DocsMessage::WriteDatums(message) => {
-                    let gc = self.state.lock().unwrap().gc_on_write.clone();
-                    if let Some(gc) = gc {
-                        gc.run_once().await;
+                    let before = self.state.lock().unwrap().before_write.take();
+                    if let Some(BeforeWrite { gc, release }) = before {
+                        drop(release);
+                        // Two cycles: the one in flight may have started before the release.
+                        gc.after_cycles(2).await;
                     }
                     message
                         .tx
@@ -578,21 +587,27 @@ async fn missing_bytes_defer_without_key_or_cipher_writes_and_arrival_completes(
     Ok(())
 }
 
+/// A plaintext that reconciliation reads from the store survives the collector running whole
+/// cycles while the document commit is written, and the cycles do sweep garbage meanwhile.
+/// Only the reconciler's own protection holds the plaintext then: the test releases its tag
+/// right before the write.
 #[tokio::test(flavor = "multi_thread")]
 async fn stored_plaintext_survives_gc_during_the_commit_write() -> Res<()> {
     let plain = vec![0x4b; 2 * 65536 + 31];
-    let gc = Arc::new(GcControl::default());
+    let gc = GcCycles::new();
     let harness = Harness::with_options(
         &plain,
         iroh_blobs::store::mem::Options {
-            gc_config: Some(Arc::clone(&gc).config()),
+            gc_config: Some(gc.config()),
         },
     )
     .await?;
     let imported = harness.put(&plain).await?;
     drop(harness.put(b"unclaimed garbage").await?);
-    harness.docs.state.lock().unwrap().gc_on_write = Some(Arc::clone(&gc));
-    drop(imported);
+    harness.docs.state.lock().unwrap().before_write = Some(BeforeWrite {
+        gc: Arc::clone(&gc),
+        release: Some(imported),
+    });
     let report = harness.reconcile().await?;
     assert!(
         !harness

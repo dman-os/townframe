@@ -296,10 +296,10 @@ pub(crate) struct StreamDecryptor {
 /// derived from `(key, salt)`; records beyond the resume point are
 /// self-contained).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct HeaderFacts {
-    pub(crate) salt: [u8; SALT_LEN],
-    pub(crate) rs: u32,
-    pub(crate) idlen: u8,
+pub struct HeaderFacts {
+    pub salt: [u8; SALT_LEN],
+    pub rs: u32,
+    pub idlen: u8,
 }
 
 impl HeaderFacts {

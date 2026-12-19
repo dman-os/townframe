@@ -732,7 +732,11 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
                         started.send(()).unwrap();
                         resume.await?;
                         effects
-                            .publish(digest.into(), serde_json::json!({"lengthOctets": 42}), target)
+                            .publish(
+                                digest.into(),
+                                serde_json::json!({"lengthOctets": 42}),
+                                target,
+                            )
                             .await?;
                         Ok(true)
                     })

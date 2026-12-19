@@ -155,8 +155,13 @@ impl TestHive {
     pub(crate) async fn create_doc_as(&self, by: IndividualId) -> big_cabinet_core::DocId {
         let mut document = automerge::Automerge::new();
         let mut transaction = document.transaction();
-        automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "fixture", true)
-            .expect("a fixture value is written");
+        automerge::transaction::Transactable::put(
+            &mut transaction,
+            automerge::ROOT,
+            "fixture",
+            true,
+        )
+        .expect("a fixture value is written");
         transaction.commit();
         big_cabinet::hive::doc_id(
             self.hive

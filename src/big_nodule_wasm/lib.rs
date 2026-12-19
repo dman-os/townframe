@@ -33,7 +33,8 @@ mod stdio;
 
 use async_trait::async_trait;
 use big_blobs::BlobService;
-use big_blobs::service::mount::WorkingMount;
+use big_blobs_native::WorkingMount;
+use big_blobs_native::WorkingMounts;
 use big_blobs_core::BlobId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
@@ -236,6 +237,8 @@ pub struct WasmExecutor {
     host: Arc<Host>,
     ingress: Arc<Ingress<Sealed, Egress>>,
     blobs: Arc<BlobService>,
+    /// Where each workload's working mount is created, beside the blob store.
+    working_mounts: Arc<WorkingMounts>,
     /// What `ensure` started, by cartridge. Never locked across an await: `ensure` and `retire` are
     /// only called from the nodule service's state actor, one at a time, so the check, start
     /// and insert in `ensure` cannot interleave with another call for the same cartridge.
@@ -272,6 +275,7 @@ struct Running {
 /// reach `127.0.0.1`. A guest's own `127.0.0.1` and `localhost` never do.
 pub async fn boot(
     blobs: Arc<BlobService>,
+    working_mounts: Arc<WorkingMounts>,
     dispatch: Client<DispatchProtocol>,
     allow_host_loopback: bool,
 ) -> Res<(Arc<WasmExecutor>, StopToken)> {
@@ -296,7 +300,7 @@ pub async fn boot(
             Engine::builder()
                 .with_guest_stdio(Arc::new(stdio::Stdio(Arc::clone(&pipes))))
                 // The one place a workload's host directory may come from: its working mount.
-                .with_allowed_host_paths([blobs.working_mounts().root().to_owned()])
+                .with_allowed_host_paths([working_mounts.root().to_owned()])
                 .build()
                 .to_eyre()?,
         )
@@ -315,6 +319,9 @@ pub async fn boot(
     let stopper = spawner.clone();
     let stopping = Arc::clone(&host);
     let stopped_mounts = Arc::clone(&mounts);
+    // The working mounts (a memory store's live in a scratch directory the mounts own) must outlive
+    // the removal below, even when the executor itself has been dropped by then.
+    let mounts_root = Arc::clone(&working_mounts);
     spawner
         .spawn(async move {
             stopper.cancelled().await;
@@ -325,6 +332,7 @@ pub async fn boot(
             for mount in remaining.into_values() {
                 mount.remove().await.expect("removing a working mount");
             }
+            drop(mounts_root);
         })
         .expect("a fresh stop token accepts tasks");
 
@@ -368,6 +376,7 @@ pub async fn boot(
             host,
             ingress,
             blobs,
+            working_mounts,
             hosted: Mutex::default(),
             signers,
             mounts,
@@ -451,8 +460,7 @@ impl WasmExecutor {
         );
         // And it opens the workload's volumes then, so the mount exists first too.
         let mount = self
-            .blobs
-            .working_mounts()
+            .working_mounts
             .create()
             .await
             .expect("creating a working mount");

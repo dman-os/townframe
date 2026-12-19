@@ -60,7 +60,7 @@ pub struct Config {
     pub secrets: Arc<SecretStore>,
     pub index_concurrency: NonZeroUsize,
     /// The blob store, opened by the composition root.
-    pub blob_storage: big_blobs::Storage,
+    pub blob_storage: big_blobs_native::NativeStorage,
     /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
     /// part store's tables are named by its migrations, so the hive's database cannot hold a second
     /// one. One per node.
@@ -101,7 +101,7 @@ pub struct Bindings {
     pub sql: Database,
     /// The database of the blob part store.
     pub blob_parts: Database,
-    pub blobs: big_blobs::Storage,
+    pub blobs: big_blobs_native::NativeStorage,
 }
 
 impl Bindings {
@@ -119,7 +119,7 @@ impl Bindings {
                 &[],
                 "_sqlite_rs_migrations",
             ),
-            blobs: big_blobs::Storage::filesystem(directory.join("blobs")).await?,
+            blobs: big_blobs_native::filesystem(directory.join("blobs")).await?,
         })
     }
 }
@@ -176,13 +176,16 @@ impl StopToken {
 }
 
 type Host = Box<
-    dyn FnOnce(ExecutorDeps) -> Pin<Box<dyn Future<Output = Res<HostedExecutor>> + Send>> + Send,
+    dyn FnOnce(ExecutorDeps, Arc<big_blobs_native::WorkingMounts>) -> Pin<Box<dyn Future<Output = Res<HostedExecutor>> + Send>>
+        + Send,
 >;
 
 /// The native node's answers to [`NodeComposition`]: the filesystem blob store the config opened,
 /// and the executor `host` builds.
 struct NativeComposition {
     storage: Option<big_blobs::Storage>,
+    /// The mounts beside the store, which the executor's workloads read blobs from.
+    mounts: Arc<big_blobs_native::WorkingMounts>,
     parts: Option<Database>,
     upload_hold_grace: Option<std::time::Duration>,
     host: Option<Host>,
@@ -200,7 +203,7 @@ impl NodeComposition for NativeComposition {
     }
 
     async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
-        (self.host.take().expect("the executor is built once"))(deps).await
+        (self.host.take().expect("the executor is built once"))(deps, Arc::clone(&self.mounts)).await
     }
 }
 
@@ -208,9 +211,10 @@ impl BigNode {
     /// Boots a production node: its nodules' handlers are Wasm components.
     pub async fn boot(config: Config) -> Res<(Self, StopToken)> {
         let allow_host_loopback = config.allow_host_loopback;
-        Self::boot_with(config, move |deps| async move {
+        Self::boot_with(config, move |deps, mounts| async move {
             let (wasm, stop) =
-                big_nodule_wasm::boot(deps.blobs, deps.dispatch, allow_host_loopback).await?;
+                big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
+                    .await?;
             Ok((wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>, stop))
         })
         .await
@@ -219,18 +223,19 @@ impl BigNode {
     /// Boots a node whose nodules' handlers are hosted by the executor `host` builds. The
     /// executor goes through the same install, enable and grant flow as the wasm one; this is
     /// the seam a test harness supplies its own through. `host` runs once the services the
-    /// executor calls exist, and the stop token it returns is stopped between the nodule
-    /// service that calls it and the services it calls.
+    /// executor calls exist (and gets the mounts beside the blob store), and the stop token it
+    /// returns is stopped between the nodule service that calls it and the services it calls.
     pub async fn boot_with<H, Hosting>(config: Config, host: H) -> Res<(Self, StopToken)>
     where
-        H: FnOnce(ExecutorDeps) -> Hosting + Send + 'static,
+        H: FnOnce(ExecutorDeps, Arc<big_blobs_native::WorkingMounts>) -> Hosting + Send + 'static,
         Hosting: Future<Output = Res<HostedExecutor>> + Send + 'static,
     {
         let composition = NativeComposition {
-            storage: Some(config.blob_storage),
+            storage: Some(config.blob_storage.storage),
+            mounts: config.blob_storage.mounts,
             parts: Some(config.blob_parts),
             upload_hold_grace: config.upload_hold_grace,
-            host: Some(Box::new(move |deps| Box::pin(host(deps)))),
+            host: Some(Box::new(move |deps, mounts| Box::pin(host(deps, mounts)))),
         };
         let (core, core_stop) = CoreNode::boot(
             big_node_core::Config {
@@ -264,10 +269,17 @@ impl BigNode {
                 },
                 stop,
             )),
-            Err(error) => match stop.stop().await {
-                Ok(()) => Err(error),
-                Err(shutdown) => Err(error.wrap_err(format!("boot cleanup failed: {shutdown:#}"))),
-            },
+            Err(error) => {
+                // The core stops only once nothing holds its services: the hive panics naming
+                // the references left otherwise.
+                drop(core);
+                match stop.stop().await {
+                    Ok(()) => Err(error),
+                    Err(shutdown) => {
+                        Err(error.wrap_err(format!("boot cleanup failed: {shutdown:#}")))
+                    }
+                }
+            }
         }
     }
 }

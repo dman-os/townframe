@@ -370,9 +370,11 @@ impl CipherBlobProvider {
         if !roots.record_virtual(&pair).await? {
             return Ok(Err(PairRefusal::BindingConflict));
         }
-        if let Some(prepared) = prepared {
-            prepared.install(store).await?;
-        }
+        // Held until the named tags root the entry in `register_pair_recorded`.
+        let _installed = match prepared {
+            Some(prepared) => Some(prepared.install(store).await?),
+            None => None,
+        };
         self.register_pair_recorded(store, &pair, reader).await?;
         Ok(Ok(()))
     }
@@ -397,7 +399,8 @@ impl CipherBlobProvider {
                     pair.plaintext
                 );
             };
-            if !store.blobs().has(pair.cipher).await? {
+            // Held until the named tags root the entry in `register_pair_recorded`.
+            let _installed = if !store.blobs().has(pair.cipher).await? {
                 let prepared =
                     prepare_virtual_encrypted(store, &pair.key, pair.plaintext, pair.encoding)
                         .await?;
@@ -405,8 +408,10 @@ impl CipherBlobProvider {
                     prepared.hash == pair.cipher,
                     "reconstructed ciphertext differs from accepted digest"
                 );
-                prepared.install(store).await?;
-            }
+                Some(prepared.install(store).await?)
+            } else {
+                None
+            };
             self.register_pair_recorded(store, &pair, reader).await?;
         }
         Ok(())

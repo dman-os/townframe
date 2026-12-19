@@ -98,10 +98,7 @@ async fn cached_bytes_do_not_publish_until_physical_bytes_exist() -> Res<()> {
     harness.pin(&inventory, digest, bytes.len() as u64).await?;
     harness.apply(&inventory, digest).await?;
     let part = crate::workers::inventory_part(&inventory);
-    assert_eq!(
-        harness.projection.parts.member_count(&part).await?,
-        0
-    );
+    assert_eq!(harness.projection.parts.member_count(&part).await?, 0);
     assert!(
         harness
             .projection

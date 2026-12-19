@@ -46,7 +46,7 @@ unicode-segmentation = "=1.13.3"
 autosurgeon = { workspace = true, features = ["uuid"] }
 automerge = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7"] }
-irpc = { workspace = true, default-features = false, features = ["derive", "rpc", "spans"] }
+irpc = { workspace = true, default-features = false, features = ["derive", "rpc"] }
 tracing.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true

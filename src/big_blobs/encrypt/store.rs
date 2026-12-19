@@ -33,6 +33,7 @@ use iroh_blobs::BlobFormat;
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
+use iroh_blobs::api::TempTag;
 
 use super::Res;
 use super::codec::RecordEncryptor;
@@ -54,12 +55,19 @@ pub(super) struct PreparedCiphertext {
 }
 
 impl PreparedCiphertext {
-    pub async fn install(self, store: &Store) -> Res<()> {
+    /// Installs the virtual entry and returns the temp tag that protects it.
+    ///
+    /// The tag is taken before the entry exists: a gc run that starts between the install and
+    /// the caller rooting the entry with named tags would otherwise sweep it, since the store
+    /// no longer protects a blob merely because it was just written. The caller holds the tag
+    /// until the named tags are set.
+    pub async fn install(self, store: &Store) -> Res<TempTag> {
+        let tag = store.tags().temp_tag(raw(self.hash)).await?;
         store
             .blobs()
             .add_virtual_with_outboard(self.hash, self.length, self.outboard, PROVIDER_NAME)
             .await?;
-        Ok(())
+        Ok(tag)
     }
 }
 
@@ -234,7 +242,6 @@ pub(super) async fn prepare_virtual_encrypted(
     encoding: EncodingParams,
 ) -> Res<PreparedCiphertext> {
     use bao_tree::io::mixed::EncodedItem;
-    use bao_tree::io::sync::outboard as bao_sync_outboard;
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
 
@@ -293,24 +300,25 @@ pub(super) async fn prepare_virtual_encrypted(
         Ok::<(), eyre::Report>(())
     };
 
-    // Consumer: incremental bao hashing over the ciphertext stream. Purely
-    // synchronous (bao_tree's streaming outboard); bridged off the async
-    // producer through the duplex pipe - its EOF is the producer's drop of
-    // `c_tx`, never this scope's. Peak memory: chunk-group buffer +
-    // the outboard bytes (~1/512 of the ciphertext).
-    let consumer = tokio::task::spawn_blocking(move || {
-        let mut reader = tokio_util::io::SyncIoBridge::new(c_rx);
+    // Consumer: incremental bao hashing over the ciphertext stream, on the same task as the
+    // producer (a browser has no blocking pool, and the async outboard yields between reads).
+    // It reads the duplex pipe the producer writes; the pipe's EOF is the producer's drop of
+    // `c_tx`, never this scope's. Peak memory: chunk-group buffer + the outboard bytes (~1/512
+    // of the ciphertext).
+    let consumer = async move {
         let mut ob = bao_tree::io::outboard::PreOrderMemOutboard::<Vec<u8>> {
             root: blake3::hash(&[]), // placeholder, set below
             tree,
             data: vec![0u8; outboard_len],
         };
-        bao_sync_outboard(&mut reader, tree, &mut ob).map(|root| (root, ob))
-    });
+        bao_tree::io::fsm::outboard(iroh_io::TokioStreamReader::new(c_rx), tree, &mut ob)
+            .await
+            .map(|root| (root, ob))
+    };
 
     let (producer_res, consumer_res) = tokio::join!(producer, consumer);
     producer_res?;
-    let (c_root, ob) = consumer_res.expect("outboard task panicked")?;
+    let (c_root, ob) = consumer_res?;
     let rebuilt = rebuilt_rx
         .await
         .expect("encrypt producer completed without sending the digest");
@@ -388,7 +396,7 @@ mod tests {
         let (memory, _) = iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
         let destination = Store::from(memory);
         assert!(!destination.blobs().has(tag.hash()).await?);
-        prepared.install(&destination).await?;
+        let _installed = prepared.install(&destination).await?;
         assert!(matches!(
             destination.blobs().status(cipher).await?,
             iroh_blobs::api::proto::BlobStatus::Complete { size } if size == expected.len() as u64

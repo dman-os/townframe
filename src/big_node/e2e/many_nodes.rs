@@ -74,7 +74,7 @@ impl Fleet {
             let mut config = config(Arc::clone(&self.secrets[index]), sql);
             // Its database outlives the node, and with it the blob pairs the core cartridge's
             // handler artifact recorded: the blob store they point into must outlive it too.
-            config.blob_storage = big_blobs::Storage::filesystem(home.join("blobs"))
+            config.blob_storage = big_blobs_native::filesystem(home.join("blobs"))
                 .await
                 .unwrap();
             config

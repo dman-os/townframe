@@ -50,13 +50,11 @@ tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 n0-future.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
-iroh.workspace = true
 iroh-tickets.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 data-encoding.workspace = true
-iroh-blobs.workspace = true
 tracing.workspace = true
 ed25519-dalek.workspace = true
 keyhive_sqlite.workspace = true
@@ -64,6 +62,17 @@ rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+
+# iroh over UDP and the blobs RPC are native; a browser reaches peers through relays only, with
+# rustls over `ring` (what `big_hive_web` and `big_blobs` select), and tokio's net feature, which iroh's
+# native defaults turn on, does not build there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+iroh.workspace = true
+iroh-blobs = { workspace = true, features = ["rpc"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
+iroh-blobs.workspace = true
 
 [dev-dependencies]
 #

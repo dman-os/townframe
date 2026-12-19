@@ -116,7 +116,9 @@ impl Parts {
         part: PartKey,
     ) -> Res<()> {
         let mut tx = self.store.begin().await?;
-        self.store.ensure_parts(&mut tx, &[part.clone()]).await?;
+        self.store
+            .ensure_parts(&mut tx, std::slice::from_ref(&part))
+            .await?;
         self.store
             .set_payloads(&mut tx, vec![(obj.clone(), payload)])
             .await?;

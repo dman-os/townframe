@@ -40,7 +40,7 @@
 //!   (install `C`'s virtual entry), root/release the pair tags, and
 //!   fetch-and-decrypt locally ([`get_decrypted`]).
 //! - [`download`]: resumable encrypted downloads ([`download_encrypted`] +
-//!   [`FsDownloadLedger`]).
+//!   [`DownloadLedger`]).
 //! - [`serve`]: the [`CipherBlobProvider`] registry that serves virtual `C`
 //!   entries by encrypting windows of stored `P`.
 //! - [`windowed`]: random-access plaintext reads over a stored ciphertext
@@ -65,10 +65,13 @@ mod serve;
 mod store;
 mod windowed;
 
+pub use codec::HeaderFacts;
 pub use codec::decrypt_bytes;
 pub use codec::encrypt_bytes;
 pub use codec::encrypt_with_rs;
-pub use download::FsDownloadLedger;
+pub use download::DownloadLedger;
+pub use download::Spill;
+pub use download::SpillStream;
 pub use download::download_encrypted;
 pub use keys::CipherKeySource;
 pub use keys::JwkOct;

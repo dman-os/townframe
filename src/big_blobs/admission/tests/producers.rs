@@ -135,13 +135,7 @@ async fn producer_no_op_refresh_preserves_attempt_and_does_not_rearm_or_notify()
     let digest = BlobId::new([120; 32]);
     let document = DocId::new([121; 32]).to_string();
     let drawer = DocId::new([122; 32]).to_string();
-    insert_claim(
-        &state,
-        &inventory,
-        digest,
-        [&document, &drawer, "slot"],
-    )
-    .await?;
+    insert_claim(&state, &inventory, digest, [&document, &drawer, "slot"]).await?;
     state.select(&inventory, "mirror", true).await?;
     state.authorize(&inventory, true).await?;
     state
