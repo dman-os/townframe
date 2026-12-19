@@ -53,7 +53,6 @@ use big_automata::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use keyline::contract::Keyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
@@ -455,30 +454,19 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
         who: &big_automata::PeerKey,
     ) -> crate::sync::Entitlement {
         use crate::sync::Entitlement;
-        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        // a peer key is a handshake-verified key
-        let who =
-            Identifier::from_bytes(who.as_bytes().try_into().expect("a peer key is 32 bytes"))
-                .expect("a peer key is a valid key");
-        let power = keyline
-            .effective_powers(&[(who, subject)])
-            .await
-            .expect("Keyline answers an effective power")
-            .remove(0);
+        let (power, delegations) =
+            keyline_sqlite::standing_of(&self.directory.db, subject, &[identifier_of(who)])
+                .await
+                .expect("Keyline answers the standing of an audience")
+                .remove(0);
         if crate::sync::serves(power) {
-            return Entitlement::Entitled;
-        }
-        // no standing now: a revocation we processed if a delegation to it ever reached us, or a
-        // grant that has not
-        let delegated = !Keyline::<future_form::Sendable>::delegations_to(&keyline, subject, who)
-            .await
-            .expect("Keyline answers the delegations to an audience")
-            .value
-            .is_empty();
-        if delegated {
+            Entitlement::Entitled
+        } else if delegations > 0 {
+            // no standing now, and a delegation to it reached us: a revocation we processed
             Entitlement::Revoked
         } else {
+            // a grant that has not
             Entitlement::Unknown
         }
     }
@@ -489,29 +477,27 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
         provider: &big_automata::PeerKey,
         us: &big_automata::PeerKey,
     ) -> String {
-        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        let mut state = Vec::new();
-        for (label, who) in [("provider", provider), ("us", us)] {
-            // a peer key is a handshake-verified key
-            let who =
-                Identifier::from_bytes(who.as_bytes().try_into().expect("a peer key is 32 bytes"))
-                    .expect("a peer key is a valid key");
-            let power = keyline
-                .effective_powers(&[(who, subject)])
-                .await
-                .expect("Keyline answers an effective power")
-                .remove(0);
-            let delegations =
-                Keyline::<future_form::Sendable>::delegations_to(&keyline, subject, who)
-                    .await
-                    .expect("Keyline answers the delegations to an audience")
-                    .value
-                    .len();
-            state.push(format!(
-                "{label}: power {power:?}, {delegations} delegation(s) ever received"
-            ));
-        }
-        state.join("; ")
+        let standing = keyline_sqlite::standing_of(
+            &self.directory.db,
+            subject,
+            &[identifier_of(provider), identifier_of(us)],
+        )
+        .await
+        .expect("Keyline answers the standing of an audience");
+        ["provider", "us"]
+            .iter()
+            .zip(standing)
+            .map(|(label, (power, delegations))| {
+                format!("{label}: power {power:?}, {delegations} delegation(s) ever received")
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
+}
+
+/// A peer key is a handshake-verified key, which is an identifier.
+fn identifier_of(peer: &big_automata::PeerKey) -> Identifier {
+    Identifier::from_bytes(peer.as_bytes().try_into().expect("a peer key is 32 bytes"))
+        .expect("a peer key is a valid key")
 }

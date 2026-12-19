@@ -66,6 +66,8 @@ pub use engine::Extension;
 pub use error::Error;
 pub use error::StoredFault;
 pub use read::effective_power;
+pub use read::positive_reach_in;
+pub use read::standing_of;
 pub use sequence::Entry;
 pub use sequence::Page;
 pub use sequence::Touched;

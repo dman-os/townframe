@@ -482,17 +482,32 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                 Some(closure) => closure,
                 None => self.closure(document).await,
             };
-            // A re-issued delegation names the revocation it is issued past, and a heal re-issues
-            // to the audience the revoked delegation had: that (revocation, audience) pair is
-            // what a re-grant supersedes. A delegation to another audience citing the same
-            // revocation heals nobody here (the `citation` carries no semantics, so anyone may
-            // cite anything) and must not exempt it for this audience.
-            let cited: BTreeSet<_> = delegations
+            // Keyline README, "The `citation` Field", rule 3: "When several revocations name the
+            // same delegation, any of them serves." A delegation citing a revocation R heals the
+            // delegation D that R revokes, so every revocation of D is answered, not just R:
+            // `Keyhive::add_member` signs one delegation (`implementation.md:580`) and
+            // `revoke_member` revokes every `delegations_to` the member, live or not (`:581`,
+            // `:253`/`:570`), so the second revocation of the first delegation is never the one
+            // a heal cites. The (revoked delegation, audience) pair keeps the earlier
+            // restriction: a delegation to another audience citing a revocation of D heals
+            // nobody here (the `citation` carries no semantics, so anyone may cite anything)
+            // and must not exempt D's revocations for D's audience.
+            //
+            // Still fail-closed, by design: a re-grant that is not a heal (another granter or
+            // another power makes a different delegation, so no delegation cites the revoked
+            // one), and an Admin revocation through two delegations where only one is healed (the
+            // other's revocations stay uncited). The author's later writes are then judged by
+            // the older watermark and withheld, not lost: a later heal of each cut delegation
+            // answers its revocations and re-admits them.
+            let by_id: BTreeMap<_, _> = revocations
+                .iter()
+                .map(|(id, revocation)| (*id, revocation))
+                .collect();
+            let healed: BTreeSet<_> = delegations
                 .values()
                 .filter_map(|delegation| {
-                    delegation
-                        .citation
-                        .map(|revocation| (revocation, delegation.audience))
+                    let revocation = by_id.get(&delegation.citation?)?;
+                    Some((revocation.revoke, delegation.audience))
                 })
                 .collect();
             let tx = self.db.begin_read().await.expect("a read begins");
@@ -502,11 +517,11 @@ impl<D: SqliteDb, M, W, S, N> SqliteBackend<D, M, W, S, N> {
                 // was to it, or to a node it is a member of.
                 let mut covered = false;
                 let mut unnamed = false;
-                for (revocation_id, revocation) in &revocations {
+                for (_, revocation) in &revocations {
                     let Some(delegation) = delegations.get(&revocation.revoke) else {
                         continue;
                     };
-                    if cited.contains(&(*revocation_id, delegation.audience)) {
+                    if healed.contains(&(revocation.revoke, delegation.audience)) {
                         continue;
                     }
                     if !delegation.power.is_editor() {

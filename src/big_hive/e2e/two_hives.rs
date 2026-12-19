@@ -82,6 +82,22 @@ impl Site {
         }
     }
 
+    /// Register and serve one more individual, seed `seed`.
+    pub(super) async fn add_individual(&mut self, seed: u8) {
+        let individual = self.embedder.individual(seed);
+        self.hive
+            .register_individual(individual)
+            .await
+            .expect("the embedder holds the seed");
+        self.nodes.push(
+            self.hive
+                .serve(individual)
+                .await
+                .expect("the individual serves"),
+        );
+        self.who.push(individual);
+    }
+
     /// Shut the hive down and open another on the same database: the connections are gone.
     async fn restart(self) -> Self {
         let (embedder, who) = (Arc::clone(&self.embedder), self.who.clone());

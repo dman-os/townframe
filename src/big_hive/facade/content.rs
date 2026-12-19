@@ -647,6 +647,38 @@ impl<D: SqliteDb> Drivers<D> {
         }
     }
 
+    /// Pull from `peer` over its standing connection `connection` from now on: its driver starts
+    /// before the one it replaces is stopped, so the peer is never without one. The replaced
+    /// driver's fetches in flight end with it (cancel-safe; the new driver resumes from the
+    /// cursor). A connection that is the peer's driving one already changes nothing.
+    pub(super) async fn promote(&mut self, peer: PeerId, connection: SessionId) {
+        let links = self
+            .peers
+            .get(peer.as_bytes())
+            .expect("a promoted connection's peer has links");
+        if links
+            .driver
+            .as_ref()
+            .is_some_and(|(held, _)| *held == connection)
+        {
+            return;
+        }
+        let rpc = links
+            .rpcs
+            .iter()
+            .find(|(held, _)| *held == connection)
+            .map(|(_, rpc)| Arc::clone(rpc))
+            .expect("a promoted connection stands");
+        let driver = self.start_driver(peer, rpc).await;
+        let links = self
+            .peers
+            .get_mut(peer.as_bytes())
+            .expect("this loop is the only one that detaches");
+        if let Some((_, old)) = links.driver.replace((connection, driver)) {
+            old.disconnect();
+        }
+    }
+
     /// Connection `connection` to `peer` ended. If its driver was the peer's, it ends, with the
     /// fetches in flight (a cancelled fetch is cancel-safe, and the next replay resumes from the
     /// cursor), and the newest connection that remains, if any, is pulled from. The end of a
