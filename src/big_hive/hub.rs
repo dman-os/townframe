@@ -173,7 +173,14 @@
 //!     - a machine is started under the document's *base actor* ([`Config::actor_base`]), the
 //!       same one every time. Reusing it is safe because a change is persisted before it is
 //!       applied, so a document that is hydrated again holds its own last change and continues
-//!       its sequence;
+//!       its sequence, **provided it holds it**. A change of the actor that the document is given
+//!       and does not apply (it waits behind a change the backend withholds, as when its author
+//!       is revoked after it wrote on top of that author's change, or behind one whose key has not
+//!       arrived) leaves the document without its own last change, and the next write would
+//!       repeat that change's sequence number: automerge cannot apply the second and panics at
+//!       any reader that reads both. A machine whose read gives it such a change therefore moves
+//!       to a derived actor (`NeedsActor`, as after an undecided commit) before it writes, and
+//!       hydrates again under it;
 //!     - after a commit that may or may not have landed ([`Report::NeedsActor`]) the machine gets
 //!       a *derived* actor that differs from the base and from every other actor the Hub has
 //!       derived, across restarts of the Hub too (the driver supplies a nonce per process): the

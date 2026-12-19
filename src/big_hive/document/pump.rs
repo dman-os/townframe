@@ -40,6 +40,7 @@ impl<O> Document<O> {
             && self.reads.is_empty()
             && self.stopping.is_empty()
             && self.awaiting_actor.is_none()
+            && !self.retire_actor
             && self.covering.is_none()
             && !self.cover_due()
             && self.auditing.is_none()
@@ -142,6 +143,12 @@ impl<O> Document<O> {
             self.refuse_waiting();
             self.drop_live_when_idle();
         }
+        // a live document that does not hold a change of its actor is thrown away once no write
+        // holds it, and hydrated again under another actor
+        if self.retire_actor && matches!(self.writes, Writes::Idle) {
+            self.go_cold();
+            self.ask_actor();
+        }
         loop {
             match &self.phase {
                 Phase::Cold => {
@@ -232,11 +239,19 @@ impl<O> Document<O> {
         let ask = undecided && self.plant != Some(Plant::ReuseActor);
         #[cfg(not(test))]
         let ask = undecided;
-        if ask && self.awaiting_actor.is_none() {
+        if ask {
+            self.ask_actor();
+        }
+    }
+
+    /// Ask the Hub for another actor to write under (law 12), unless a call for one is out.
+    pub(super) fn ask_actor(&mut self) {
+        if self.awaiting_actor.is_none() {
             let call = self.fresh_call();
             self.awaiting_actor = Some(call);
             self.pending.push(Command::NewActor { call });
         }
+        self.retire_actor = false;
     }
 
     /// Throw the live document away. It is hydrated again when somebody wants it, from

@@ -62,8 +62,11 @@
 //!    `Done` like any other entry, so it never holds the part's cursor.
 //! 3. **The head-equality shortcut:** an advert of heads the local tree already holds is `Done`
 //!    (old `sync_obj`, `big_repo/backend.rs:121`). Held means stored, by an indexed lookup of
-//!    the commits and fragment heads where a reference is not a hold ([`Holds`]); applying what
-//!    is stored is the Hub's durable catch-up, not part of fetching.
+//!    the commits and fragment heads where a reference is not a hold, *and* the history under
+//!    the heads stored too ([`Holds`]): a head held over a missing middle is no replay of what we
+//!    hold, and a subduction round (a set difference of what each side holds, which never infers
+//!    ancestors from a head) is what brings the middle. Applying what is stored is the Hub's
+//!    durable catch-up, not part of fetching.
 //! 4. Anything else is `Fetch`. **Whether we are a member of the object is not asked.** The
 //!    peer replayed the part to us because, by its own Keyline, we may read it, and the pull is
 //!    authorized against that same Keyline, so a fetch that succeeds proves the grant and

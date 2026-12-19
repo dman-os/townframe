@@ -697,3 +697,32 @@ where
     assert_eq!(accepted.peer, a.acting().local_peer_id());
     Ok((dialed, accepted))
 }
+
+/// The registrations a test holds: a principal's next connection waits, after Subduction has it and
+/// before its keyhive session is registered (the moment a peer's frame can arrive first), until its
+/// gate is notified (`facade::net`, `Lifecycle::established`).
+static REGISTRATION_GATES: std::sync::Mutex<
+    std::collections::BTreeMap<[u8; 32], Arc<tokio::sync::Notify>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Hold the next connection of `principal` before its keyhive session is registered.
+pub(crate) fn hold_registration(
+    principal: subduction_core::peer::id::PeerId,
+) -> Arc<tokio::sync::Notify> {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    REGISTRATION_GATES
+        .lock()
+        .expect("never held across a panic")
+        .insert(*principal.as_bytes(), Arc::clone(&gate));
+    gate
+}
+
+/// The gate holding `principal`'s next connection, if a test set one: taken, so it holds one.
+pub(crate) fn registration_gate(
+    principal: &subduction_core::peer::id::PeerId,
+) -> Option<Arc<tokio::sync::Notify>> {
+    REGISTRATION_GATES
+        .lock()
+        .expect("never held across a panic")
+        .remove(principal.as_bytes())
+}

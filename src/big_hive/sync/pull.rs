@@ -35,18 +35,20 @@ pub trait Pull {
     /// [sync module](super)).
     fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
 
-    /// Whether the local copy of `tree` holds every one of `heads`: see [`Holds`]. A peer that
-    /// advertised heads is done with once the local tree holds them, and not before, whatever a
-    /// pull of it answered.
+    /// Whether the local copy of `tree` holds every one of `heads` and the history under them:
+    /// see [`Holds`]. A peer that advertised heads is done with once the local tree holds them,
+    /// and not before, whatever a pull of it answered.
     fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> impl Future<Output = bool>;
 }
 
-/// What the local copy of a tree holds, by an indexed lookup of the stored rows (not by loading
-/// the tree).
+/// What the local copy of a tree holds.
 pub trait Holds {
     /// Whether every one of `heads` is a commit the tree stores or the head of a fragment it
-    /// stores. A commit that is only referred to (the parent of a commit we hold, the boundary of
-    /// a fragment) is not held: it is exactly what is still to be fetched.
+    /// stores (an indexed lookup of the stored rows), and nothing under them is missing: a
+    /// commit reachable from a head through parents is stored or supported by a fragment. A
+    /// commit that is only referred to (the parent of a commit we hold) is not held, and a head
+    /// over one is not either: it is exactly what is still to be fetched. A head says nothing
+    /// of the history under it, which a lost push or an older round leaves with a gap.
     fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> impl Future<Output = bool>;
 }
 

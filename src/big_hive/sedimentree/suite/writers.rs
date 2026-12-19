@@ -513,6 +513,145 @@ fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_i
     });
 }
 
+/// A head says nothing of the history under it. A tree that was handed `x` and `z` of
+/// `x -> y -> z` holds `z` ([`holds_heads`](SedimentreeStore::holds_heads)) and not its history:
+/// `y` is only referred to. What a covering fragment absorbed is history held (no row stores it),
+/// so a gap is only a parent that no row and no covering fragment accounts for.
+#[test]
+fn law_1_a_head_over_a_missing_middle_is_held_and_its_history_is_not() {
+    block_on(async {
+        let db = fresh_db().await;
+        grant(&db, WRITER, Power::Edit).await;
+        grant(&db, OTHER, Power::Edit).await;
+        let store = keyed(&db);
+        let history = async |store: &Store, of: &[u8]| {
+            store
+                .holds_history(tree_id(TREE), &heads(of))
+                .await
+                .expect("the rows read")
+        };
+        commit(&store, C0, &[]).await;
+        assert!(
+            history(&store, &[C0]).await,
+            "a root has no history to lack"
+        );
+        assert!(history(&store, &[]).await);
+
+        // z is stored with x, and y between them is not
+        commit(&store, C3, &[B2]).await;
+        assert!(
+            store
+                .holds_heads(tree_id(TREE), &heads(&[C3]))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !history(&store, &[C3]).await,
+            "the head over a missing middle"
+        );
+        assert!(
+            history(&store, &[C0]).await,
+            "what is under no gap stays held"
+        );
+        assert!(
+            !history(&store, &[C0, C3]).await,
+            "every head's history must be held"
+        );
+
+        // y arrives, and still hangs on a parent that is not here
+        commit(&store, B2, &[C1]).await;
+        assert!(!history(&store, &[C3]).await, "the gap moved down a step");
+        commit(&store, C1, &[C0]).await;
+        assert!(history(&store, &[C3]).await, "the chain is whole");
+
+        // a covering fragment absorbs the middle: no row stores it, and it is not a gap
+        let db = fresh_db().await;
+        grant(&db, WRITER, Power::Edit).await;
+        grant(&db, OTHER, Power::Edit).await;
+        let store = keyed(&db);
+        chain(&store).await;
+        fragment(&store, OTHER, B2, &[C1, C0], 0).await;
+        assert_eq!(rows(&store, &db).await.0, heads(&[C3]));
+        assert!(history(&store, &[C3]).await, "history a fragment holds");
+
+        // a fragment that covers nothing absorbs nothing, so the gap under its head stays one
+        let db = fresh_db().await;
+        grant(&db, WRITER, Power::Edit).await;
+        let store = keyed(&db);
+        commit(&store, C3, &[B2]).await;
+        fragment(&store, OTHER, B2, &[C1, C0], 0).await;
+        assert!(
+            !history(&store, &[C3]).await,
+            "an inert fragment's head is not the middle"
+        );
+    });
+}
+
+/// A concurrent writer branches from the middle of what a fragment later covers: `e` is a child
+/// of `c1`, which is neither the fragment's head nor a boundary, but interior to its range. The
+/// tree that has everything keeps `c1` and `c0` loose under `e` (minimization drops a commit only
+/// when every range it is in is covered, and `e`'s path has none), so a held history never has
+/// a parent inside a fragment's range that is neither stored nor a checkpoint, and holding the
+/// fragment and `e` without `c1` is a gap, which a round fills.
+#[test]
+fn law_1_a_branch_from_inside_a_fragments_range_keeps_its_parents_and_lacking_them_is_a_gap() {
+    const E: u8 = 5;
+    block_on(async {
+        let history = async |store: &Store, of: &[u8]| {
+            store
+                .holds_history(tree_id(TREE), &heads(of))
+                .await
+                .expect("the rows read")
+        };
+
+        // the holder of everything: the chain and the branch, then the writer's fragment
+        let db = fresh_db().await;
+        grant(&db, WRITER, Power::Edit).await;
+        grant(&db, OTHER, Power::Edit).await;
+        let store = keyed(&db);
+        chain(&store).await;
+        commit(&store, E, &[C1]).await;
+        fragment(&store, OTHER, B2, &[C0], 0).await;
+        assert_eq!(
+            rows(&store, &db).await,
+            (heads(&[C0, C1, E, C3]), vec![(pooled(B2), true)]),
+            "the branch keeps what it hangs from loose; the fragment took the head under c3"
+        );
+        assert!(
+            history(&store, &[C3, E]).await,
+            "a complete tree is no gap, whatever fragment it has"
+        );
+
+        // a holder of the fragment, the branch and the tip, and not of the interior commit
+        let db = fresh_db().await;
+        grant(&db, WRITER, Power::Edit).await;
+        grant(&db, OTHER, Power::Edit).await;
+        let store = keyed(&db);
+        fragment(&store, OTHER, B2, &[C0], 0).await;
+        commit(&store, C3, &[B2]).await;
+        commit(&store, E, &[C1]).await;
+        assert!(
+            store
+                .holds_heads(tree_id(TREE), &heads(&[C3, E]))
+                .await
+                .unwrap()
+        );
+        assert!(
+            history(&store, &[C3]).await,
+            "the tip hangs from the fragment's head"
+        );
+        assert!(
+            !history(&store, &[C3, E]).await,
+            "the branch hangs from c1, which is in the fragment's range and not held"
+        );
+        commit(&store, C1, &[C0]).await;
+        assert!(
+            history(&store, &[C3, E]).await,
+            "c1 arrives, and c0 under it is the fragment's checkpoint"
+        );
+    });
+}
+
 /// A fragment that covers nothing is stored, but the tree the node is handed (to summarize, to
 /// diff against a peer's, to take the heads of) does not list it: in a summary it would claim the
 /// range under it, the peer's diff would skip the commits there, and a reader that holds the

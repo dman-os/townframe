@@ -349,7 +349,8 @@ where
         };
         // The head-equality shortcut (old `sync_obj`, `backend.rs:121`): an advert of heads we
         // already hold says nothing new. Held means stored (an indexed lookup of the commits and
-        // fragment heads, where a reference is not a hold): applying what is stored is the Hub's
+        // fragment heads, where a reference is not a hold) with the history under the heads
+        // stored too (a head over a missing middle is a gap a round fills, not a replay): applying what is stored is the Hub's
         // catch-up, which is durable, so it is not part of "fetched". An advert with no heads
         // names nothing we could hold: it is always a pull.
         //

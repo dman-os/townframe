@@ -713,9 +713,7 @@ pub(crate) fn declared_publications(
         .collect()
 }
 
-pub(crate) fn routine_facets(
-    facets: &[FacetAccess],
-) -> Vec<clay_docs::FacetAccess> {
+pub(crate) fn routine_facets(facets: &[FacetAccess]) -> Vec<clay_docs::FacetAccess> {
     facets
         .iter()
         .map(|facet| clay_docs::FacetAccess {

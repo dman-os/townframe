@@ -826,6 +826,45 @@ async fn an_advert_of_heads_we_hold_is_settled_without_a_pull() {
     );
 }
 
+/// Holding the advertised head is not holding its history. A advertises `z` of `x -> y -> z`; B
+/// stores `x` and `z` and lacks `y` (a push of `y` was lost, or a round served an older tree), so
+/// `z` is held, `y` is only referred to, and B cannot read `z`. A subduction round is a set
+/// difference over what each side holds and never infers ancestors from a head, so it would bring
+/// `y`; the advert must not be settled as held without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_advert_of_a_head_held_over_a_missing_middle_is_pulled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
+    a.publish(1, &[0, 1, 2], &b.key).await;
+    let tree_id = tree(1);
+    let x = seal_commit(tree_id, pooled(0), BTreeSet::new(), 0, None).await;
+    let z = seal_commit(tree_id, pooled(2), BTreeSet::from([pooled(1)]), 2, None).await;
+    b.trees
+        .apply(
+            tree_id,
+            Mutation::Save {
+                commits: vec![x, z],
+                fragments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        b.trees.holds_heads(tree_id, &[pooled(2)]).await.unwrap(),
+        "the head is held, which is the trap"
+    );
+    b.follow(&a).await;
+
+    b.until(async || b.heads(1).await == a.heads(1).await).await;
+    assert_eq!(
+        b.pulls(),
+        1,
+        "the advert of a head whose middle is missing is a pull, not a replay of what B holds"
+    );
+    assert!(b.trees.holds_heads(tree_id, &[pooled(1)]).await.unwrap());
+}
+
 /// A holds `[0, 1, 2]` and S advertises `s_chain` to B after A did; S refuses B (its Keyline
 /// has never heard of B), which settles S's notification without a retry. B must end holding
 /// A's tree, fetched by A's own driver: one peer's refusal or lag does not stand in the way of

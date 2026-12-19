@@ -434,6 +434,31 @@ async fn a_grant_is_learned(world: World) {
     pair.close().await;
 }
 
+/// The acceptor holds `a`'s connection in Subduction and has not yet registered its keyhive session
+/// (the order `established` makes them in) when `a`'s first round arrives: the frame is answered,
+/// the connection stands, and the round is learned from. Before, only a `SyncCheck` registered the
+/// sender: any other frame was a dispatch error, which dropped the connection with its transport
+/// up, and nothing connected it again.
+async fn a_round_that_arrives_before_the_acceptors_registration_is_answered(world: World) {
+    let sim = Sim::with(world, Hostility::Calm);
+    let pair = Pair::open_sim(&sim).await;
+    let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
+    let gate = super::hold_registration(subduction_core::peer::id::PeerId::new(*b.as_bytes()));
+    let connecting = pair.connect_over(&sim);
+    let released = async {
+        // a's first round crosses the link while b's registration is held
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        gate.notify_one();
+    };
+    let (_pipe, ()) = tokio::join!(connecting, released);
+    pair.a_grants_b_and_b_learns_it().await;
+    assert!(
+        pair.a.node().has_session(b) && pair.b.node().has_session(a),
+        "no connection was dropped"
+    );
+    pair.close().await;
+}
+
 /// The same scenario with the link cut and healed once: both hives end the session, connect
 /// again, and keep learning.
 async fn a_lost_connection_is_made_again(world: World) {
@@ -552,6 +577,14 @@ mod tests {
     #[test]
     fn a_grant_is_learned_on_the_simulated_network() {
         sim_rs::run(7, a_grant_is_learned);
+    }
+
+    #[test]
+    fn a_round_before_the_acceptors_registration_is_answered_on_the_simulated_network() {
+        sim_rs::run(
+            7,
+            a_round_that_arrives_before_the_acceptors_registration_is_answered,
+        );
     }
 
     #[test]
