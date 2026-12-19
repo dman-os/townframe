@@ -8,6 +8,7 @@ use futures::channel::oneshot;
 use futures::executor::block_on;
 
 use super::*;
+use crate::kit::scheduler::Instant;
 use crate::part_store::laws;
 use crate::part_store::laws::add;
 use crate::part_store::laws::grant;
@@ -28,7 +29,8 @@ use crate::replay::wire::SessionId;
 use crate::replay::wire::SessionUpdated;
 use crate::replay::wire::TargetId;
 use crate::replay::wire::Verdict;
-use crate::scheduler::Instant;
+
+mod herd;
 
 /// A timer whose sleeps end only when the test says so.
 #[derive(Clone, Default)]
@@ -131,7 +133,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let store = MemoryPartStore::default();
+        // A frozen clock: the holds' sleeps are exactly the durations asked.
+        let now = Instant::now();
+        let store = MemoryPartStore::with_clock(Arc::new(move || now));
         let timer = ManualTimer::default();
         Self {
             responder: Responder::new(store.clone(), timer.clone()),
@@ -183,6 +187,7 @@ impl Fixture {
             targets: targets.to_vec(),
             limit: 100,
             hold_ms,
+            linger_ms: None,
         };
         let Self {
             server,
@@ -484,6 +489,7 @@ fn a_round_the_server_rejects_is_answered_with_its_error() {
         targets: vec![(7, 0)],
         limit: 100,
         hold_ms: 1_000,
+        linger_ms: None,
     };
     let Fixture {
         server,
