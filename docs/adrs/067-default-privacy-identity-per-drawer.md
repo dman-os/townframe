@@ -1,7 +1,10 @@
 # ADR 067: Default privacy: an identity per drawer, invites by capability, and what forward secrecy costs
 
-**Status:** Accepted in direction (operator, 2026-11-28). Nothing here is built except what ADR 066 builds (open versus serve,
-serving-only identities). The mechanism of forward secrecy and the messaging-first shape are marked open.
+**Status:** Accepted in direction (operator, 2026-11-28). Nothing here is built except what ADR 066 builds. Revised 2026-11-28: that now
+includes **individuals that read and write**, several per hive, each with secrets under its own key-encryption keys and its own
+connections (`7bff38db`, `3d0cb637`, `833fe198`, `0b7410e5`); decision 2 is therefore *possible* in the hive, but no drawer yet uses it.
+The invite protocol, forward-secrecy retention, the observer simulation and the messaging shape are still unbuilt. The mechanism of
+forward secrecy and the messaging-first shape are marked open.
 
 **Evidence:** [`docs/scratch/adr-evidence/067.md`](../scratch/adr-evidence/067.md).
 
@@ -47,7 +50,7 @@ context identity, as the previous implementation did, makes one stolen key a tot
 - Inside one drawer a relay can tell a user's devices belong together; it learns that anyway. Across drawers, it cannot.
 - big_cabinet's actors follow: the attribution certificate must be issued by the *drawer's* identity, so actor keys never carry across drawers (docs.md "Actors").
 - **This, over** one node identity for everything: there is no value in reusing an identity across drawers, and the previous design's linkage came only from convenience.
-- It requires "identities that read and write" (ADR 066 §3), which moved from "wait for dark nodes" to required.
+- It requires "identities that read and write" (ADR 066 §3), which moved from "wait for dark nodes" to required. Revised 2026-11-28: built. Each individual's secrets are under key-encryption keys and a seed that **the embedder** supplies (`Embedder` seed, keks, rng) and that never enter the database; the hive asks for them when it first opens an individual. Whether the KEKs of different individuals are reachable from one keyring is the embedder's, so the "each identity has its own KEK" limit above holds only as far as the embedder keeps them apart (see the first review notes).
 
 ### 3. Invites by capability: the invitee mints its own identity
 
@@ -125,7 +128,7 @@ The Context compared us with MLS and Signal property by property. This section r
 
 ## Deferred
 
-- The whole implementation: multi-tenant secrets, per-identity KEKs, the identity-scoped handle, the invite protocol and its Quint model, leaf-secret retention for forward secrecy.
+- The implementation, except what is built (revised 2026-11-28: multi-tenant secrets, per-individual KEKs and the individual-scoped handle are built, ADR 066): the invite protocol and its Quint model, leaf-secret retention for forward secrecy, and retiring an individual (dropping its secret rows, the forward-secrecy lever; open question 4 of the multi-individual design, not decided).
 - The relay-observer simulation and the unlinkability laws (they need the multi-hive simulation).
 - Hiding membership, traffic analysis and IP privacy.
 - The messaging-first stream.

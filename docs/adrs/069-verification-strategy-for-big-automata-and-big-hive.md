@@ -38,6 +38,7 @@ the fake is more forgiving than the real dependency, the generator produces only
 - A fake that stands in for a real component (the test cipher for keyhive) enforces the real component's rules (it parses exactly one change and checks its hash and dependencies; it refuses a parent it never sealed or
   opened), and one **conformance suite runs against both** the fake and the real handle, so the two cannot drift. A divergence the suite finds is either a fake bug or a real bug, and the latter is fixed
   where it lives (a divergence found this way exposed the data-loss hazard of ADR 065 §6).
+- Revised 2026-11-28: driver e2e tests run on the **real** keyhive by default and keep the fake only where a fault must be injected (a stale epoch at a chosen moment, withheld keys, a forced denial, hand-sealed remote trees), each with a comment naming the fault (`9f451a1a`). The conformance suite gained rule 10a for causal decrypt and learned keys (`f991efa9`, `21198fae`), and the GAP4 scenario with a checkpoint step passes with the real and the fake cipher agreeing (`214c289c`). The same pattern kept finding bugs the fakes hid: a fixture that never folded a commit into a fragment missed that a held head was read as missing (`cc16edf8`); fixtures whose connections nothing held across polls missed an inline-await deadlock (`36d9f36d`). Each fix now records why the tests missed it.
 - **This, over** fakes validated only by the tests that use them: a fake that is wrong makes every test using it wrong in the same direction.
 
 ### 3. The missing class: real components composed, driven by generated inputs, against an oracle
@@ -59,6 +60,7 @@ the fake is more forgiving than the real dependency, the generator produces only
   when some things are easy to catch with running the full thing."
 - The bar for finishing big_hive is **two hives, through `BigHive` only**: A creates and writes, A grants B, B connects with no manual round and reads A's history from before the grant, a revocation stops B pulling, later writes
   follow live. A green stress run is the key signal.
+- Revised 2026-11-28: the scene exists. `e2e/two_hives.rs` has crossing grants, a revocation and a restart over two hives of two individuals, and a seeded random run of writes, cut links and restarts (`e63b091a`); laws 1 (no key, endpoint or actor shared across individuals), 8 (one peer reaching two individuals of a hive, one connection lost) and 9 (a concurrent burst from two individuals) are e2e tests; `e2e/costs.rs` pins heap per individual and the cost of a cold open. The seeded run is one run, not a sweep (a heavy test holds the machine's lease).
 
 ### 5. The old end-to-end suite is ported for behaviour, not mechanically
 
@@ -66,7 +68,8 @@ the fake is more forgiving than the real dependency, the generator produces only
   rounds that big_hive, which syncs from notifications, no longer has; a mechanical port inherits its blind spots and its habit. Instead a **coverage ledger** records, for every test2 test, the behaviour in one line and what covers
   it (an existing test, a new test, a law for the multi-hive simulation, or "dropped" with a reason). A test that checks something weaker does not count as coverage. A test that asserted a between-rounds state is restated as the
   behaviour it protected ("a revoked peer never reads content written after the revoke"), or becomes a simulation law.
-- Test seams such as `wait_for_quiescence` are not ported: a public condition replaces each. Each new test must fail when its behaviour is broken, and must actually run.
+- Test seams such as `wait_for_quiescence` are not ported: a public condition replaces each (revised 2026-11-28: `BigHive::sync_doc_with_peer`, returning a `SyncDocReceipt`, and `sync_keyhive_with_peer`, ADR 064 decision 9). Each new test must fail when its behaviour is broken, and must actually run.
+- Revised 2026-11-28: the parity lane ran (`b6fb7e84`, `df7ab9e9`, `ba59373c`, `cb090271`, `7b4e4a64`, `03d82136`). After it the ledger (`docs/scratch/test2-coverage.md`) has 91 of its 112 rows covered by native tests, through the public API, and the port ledger's tests section records the lane's drops and its findings (`a3a8c0a8`). The numbers of the first count (108 rows, 16 dropped) are history. A "dropped" row is still a decision in a table: the port ledger's facade review found three behaviours marked dropped that were built (F28, F42, F43, in `facade/sync.rs`), so a drop is rechecked against the code before it is believed.
 
 ### 6. Check that tests run: run them by name
 

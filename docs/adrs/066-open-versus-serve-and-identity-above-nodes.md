@@ -1,6 +1,6 @@
 # ADR 066: Open versus serve, and identity above nodes
 
-**Status:** Accepted in **direction** (operator, 2026-11-28). Decisions 1 to 4 are settled and built or in progress.
+**Status:** Accepted in **direction** (operator, 2026-11-28). Decisions 1 to 4 are settled and, revised 2026-11-28, built (the multi-individual work, phases 0 to 5 of [the design](../scratch/big-hive-multi-identity.md)).
 Decision 5 is new ground that the operator describes as still blurry; it is recorded as a direction with its open
 questions listed at the end of the Decision section, not as a design.
 
@@ -68,9 +68,12 @@ So the connection identity *is* the keyhive identity; the iroh endpoint is only 
 - **This, over** a hive per identity: the graph is the same graph and the certificates are public; duplicating it per identity multiplies
   storage and evaluation for no gain. It also replaces the earlier position (2026-11-26) that "a hive is an idiosyncratic view of a single
   node of a global graph", so several hives per database made no sense: the graph is shared, and the perspective is the identity.
-- Built: *serving-only* identities (a signing key and Keyline standing; no keyhive secrets, so no decryption; a principal below Read
-  holds standing without joining a document's CGKA group, so a serving identity never receives content keys). **Not built:** identities that
-  read and write (the secret tables have no identity column; the stack has one individual per hive).
+- Built first: *serving-only* identities (a signing key and Keyline standing; no keyhive secrets, so no decryption; a principal below Read
+  holds standing without joining a document's CGKA group, so a serving identity never receives content keys). **Revised 2026-11-28: identities that
+  read and write are built too**, and the serving-only path is gone (was: "not built, the secret tables have no identity column, the stack has one individual per hive"). The secret
+  tables lead their key with the individual and each individual's sealed values and wrapped DEKs bind it (`7bff38db`); seeds and key-encryption keys are the
+  embedder's and never enter the database; `BigHive::open` opens no individual, and `register_individual`, `individuals`, and `by`/`of`/`as_` on the facade's calls
+  act as one (`833fe198`). A relay is an ordinary individual that holds Relay standing, so there is no specialized relay path (the operator: "I hate that we're specializing relays").
 
 **Built (2026-11-28, `stack/automata-72-multi-identity`): one boundary machine per individual.** The hive's key-holding agent is called an
 **individual**, keyhive's own term (`IndividualId`); "identity" in this ADR means the same thing. The keyhive driver runs one Keyhive boundary machine and one
@@ -110,7 +113,7 @@ The alternative, a machine keyed by individual, would have changed every machine
   concern; multiplexing can be improved later.
 - This replaces the picture where the node is the unit that peers with other nodes and identities ride on it.
 
-**Settled since the first draft:** one iroh endpoint per identity is **forced** (decision 4), so a connection per identity means an endpoint per identity, and the unlinkability goal of ADR 067 is not defeated by a shared endpoint key. The multi-identity design is `docs/scratch/big-hive-multi-identity.md` (branch `stack/automata-72-multi-identity`, `fe0da798`; not on this branch, so not linked); this ADR does not restate it. Its corrections to this picture: a Document machine is per (identity, document); a connection as identity B is sent, and notified of, only events about resources B has standing over (the Keyline graph is one shared copy, so serving everything the peer may see would link A and B); a shared content-key cache breaks isolation unless it is scoped per identity.
+**Settled since the first draft:** one iroh endpoint per identity is **forced** (decision 4), so a connection per identity means an endpoint per identity, and the unlinkability goal of ADR 067 is not defeated by a shared endpoint key. The multi-identity design is `docs/scratch/big-hive-multi-identity.md` ([`big-hive-multi-identity.md`](../scratch/big-hive-multi-identity.md), now in the tree); this ADR does not restate it. Its corrections to this picture, all built (2026-11-28): a Document machine is per (individual, document), as a **view** named by a `DocId` (`833fe198`); a connection as identity B is sent, and notified of, only events about resources B has standing over (the Keyline graph is one shared copy, so serving everything the peer may see would link A and B); a shared content-key cache breaks isolation unless it is scoped per identity.
 
 **Open questions (recorded, not answered):**
 
@@ -119,7 +122,7 @@ The alternative, a machine keyed by individual, would have changed every machine
 3. **Binding for shared principals.** `Node` mode ties the signer to the endpoint key; `Shared` ties it only to the principal's own key, which is by design for invite keys but weaker for per-drawer identities, which should not use it. Whether some identity class (several relays of one operator) may use `Shared` is open.
 4. **Lifecycle at scale.** Connections are identities times peers, each with its own endpoint; the session state machine's caps are per peer and total and were sized for one identity. The multi-identity design is comfortable at tens of identities and wants batching at hundreds.
 5. **Resolution.** How an identity finds where to connect (the addressing and resolution scheme) is not decided here.
-6. **The multi-identity design's own open questions for the operator** (`big-hive-multi-identity.md` section 8, thirteen): where an identity's signing seed lives; who mints and locks per-identity KEKs; one Document machine per (identity, document); sharing Keyline certificates between instances; which identity runs catch-up; relays as full identities; shared endpoints for some classes; retiring an identity; how many identities is the target.
+6. **The multi-identity design's own open questions for the operator** (`big-hive-multi-identity.md` section 8, thirteen): where an identity's signing seed lives; who mints and locks per-identity KEKs; one Document machine per (identity, document); sharing Keyline certificates between instances; which identity runs catch-up; relays as full identities; shared endpoints for some classes; retiring an identity; how many identities is the target. Revised 2026-11-28: the operator settled most of them (design section 8): seeds and KEKs are the embedder's and never enter the database; shared Keyline `Certificates` between instances; every individual is a full node; catch-up is not the hive's policy; plan for hundreds of individuals; one endpoint per individual. Still open there: per-view or per-document machines for documents that straddle drawers (built per view, the lead's recommendation, at the price of k-fold materialization), a signer handle for non-exportable keys, a locked individual's behaviour, retiring an individual, a gating policy hook, and shared endpoints for some class.
 
 ## Consequences
 
@@ -130,9 +133,9 @@ The alternative, a machine keyed by individual, would have changed every machine
 
 ## Deferred
 
-- Identities that read and write: multi-tenant keyhive secrets, an identity column on each secret table, a keyring entry per identity, and doc-to-acting-identity selection.
+- ~~Identities that read and write: multi-tenant keyhive secrets, an identity column on each secret table, a keyring entry per identity, and doc-to-acting-identity selection.~~ Built 2026-11-28 (decision 3). What remains of it is retiring an individual (dropping its secret rows, the forward-secrecy lever of ADR 067), which is undecided.
 - The invite protocol and its Quint model (ADR 067).
-- A full serving node per identity with Hub sessions and standing keyed by (local identity, peer).
+- ~~A full serving node per identity with Hub sessions and standing keyed by (local identity, peer).~~ Built 2026-11-28: the Hub, `Sessions` and the net are keyed by (individual, peer), and a connection by (individual, peer, connection) (`0b7410e5`, `99611241`). A peer's reconnect replaces its old connection and changes nothing else; the peer goes down only when its last connection ends; `close_connection` ends exactly one connection and applies its end before it returns. Before this the Hub asserted that a peer connected twice, so one peer could reach only one individual of a hive.
 - Dark nodes (nodes that run application code in an enclave) and their addressing.
 
 ## Review notes
@@ -143,5 +146,5 @@ These are critique, not decisions.
   nodes and identities per context. How a user's identities map onto their nodes (does each node hold every identity? a subset?) is not stated anywhere.
 - **The upstream policy's permissive `Connect` is a design input, not a guarantee.** It accepts any well-formed identifier so a fresh peer can fetch certificates. With a connection per identity, an
   attacker can open arbitrarily many connections with arbitrary identities; per-peer and total session caps exist only in the session machine's design, not in the connect policy.
-- **`serve_relay` is gone.** The relay-specific serving node that the first serving-only-identity lane built, which the operator rejected ("I hate that we're specializing relays"), was removed in `d1848272` in favour of `BigHive::serve_as(seed)`: any identity of the hive is served by the full node. A relay is a node serving an identity that holds Relay standing.
+- **`serve_relay` is gone.** The relay-specific serving node that the first serving-only-identity lane built, which the operator rejected ("I hate that we're specializing relays"), was removed in `d1848272` in favour of `BigHive::serve_as(seed)`: any identity of the hive is served by the full node. A relay is a node serving an identity that holds Relay standing. Revised 2026-11-28: `serve_as` is gone too, replaced by `BigHive::serve` over a registered individual (`833fe198`), and what a served connection sends is the intersection of the peer's events with the serving individual's own, with standing required of both ends.
 - **Handshake binding is enforced for one of two modes** (open question 3). "The connection identity is the keyhive identity" holds by policy; it is an enforced transport invariant only in `Node` mode, which the per-drawer identities use because they each have an endpoint.
