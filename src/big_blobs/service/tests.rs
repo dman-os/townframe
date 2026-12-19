@@ -621,31 +621,14 @@ async fn filesystem_boot_discards_provenance_after_committed_last_release_before
     Ok(())
 }
 
-/// A drawer reach reads exactly the blobs pinned in a `blobInventory` meta doc of that drawer:
-/// any of its inventories, on either root, whatever they are named, and nothing else.
+/// A drawer reach reads exactly the blobs pinned in an inventory the drawer names: any of its
+/// inventories, whatever they are named, and nothing else.
 #[tokio::test]
 async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()> {
     use big_cabinet_core::drawer::DrawerAccess;
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     let sql = runtime.ephemeral(&[])?;
-    sql.apply_migrations(
-        "test_drawers",
-        &[
-            sqlite_rs::Migration {
-                version: 1,
-                name: "drawers",
-                sql: include_str!("../../big_cabinet/drawer/sqlite/migrations/001_drawers.sql"),
-            },
-            sqlite_rs::Migration {
-                version: 2,
-                name: "metadata",
-                sql: include_str!(
-                    "../../big_cabinet/drawer/sqlite/migrations/003_meta_doc_roots.sql"
-                ),
-            },
-        ],
-    )
-    .await?;
+    crate::drawers::migrate(&sql).await?;
     let (admission, admission_stop) = crate::admission::Admission::boot(sql.clone()).await?;
     let (blobs, stop) = boot(Config {
         upload_hold_grace: None,
@@ -664,18 +647,17 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
     let drawer = big_cabinet_core::DocId::new([1; 32]);
     let other_drawer = big_cabinet_core::DocId::new([2; 32]);
     let blob = |byte: u8| BlobId::new([byte; 32]);
-    // Three inventories on `drawer` (a default one and a second, differently named one on the
-    // sensitive root, plus a public one) and one on `other_drawer`.
-    for (owner, root, name, inventory, pinned) in [
-        (&drawer, "public", "ciphertext", [11; 32], blob(21)),
-        (&drawer, "sensitive", "plaintext", [12; 32], blob(22)),
-        (&drawer, "sensitive", "intxt-bob", [13; 32], blob(23)),
-        (&other_drawer, "public", "ciphertext", [14; 32], blob(24)),
+    // Three inventories on `drawer` (the founding one and two named later) and one on `other_drawer`.
+    for (owner, name, inventory, pinned) in [
+        (&drawer, "main", [11; 32], blob(21)),
+        (&drawer, "plaintext", [12; 32], blob(22)),
+        (&drawer, "intxt-bob", [13; 32], blob(23)),
+        (&other_drawer, "main", [14; 32], blob(24)),
     ] {
         let inventory = big_cabinet_core::DocId::new(inventory);
         sql.execute(
-            "INSERT INTO big_cabinet_drawer_meta_docs (drawer_id, root, kind, name, doc_id) VALUES (?, ?, 'blobInventory', ?, ?)",
-            (owner.to_string(), root, name, inventory.to_string()),
+            "INSERT INTO big_blobs_drawer_inventories (drawer_id, name, doc_id) VALUES (?, ?, ?)",
+            (owner.to_string(), name, inventory.to_string()),
         )
         .await?;
         admission
@@ -687,12 +669,7 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
             )
             .await?;
     }
-    // A meta doc of another kind on the drawer pins nothing a handle may read.
-    sql.execute(
-        "INSERT INTO big_cabinet_drawer_meta_docs (drawer_id, root, kind, name, doc_id) VALUES (?, 'public', 'other', 'x', ?)",
-        (drawer.to_string(), big_cabinet_core::DocId::new([15; 32]).to_string()),
-    )
-    .await?;
+    // A doc the drawer does not name as an inventory pins nothing a handle may read.
     admission
         .pins(
             &big_cabinet_core::DocId::new([15; 32]),
@@ -717,7 +694,7 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
             .await
             .unwrap();
     }
-    // Another drawer's blob, a blob of a non-inventory meta doc, and an uninventoried blob.
+    // Another drawer's blob, a blob of a doc no drawer names as an inventory, and an uninventoried blob.
     for refused in [24, 25, 99] {
         assert_eq!(
             blobs.service.authorize_read(&reading, &blob(refused)).await,

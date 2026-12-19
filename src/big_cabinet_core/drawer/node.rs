@@ -191,6 +191,24 @@ pub struct RoleEntry {
     pub extra: crate::datum::Extra,
 }
 
+/// The name of the inventory every drawer is founded with.
+pub const MAIN_INVENTORY: &str = "main";
+
+/// A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the Meta node, so
+/// every role that reads metadata reads it, and named here so a reader finds it without scanning.
+/// Further named inventories are added by an Admin of the drawer, who founds the doc and rewrites
+/// the descriptor in one plan.
+#[macros::datum]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryEntry {
+    pub name: String,
+    pub doc: DocId,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
 /// Which kinds of doc a drawer takes. There is no single standard: a drawer that must not lose docs
 /// when people leave (a wiki corpus, a company drawer) accepts owned docs only. Open, so a policy
 /// that names a kind this build does not know is carried.
@@ -241,6 +259,9 @@ pub struct DrawerDescriptor {
     /// Whether this is its realm's default drawer, the one loose docs go to.
     #[serde(default)]
     pub realm_default: bool,
+    /// The blob inventories of the drawer (`meta.inventories`), by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inventories: Vec<InventoryEntry>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -256,6 +277,14 @@ impl DrawerDescriptor {
             .iter()
             .find(|entry| &entry.role == role)
             .map(|entry| entry.node)
+    }
+
+    /// The inventory doc named `name`.
+    pub fn inventory(&self, name: &str) -> Option<&DocId> {
+        self.inventories
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| &entry.doc)
     }
 
     /// Whether the drawer lists `kind`. A caller asks about the kinds it operates; a kind it does
@@ -287,6 +316,11 @@ mod tests {
             ],
             accepts: vec![DocKind::Owned],
             realm_default: true,
+            inventories: vec![InventoryEntry {
+                name: MAIN_INVENTORY.into(),
+                doc: DocId::new([5; 32]),
+                extra: Default::default(),
+            }],
             extra: Default::default(),
         }
     }

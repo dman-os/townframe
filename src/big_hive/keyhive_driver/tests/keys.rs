@@ -925,3 +925,135 @@ async fn a_change_written_again_under_a_later_epoch_keeps_the_key_of_the_ciphert
     })
     .await;
 }
+
+/// How `third` comes to read the document in [`checkpoint_for_a_reader_admitted_early`].
+#[derive(Clone, Copy)]
+enum Admitted {
+    /// We admit `third` to a group while the document is not ours yet; the group governs the
+    /// document once the founder says so. The CGKA add of `third` is issued by nobody.
+    BeforeWeHoldTheDocument,
+    /// The founder admits `third` to the group, and `third`'s prekeys never reach us.
+    UnknownToUs,
+}
+
+/// What the checkpoint question (`hive::ops::checkpoint`, through keyhive's `implied_cgka_adds`)
+/// answers for a document `third` reads through a group, and whether it still does after the
+/// write that carried the checkpoint: `(due, due again)`.
+///
+/// The gap this pins: no test admitted a reader before the admitter held the document. Keyhive
+/// issues the CGKA add of a reader when the certificate is inserted, and only for documents the
+/// inserting replica holds, so the founder's later grant of the group over the document leaves
+/// `third` in no CGKA group of it.
+async fn checkpoint_for_a_reader_admitted_early(how: Admitted) -> (bool, bool) {
+    let world = World::on(fresh_db().await).await;
+    let founder = peer().await;
+    world.introduce_us_to(&founder).await;
+    let doc = founder
+        .generate_doc(vec![], nonempty::nonempty![[0; 32]])
+        .await
+        .unwrap();
+    let group = founder.generate_group(vec![]).await.unwrap();
+    founder
+        .add_member(world.identifier(), MemberedId::GroupId(group), Power::Admin)
+        .await
+        .unwrap();
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    for event in intro.clone() {
+        founder.receive_static_event(event).await.unwrap();
+    }
+    let events_of_us = async || -> Vec<_> {
+        founder
+            .events_for_agent(world.identifier())
+            .await
+            .unwrap()
+            .into_values()
+            .map(keyhive_core::event::static_event::StaticEvent::from)
+            .collect()
+    };
+    // the founder wrote before anyone else was a member
+    let change = Author::new().change("a");
+    let (written, _) = founder
+        .try_encrypt_content_keyed(doc, change.head.as_bytes(), &[], &change.bytes)
+        .await
+        .expect("the founder writes");
+    let heads = vec![(
+        change.head,
+        written.encrypted_content().encode().into_bytes(),
+    )];
+    let sealed = Sealed {
+        kind: Kind::Commit,
+        head: change.head,
+        parents: change.parents.clone(),
+        blob: heads[0].1.clone(),
+    };
+    // what reaches us first is the group alone: the document is not ours to see
+    let group_only = events_of_us().await;
+    if matches!(how, Admitted::UnknownToUs) {
+        founder
+            .add_member(
+                Identifier::from(third.id()),
+                MemberedId::GroupId(group),
+                Power::Read,
+            )
+            .await
+            .unwrap();
+    }
+    founder
+        .add_member(Identifier::from(group), doc, Power::Admin)
+        .await
+        .unwrap();
+    let with_document = events_of_us().await;
+    let exec = executor(&world);
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &group_only).await.unwrap();
+        if !matches!(how, Admitted::UnknownToUs) {
+            handle.ingest(SOURCE, &intro).await.unwrap();
+            handle
+                .membership(Membership::Add {
+                    who: third.id().into(),
+                    resource: MemberedId::GroupId(group),
+                    can: Power::Read,
+                })
+                .await
+                .unwrap();
+        }
+        handle.ingest(SOURCE, &with_document).await.unwrap();
+        handle.name_doc(DOC, doc).await;
+        // we hold the head's key, as the writer of a checkpoint over it must
+        assert_eq!(
+            handle.decrypt(DOC, vec![sealed.clone()]).await,
+            Ok(vec![Opened::Plain(change.bytes.clone())])
+        );
+        let due = handle.checkpoint(DOC, heads.clone()).await.unwrap();
+        let Some(checkpoint) = due else {
+            return (false, false);
+        };
+        // the write that carries the checkpoint adds the reader first
+        let prepared = handle.prepare_encrypt(DOC, vec![checkpoint]).await.unwrap();
+        let verdict = exec.execute(plan(world.us, doc, &prepared)).await.unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(prepared.token, true);
+        let again = handle.checkpoint(DOC, heads.clone()).await.unwrap();
+        (true, again.is_some())
+    })
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn a_checkpoint_is_due_once_for_a_reader_admitted_before_the_admitter_held_the_document() {
+    assert_eq!(
+        checkpoint_for_a_reader_admitted_early(Admitted::BeforeWeHoldTheDocument).await,
+        (true, false),
+        "due, and not again once the write has added the reader"
+    );
+}
+
+#[tokio::test]
+async fn no_checkpoint_is_due_for_a_reader_whose_prekeys_we_do_not_hold() {
+    assert_eq!(
+        checkpoint_for_a_reader_admitted_early(Admitted::UnknownToUs).await,
+        (false, false)
+    );
+}

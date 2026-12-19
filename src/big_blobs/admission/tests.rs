@@ -13,7 +13,7 @@ fn digest() -> BlobId {
     BlobId::new([84; 32])
 }
 fn peer() -> PeerKey {
-    PeerKey::new([85; 32])
+    PeerKey::new(&[85; 32])
 }
 
 async fn selected(sql: Database) -> Res<(Admission, service_utils_rs::StopToken)> {
@@ -269,7 +269,7 @@ async fn sources_and_payloadless_observations_are_independent() -> Res<()> {
     let (admission, stop) = selected(database()).await?;
     pin(&admission, 1).await?;
     object(&admission, 10, true).await?;
-    let other = PeerKey::new([87; 32]);
+    let other = PeerKey::new(&[87; 32]);
     admission
         .observe(&inventory(), digest(), &other, 1, true, None)
         .await?;

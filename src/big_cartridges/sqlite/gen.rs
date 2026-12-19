@@ -29,17 +29,6 @@ pub async fn first_seen(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlR
     set.all()
 }
 
-pub const REGISTRY_DRAWER_SQL: &str = include_str!("queries/registry_drawer.sql");
-pub async fn registry_drawer(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<String>> {
-    let set = db.query(REGISTRY_DRAWER_SQL, &[]).await?;
-    set.optional()
-}
-
-pub const SET_REGISTRY_DRAWER_SQL: &str = include_str!("queries/set_registry_drawer.sql");
-pub async fn set_registry_drawer(db: &impl crate::sqlite_rs_alias::Executor, drawer_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(SET_REGISTRY_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await
-}
-
 pub const UPSERT_FIRST_SEEN_SQL: &str = include_str!("queries/upsert_first_seen.sql");
 pub async fn upsert_first_seen(db: &impl crate::sqlite_rs_alias::Executor, cartridge_id: String, version: String, revision: String, envelope_json: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(UPSERT_FIRST_SEEN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cartridge_id), crate::sqlite_rs_alias::IntoValue::into_value(version), crate::sqlite_rs_alias::IntoValue::into_value(revision), crate::sqlite_rs_alias::IntoValue::into_value(envelope_json)]).await

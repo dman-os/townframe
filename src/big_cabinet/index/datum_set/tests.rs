@@ -1,4 +1,5 @@
 use super::*;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use crate::hive::test_support::TestHive;
 use crate::index::DatumRefQuery;
@@ -152,7 +153,6 @@ fn project(doc: &Automerge, previous: Option<&DocState>) -> Prepared {
         slots,
         replace_all,
         ref_edges: BTreeMap::new(),
-        memberships: BTreeMap::new(),
     }
 }
 
@@ -1049,49 +1049,27 @@ async fn seed_entry(sql: &Database, route: &DatumRoute) {
     .unwrap();
 }
 
-async fn seed_drawers(sql: &Database) {
-    sql.execute_batch(include_str!(
-        "../../drawer/sqlite/migrations/001_drawers.sql"
-    ))
+async fn seed_listing(sql: &Database) {
+    use crate::keyline_drawers::listing::sqlite as listing;
+    sql.apply_migrations(listing::MIGRATION_TABLE, listing::MIGRATIONS)
+        .await
+        .unwrap();
+}
+
+/// A row of the listing the way its worker writes one.
+async fn seed_listed(sql: &Database, drawer: &DocId, doc: &DocId, state: &str) {
+    crate::keyline_drawers::listing::sqlite::put_entry(
+        sql,
+        drawer.as_bytes().to_vec(),
+        doc.as_bytes().to_vec(),
+        doc.to_string(),
+        "owned".to_owned(),
+        state.to_owned(),
+        vec![0; 32],
+        None,
+    )
     .await
     .unwrap();
-}
-
-async fn seed_drawer(sql: &Database, drawer: &DocId, layout: &str) {
-    Sql::new("INSERT INTO big_cabinet_drawers (drawer_id, descriptor_json) VALUES ")
-        .bind_list([
-            drawer.to_string().into_value(),
-            serde_json::json!({ "layout": { "$type": layout } })
-                .to_string()
-                .into_value(),
-        ])
-        .execute(sql)
-        .await
-        .unwrap();
-}
-
-async fn seed_drawer_doc(sql: &Database, drawer: &DocId, doc: &DocId, access: &str) {
-    Sql::new("INSERT INTO big_cabinet_drawer_docs (drawer_id, doc_id, access) VALUES ")
-        .bind_list([
-            drawer.to_string().into_value(),
-            doc.to_string().into_value(),
-            access.to_owned().into_value(),
-        ])
-        .execute(sql)
-        .await
-        .unwrap();
-}
-
-async fn seed_drawer_child(sql: &Database, parent: &DocId, child: &DocId, access: &str) {
-    Sql::new("INSERT INTO big_cabinet_drawer_children (parent_id, child_id, access) VALUES ")
-        .bind_list([
-            parent.to_string().into_value(),
-            child.to_string().into_value(),
-            access.to_owned().into_value(),
-        ])
-        .execute(sql)
-        .await
-        .unwrap();
 }
 
 fn routes(records: Vec<DatumRecord>) -> Vec<(DocId, DatumKey)> {
@@ -1354,36 +1332,20 @@ async fn matching_docs_bounds_the_predicate_to_its_candidates_without_needing_en
 }
 
 #[tokio::test]
-async fn in_drawer_follows_the_reach_cte_with_and_without_transitivity() {
+async fn in_drawer_is_the_listing_of_the_drawer() {
     let sql = ephemeral();
     let store = DatumSetStore::new(sql.clone(), schemas()).await.unwrap();
-    seed_drawers(&sql).await;
-    let root = doc(10);
-    let child = doc(11);
-    let self_doc = doc(12);
-    seed_drawer(&sql, &root, "org.example.daybook.drawer.singleGroup").await;
-    seed_drawer(&sql, &child, "org.example.daybook.drawer.singleGroup").await;
-    seed_drawer(&sql, &self_doc, "org.example.daybook.drawer.selfDoc").await;
-    seed_drawer_child(&sql, &root, &child, "Write").await;
-    seed_drawer_child(&sql, &root, &self_doc, "Read").await;
-    for (doc_id, access) in [
-        (doc(1), "Read"),
-        (doc(2), "Write"),
-        (doc(3), "Relay"),
-        (doc(4), "Write"),
-        (doc(5), "Read"),
+    seed_listing(&sql).await;
+    let (first, second) = (doc(10), doc(11));
+    for (drawer, doc_id, state) in [
+        (&first, doc(1), "listed"),
+        (&first, doc(2), "listed"),
+        (&first, doc(3), "delisted"),
+        (&first, doc(4), "lapsed"),
+        (&second, doc(4), "listed"),
+        (&second, doc(5), "listed"),
     ] {
-        seed_drawer_doc(
-            &sql,
-            if doc_id == doc(4) || doc_id == doc(5) {
-                &child
-            } else {
-                &root
-            },
-            &doc_id,
-            access,
-        )
-        .await;
+        seed_listed(&sql, drawer, &doc_id, state).await;
     }
     for doc_id in [doc(1), doc(4)] {
         seed_entry(
@@ -1395,96 +1357,34 @@ async fn in_drawer_follows_the_reach_cte_with_and_without_transitivity() {
         )
         .await;
     }
-    let candidates = BTreeSet::from([doc(1), doc(2), doc(3), doc(4), doc(5), doc(12), doc(99)]);
-    let in_drawer = |drawer_id: DocId, transitive: bool, at_least| Predicate::InDrawer {
-        drawer_id,
-        transitive,
-        at_least,
+    let candidates = BTreeSet::from([doc(1), doc(2), doc(3), doc(4), doc(5), doc(99)]);
+    let in_drawer = |drawer_id: &DocId| Predicate::InDrawer {
+        drawer_id: drawer_id.clone(),
+        transitive: true,
+        at_least: DrawerAccess::Read,
     };
+    // A delisted entry is out of the drawer; a lapsed one is in until dismissed, as the drawer host reads it.
     assert_eq!(
         store
-            .matching_docs(
-                &Predicate::InDrawer {
-                    drawer_id: root.clone(),
-                    transitive: true,
-                    at_least: DrawerAccess::Read,
-                },
-                &candidates,
-            )
+            .matching_docs(&in_drawer(&first), &candidates)
             .await
             .unwrap(),
-        BTreeSet::from([doc(1), doc(2), doc(4), doc(5), doc(12)])
+        BTreeSet::from([doc(1), doc(2), doc(4)])
     );
     assert_eq!(
         store
-            .matching_docs(
-                &Predicate::InDrawer {
-                    drawer_id: root.clone(),
-                    transitive: false,
-                    at_least: DrawerAccess::Read,
-                },
-                &candidates,
-            )
-            .await
-            .unwrap(),
-        BTreeSet::from([doc(1), doc(2), doc(12)])
-    );
-    assert_eq!(
-        store
-            .matching_docs(
-                &Predicate::InDrawer {
-                    drawer_id: root.clone(),
-                    transitive: true,
-                    at_least: DrawerAccess::Write,
-                },
-                &candidates,
-            )
-            .await
-            .unwrap(),
-        BTreeSet::from([doc(2), doc(4)])
-    );
-    assert_eq!(
-        store
-            .matching_docs(
-                &Predicate::InDrawer {
-                    drawer_id: child.clone(),
-                    transitive: false,
-                    at_least: DrawerAccess::Read,
-                },
-                &candidates,
-            )
+            .matching_docs(&in_drawer(&second), &candidates)
             .await
             .unwrap(),
         BTreeSet::from([doc(4), doc(5)])
     );
-    assert_eq!(
+    // A drawer with no entries lists nothing.
+    assert!(
         store
-            .reachable_docs(&root, false, DrawerAccess::Read)
+            .matching_docs(&in_drawer(&doc(50)), &candidates)
             .await
-            .unwrap(),
-        BTreeSet::from([doc(1), doc(2), doc(12)])
-    );
-    assert_eq!(
-        store
-            .reachable_docs(&root, true, DrawerAccess::Read)
-            .await
-            .unwrap(),
-        BTreeSet::from([doc(1), doc(2), doc(4), doc(5), doc(12)])
-    );
-    // A `selfDoc` drawer reaches its own document, which need not carry an entry.
-    assert_eq!(
-        store
-            .matching_docs(
-                &Predicate::InDrawer {
-                    drawer_id: self_doc.clone(),
-                    transitive: false,
-                    at_least: DrawerAccess::Read,
-                },
-                &candidates,
-            )
-            .await
-            .unwrap(),
-        BTreeSet::from([doc(12)])
+            .unwrap()
+            .is_empty()
     );
     // The blob-worker shape: intersect the drawer anchor with a tag.
     assert_eq!(
@@ -1492,7 +1392,7 @@ async fn in_drawer_follows_the_reach_cte_with_and_without_transitivity() {
             store
                 .query_predicate(&Predicate::And {
                     clauses: vec![
-                        in_drawer(root.clone(), true, DrawerAccess::Read),
+                        in_drawer(&first),
                         Predicate::HasTag { tag: tag(NOTE) },
                     ],
                 })
@@ -1506,11 +1406,7 @@ async fn in_drawer_follows_the_reach_cte_with_and_without_transitivity() {
             .matching_docs(
                 &Predicate::And {
                     clauses: vec![
-                        Predicate::InDrawer {
-                            drawer_id: root,
-                            transitive: false,
-                            at_least: DrawerAccess::Read,
-                        },
+                        in_drawer(&first),
                         Predicate::Not {
                             inner: Box::new(Predicate::HasKey { key: key("a") }),
                         },
@@ -1520,7 +1416,27 @@ async fn in_drawer_follows_the_reach_cte_with_and_without_transitivity() {
             )
             .await
             .unwrap(),
-        BTreeSet::from([doc(2), doc(12)])
+        BTreeSet::from([doc(2)])
+    );
+    // A doc a drawer hides or listed once still has an entry there: that is what a poll uses to
+    // tell a move out of a drawer from a move that concerns another one.
+    assert_eq!(
+        store.listed_in(&[first.clone()], &candidates).await.unwrap(),
+        BTreeSet::from([doc(1), doc(2), doc(3), doc(4)])
+    );
+    assert_eq!(
+        store
+            .listed_in(&[second, doc(50)], &BTreeSet::from([doc(1), doc(4), doc(5)]))
+            .await
+            .unwrap(),
+        BTreeSet::from([doc(4), doc(5)])
+    );
+    assert!(
+        store
+            .listed_in(&[], &candidates)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 

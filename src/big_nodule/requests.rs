@@ -9,7 +9,6 @@
 use crate::state::Command;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::Uuid7;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Permbind;
@@ -84,11 +83,6 @@ pub(crate) struct RoutineUses {
     pub(crate) ungranted: BTreeMap<String, String>,
     /// Every `#net` permbind it takes.
     pub(crate) nets: Vec<NetUse>,
-    /// The access to a drawer this routine creates that its `#drawers` permbinds declare: the
-    /// most of `read`, `write` and `delete` it uses on a permbind that also declares `create`.
-    /// `None` for a routine that only creates, which declares no access to what it makes and so
-    /// is granted none.
-    pub(crate) create_access: Option<DrawerAccess>,
 }
 
 /// One `#net` permbind a routine takes, and whether the cartridge holds a matching `grant/net`.
@@ -124,22 +118,14 @@ impl MissingAuthorityLookup {
     }
 
     /// Reports that the routine holding the dispatch handle `capability` created `drawer` through
-    /// its own call, which the service's actor therefore owns (ADR 049 §6.1). Answers once the
-    /// runtime has written the cartridge's grant datum for it at the access the routine's
-    /// `#drawers` permbind declares, and re-minted the cartridge's handles to include it, so the
+    /// its own call, which the acting individual therefore owns (ADR 073). Answers once the
+    /// runtime has written the cartridge's grant datum for it at Admin, the level of an owner, and re-minted the cartridge's handles to include it, so the
     /// routine's next invocation reaches the drawer. `Ok(false)` when the service has shut down.
     pub async fn drawer_created(
         &self,
         context: &RequestContext,
-        capability: CapId,
         drawer: DrawerId,
     ) -> Result<bool, NodulesError> {
-        let access = self
-            .routines
-            .read()
-            .expect("routine uses lock")
-            .get(&capability)
-            .and_then(|uses| uses.create_access);
         let Some(commands) = self.commands.upgrade() else {
             return Ok(false);
         };
@@ -151,7 +137,6 @@ impl MissingAuthorityLookup {
                 context: context.clone(),
                 cartridge_id: self.cartridge_id.clone(),
                 drawer,
-                access,
                 reply,
             })
             .await

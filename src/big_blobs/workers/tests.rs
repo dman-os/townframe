@@ -8,7 +8,6 @@ use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::drawer::Drawer;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::query::Anchor;
 use futures::future::BoxFuture;
 use service_client_native_rs::InlineRoute;
@@ -133,7 +132,13 @@ impl Polls {
             .spawn(async move {
                 let capability = CapId::from_bytes([7; 16]);
                 if content {
-                    poll_drawer(docs, capability, queue, document, cancel.cancelled())
+                    poll_content(
+                        docs,
+                        watch::channel(capability).1,
+                        queue,
+                        policy,
+                        cancel.cancelled(),
+                    )
                         .await
                         .unwrap();
                 } else {
@@ -174,29 +179,15 @@ fn assert_request(request: &PollDatums, document: &DocId, content: bool, after: 
     );
     assert_eq!(request.after, after);
     if content {
-        assert_eq!(
-            request.predicate.anchors().unwrap(),
-            vec![Anchor::Drawer {
-                drawer_id: document.clone(),
-                at_least: DrawerAccess::Read,
-            }]
-        );
+        // Node-wide: the capability's drawers bound the answer, not the predicate.
+        assert_eq!(request.predicate.anchors().unwrap(), vec![]);
         assert_eq!(
             request.predicate,
-            Predicate::And {
-                clauses: vec![
-                    Predicate::InDrawer {
-                        drawer_id: document.clone(),
-                        transitive: false,
-                        at_least: DrawerAccess::Read,
-                    },
-                    Predicate::Or {
-                        clauses: blob_tags()
-                            .into_iter()
-                            .map(|tag| Predicate::HasTag { tag })
-                            .collect(),
-                    },
-                ],
+            Predicate::Or {
+                clauses: blob_tags()
+                    .into_iter()
+                    .map(|tag| Predicate::HasTag { tag })
+                    .collect(),
             }
         );
         assert_eq!(
@@ -302,7 +293,7 @@ async fn content_roots_and_inventory_polls_have_independent_durable_cursors() ->
     let mut progress = BTreeMap::new();
     for (index, (document, content)) in cases.iter().enumerate() {
         let source = if *content {
-            format!("poll:{document}")
+            CONTENT_SOURCE.to_owned()
         } else {
             format!("poll-document:{document}")
         };
@@ -387,7 +378,7 @@ async fn content_roots_and_inventory_polls_have_independent_durable_cursors() ->
         resumed.start(document.clone(), content);
         let call = resumed.next().await;
         let source = if content {
-            format!("poll:{document}")
+            CONTENT_SOURCE.to_owned()
         } else {
             format!("poll-document:{document}")
         };
@@ -491,96 +482,7 @@ async fn refused_metadata_mint_preserves_cursor_and_retries_on_policy_change() -
     Ok(())
 }
 
-/// A roster write on a drawer doc names the one member whose membership moved, so its poll
-/// enqueues that member alone. Enqueueing the drawer instead fanned out to every member
-/// (`enqueue_root_members`), and each note created re-reconciled every note already in the
-/// drawer. A page carries only the rows that changed, so each `drawerDocEntry` row enqueues the
-/// member it names and any row no entry localizes (here the descriptor) enqueues the drawer
-/// itself. A parked drawer stays parked through member-only pages, so its next rearm reaches
-/// everyone.
-#[tokio::test]
-async fn roster_entries_on_a_polled_drawer_enqueue_only_the_member_they_name() -> Res<()> {
-    let sql = SqliteRuntime::new(Default::default()).ephemeral(&[])?;
-    let mut polls = Polls::new(sql).await?;
-    let drawer = DocId::new([1; 32]);
-    let settled = DocId::new([2; 32]);
-    let entered = DocId::new([3; 32]);
-    let descriptor = DatumKey::from_text(Drawer::ID, "main")?;
-    let entry = |doc: &DocId| DatumKey::from_text(DrawerDocEntry::ID, doc.to_string());
-    let present = ObservedDatum::Present {
-        doc_heads: Vec::new(),
-        version: DatumVersion::default(),
-    };
-    let removed = ObservedDatum::Removed {
-        doc_heads: None,
-        version: DatumVersion::default(),
-    };
-    let cases = [
-        // The first rows of a fresh task: the descriptor stales the drawer, the entry its member.
-        (
-            vec![
-                (descriptor.clone(), present.clone()),
-                (entry(&settled)?, present.clone()),
-            ],
-            BTreeSet::from([drawer.clone(), settled.clone()]),
-        ),
-        // A doc enters: only it, not the settled member nor the parked drawer.
-        (
-            vec![(entry(&entered)?, present.clone())],
-            BTreeSet::from([entered.clone()]),
-        ),
-        // A doc leaves: only it.
-        (
-            vec![(entry(&settled)?, removed)],
-            BTreeSet::from([settled.clone()]),
-        ),
-        // The descriptor moves every member's target: the drawer, to fan out.
-        (
-            vec![(descriptor.clone(), present)],
-            BTreeSet::from([drawer.clone()]),
-        ),
-    ];
-    polls.start(drawer.clone(), false);
-    let mut call = polls.next().await;
-    for (through, (rows, stale)) in (1..).zip(cases) {
-        assert_request(&call.request, &drawer, false, through - 1);
-        call.reply
-            .send(Ok(DatumPage {
-                events: rows
-                    .into_iter()
-                    .map(|(datum_key, datum)| DatumEvent::Datum {
-                        revision: through,
-                        doc_id: drawer.clone(),
-                        datum_key,
-                        datum,
-                    })
-                    .collect(),
-                through,
-                caught_up: true,
-            }))
-            .unwrap();
-        call = polls.next().await;
-        let mut queued_docs = BTreeSet::new();
-        while let Some((queued, generation)) = polls.queue.next().await? {
-            polls
-                .queue
-                .finish(&queued, generation, queued == drawer)
-                .await?;
-            queued_docs.insert(queued);
-        }
-        assert_eq!(queued_docs, stale);
-    }
-    polls
-        .queue
-        .ingest("availability", 1, BTreeSet::new(), true)
-        .await?;
-    assert_eq!(polls.queue.next().await?.unwrap().0, drawer);
-    polls.stop.stop().await;
-    drop(call);
-    Ok(())
-}
-
-/// Serves `ReadDatums` for the member doc: `Denied` until `arrived` is set (the roster names the
+/// Serves `ReadDatums` for the member doc: `Denied` until `arrived` is set (the listing names the
 /// member before its content syncs in), then an empty datum set. `denied` and `served` are
 /// notified for each read of the matching outcome.
 struct MemberDocs {
@@ -614,44 +516,16 @@ impl InlineRoute<DocsProtocol> for MemberDocs {
     }
 }
 
-/// A drawer roster names a member doc whose content has not synced in: the worker reads it
-/// `Denied` and parks it. Nothing the roster poll or the policy stream publishes changes when
+/// A drawer lists a member doc whose content has not synced in: the worker reads it
+/// `Denied` and parks it. Nothing the drawer poll or the policy stream publishes changes when
 /// the content lands, only the repo's Automerge frontier does, so the worker must wake the
 /// parked member from that stream.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materializes() -> Res<()>
 {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let (repo, repo_stop) = big_repo::BigRepo::boot(big_repo::Config {
-        node_identity_seed: [126; 32],
-        storage: big_repo::Storage::memory(&runtime).unwrap(),
-        scope_key: "workers-materialization-wake".into(),
-        hidden_parts: Default::default(),
-        automerge_frontier_group_scope: Default::default(),
-        causal_checkpoint_group_scope: Default::default(),
-        group_part_group_scope: Default::default(),
-    })
-    .await?;
+    let hive = crate::test_hive::TestHive::open(&runtime, 126).await;
     let sql = runtime.ephemeral(&[])?;
-    // The worker consults the drawer tables to tell a root drawer from a member doc.
-    sql.apply_migrations(
-        "test_drawers",
-        &[
-            sqlite_rs::Migration {
-                version: 1,
-                name: "drawers",
-                sql: include_str!("../../big_cabinet/drawer/sqlite/migrations/001_drawers.sql"),
-            },
-            sqlite_rs::Migration {
-                version: 2,
-                name: "metadata",
-                sql: include_str!(
-                    "../../big_cabinet/drawer/sqlite/migrations/003_meta_doc_roots.sql"
-                ),
-            },
-        ],
-    )
-    .await?;
     let (blobs, blobs_stop) = crate::boot(crate::Config {
         upload_hold_grace: None,
         storage: crate::Storage::memory().unwrap(),
@@ -675,7 +549,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::clone(&docs_stub),
         CallOrigin::LocalNode,
     ));
-    let parts: SharedPartStore = Arc::new(big_sync::MemoryPartStore::new());
+    let parts = hive.parts(&runtime, sql.clone()).await;
     let queue = WorkQueue::new(sql.clone()).await?;
     sql.apply_migrations(
         sqlite::queries::MIGRATION_TABLE,
@@ -693,13 +567,13 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         docs.clone(),
         metadata.clone(),
         Arc::new(|_| Box::pin(async { Ok(false) })),
-        Arc::clone(&parts),
+        parts.clone(),
     )
     .await?;
-    let capability = CapId::from_bytes([7; 16]);
+    let capability = watch::channel(CapId::from_bytes([7; 16])).1;
     let adapter = DocumentBlobs::new(
         docs.clone(),
-        capability,
+        capability.clone(),
         blobs.service.store().clone(),
         Arc::clone(&blobs.service.provider),
         blobs.service.roots.clone(),
@@ -707,8 +581,9 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     let (mirrors, mirrors_stop) = crate::admission::InventoryMirrors::boot(
         sql.clone(),
         Arc::clone(&blobs.service),
-        Arc::clone(&parts),
-        Arc::clone(&repo),
+        parts.clone(),
+        Arc::clone(&hive.hive),
+        hive.acting,
         queue.clone(),
     )
     .await?;
@@ -717,14 +592,13 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     spawn_worker(
         &tasks,
         WorkerParts {
-            repo: Arc::clone(&repo),
+            hive: Arc::clone(&hive.hive),
             sql: sql.clone(),
             service: Arc::clone(&blobs.service),
             docs,
             capability,
             metadata,
             mirrors,
-            observe_metadata: Arc::new(|_| panic!("the member is not a root drawer")),
             policy: policy_rx,
         },
         queue.clone(),
@@ -733,13 +607,16 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         projection,
     );
 
-    // The member doc exists in the repo (the roster names it) but its datums are not readable.
-    let mut member = automerge::Automerge::new();
-    let mut transaction = member.transaction();
-    automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "seed", true)?;
-    transaction.commit();
-    let handle = repo.create_doc(member).await?;
-    let member = big_repo::automerge_doc_obj_id(handle.document_id());
+    // The member doc exists in the repo (the drawer lists it) but its datums are not readable.
+    let member = hive.create_doc().await;
+    let handle = hive
+        .hive
+        .get_doc(
+            hive.who,
+            &big_cabinet::hive::document_id(&member)?,
+            big_hive::OpenOptions::default(),
+        )
+        .await?;
     queue.enqueue(&member).await?;
 
     // Only once the worker has been refused the read does the content land, so the member is
@@ -750,25 +627,19 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     docs_stub
         .arrived
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    handle
-        .with_document(|doc| {
-            let mut transaction = doc.transaction();
-            automerge::transaction::Transactable::put(
-                &mut transaction,
-                automerge::ROOT,
-                "content",
-                true,
-            )
-            .unwrap();
-            transaction.commit();
-        })
-        .await?;
+    let mut fork = handle.read(|doc| doc.fork()).await.unwrap();
+    let before = fork.clone();
+    let mut transaction = fork.transaction();
+    automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "content", true)?;
+    transaction.commit();
+    handle.ingest(before.get_changes_added(&fork)).await.unwrap();
     docs_stub.served.notified().await;
 
     stop.stop().await;
     mirrors_stop.stop().await;
     blobs_stop.stop().await;
-    repo_stop.stop().await?;
+    drop(handle);
+    hive.shutdown().await;
     drop(policy);
     Ok(())
 }

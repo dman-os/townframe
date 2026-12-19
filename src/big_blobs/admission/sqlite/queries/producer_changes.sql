@@ -3,7 +3,7 @@
 -- returns: digest String
 WITH desired AS (
     SELECT digest
-         , json_array(doc_id, drawer_id, root, name) AS owner
+         , json_array(doc_id, drawer_id, name) AS owner
       FROM big_blobs_writer_claims
      WHERE inventory_id = :inventory_id
 )

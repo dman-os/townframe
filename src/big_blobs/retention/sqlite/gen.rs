@@ -7,31 +7,25 @@ pub const MIGRATION_TABLE: &str = "_big_blobs_retention_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_representation_retention.sql", sql: include_str!("migrations/001_representation_retention.sql") },
     Migration { version: 2, name: "002_root_aware_writer_targets.sql", sql: include_str!("migrations/002_root_aware_writer_targets.sql") },
+    Migration { version: 3, name: "003_drop_sensitive_root.sql", sql: include_str!("migrations/003_drop_sensitive_root.sql") },
 ];
-
-pub const ADMITTED_META_DOC_SQL: &str = include_str!("queries/admitted_meta_doc.sql");
-pub async fn admitted_meta_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String, root: String, kind: String, name: String, doc_id: String) -> SqlResult<Vec<i64>> {
-    let set = db.query(ADMITTED_META_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
-    set.all()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CandidateTargetsRow {
     pub drawer_id: String,
-    pub root: String,
     pub name: String,
     pub doc_id: String,
 }
 impl crate::sqlite_rs_alias::FromRow for CandidateTargetsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(CandidateTargetsRow { drawer_id: row.get::<String>("drawer_id")?, root: row.get::<String>("root")?, name: row.get::<String>("name")?, doc_id: row.get::<String>("doc_id")? })
+        row.require_width(3)?;
+        Ok(CandidateTargetsRow { drawer_id: row.get::<String>("drawer_id")?, name: row.get::<String>("name")?, doc_id: row.get::<String>("doc_id")? })
     }
 }
 
 pub const CANDIDATE_TARGETS_SQL: &str = include_str!("queries/candidate_targets.sql");
-pub async fn candidate_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, inventory_kind: String) -> SqlResult<Vec<CandidateTargetsRow>> {
-    let set = db.query(CANDIDATE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(inventory_kind)]).await?;
+pub async fn candidate_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<CandidateTargetsRow>> {
+    let set = db.query(CANDIDATE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
     set.all()
 }
 
@@ -48,8 +42,8 @@ pub async fn claim_lengths(db: &impl crate::sqlite_rs_alias::QueryExecutor, inve
 }
 
 pub const DELETE_CLAIMS_SQL: &str = include_str!("queries/delete_claims.sql");
-pub async fn delete_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DELETE_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
+pub async fn delete_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
 }
 
 pub const DELETE_RETENTION_DOC_SQL: &str = include_str!("queries/delete_retention_doc.sql");
@@ -63,8 +57,8 @@ pub async fn delete_retention_effect(db: &impl crate::sqlite_rs_alias::Executor,
 }
 
 pub const DELETE_TARGETS_SQL: &str = include_str!("queries/delete_targets.sql");
-pub async fn delete_targets(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DELETE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
+pub async fn delete_targets(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
 }
 
 pub const DELETE_WRITER_EFFECT_SQL: &str = include_str!("queries/delete_writer_effect.sql");
@@ -85,18 +79,13 @@ pub async fn effect_digests(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> 
 
 pub const INSERT_CLAIM_SQL: &str = include_str!("queries/insert_claim.sql");
 #[allow(clippy::too_many_arguments)]
-pub async fn insert_claim(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String, inventory_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_CLAIM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
+pub async fn insert_claim(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String, inventory_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_CLAIM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
 
 pub const INSERT_CLAIMS_FROM_RETENTION_SQL: &str = include_str!("queries/insert_claims_from_retention.sql");
-pub async fn insert_claims_from_retention(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String, inventory_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_CLAIMS_FROM_RETENTION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await
-}
-
-pub const INSERT_RETENTION_CIPHER_SQL: &str = include_str!("queries/insert_retention_cipher.sql");
-pub async fn insert_retention_cipher(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, length_octets: i64, root: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_RETENTION_CIPHER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets), crate::sqlite_rs_alias::IntoValue::into_value(root)]).await
+pub async fn insert_claims_from_retention(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String, inventory_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_CLAIMS_FROM_RETENTION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await
 }
 
 pub const INSERT_RETENTION_PIN_SQL: &str = include_str!("queries/insert_retention_pin.sql");
@@ -104,19 +93,24 @@ pub async fn insert_retention_pin(db: &impl crate::sqlite_rs_alias::Executor, do
     db.execute(INSERT_RETENTION_PIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
 
+pub const INSERT_RETENTION_PLAINTEXT_SQL: &str = include_str!("queries/insert_retention_plaintext.sql");
+pub async fn insert_retention_plaintext(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_RETENTION_PLAINTEXT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
+}
+
 pub const INSERT_RETENTION_PLAIN_SQL: &str = include_str!("queries/insert_retention_plain.sql");
-pub async fn insert_retention_plain(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, plaintext: String, length_octets: i64, root: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_RETENTION_PLAIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(plaintext), crate::sqlite_rs_alias::IntoValue::into_value(length_octets), crate::sqlite_rs_alias::IntoValue::into_value(root)]).await
+pub async fn insert_retention_plain(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, plaintext: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_RETENTION_PLAIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(plaintext), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
 
 pub const INSERT_TARGET_SQL: &str = include_str!("queries/insert_target.sql");
-pub async fn insert_target(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String, inventory_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_TARGET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await
+pub async fn insert_target(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String, inventory_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_TARGET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await
 }
 
 pub const IS_INVENTORY_SQL: &str = include_str!("queries/is_inventory.sql");
-pub async fn is_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, inventory_kind: String) -> SqlResult<Vec<i64>> {
-    let set = db.query(IS_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(inventory_kind)]).await?;
+pub async fn is_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<i64>> {
+    let set = db.query(IS_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
     set.all()
 }
 
@@ -160,31 +154,13 @@ pub async fn retention_effects_for_doc(db: &impl crate::sqlite_rs_alias::Executo
 }
 
 pub const RETENTION_EFFECTS_FROM_CLAIMS_SQL: &str = include_str!("queries/retention_effects_from_claims.sql");
-pub async fn retention_effects_from_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(RETENTION_EFFECTS_FROM_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
+pub async fn retention_effects_from_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RETENTION_EFFECTS_FROM_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
 }
 
 pub const RETENTION_FOR_DOC_SQL: &str = include_str!("queries/retention_for_doc.sql");
 pub async fn retention_for_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<String>> {
     let set = db.query(RETENTION_FOR_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RetentionPinsRow {
-    pub digest: String,
-    pub length_octets: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for RetentionPinsRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(RetentionPinsRow { digest: row.get::<String>("digest")?, length_octets: row.get::<i64>("length_octets")? })
-    }
-}
-
-pub const RETENTION_PINS_SQL: &str = include_str!("queries/retention_pins.sql");
-pub async fn retention_pins(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, root: String) -> SqlResult<Vec<RetentionPinsRow>> {
-    let set = db.query(RETENTION_PINS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(root)]).await?;
     set.all()
 }
 
@@ -201,8 +177,14 @@ impl crate::sqlite_rs_alias::FromRow for TargetClaimsRow {
 }
 
 pub const TARGET_CLAIMS_SQL: &str = include_str!("queries/target_claims.sql");
-pub async fn target_claims(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<Vec<TargetClaimsRow>> {
-    let set = db.query(TARGET_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+pub async fn target_claims(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String) -> SqlResult<Vec<TargetClaimsRow>> {
+    let set = db.query(TARGET_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+    set.all()
+}
+
+pub const TARGET_CURRENT_SQL: &str = include_str!("queries/target_current.sql");
+pub async fn target_current(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String, inventory_id: String) -> SqlResult<Vec<i64>> {
+    let set = db.query(TARGET_CURRENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await?;
     set.all()
 }
 
@@ -219,8 +201,8 @@ impl crate::sqlite_rs_alias::FromRow for TargetRetentionRow {
 }
 
 pub const TARGET_RETENTION_SQL: &str = include_str!("queries/target_retention.sql");
-pub async fn target_retention(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, root: String) -> SqlResult<Vec<TargetRetentionRow>> {
-    let set = db.query(TARGET_RETENTION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(root)]).await?;
+pub async fn target_retention(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<TargetRetentionRow>> {
+    let set = db.query(TARGET_RETENTION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
     set.all()
 }
 
@@ -237,8 +219,8 @@ impl crate::sqlite_rs_alias::FromRow for WriterClaimPinsRow {
 }
 
 pub const WRITER_CLAIM_PINS_SQL: &str = include_str!("queries/writer_claim_pins.sql");
-pub async fn writer_claim_pins(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<Vec<WriterClaimPinsRow>> {
-    let set = db.query(WRITER_CLAIM_PINS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+pub async fn writer_claim_pins(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String) -> SqlResult<Vec<WriterClaimPinsRow>> {
+    let set = db.query(WRITER_CLAIM_PINS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
     set.all()
 }
 
@@ -246,14 +228,13 @@ pub async fn writer_claim_pins(db: &impl crate::sqlite_rs_alias::QueryExecutor, 
 pub struct WriterClaimsByDigestRow {
     pub doc_id: String,
     pub drawer_id: String,
-    pub root: String,
     pub name: String,
     pub inventory_id: String,
 }
 impl crate::sqlite_rs_alias::FromRow for WriterClaimsByDigestRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(5)?;
-        Ok(WriterClaimsByDigestRow { doc_id: row.get::<String>("doc_id")?, drawer_id: row.get::<String>("drawer_id")?, root: row.get::<String>("root")?, name: row.get::<String>("name")?, inventory_id: row.get::<String>("inventory_id")? })
+        row.require_width(4)?;
+        Ok(WriterClaimsByDigestRow { doc_id: row.get::<String>("doc_id")?, drawer_id: row.get::<String>("drawer_id")?, name: row.get::<String>("name")?, inventory_id: row.get::<String>("inventory_id")? })
     }
 }
 
@@ -288,18 +269,18 @@ pub async fn writer_effects_by_digest(db: &impl crate::sqlite_rs_alias::QueryExe
 }
 
 pub const WRITER_EFFECTS_FROM_CLAIMS_SQL: &str = include_str!("queries/writer_effects_from_claims.sql");
-pub async fn writer_effects_from_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(WRITER_EFFECTS_FROM_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
+pub async fn writer_effects_from_claims(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(WRITER_EFFECTS_FROM_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
 }
 
 pub const WRITER_TARGET_BY_KEY_SQL: &str = include_str!("queries/writer_target_by_key.sql");
-pub async fn writer_target_by_key(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<Vec<String>> {
-    let set = db.query(WRITER_TARGET_BY_KEY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+pub async fn writer_target_by_key(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String) -> SqlResult<Vec<String>> {
+    let set = db.query(WRITER_TARGET_BY_KEY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
     set.all()
 }
 
 pub const WRITER_TARGET_INVENTORY_SQL: &str = include_str!("queries/writer_target_inventory.sql");
-pub async fn writer_target_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<Option<String>> {
-    let set = db.query(WRITER_TARGET_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+pub async fn writer_target_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String) -> SqlResult<Option<String>> {
+    let set = db.query(WRITER_TARGET_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
     set.optional()
 }

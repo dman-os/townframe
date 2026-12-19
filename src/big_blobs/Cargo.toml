@@ -15,8 +15,14 @@ path = "lib.rs"
 big_blobs_core.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
-big_repo.workspace = true
-big_sync.workspace = true
+big_automata.workspace = true
+big_automata_rpc_core.workspace = true
+big_automata_sqlite.workspace = true
+big_hive.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
+keyed_frontier_sqlite.workspace = true
 big_sync_core.workspace = true
 method_core.workspace = true
 service_client_native_rs.workspace = true
@@ -54,6 +60,9 @@ tempfile.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+keyhive_sqlite.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
 subduction_iroh.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

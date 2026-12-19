@@ -1,4 +1,4 @@
-use big_sync_core::ObjKey;
+use big_automata_rpc_core::ObjKey;
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;
@@ -33,7 +33,7 @@ pub struct BlobIdDecodeError;
 
 impl From<BlobId> for ObjKey {
     fn from(blob_id: BlobId) -> Self {
-        Self::new(blob_id.0)
+        Self::new(&blob_id.0)
     }
 }
 

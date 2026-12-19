@@ -3,6 +3,6 @@
 INSERT INTO big_blobs_producer_claims (inventory_id, digest, owner)
 SELECT inventory_id
      , digest
-     , json_array(doc_id, drawer_id, root, name)
+     , json_array(doc_id, drawer_id, name)
   FROM big_blobs_writer_claims
  WHERE inventory_id = :inventory_id

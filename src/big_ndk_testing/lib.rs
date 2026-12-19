@@ -118,11 +118,7 @@ impl TestNodeBuilder {
         let secrets = secrets().await;
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
         let sql = runtime.ephemeral(&[]).expect("an ephemeral database");
-        let config = config(
-            secrets,
-            sql,
-            big_repo::Storage::memory(&runtime).expect("in-memory repo storage"),
-        );
+        let config = config(secrets, sql);
         let hosting = Arc::new(OnceLock::new());
         let (node, stop) = BigNode::boot_with(config, {
             let hosting = Arc::clone(&hosting);
@@ -425,21 +421,17 @@ async fn secrets() -> Arc<SecretStore> {
     Arc::new(SecretStore::boot_with_store(keyring).await.unwrap())
 }
 
-fn config(secrets: Arc<SecretStore>, sql: Database, storage: big_repo::Storage) -> Config {
+fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
     Config {
-        repo: big_repo::Config {
-            node_identity_seed: [47; 32],
-            storage,
-            scope_key: "big-ndk-testing".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        },
+        identity_seed: [47; 32],
+        hive: Default::default(),
         sql,
         schemas: Arc::new(SchemaRepo::open([]).expect("an empty schema repo")),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
+        blob_parts: sqlite_rs::SqliteRuntime::new(Default::default())
+            .ephemeral(&[])
+            .expect("an in-memory database"),
         blob_storage: big_blobs::Storage::memory().unwrap(),
         listeners: Default::default(),
         peers: None,

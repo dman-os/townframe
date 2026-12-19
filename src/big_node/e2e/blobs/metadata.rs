@@ -79,7 +79,6 @@ async fn metadata_issuer_mints_only_requested_documents_without_root_or_content_
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();

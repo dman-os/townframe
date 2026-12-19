@@ -238,7 +238,6 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
     let mut cfg = config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None).unwrap(),
     );
     cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
         .await
@@ -379,7 +378,6 @@ async fn named_inventory_distribution_is_root_scoped_and_survives_restart() {
     let mut cfg = config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None).unwrap(),
     );
     cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
         .await
@@ -414,7 +412,6 @@ async fn self_doc_child_uses_containing_drawer_inventories() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -678,7 +675,6 @@ async fn put_blob_keeps_independent_durable_standalone_holds() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -702,7 +698,6 @@ async fn a_document_retaining_a_put_blobs_bytes_releases_its_upload_holds() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -771,7 +766,6 @@ async fn blob_capabilities_bound_ranges_and_revocation() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -883,7 +877,6 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
     let mut cfg = config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None).unwrap(),
     );
     cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
         .await
@@ -913,7 +906,6 @@ async fn filesystem_store_has_one_owner_and_reopens_with_bytes() {
     let mut cfg = config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None).unwrap(),
     );
     cfg.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
         .await
@@ -941,7 +933,6 @@ async fn the_operator_stores_and_reads_a_file_over_the_socket_as_raw_bytes() {
     let mut cfg = config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.listeners = super::listeners::unix(&socket);
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
@@ -1064,7 +1055,6 @@ async fn a_blobs_handle_presented_by_an_actor_it_is_not_bound_to_cannot_mint() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -1129,7 +1119,6 @@ async fn a_blobs_handle_named_in_the_body_narrows_and_never_widens() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -1201,7 +1190,6 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -1364,7 +1352,6 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();

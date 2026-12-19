@@ -15,7 +15,7 @@ use super::harness::Cluster;
 use super::harness::SharedDrawer;
 use super::harness::Topology;
 use big_cabinet_core::DocId;
-use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::views::MemberLevel;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -115,7 +115,7 @@ impl Run {
             .collect();
         let node = self.pick(&outsiders)?;
         self.cluster
-            .admit(OWNER, node, &self.drawer.id, DrawerAccess::Write)
+            .admit(OWNER, node, &self.drawer, MemberLevel::Edit)
             .await;
         self.members.insert(node);
         Some(format!("{} admits {}", NODES[OWNER], NODES[node]))
@@ -190,7 +190,7 @@ impl Run {
         for node in 0..NODES.len() {
             if self.members.insert(node) {
                 self.cluster
-                    .admit(OWNER, node, &self.drawer.id, DrawerAccess::Write)
+                    .admit(OWNER, node, &self.drawer, MemberLevel::Edit)
                     .await;
             }
         }

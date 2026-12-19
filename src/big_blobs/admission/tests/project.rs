@@ -1,6 +1,5 @@
 use super::*;
 use crate::admission::project::*;
-use automerge::transaction::Transactable;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
@@ -26,22 +25,13 @@ struct Harness {
     projection: Projection,
     admission: Admission,
     stop: StopToken,
-    repo_stop: big_repo::BigRepoStopToken,
+    hive: crate::test_hive::TestHive,
 }
 
 impl Harness {
     async fn boot() -> Res<Self> {
         let runtime = Arc::new(sqlite_rs::SqliteRuntime::new(Default::default()));
-        let (repo, repo_stop) = big_repo::BigRepo::boot(big_repo::Config {
-            node_identity_seed: [92; 32],
-            storage: big_repo::Storage::memory(&runtime).unwrap(),
-            scope_key: "admission-projection".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await?;
+        let hive = crate::test_hive::TestHive::open(&runtime, 92).await;
         let (blobs, blobs_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
@@ -60,26 +50,18 @@ impl Harness {
         Ok(Self {
             projection: Projection {
                 service: blobs.service,
-                parts: Arc::new(big_sync::MemoryPartStore::new()),
-                repo,
+                parts: hive.parts(&runtime, runtime.ephemeral(&[])?).await,
+                hive: Arc::clone(&hive.hive),
+                acting: hive.acting,
             },
             admission,
             stop: admission_stop.then(blobs_stop),
-            repo_stop,
+            hive,
         })
     }
 
     async fn inventory(&self) -> Res<DocId> {
-        let mut document = automerge::Automerge::new();
-        let mut transaction = document.transaction();
-        transaction.put(automerge::ROOT, "fixture", true)?;
-        transaction.commit();
-        Ok(self
-            .projection
-            .repo
-            .create_doc(document)
-            .await?
-            .document_id())
+        Ok(self.hive.create_doc().await)
     }
 
     async fn pin(&self, inventory: &DocId, digest: BlobId, length: u64) -> Res<()> {
@@ -117,7 +99,7 @@ async fn cached_bytes_do_not_publish_until_physical_bytes_exist() -> Res<()> {
     harness.apply(&inventory, digest).await?;
     let part = crate::workers::inventory_part(&inventory);
     assert_eq!(
-        harness.projection.parts.member_count(part.clone()).await?,
+        harness.projection.parts.member_count(&part).await?,
         0
     );
     assert!(
@@ -136,9 +118,9 @@ async fn cached_bytes_do_not_publish_until_physical_bytes_exist() -> Res<()> {
         ))]))
         .await?;
     harness.apply(&inventory, digest).await?;
-    assert_eq!(harness.projection.parts.member_count(part).await?, 1);
+    assert_eq!(harness.projection.parts.member_count(&part).await?, 1);
     harness.stop.stop().await;
-    harness.repo_stop.stop().await?;
+    harness.hive.shutdown().await;
     Ok(())
 }
 
@@ -156,7 +138,7 @@ async fn same_digest_keeps_inventory_admission_and_quarantine_independent() -> R
         .await?;
     let info = upload.info.clone();
     let digest = info.blob_id;
-    let peer = PeerKey::new([94; 32]);
+    let peer = PeerKey::new(&[94; 32]);
     for inventory in [&first, &second] {
         harness.admission.select(inventory, "root", true).await?;
         harness.pin(inventory, digest, info.length_octets).await?;
@@ -206,7 +188,7 @@ async fn same_digest_keeps_inventory_admission_and_quarantine_independent() -> R
     );
     assert!(harness.projection.service.stat(&digest).await?.is_some());
     harness.stop.stop().await;
-    harness.repo_stop.stop().await?;
+    harness.hive.shutdown().await;
     Ok(())
 }
 
@@ -252,7 +234,7 @@ async fn publication_rechecks_live_inventory_access_instead_of_cached_authority(
             .is_empty()
     );
     harness.stop.stop().await;
-    harness.repo_stop.stop().await?;
+    harness.hive.shutdown().await;
     Ok(())
 }
 
@@ -297,7 +279,7 @@ async fn virtual_publication_requires_provider_and_physical_plaintext_dependency
         harness
             .projection
             .parts
-            .member_count(crate::workers::inventory_part(&inventory))
+            .member_count(&crate::workers::inventory_part(&inventory))
             .await?,
         1
     );
@@ -313,7 +295,7 @@ async fn virtual_publication_requires_provider_and_physical_plaintext_dependency
             .is_empty()
     );
     harness.stop.stop().await;
-    harness.repo_stop.stop().await?;
+    harness.hive.shutdown().await;
     Ok(())
 }
 
@@ -334,7 +316,7 @@ async fn a_change_landing_during_a_decision_stays_dirty_for_the_next_round() -> 
     // A source reports the digest before that publish lands.
     harness
         .admission
-        .observe(&inventory, digest, &PeerKey::new([95; 32]), 1, true, None)
+        .observe(&inventory, digest, &PeerKey::new(&[95; 32]), 1, true, None)
         .await?;
     harness
         .projection
@@ -351,6 +333,6 @@ async fn a_change_landing_during_a_decision_stays_dirty_for_the_next_round() -> 
         .expect("the observed pair is still dirty");
     assert!(pending.2 > decided);
     harness.stop.stop().await;
-    harness.repo_stop.stop().await?;
+    harness.hive.shutdown().await;
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! The documents a cartridge's install is made of, beyond the node's own config document (ADR 044):
-//! the registry documents its pin names, and its cartridge config document in the shared config
+//! the registry documents its pin names, and its cartridge config document in the node's default
 //! drawer.
 //!
 //! [`CartridgeDocs`] reads a pinned version out of the registry document at the pin's heads, finds
@@ -9,17 +9,15 @@
 
 use crate::store;
 use big_cabinet::DatumStoreHandle;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::DocId;
-use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::ChangeHash;
-use big_cabinet_core::doc::CommandId;
-use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DocsError;
@@ -27,8 +25,8 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::StoreError;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::doc::WriteDatums;
+use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use big_cartridges_core::CartridgeId;
@@ -76,14 +74,15 @@ struct LoadedDoc {
 
 pub(crate) struct CartridgeDocs {
     docs: Client<DocsProtocol>,
-    /// Reads the registry's documents and reads, writes and creates documents in the shared config
+    /// Reads the registry's documents and reads, writes and creates documents in the node's default
     /// drawer.
     capability: CapId,
     /// The cartridges service that resolves a verified version's pinned payloads, and the read
     /// handle presented to it.
     cartridges: Client<CartridgesProtocol>,
     cartridges_authorization: Authorization,
-    shared_drawer: DrawerId,
+    /// The drawer the config documents live in: the acting individual's default drawer.
+    placement: Placement,
     loaded: BTreeMap<CartridgeId, LoadedDoc>,
     /// The document this node made or found for each cartridge, persisted (see
     /// [`store::config_docs`]).
@@ -104,7 +103,7 @@ impl CartridgeDocs {
         capability: CapId,
         cartridges: Client<CartridgesProtocol>,
         cartridges_authorization: Authorization,
-        shared_drawer: DrawerId,
+        placement: Placement,
         sql: Database,
         wake: Arc<Notify>,
         tasks: Spawner,
@@ -114,7 +113,7 @@ impl CartridgeDocs {
             capability,
             cartridges,
             cartridges_authorization,
-            shared_drawer,
+            placement,
             loaded: BTreeMap::new(),
             known: store::config_docs(&sql).await?,
             sql,
@@ -158,7 +157,7 @@ impl CartridgeDocs {
     }
 
     /// The config document an earlier install of `cartridge_id` left: the one this node made or
-    /// found before, else one in the shared config drawer (a sister's that synced in), found by
+    /// found before, else one in the default drawer (a sister's that synced in), found by
     /// its identity datum. The one with the lowest id when two were created before they met, as
     /// the registry picks among duplicates.
     pub(crate) async fn find(&mut self, cartridge_id: &CartridgeId) -> Res<Option<DocId>> {
@@ -180,16 +179,7 @@ impl CartridgeDocs {
 
     async fn scan(&self, cartridge_id: &CartridgeId) -> Res<Option<DocId>> {
         let tag = DatumTag::new(CartridgeConfigIdentity::ID).expect("the identity tag is valid");
-        let predicate = Predicate::And {
-            clauses: vec![
-                Predicate::InDrawer {
-                    drawer_id: self.shared_drawer.clone(),
-                    transitive: false,
-                    at_least: DrawerAccess::Read,
-                },
-                Predicate::HasTag { tag: tag.clone() },
-            ],
-        };
+        let predicate = Predicate::HasTag { tag: tag.clone() };
         let datums = DatumSelection::Of {
             tags: BTreeSet::from([tag]),
             keys: BTreeSet::new(),
@@ -223,8 +213,15 @@ impl CartridgeDocs {
                 break;
             }
         }
+        // The index answers which documents carry a config identity across the node; the drawer's
+        // listing says which of them are this node's.
+        let listed = self
+            .placement
+            .listed()
+            .await
+            .map_err(|error| NodulesError::Storage(error.to_string()))?;
         let identity = config_identity_key();
-        for doc_id in candidates {
+        for doc_id in candidates.into_iter().filter(|doc| listed.contains(doc)) {
             let mut read = self
                 .docs
                 .call(
@@ -251,30 +248,33 @@ impl CartridgeDocs {
         Ok(None)
     }
 
-    /// A new config document for `cartridge_id` in the shared config drawer, naming it.
+    /// A new config document for `cartridge_id` in the default drawer (owned), naming it. A crash
+    /// between the two steps leaves an empty listed document, which [`Self::scan`] never matches.
     pub(crate) async fn create(&mut self, cartridge_id: &CartridgeId) -> Res<DocId> {
-        let receipt = self
-            .docs
+        let doc = self
+            .placement
+            .create_doc()
+            .await
+            .map_err(|error| NodulesError::Storage(error.to_string()))?;
+        self.docs
             .call(
                 RequestContext::root(),
-                CreateDoc {
+                WriteDatums {
                     capability: self.capability,
-                    command: CommandId::try_from(format!(
-                        "cartridge-config/create/{}",
-                        Uuid7::new()
-                    ))
-                    .expect("a generated command id is within bounds"),
-                    placement: format!("drawer {}", self.shared_drawer),
-                    datums: BTreeMap::from([(
+                    command: None,
+                    doc_id: doc.clone(),
+                    mode: WriteMode::AtCurrent,
+                    set: BTreeMap::from([(
                         config_identity_key(),
                         json!({ "cartridge": cartridge_id.to_string() }),
                     )]),
+                    remove: BTreeSet::new(),
                 },
             )
             .await
             .map_err(crate::docs_error)?;
-        self.remember(cartridge_id, &receipt.doc_id).await?;
-        Ok(receipt.doc_id)
+        self.remember(cartridge_id, &doc).await?;
+        Ok(doc)
     }
 
     /// Reads each install's pinned version that the admission cache has no settled outcome for.

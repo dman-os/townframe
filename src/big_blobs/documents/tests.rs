@@ -232,7 +232,7 @@ impl Harness {
                 Arc::clone(&self.docs),
                 CallOrigin::LocalNode,
             )),
-            self.docs.capability,
+            tokio::sync::watch::channel(self.docs.capability).1,
             self.store.clone(),
             Arc::clone(&self.provider),
             self.roots.clone(),

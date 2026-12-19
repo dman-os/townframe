@@ -746,7 +746,25 @@ where
         };
         epochs.push((*head, *encrypted.group_secret_origin_hash.raw.as_bytes()));
     }
-    let due = uncovered_heads(&ops, &epochs);
+    let mut due = uncovered_heads(&ops, &epochs);
+    // Keyhive issues the CGKA add of a reader when the certificate is inserted, and only for
+    // documents the inserting replica holds, or as the preliminary of a member's write
+    // (`reconcile_before_writing`). A reader admitted by someone who had not yet received the
+    // document (a drawer's owner admits a member while a partitioned peer still holds the note
+    // it wrote) is in no CGKA group of it, `uncovered_heads` (which reasons about adds the graph
+    // holds) finds nothing due, and nothing else writes, so the reader would stay closed to the
+    // document for good. The checkpoint is that write: it is due, covering every head, while
+    // keyhive says a write would add someone. The set is keyhive's own (the one the write
+    // adds), so once the checkpoint's write has added them it is empty and the next ask is None.
+    if due.is_empty()
+        && !keyhive
+            .implied_cgka_adds(doc)
+            .await
+            .map_err(super::fault)?
+            .is_empty()
+    {
+        due = heads.iter().map(|(head, _)| *head).collect();
+    }
     if due.is_empty() {
         return Ok(None);
     }

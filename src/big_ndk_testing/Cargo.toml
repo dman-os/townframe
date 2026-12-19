@@ -23,7 +23,6 @@ big_nodule.workspace = true
 big_nodule_core.workspace = true
 big_nodule_wasm.workspace = true
 big_cartridges_core = { workspace = true, features = ["test-support"] }
-big_repo.workspace = true
 method_core.workspace = true
 secrets_rs.workspace = true
 service_client_core_rs.workspace = true
