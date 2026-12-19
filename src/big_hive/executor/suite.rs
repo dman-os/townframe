@@ -2,8 +2,8 @@
 //! one revision per plan, optimistic key-epoch validation, an interrupted write, and a
 //! differential against a naive in-memory model of all four stores over random plans.
 //!
-//! Everything runs on real SQLite databases. Faults are injected by [`flaky::Flaky`], a database
-//! handle that fails (or stops forever at) the n-th write statement of a transaction, whichever
+//! Everything runs on real SQLite databases. Faults are injected by [`sqlite_rs::FaultyDb`], a database
+//! handle that fails (or stops forever at) the n-th write statement, whichever
 //! store issues it.
 
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ mod arrivals;
 mod atomic;
 mod differential;
 mod epoch;
-pub(crate) mod flaky;
+pub(crate) mod exclusive;
 mod frontier;
 
 pub(crate) type Ref = [u8; 32];

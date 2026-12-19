@@ -5,4 +5,18 @@ await-holding-invalid-types = [
   { path = "generational_box::GenerationalRefMut", reason = "Write should not be held over an await point. This will cause any reads or writes to fail while the await is pending since the write borrow is still active." },
   "dioxus_signals::WriteLock",
   { path = "dioxus_signals::WriteLock", reason = "Write should not be held over an await point. This will cause any reads or writes to fail while the await is pending since the write borrow is still active." },
+  { path = "dashmap::mapref::one::MappedRef", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::one::MappedRefMut", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::one::Ref", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::one::RefMut", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::entry::Entry", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::multiple::RefMulti", reason = "potentially deadlocks" },
+  { path = "dashmap::mapref::multiple::RefMutMulti", reason = "potentially deadlocks" },
+  # The lint matches the type that is held, so it is the guard that is named: a ban on the lock type
+  # itself (`tokio::sync::Mutex`) never fires, because no code holds the lock across an await, only its guard.
+  { path = "tokio::sync::MutexGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::OwnedMutexGuard", reason = "potential futurelock" },
+  { path = "async_lock::MutexGuard", reason = "potential futurelock" },
+  { path = "async_lock::MutexGuardArc", reason = "potential futurelock" },
+  { path = "surelock::mutex::guard::MutexGuard", reason = "potentially deadlocks if held across await" },
 ]

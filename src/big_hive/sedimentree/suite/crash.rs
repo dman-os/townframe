@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
+use super::TestDb;
 use futures::executor::block_on;
-use sqlite_rs::Database;
 use sqlite_rs::MigrationState;
 
 use big_automata::rev::RevSource;
@@ -21,8 +21,8 @@ use crate::MIGRATION_TABLE;
 use crate::MIGRATIONS;
 use crate::sedimentree::Mutation;
 
-fn open_file(path: &Path) -> Database {
-    RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE)
+fn open_file(path: &Path) -> TestDb {
+    TestDb::new(RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE))
 }
 
 fn commit(head: u8, parents: &[u8]) -> Spec {

@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::error::Error;
@@ -104,6 +105,8 @@ use crate::translate::Genesis;
 use crate::translate::Write;
 
 pub(super) mod ops;
+pub(crate) mod sibling;
+pub(super) mod closure;
 use ops::Applied;
 use ops::Operation;
 
@@ -204,6 +207,64 @@ async fn report_closed<D, S, R>(
         listed_but_absent = ?listed.keys().map(|content_ref| hex_prefix(content_ref)).collect::<Vec<_>>(),
         "INSTR decrypt left items closed"
     );
+}
+
+/// What `register` needs from Keyline to name a run's membership events: the subject of the
+/// delegation each revocation among `reported` and `handed` revokes (by the revocation's digest,
+/// none if the set does not hold the delegation), and what the subject of each delegation or
+/// revocation reaches (whose readers its event moves). It runs before the run closes its
+/// `SharedTx`: the routed handle reads through the run's transaction only while the slot holds it,
+/// and once the slot is closed a read opens a snapshot of its own under the writer this task holds,
+/// which a backend with one connection (the browser) never grants. Read here it also sees a
+/// delegation this very run wrote.
+async fn membership_touched<D: SqliteDb>(
+    keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
+    reported: &[Event<Ref>],
+    handed: &[Event<Ref>],
+) -> Result<Touched, Fail> {
+    let mut touched = Touched::default();
+    for event in reported.iter().chain(handed) {
+        let subject = match event {
+            Event::Delegated(signed) => {
+                let (_, delegation): (Identifier, Delegation) =
+                    decode_stored::<_, std::convert::Infallible>(signed)
+                        .expect("keyhive reported a delegation it could decode");
+                delegation.subject
+            }
+            Event::Revoked(signed) => {
+                let (_, revocation): (
+                    Identifier,
+                    keyline::revocation::Revocation<ContentHeads<Ref>>,
+                ) = decode_stored::<_, std::convert::Infallible>(signed)
+                    .expect("keyhive reported a revocation it could decode");
+                let delegation =
+                    Keyline::<Sendable>::get(keyline, CertificateId::Delegation(revocation.revoke))
+                        .await
+                        .map_err(fault)?
+                        .value;
+                let Some(Certificate::Delegation(delegation)) = delegation else {
+                    continue;
+                };
+                let (_, delegation): (Identifier, Delegation) =
+                    decode_stored::<_, std::convert::Infallible>(&delegation)
+                        .expect("the set holds delegations it can decode");
+                touched.revoked.insert(event.digest(), delegation.subject);
+                delegation.subject
+            }
+            _ => continue,
+        };
+        if let std::collections::btree_map::Entry::Vacant(slot) = touched.reach.entry(subject) {
+            slot.insert(keyline.positive_reach_of(subject).await.map_err(fault)?);
+        }
+    }
+    Ok(touched)
+}
+
+/// What [`membership_touched`] read before the run closed its transaction.
+#[derive(Default)]
+struct Touched {
+    revoked: HashMap<Digest<Event<Ref>>, Identifier>,
+    reach: BTreeMap<Identifier, BTreeSet<Identifier>>,
 }
 
 /// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
@@ -409,6 +470,12 @@ impl Capture {
         self.events.clear().await;
     }
 
+    async fn drain_into(&self, reported: &mut Vec<Event<Ref>>) {
+        while let Some(event) = self.pop_earliest().await {
+            reported.push(event);
+        }
+    }
+
     fn take_secrets(&self) -> Vec<(ShareKey, ShareSecretKey)> {
         std::mem::take(&mut *self.secrets.lock().expect("never held across a panic"))
     }
@@ -480,6 +547,40 @@ struct Preparation {
 }
 
 /// What a locked run reports to the loop.
+/// A founded document is named to the hive in the operation that makes it, so what the run reports
+/// of it (that it is loaded, that its epoch and readers moved) is not missed; the name is kept once
+/// the commit lands. A founded group has no name to give, but its founder's standing is an access
+/// feed entry, so it joins `affected` too.
+fn name_founded(
+    named: &mut Cow<'_, BTreeMap<DocId, DocumentId>>,
+    found_doc: Option<DocId>,
+    founded: Option<Founded>,
+    affected: &mut BTreeSet<DocumentId>,
+) -> Option<(DocId, DocumentId)> {
+    let mut naming = None;
+    if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
+        named.to_mut().insert(doc, id);
+        affected.insert(id);
+        naming = Some((doc, id));
+    }
+    if let Some(Founded::Group { id }) = founded {
+        affected.insert(DocumentId::from(Identifier::from(id)));
+    }
+    naming
+}
+
+/// What a locked run is given ([`Hive::run`]): the op (or only a refill), every view the machines
+/// know, the ones that are the runner's, the transaction it writes into, and what the driver's
+/// sibling index holds. One value, so the loop's `Call` carries it boxed and stays small.
+pub(crate) struct RunInputs {
+    pub op: Option<LockedOp>,
+    pub refill: bool,
+    pub named: BTreeMap<DocId, DocumentId>,
+    pub mine: BTreeSet<DocId>,
+    pub attached: Attached,
+    pub index: sibling::Index,
+}
+
 pub(crate) struct Ran {
     pub report: Report,
     /// The documents whose epoch or readers the run moved (see [`Notice::EpochMoved`]).
@@ -490,6 +591,8 @@ pub(crate) struct Ran {
     pub founded: Option<Founded>,
     /// The name the founded document is known by, to keep once the commit lands.
     pub naming: Option<(DocId, DocumentId)>,
+    /// What the run leaves for the sibling index when its commit lands (local sibling sync).
+    pub landed: sibling::Landed,
 }
 
 /// What an encryption leaves for the commit that carries it, beside the machine's [`Prepared`]:
@@ -517,19 +620,25 @@ pub(crate) enum Decrypted {
 struct Events {
     next: EventId,
     subjects: BTreeMap<EventId, Identifier>,
+    /// What each event touches, for local sibling sync: its subject, and for a delegation or a
+    /// revocation everything the subject reaches positively (a CGKA operation touches its
+    /// document alone).
+    touch: BTreeMap<EventId, BTreeSet<Identifier>>,
     order: VecDeque<EventId>,
     cap: usize,
 }
 
 impl Events {
-    fn register(&mut self, subject: Identifier) -> EventId {
+    fn register(&mut self, subject: Identifier, touch: BTreeSet<Identifier>) -> EventId {
         self.next += 1;
         let id = self.next;
         self.subjects.insert(id, subject);
+        self.touch.insert(id, touch);
         self.order.push_back(id);
         while self.order.len() > self.cap {
             let oldest = self.order.pop_front().expect("over the cap, so not empty");
             self.subjects.remove(&oldest);
+            self.touch.remove(&oldest);
         }
         id
     }
@@ -611,6 +720,9 @@ struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng
     prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
+    /// Individuals whose instance was opened holding waiting events, until the driver asks for
+    /// them to be retried (local sibling sync).
+    reopened_pending: Vec<IndividualId>,
 }
 
 /// The keyhive instances of the hive (one per individual that is in use, opened when first
@@ -713,10 +825,12 @@ where
                 events: Events {
                     next: 0,
                     subjects: BTreeMap::new(),
+                    touch: BTreeMap::new(),
                     order: VecDeque::new(),
                     cap: event_memory,
                 },
                 locked: None,
+                reopened_pending: Vec::new(),
             }),
             shared_calls: AtomicUsize::new(0),
             exclusive: AtomicBool::new(false),
@@ -767,6 +881,7 @@ where
             "the embedder's key for an individual is that individual's"
         );
         let store = SqliteKeyhiveStore::new(self.db.clone(), who, keks);
+        closure::prune(self, who, &store).await?;
         let routed = store.routed(self.shared.clone());
         let capture = Capture::default();
         let sibling = self
@@ -802,7 +917,17 @@ where
             }
         }
         .map_err(fault)?;
-        let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
+        let persisted_pending: HashSet<_> =
+            keyhive.pending_event_hashes().await.into_iter().collect();
+        // an instance opened with waiting events replays them once (nothing else would until its
+        // next ingest, and what they wait for may have landed through a sibling meanwhile)
+        if !persisted_pending.is_empty() {
+            self.state
+                .lock()
+                .expect("never held across a panic")
+                .reopened_pending
+                .push(who);
+        }
         let inst = Arc::new(Inst {
             keyhive,
             capture,
@@ -1089,7 +1214,10 @@ where
         let mut state = self.state.lock().expect("never held across a panic");
         let events = ops
             .into_iter()
-            .map(|op_doc| state.events.register(op_doc.into()))
+            .map(|op_doc| {
+                let subject: Identifier = op_doc.into();
+                state.events.register(subject, BTreeSet::from([subject]))
+            })
             .collect();
         Ok((
             contents,
@@ -1413,7 +1541,7 @@ where
             .lock()
             .expect("never held across a panic")
             .events
-            .register(subject)
+            .register(subject, BTreeSet::from([subject]))
     }
 
     /// The individuals whose instance is open.
@@ -1613,15 +1741,9 @@ where
     /// transaction. `named` is every view the machines know (what the run's epoch and reader
     /// bookkeeping is over), and `mine` the ones that are `who`'s, which are the ones whose
     /// loaded-ness the report is about.
-    pub(crate) async fn run(
-        &self,
-        who: IndividualId,
-        op: Option<LockedOp>,
-        refill: bool,
-        named: &BTreeMap<DocId, DocumentId>,
-        mine: &BTreeSet<DocId>,
-        mut attached: Attached,
-    ) -> Result<Ran, Fail> {
+    pub(crate) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
+        let (op, refill, mut attached) = (inputs.op, inputs.refill, inputs.attached);
+        let (named, mine, index) = (&inputs.named, &inputs.mine, &inputs.index);
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
@@ -1640,6 +1762,7 @@ where
             .await
             .map_err(fault)?;
         let op = Operation::decode(op);
+        let op = closure::apply(self, who, &inst, op).await?;
         let found_doc = match &op {
             Operation::Found { doc, .. } => *doc,
             _ => None,
@@ -1671,19 +1794,8 @@ where
             handed_digests,
             founded,
         } = ops::apply(keyhive, op).await?;
-        // A founded document is named to the hive here, in the operation that makes it, so what the
-        // run reports of it (that it is loaded, that its epoch and readers moved) is not missed. The name is kept once the commit lands.
         let mut named = Cow::Borrowed(named);
-        let mut naming = None;
-        if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
-            named.to_mut().insert(doc, id);
-            affected.insert(id);
-            naming = Some((doc, id));
-        }
-        // a founded group has no name to give, but its founder's standing is an access feed entry
-        if let Some(Founded::Group { id }) = founded {
-            affected.insert(DocumentId::from(Identifier::from(id)));
-        }
+        let naming = name_founded(&mut named, found_doc, founded, &mut affected);
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
@@ -1698,16 +1810,17 @@ where
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
 
-        while let Some(event) = capture.pop_earliest().await {
-            reported.push(event);
-        }
+        capture.drain_into(&mut reported).await;
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
         let pending_events = keyhive.pending_events().await;
         let standing_after = self
             .standing_after(version_before, &affected, &standing_before)
             .await?;
+        let reach = sibling::rebuilt(self, version_before, index).await?;
         let hydrated = inst.loaded(&named, mine, found_doc).await;
+
+        let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
@@ -1756,7 +1869,8 @@ where
             return Err(Fail::Refused);
         }
 
-        let mut events = self.register(&durable).await?;
+        let landed = sibling::landed(reach, &pending_now, &durable);
+        let mut events = self.register(&durable, &touched);
         events.extend(genesis_events.into_iter().map(|event| (event, None)));
         let prekeys = keyhive.individual().prekeys().await.len();
         let mut state = self.state.lock().expect("never held across a panic");
@@ -1776,6 +1890,7 @@ where
             moved,
             founded,
             naming,
+            landed,
         })
     }
 
@@ -1947,7 +2062,11 @@ where
             ) => {
                 subjects.insert((*resource).into());
             }
-            Operation::Ingest { events, .. } => {
+            Operation::Ingest { .. } | Operation::Retry => {
+                let events: &[StaticEvent<Ref>] = match op {
+                    Operation::Ingest { events, .. } => events,
+                    _ => &[],
+                };
                 for event in events.iter().chain(&keyhive.pending_events().await) {
                     match event {
                         StaticEvent::Delegated(signed) => {
@@ -2091,10 +2210,11 @@ where
 
     /// Give each durable event the name the machine knows it by. Prekey events have none: they
     /// travel by the hub's keyhive round, not by notification.
-    async fn register(
+    fn register(
         &self,
         durable: &[(Event<Ref>, Option<SessionId>)],
-    ) -> Result<Vec<(EventId, Option<SessionId>)>, Fail> {
+        touched: &Touched,
+    ) -> Vec<(EventId, Option<SessionId>)> {
         let mut seen = HashSet::new();
         let mut named = Vec::new();
         for (event, from) in durable {
@@ -2109,42 +2229,25 @@ where
                             .expect("keyhive reported a delegation it could decode");
                     Some(delegation.subject)
                 }
-                Event::Revoked(signed) => {
-                    let (_, revocation): (
-                        Identifier,
-                        keyline::revocation::Revocation<ContentHeads<Ref>>,
-                    ) = decode_stored::<_, std::convert::Infallible>(signed)
-                        .expect("keyhive reported a revocation it could decode");
-                    match Keyline::<Sendable>::get(
-                        &self.routed_keyline,
-                        CertificateId::Delegation(revocation.revoke),
-                    )
-                    .await
-                    .map_err(fault)?
-                    .value
-                    {
-                        Some(Certificate::Delegation(delegation)) => {
-                            let (_, delegation): (Identifier, Delegation) =
-                                decode_stored::<_, std::convert::Infallible>(&delegation)
-                                    .expect("the set holds delegations it can decode");
-                            Some(delegation.subject)
-                        }
-                        _ => None,
-                    }
-                }
+                Event::Revoked(_) => touched.revoked.get(&event.digest()).copied(),
                 Event::PrekeysExpanded(_) | Event::PrekeyRotated(_) => None,
             };
             if let Some(subject) = subject {
+                // a membership event touches what its subject reaches too: who reads those moved
+                let mut touch = BTreeSet::from([subject]);
+                if matches!(event, Event::Delegated(_) | Event::Revoked(_)) {
+                    touch.extend(touched.reach[&subject].iter().copied());
+                }
                 let id = self
                     .state
                     .lock()
                     .expect("never held across a panic")
                     .events
-                    .register(subject);
+                    .register(subject, touch);
                 named.push((id, *from));
             }
         }
-        Ok(named)
+        named
     }
 
     /// The transaction lands.

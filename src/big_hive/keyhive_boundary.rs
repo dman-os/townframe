@@ -355,8 +355,12 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockedOp {
     Membership(Vec<u8>),
+    /// Keyhive events the peer on `from` sent. `peer` is that peer's key, which the closure filter
+    /// (`keyhive_driver::hive::closure`) needs to know whose prekey operations are the session's own;
+    /// the machine does not look at it.
     Ingest {
         from: SessionId,
+        peer: [u8; 32],
         events: Vec<u8>,
     },
     /// The contact card (a prekey operation in keyhive's `KH` frame) the peer on `from` sent, taken
@@ -373,6 +377,12 @@ pub enum LockedOp {
         doc: Option<DocId>,
         spec: Vec<u8>,
     },
+    /// Replay this instance's waiting events against what the rows hold now, handing in nothing:
+    /// the driver asks it of a sibling that holds waiting events when another individual's commit
+    /// may have brought what they wait for (local sibling sync), and of an instance that was
+    /// opened with some. No ticket and no source session. What it applies is told like any
+    /// ingest's.
+    Retry,
 }
 
 /// A locked operation was refused by keyhive or failed to commit. Nothing changed.
@@ -827,6 +837,29 @@ impl KeyhiveBoundary {
             ticket: Some(ticket),
             op: Some(op),
         });
+    }
+
+    /// Queue a [`LockedOp::Retry`], unless one is queued already. No answer.
+    pub fn retry_waiting(&mut self) {
+        if self.trapped {
+            return;
+        }
+        if self
+            .queue
+            .iter()
+            .any(|queued| matches!(queued.op, Some(LockedOp::Retry)))
+        {
+            return;
+        }
+        self.queue.push_back(Queued {
+            ticket: None,
+            op: Some(LockedOp::Retry),
+        });
+    }
+
+    /// Whether the machine has a session: a peer it may owe events to.
+    pub fn has_sessions(&self) -> bool {
+        !self.peers.is_empty()
     }
 
     /// Whether the contact card of the peer on `session` was taken: a [`LockedOp::ContactCard`] from
