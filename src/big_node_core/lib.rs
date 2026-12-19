@@ -297,6 +297,61 @@ impl CoreNode {
         Ok(self.drawers.drawers.realm_card(drawer).await?)
     }
 
+    /// [`CoreNode::realm_card`] in lowercase base32, matching
+    /// [`PreparedAdmission::card`](big_cabinet_core::drawer::service::PreparedAdmission::card).
+    pub async fn realm_card_base32(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> Res<String> {
+        Ok(peers::encode_contact_card(&self.realm_card(drawer).await?))
+    }
+
+    /// Introduces a peer's base32-encoded realm contact card to every individual of this node.
+    pub async fn introduce_realm_base32(&self, card: &str) -> Res<()> {
+        let peers = self
+            .peers
+            .as_ref()
+            .ok_or_else(|| eyre::eyre!("the node has no peers attachment"))?;
+        peers
+            .introduce_realm(peers::decode_contact_card(card)?)
+            .await
+    }
+
+    /// Welcomes the realm group `prepared` established on `peer_ticket` into `drawer`, introduces
+    /// its realm device card, and dials that realm device from this node's realm device in
+    /// `drawer`.
+    pub async fn welcome_prepared_realm(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+        peer_ticket: &str,
+        prepared: &big_cabinet_core::drawer::service::PreparedAdmission,
+    ) -> Res<()> {
+        use utils_rs::prelude::eyre::WrapErr as _;
+        let peers = self
+            .peers
+            .as_ref()
+            .ok_or_else(|| eyre::eyre!("the node has no peers attachment"))?;
+        let ticket = peers::parse_ticket(peer_ticket)?;
+        let member_card = peers::decode_contact_card(&prepared.card)?;
+        let proof = prepared
+            .proof
+            .iter()
+            .map(|event| {
+                data_encoding::BASE32_NOPAD
+                    .decode(event.to_uppercase().as_bytes())
+                    .wrap_err("the group proof event is not base32")
+            })
+            .collect::<Res<Vec<_>>>()?;
+        self.welcome_group(&prepared.group, &member_card, &proof)
+            .await?;
+        peers.introduce_realm(member_card.clone()).await?;
+        let device = self.drawers.drawers.realm(drawer).await?.device;
+        peers
+            .connect_realm(ticket.addr, device, member_card)
+            .await?;
+        Ok(())
+    }
+
     /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
     /// that establish its group), for every individual of this node: the group is a stranger to their
     /// keyhives until then, and an admission of it would be refused. The proof is a remote node's, so

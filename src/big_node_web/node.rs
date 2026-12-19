@@ -9,10 +9,9 @@
 //! - the blob store: [`big_blobs_web::opfs`], or [`big_blobs_web::memory`] only when the page asks
 //!   for an ephemeral node (a durable node never silently falls back to it);
 //! - the nodule executor: [`big_nodule_rt`] over [`wasm_rt_wcmp::web`] and
-//!   [`big_nodule_blobs::handlers`].
-//!
-//! The node has no network attachment here (`Config::peers` is `None`): a complete node that
-//! talks to no other. The relay-only iroh endpoint is a later port.
+//!   [`big_nodule_blobs::handlers`];
+//! - the network attachment (when the page names a relay): a relay-only [`big_node_core::peers`]
+//!   endpoint whose own key lives in the WebCrypto-sealed [`SecretStore`].
 
 use std::sync::Arc;
 
@@ -92,7 +91,9 @@ impl NodeComposition for WebComposition {
         let (driver_done_tx, driver_done_rx) = futures::channel::oneshot::channel();
         wasm_bindgen_futures::spawn_local(async move {
             driver.run().await;
-            let _ = driver_done_tx.send(());
+            driver_done_tx
+                .send(())
+                .expect("driver shutdown waiter outlives the polyfill driver");
         });
         let (driver_stop, driver_spawner) = service_utils_rs::StopToken::new();
         let runtime_stop = send_wrapper::SendWrapper::new(Arc::clone(&runtime));
@@ -101,7 +102,9 @@ impl NodeComposition for WebComposition {
             .spawn(async move {
                 driver_wait.cancelled().await;
                 runtime_stop.shutdown();
-                let _ = driver_done_rx.await;
+                driver_done_rx
+                    .await
+                    .expect("the polyfill driver task completes on shutdown");
             })
             .expect("driver spawner is open");
 
@@ -135,24 +138,47 @@ impl NodeComposition for WebComposition {
 #[wasm_bindgen]
 pub struct WebNode {
     core: CoreNode,
+    secrets: Arc<SecretStore>,
     stop: StopToken,
     /// The ports the node serves, which end before the core stops (they hold its dispatch client).
     serving: Vec<futures::future::AbortHandle>,
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsError {
+    JsError::new(&format!("{error:#}"))
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("a string takes hex");
+    }
+    out
 }
 
 /// Boots the node of this origin. Must run in a dedicated worker that holds the origin's leader
 /// lock (OPFS's synchronous handles exist only there, and one worker owns the files).
 /// `ephemeral` is the page explicitly asking for a node that forgets everything on reload: memory
 /// databases and blob store, and a seed that is not kept. `core_component` is the fetched
-/// `micros_nodule_guest.wasm` asset for `<publisher>/core`.
+/// `micros_nodule_guest.wasm` asset for `<publisher>/core`. `relay_url` attaches the relay-only
+/// peers service when named (`None` leaves `Config::peers` off, per D53).
 #[wasm_bindgen]
-pub async fn boot(ephemeral: bool, core_component: Vec<u8>) -> Result<WebNode, JsError> {
-    assemble(ephemeral, core_component)
+pub async fn boot(
+    ephemeral: bool,
+    core_component: Vec<u8>,
+    relay_url: Option<String>,
+) -> Result<WebNode, JsError> {
+    assemble(ephemeral, core_component, relay_url)
         .await
-        .map_err(|error| JsError::new(&format!("{error:#}")))
+        .map_err(js_error)
 }
 
-async fn assemble(ephemeral: bool, core_component: Vec<u8>) -> Res<WebNode> {
+async fn assemble(
+    ephemeral: bool,
+    core_component: Vec<u8>,
+    relay_url: Option<String>,
+) -> Res<WebNode> {
     let kek = WebCryptoKek::open(KEK_DATABASE)
         .await
         .map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))
@@ -184,15 +210,22 @@ async fn assemble(ephemeral: bool, core_component: Vec<u8>) -> Res<WebNode> {
     } else {
         big_blobs_web::opfs(BLOBS_DIRECTORY, blob_db).await?
     };
+    let peers = match relay_url {
+        Some(url) => Some(big_node_core::peers::PeersConfig {
+            relays: vec![big_node_core::peers::parse_relay_url(&url)?],
+            ..Default::default()
+        }),
+        None => None,
+    };
     let (core, stop) = CoreNode::boot(
         Config {
             identity_seed,
             hive: Default::default(),
             sql: node_sql,
             schemas: Arc::new(schemas()?),
-            secrets,
+            secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
-            peers: None,
+            peers,
             allow_slot_takeover: false,
             core_component: Arc::from(core_component),
         },
@@ -203,6 +236,7 @@ async fn assemble(ephemeral: bool, core_component: Vec<u8>) -> Res<WebNode> {
     .await?;
     Ok(WebNode {
         core,
+        secrets,
         stop,
         serving: Vec::new(),
     })
@@ -227,10 +261,94 @@ impl WebNode {
         Ok(output.body.into_json().to_string())
     }
 
+    /// The lowercase hex id of this node's iroh endpoint, when `peers` is attached.
+    pub fn endpoint_id(&self) -> Option<String> {
+        self.core
+            .peers
+            .as_ref()
+            .map(big_node_core::peers::Peers::endpoint_id)
+    }
+
+    /// Test-only cleartext secrets from the WebCrypto-sealed [`SecretStore`], so the e2e suite can
+    /// scan every OPFS file and prove neither the identity seed nor the endpoint key is stored in
+    /// the clear.
+    pub async fn audit_secrets(&self) -> Result<String, JsError> {
+        let seed = self
+            .secrets
+            .get_secret(IDENTITY_SERVICE, IDENTITY_NAME)
+            .await
+            .map_err(js_error)?
+            .ok_or_else(|| JsError::new("identity seed missing from secret store"))?;
+        let endpoint_key = match &self.core.peers {
+            Some(_) => Some(to_hex(
+                &big_node_core::peers::endpoint_key(&self.secrets, &self.core.node_id)
+                    .await
+                    .map_err(js_error)?,
+            )),
+            None => None,
+        };
+        Ok(serde_json::json!({
+            "identitySeed": to_hex(&seed),
+            "endpointKey": endpoint_key,
+        })
+        .to_string())
+    }
+
+    /// Introduces the contact card inside `ticket` to this node so it accepts an incoming dial.
+    pub async fn introduce_ticket(&self, ticket: &str) -> Result<(), JsError> {
+        let parsed = big_node_core::peers::parse_ticket(ticket).map_err(js_error)?;
+        self.core
+            .receive_contact_card(&parsed.card)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Dials `ticket` once through the relay and resolves once the peer connection stands.
+    pub async fn connect_ticket(&self, ticket: &str) -> Result<(), JsError> {
+        let parsed = big_node_core::peers::parse_ticket(ticket).map_err(js_error)?;
+        let peers = self
+            .core
+            .peers
+            .as_ref()
+            .ok_or_else(|| JsError::new("the node has no peers attachment"))?;
+        peers.connect(parsed).await.map(|_| ()).map_err(js_error)
+    }
+
+    /// Base32 contact card of this node's realm device in `drawer`.
+    pub async fn realm_card(&self, drawer: &str) -> Result<String, JsError> {
+        let drawer: big_cabinet_core::drawer::node::DrawerId = drawer.parse().map_err(js_error)?;
+        self.core.realm_card_base32(drawer).await.map_err(js_error)
+    }
+
+    /// Introduces a peer's base32 realm contact card to every individual of this node.
+    pub async fn introduce_realm(&self, card_base32: &str) -> Result<(), JsError> {
+        self.core
+            .introduce_realm_base32(card_base32)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Welcomes and dials a peer's prepared realm admission for `drawer`.
+    pub async fn welcome_realm(
+        &self,
+        drawer: &str,
+        peer_ticket: &str,
+        prepared_json: &str,
+    ) -> Result<(), JsError> {
+        let drawer: big_cabinet_core::drawer::node::DrawerId = drawer.parse().map_err(js_error)?;
+        let prepared: big_cabinet_core::drawer::service::PreparedAdmission =
+            serde_json::from_str(prepared_json).map_err(js_error)?;
+        self.core
+            .welcome_prepared_realm(drawer, peer_ticket, &prepared)
+            .await
+            .map_err(js_error)
+    }
+
     /// Stops the node: the core's services in the reverse of their construction.
     pub async fn stop(self) -> Result<(), JsError> {
         let Self {
             core,
+            secrets,
             stop,
             serving,
         } = self;
@@ -239,9 +357,8 @@ impl WebNode {
         }
         // the core stops only once nothing holds its services
         drop(core);
-        stop.stop()
-            .await
-            .map_err(|error| JsError::new(&format!("{error:#}")))
+        drop(secrets);
+        stop.stop().await.map_err(js_error)
     }
 }
 
@@ -308,7 +425,7 @@ impl WebNode {
             futures::future::abortable(service_port_host_rs::serve_port(sink, stream, router));
         wasm_bindgen_futures::spawn_local(async move {
             // aborted when the node stops
-            let _ = serve.await;
+            serve.await.ok();
         });
         self.serving.push(abort);
     }

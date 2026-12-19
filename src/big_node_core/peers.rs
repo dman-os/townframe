@@ -75,6 +75,10 @@ pub struct PeersConfig {
     /// the ticket peers dial, then changes on every restart, which strands a peer that only holds
     /// the old ticket. A node others dial directly pins it.
     pub listen_port: Option<u16>,
+    /// The relays the endpoint connects through. Empty leaves relays off (D53: public relays are
+    /// off by default; a browser node or a relay-backed node names its own). Ignored when
+    /// [`Self::loopback_only`] is set.
+    pub relays: Vec<iroh::RelayUrl>,
     /// The nodes to keep a connection to: dialed at boot and redialed when the connection ends.
     pub dial: Vec<NodeTicket>,
     /// The first redial delay of a dial target; each consecutive failure doubles it.
@@ -87,6 +91,7 @@ impl Default for PeersConfig {
         Self {
             loopback_only: false,
             listen_port: None,
+            relays: Vec::new(),
             dial: Vec::new(),
             initial_backoff: Duration::from_millis(250),
             max_backoff: Duration::from_secs(60),
@@ -157,15 +162,26 @@ pub struct NodeTicket {
     pub card: ContactCard,
 }
 
+pub(crate) fn encode_contact_card(card: &ContactCard) -> String {
+    data_encoding::BASE32_NOPAD
+        .encode(&card.to_bytes())
+        .to_lowercase()
+}
+
+pub(crate) fn decode_contact_card(card: &str) -> Res<ContactCard> {
+    let bytes = data_encoding::BASE32_NOPAD
+        .decode(card.to_uppercase().as_bytes())
+        .wrap_err("the contact card is not base32")?;
+    ContactCard::from_bytes(&bytes).wrap_err("the contact card is invalid")
+}
+
 impl std::fmt::Display for NodeTicket {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
             "{}~{}",
             iroh_tickets::endpoint::EndpointTicket::from(self.addr.clone()),
-            data_encoding::BASE32_NOPAD
-                .encode(&self.card.to_bytes())
-                .to_lowercase()
+            encode_contact_card(&self.card)
         )
     }
 }
@@ -182,12 +198,9 @@ impl std::str::FromStr for NodeTicket {
             .wrap_err_with(|| format!("`{addr}` is not an endpoint ticket"))?
             .endpoint_addr()
             .clone();
-        let card = data_encoding::BASE32_NOPAD
-            .decode(card.to_uppercase().as_bytes())
-            .wrap_err("the contact card is not base32")?;
         Ok(Self {
             addr,
-            card: ContactCard::from_bytes(&card).wrap_err("the contact card is invalid")?,
+            card: decode_contact_card(card)?,
         })
     }
 }
@@ -196,6 +209,12 @@ impl std::str::FromStr for NodeTicket {
 /// [`Peers::ticket`] prints.
 pub fn parse_ticket(ticket: &str) -> Res<NodeTicket> {
     ticket.parse()
+}
+
+/// Parses a relay URL for [`PeersConfig::relays`].
+pub fn parse_relay_url(url: &str) -> Res<iroh::RelayUrl> {
+    url.parse()
+        .wrap_err_with(|| format!("`{url}` is not a relay URL"))
 }
 
 /// The handle to a running peers service.
@@ -212,6 +231,11 @@ impl Peers {
     /// node's dial list (or [`Peers::connect`]) is how two nodes meet.
     pub fn addr(&self) -> iroh::EndpointAddr {
         self.endpoint.addr()
+    }
+
+    /// The lowercase hex id of this node's endpoint: the public half of its endpoint key.
+    pub fn endpoint_id(&self) -> String {
+        data_encoding::HEXLOWER.encode(self.addr().id.as_bytes())
     }
 
     /// [`Peers::addr`] with this node's contact card.
@@ -408,10 +432,7 @@ pub(crate) fn endpoint_key_name(node_id: &str) -> String {
 
 /// The node's endpoint key: 32 random bytes made on first use and kept in the node's secrets. It is
 /// the node's own, no individual's.
-pub(crate) async fn endpoint_key(
-    secrets: &secret_utils_rs::SecretStore,
-    node_id: &str,
-) -> Res<[u8; 32]> {
+pub async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str) -> Res<[u8; 32]> {
     secrets
         .get_or_create_secret(ENDPOINT_KEY_SERVICE, &endpoint_key_name(node_id), 32)
         .await?
@@ -422,23 +443,26 @@ pub(crate) async fn endpoint_key(
 
 /// The node's Iroh endpoint, keyed by `seed`: on loopback only with relays off for
 /// [`PeersConfig::loopback_only`], on every interface at a fixed port for
-/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port. `lookup` is
-/// the address book the blob downloader dials peers through.
+/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, with
+/// [`PeersConfig::relays`] when named. `lookup` is the address book the blob downloader dials
+/// peers through.
 async fn bind_endpoint(
     config: &PeersConfig,
     seed: [u8; 32],
     lookup: &iroh::address_lookup::MemoryLookup,
 ) -> Res<iroh::Endpoint> {
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(iroh::SecretKey::from_bytes(&seed))
         .address_lookup(lookup.clone());
     // A browser has no sockets to bind: its endpoint reaches peers through the relay.
     #[cfg(target_arch = "wasm32")]
     eyre::ensure!(
-        !config.loopback_only && config.listen_port.is_none(),
-        "a browser node binds no sockets: loopback_only and listen_port are native settings"
+        !config.loopback_only && config.listen_port.is_none() && !config.relays.is_empty(),
+        "a browser node binds no sockets: peers require at least one relay, and loopback_only and listen_port are native settings"
     );
+    if !config.loopback_only && !config.relays.is_empty() {
+        builder = builder.relay_mode(iroh::RelayMode::custom(config.relays.clone()));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let port = config.listen_port.unwrap_or(0);
@@ -454,7 +478,10 @@ async fn bind_endpoint(
                 .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
         }
     }
-    Ok(builder.bind().await?)
+    let endpoint = builder.bind().await?;
+    #[cfg(target_arch = "wasm32")]
+    endpoint.online().await;
+    Ok(endpoint)
 }
 
 pub(crate) async fn boot(
@@ -481,13 +508,7 @@ pub(crate) async fn boot(
     }
     let iroh = Arc::new(iroh);
     let (stop, tasks) = service_utils_rs::StopToken::new();
-    let blob = BlobTransfer::start(
-        node.blob_workers,
-        &iroh,
-        endpoint.clone(),
-        lookup,
-        &tasks,
-    );
+    let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
     let router = iroh
         .register(iroh::protocol::Router::builder(endpoint.clone()))
         .accept(
@@ -696,7 +717,9 @@ impl Actor {
                 let iroh = Arc::clone(&self.iroh);
                 let spawned = self.tasks.spawn(async move {
                     drop(iroh.remove(Identifier::from(individual)).await);
-                    drop(resp.send(()));
+                    if resp.send(()).is_err() {
+                        tracing::debug!("caller dropped unserve waiter");
+                    }
                 });
                 assert!(
                     spawned.is_some() || self.tasks.is_cancelled(),
