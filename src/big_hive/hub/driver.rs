@@ -18,7 +18,7 @@
 //!
 //! | Command | Execution |
 //! |---|---|
-//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`], boxed in the backend's future form |
+//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`] |
 //! | `StopDocument` | send the Document its `Stop` input; it answers `Stopped` or `StopRefused` itself, through its reports |
 //! | `ToDocument` | send the input to the Document the [`Registry`] holds, checking that its generation is the one the Hub means |
 //! | `SaveCursor` | [`Backend::save_cursor`] |
@@ -121,8 +121,6 @@ use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevStream;
 use big_automata::sessions::interest::Tier;
-use future_form::FromFuture;
-use future_form::FutureForm;
 use futures::channel::oneshot;
 use futures::future::Either;
 use sedimentree_core::id::SedimentreeId;
@@ -221,12 +219,13 @@ pub trait Rounds<P, L> {
     fn round(&self, peer: P, principal: L) -> impl Future<Output = Result<u64, RoundFailure>>;
 }
 
-/// How the embedder runs a loop: `tokio::spawn` natively (`Spawn<Sendable>`, which needs the loop
-/// to be `Send`), `spawn_local` in the browser (`Spawn<Local>`). The form is the backend's
-/// ([`Backend::Form`]), so a `Sendable` hive spawns `Send` loops and a `Local` one local loops.
-/// The spawned task must surface a panic (bring the process down rather than wait for a join).
-pub trait Spawn<K: FutureForm> {
-    fn spawn(&self, future: K::Future<'static, ()>);
+/// How the embedder runs a loop: `tokio::spawn` natively, `spawn_local` in the browser (where a
+/// loop holding JS handles is `Send` through `SendWrapper`, ADR 039 section 1). The loop is `Send`
+/// because the type parameter the Hub driver is started with says so, which the concrete
+/// call site proves (ADR 062 section 7). The spawned task must surface a panic (bring the process
+/// down rather than wait for a join).
+pub trait Spawn {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static);
 }
 
 /// The running Document loops, as the Write coordinator and the Hub driver reach them. One is
@@ -556,8 +555,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         K: Catalog,
         N: Network<P, L>,
         R: Rounds<P, L>,
-        S: Spawn<B::Form>,
-        <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
+        S: Spawn,
         M: Fn(
             crate::document::driver::Config,
             Clock,
@@ -568,7 +566,7 @@ impl<O, P, L> HubHandle<O, P, L> {
             CoordinatorHandle<O>,
             Reports,
         ) -> (DocumentHandle<O>, F),
-        F: Future<Output = ()> + 'static,
+        F: Future<Output = ()> + Send + 'static,
         O: 'static,
         P: Ord + Clone + std::fmt::Debug,
         L: Ord + Clone + std::fmt::Debug,
@@ -1185,8 +1183,7 @@ where
     K: Catalog,
     N: Network<P, L>,
     R: Rounds<P, L>,
-    S: Spawn<B::Form>,
-    <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
+    S: Spawn,
     M: Fn(
         crate::document::driver::Config,
         Clock,
@@ -1197,7 +1194,7 @@ where
         CoordinatorHandle<O>,
         Reports,
     ) -> (DocumentHandle<O>, F),
-    F: Future<Output = ()> + 'static,
+    F: Future<Output = ()> + Send + 'static,
     O: 'static,
     P: Ord + Clone + std::fmt::Debug,
     L: Ord + Clone + std::fmt::Debug,
@@ -1719,13 +1716,9 @@ where
                         self.reports.clone(),
                     );
                     self.registry.insert(doc, generation, handle);
-                    // One allocation per Document start, to box the loop in the backend's future form
-                    // (`Box::pin` for `Sendable`, which needs the loop `Send`; the same for `Local`
-                    // without that bound). The driver law against `dyn` futures is about the calls a
-                    // loop polls in its pool, which stay one concrete type; a spawned task is
-                    // handed to an executor, which boxes it anyway.
-                    self.spawn
-                        .spawn(<B::Form as FutureForm>::from_future(document_loop));
+                    // The loop is handed to the embedder's executor as it is (it is `Send` by `F`'s bound, so
+                    // `tokio::spawn` takes it); a spawned task is boxed by the executor anyway.
+                    self.spawn.spawn(document_loop);
                 }
                 Command::StopDocument { doc, generation } => {
                     self.registry.send_to(doc, generation, DocumentInput::Stop);

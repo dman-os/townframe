@@ -96,6 +96,11 @@ impl Site {
         self.hive.shutdown().await;
     }
 
+    /// The database the site's hive runs on.
+    pub(super) fn db(&self) -> Database {
+        self.embedder.db()
+    }
+
     /// The `i`th individual as peers and Keyline name it.
     pub(super) fn id(&self, i: usize) -> Identifier {
         self.who[i].into()

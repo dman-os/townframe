@@ -40,6 +40,8 @@ pub use native::INSTR_SQL; // INSTR
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::INSTR_SQL_CALLERS; // INSTR
 #[cfg(not(target_arch = "wasm32"))]
+pub use native::INSTR_WRITE_HOLD; // INSTR
+#[cfg(not(target_arch = "wasm32"))]
 pub use native::ReadTx;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::RuntimeConfig;

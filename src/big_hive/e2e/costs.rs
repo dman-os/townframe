@@ -108,6 +108,135 @@ async fn measure<T>(work: impl Future<Output = T>) -> (T, Usage) {
     (out, usage)
 }
 
+/// Process CPU time (utime and stime of every thread, dead ones included), in milliseconds. The
+/// kernel counts it in ticks of 10 ms, so read it over an operation that repeats or runs long.
+pub(crate) fn cpu_ms() -> u64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("procfs");
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .expect("the comm field ends in a parenthesis")
+        .1
+        .split_whitespace()
+        .collect();
+    // fields 14 and 15 of stat, counted from the pid, are utime and stime
+    (fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()) * 10
+}
+
+/// Resident set size of the whole process, in bytes.
+pub(crate) fn resident() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("procfs");
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))
+        .expect("VmRSS");
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u64>()
+        .unwrap()
+        * 1024
+}
+
+/// Live threads of the process.
+pub(crate) fn threads() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("procfs");
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("Threads:"))
+        .expect("Threads");
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// What one operation, or a run of them, cost the whole process: the bench's table row.
+/// Everything but `wall` is a count and does not depend on the machine.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cost {
+    pub wall: Duration,
+    /// Process CPU, 10 ms resolution: read it over a burst.
+    pub cpu_ms: u64,
+    /// Allocations, if the counting allocator was on.
+    pub allocations: u64,
+    /// SQLite write leases (each a transaction or a statement outside one) and read leases.
+    pub write_leases: u64,
+    pub read_leases: u64,
+    pub gate_wait: Duration,
+    pub worker_jobs: u64,
+    pub worker_busy: Duration,
+    /// The longest the single writer was held by one lease, and the total hold of all.
+    pub hold_max: Duration,
+    pub hold_total: Duration,
+    /// Batches prepared again after a `StaleWrite`.
+    pub restarts: u64,
+}
+
+/// A running measurement: [`Probe::start`] before the operation, [`Probe::stop`] after.
+pub(crate) struct Probe {
+    start: Instant,
+    cpu: u64,
+    allocations: u64,
+    sql: [u64; 5],
+    hold: [u64; 3],
+    restarts: u64,
+}
+
+impl Probe {
+    pub(crate) fn start() -> Self {
+        // the hold's maximum is read as the largest since this reset
+        sqlite_rs::INSTR_WRITE_HOLD[0].store(0, Relaxed);
+        Self {
+            start: Instant::now(),
+            cpu: cpu_ms(),
+            allocations: ALLOCATIONS.load(Relaxed),
+            sql: std::array::from_fn(|at| sqlite_rs::INSTR_SQL[at].load(Relaxed)),
+            hold: std::array::from_fn(|at| sqlite_rs::INSTR_WRITE_HOLD[at].load(Relaxed)),
+            restarts: crate::keyhive_driver::PREPARE_RESTARTS.load(Relaxed),
+        }
+    }
+
+    pub(crate) fn stop(self) -> Cost {
+        let wall = self.start.elapsed();
+        let sql: [u64; 5] =
+            std::array::from_fn(|at| sqlite_rs::INSTR_SQL[at].load(Relaxed) - self.sql[at]);
+        let hold: [u64; 3] =
+            std::array::from_fn(|at| sqlite_rs::INSTR_WRITE_HOLD[at].load(Relaxed) - self.hold[at]);
+        Cost {
+            wall,
+            cpu_ms: cpu_ms() - self.cpu,
+            allocations: ALLOCATIONS.load(Relaxed) - self.allocations,
+            write_leases: sql[0],
+            read_leases: sql[1],
+            gate_wait: Duration::from_nanos(sql[2]),
+            worker_jobs: sql[3],
+            worker_busy: Duration::from_nanos(sql[4]),
+            // the maximum was reset at start, so it is read as it stands, not as a difference
+            hold_max: Duration::from_nanos(sqlite_rs::INSTR_WRITE_HOLD[0].load(Relaxed)),
+            hold_total: Duration::from_nanos(hold[1]),
+            restarts: crate::keyhive_driver::PREPARE_RESTARTS.load(Relaxed) - self.restarts,
+        }
+    }
+}
+
+impl Cost {
+    /// The row `x/instr-summary.ts` reads (`INSTR <op> <ordinal>: wall .. cpu ..`): every
+    /// `<word> <number>[unit]` pair is a metric.
+    pub(crate) fn instr(&self, op: &str, ordinal: usize) {
+        eprintln!(
+            "INSTR {op} {ordinal}: wall {:.2?} cpu {} ms allocations {} write_leases {} read_leases {} gate_wait {:.2?} jobs {} job_busy {:.2?} hold_max {:.2?} hold_total {:.2?} restarts {}",
+            self.wall,
+            self.cpu_ms,
+            self.allocations,
+            self.write_leases,
+            self.read_leases,
+            self.gate_wait,
+            self.worker_jobs,
+            self.worker_busy,
+            self.hold_max,
+            self.hold_total,
+            self.restarts,
+        );
+    }
+}
+
 /// A hive on a database that already holds `registered` individuals (seeds `1..=registered`),
 /// restarted so that none is open, and the time and allocations of acting as the first of them
 /// for the first time.
@@ -212,4 +341,461 @@ async fn opening_an_individual_cold_costs_the_same_however_many_are_registered()
         (many_allocations as f64) <= (few_allocations as f64) * 2.0,
         "cold open grows with the registry: {few_allocations} allocations for 2, {many_allocations} for 24"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The census: what a hive costs per individual, per write, per re-grant and per synced document.
+// The sizes default to what a debug run finishes quickly; set the variables to scale them (the
+// numbers in `docs/scratch/big-hive-cost-census.md` were taken in release):
+//
+//   BIG_HIVE_COSTS_INDIVIDUALS=1,10,50   individuals per hive
+//   BIG_HIVE_COSTS_WRITES=20             single writes, and the size of the burst is 100 fixed
+//   BIG_HIVE_COSTS_REVOCATIONS=1,10,50   revocations before the re-grant
+//   BIG_HIVE_COSTS_CHANGES=1000          changes of the one document synced
+//   BIG_HIVE_COSTS_PART_DOCS=500         documents of the part synced
+// ---------------------------------------------------------------------------------------------
+
+use std::collections::BTreeMap;
+
+use automerge::ROOT;
+use automerge::transaction::Transactable as _;
+use futures::future::join_all;
+use keyhive_core::principal::document::id::DocumentId;
+use keyline::power::Power;
+
+use super::hub_keyhive::SQLITE;
+use super::two_hives::Site;
+use super::two_hives::link;
+use crate::DocLookup;
+use crate::NewDoc;
+
+/// The phase timings are `tracing` lines: they print when `RUST_LOG_TEST` asks for them.
+fn tracing_if_asked() {
+    if std::env::var_os("RUST_LOG_TEST").is_some() {
+        utils_rs::testing::setup_tracing_once();
+    }
+}
+
+/// `BIG_HIVE_COSTS_CALLERS=1` samples who takes SQLite leases (every 16th lease's backtrace, slow):
+/// [`callers_reset`] before the operation, [`callers_dump`] after.
+fn callers_reset() {
+    if std::env::var_os("BIG_HIVE_COSTS_CALLERS").is_some() {
+        *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = None;
+    }
+}
+
+fn callers_dump(op: &str) {
+    if std::env::var_os("BIG_HIVE_COSTS_CALLERS").is_none() {
+        return;
+    }
+    let mut callers: Vec<(String, u64)> = sqlite_rs::INSTR_SQL_CALLERS
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    callers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (caller, count) in callers.iter().take(25) {
+        eprintln!("INSTR sql caller of {op} x16 {count}: {caller}");
+    }
+}
+
+fn sizes(variable: &str, default: &[usize]) -> Vec<usize> {
+    std::env::var(variable).map_or_else(
+        |_| default.to_vec(),
+        |value| {
+            value
+                .split(',')
+                .map(|size| size.parse().expect("a size"))
+                .collect()
+        },
+    )
+}
+
+fn median<T: Ord + Copy>(mut samples: Vec<T>) -> T {
+    samples.sort_unstable();
+    samples[samples.len() / 2]
+}
+
+/// The documents' changes: one automerge transaction per change, so each is a commit of its own.
+fn history(changes: usize) -> automerge::Automerge {
+    let mut doc = automerge::Automerge::new();
+    for change in 0..changes {
+        let mut tx = doc.transaction();
+        tx.put(ROOT, format!("k{change}"), "v").unwrap();
+        tx.commit();
+    }
+    doc
+}
+
+/// What the hive holds, per individual, before any document: heap, resident memory, threads and
+/// the connections the SQLite runtime has open. The first individual's share includes the
+/// hive's own, so the second column differences the sizes.
+#[tokio::test]
+async fn census_an_individual_costs_this_much_before_it_holds_a_document() {
+    // the first open of a process pays one-time initialisation, which is not what is measured
+    Site::open(&[1]).await.shutdown().await;
+    let mut previous: Option<(usize, i64)> = None;
+    for individuals in sizes("BIG_HIVE_COSTS_INDIVIDUALS", &[1, 10]) {
+        let seeds: Vec<u8> = (1..=individuals).map(|seed| seed as u8).collect();
+        COUNTING.store(true, Relaxed);
+        let (heap, rss, threads_before, connections) = (
+            live(),
+            resident(),
+            threads(),
+            SQLITE.open_connection_count(),
+        );
+        let probe = Probe::start();
+        let site = Site::open(&seeds).await;
+        let cost = probe.stop();
+        let heap_after = live() - heap;
+        let rss_after = resident() as i64 - rss as i64;
+        let threads_after = threads() as i64 - threads_before as i64;
+        let connections_after = SQLITE.open_connection_count() - connections;
+        // acting once opens each individual's instance, as a first use does
+        for individual in &site.who {
+            site.hive.local_keyhive_contact_card(*individual).await;
+        }
+        let open_heap = live() - heap;
+        COUNTING.store(false, Relaxed);
+        cost.instr(&format!("boot {individuals} individuals"), individuals);
+        let per = |total: i64| total / individuals as i64;
+        eprintln!(
+            "COST {individuals} individuals: heap {} KB served, {} KB after first use ({} KB per individual); rss {} KB; threads +{threads_after}; sqlite connections +{connections_after}; boot {:?}",
+            heap_after / 1024,
+            open_heap / 1024,
+            per(open_heap) / 1024,
+            rss_after / 1024,
+            cost.wall,
+        );
+        if let Some((before, heap_before)) = previous {
+            eprintln!(
+                "COST marginal individual between {before} and {individuals}: {} KB heap",
+                (open_heap - heap_before) / (individuals - before) as i64 / 1024
+            );
+        }
+        previous = Some((individuals, open_heap));
+        site.shutdown().await;
+    }
+}
+
+/// One put on `doc` as the individual.
+async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
+    let DocLookup::Ready(handle) = site
+        .hive
+        .get_doc(site.who[i], &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
+        panic!("the hive holds the document");
+    };
+    handle
+        .with_document(move |tx| tx.put(ROOT, key, "v"))
+        .await
+        .expect("the individual writes");
+}
+
+/// Rows the part store has restamped (their rev is above `rev`), and the store's rev.
+async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
+    let db = site.db();
+    let x = db.begin_read().await.unwrap();
+    let rows = x
+        .query(
+            "SELECT count(*) FROM big_automata_members WHERE rev > ?",
+            (rev,),
+        )
+        .await
+        .unwrap()
+        .one::<i64>()
+        .unwrap();
+    let head = x
+        .query("SELECT rev FROM big_automata_meta", ())
+        .await
+        .unwrap()
+        .one::<i64>()
+        .unwrap();
+    <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
+        .await
+        .unwrap();
+    (rows, head)
+}
+
+/// A single write, a burst of 100 one after another, and a burst of 100 at once, on one document
+/// of a hive whose individual founded it. Read the `INSTR keyhive encrypt`, `INSTR keyhive apply`
+/// and `INSTR executor execute` lines for the phases (`x/instr-summary.ts`).
+#[tokio::test]
+async fn census_a_write_and_a_burst_on_one_document() {
+    const BURST: usize = 100;
+    tracing_if_asked();
+    let site = Site::open(&[1]).await;
+    let doc = site.create(0).await;
+    for warm in 0..5 {
+        put(&site, 0, doc, format!("warm{warm}")).await;
+    }
+    COUNTING.store(true, Relaxed);
+
+    let singles = sizes("BIG_HIVE_COSTS_WRITES", &[20])[0];
+    let mut costs = Vec::new();
+    let (mut rows, mut rev) = (0, 0);
+    for ordinal in 0..singles {
+        // nothing is above the largest rev: this reads the store's rev as it stands
+        let (_, before) = restamped(&site, i64::MAX).await;
+        let probe = Probe::start();
+        put(&site, 0, doc, format!("single{ordinal}")).await;
+        let cost = probe.stop();
+        let (restamped_rows, head) = restamped(&site, before).await;
+        (rows, rev) = (restamped_rows, head - before);
+        cost.instr("single write", ordinal);
+        costs.push(cost);
+    }
+    eprintln!(
+        "COST single write: p50 wall {:?}, write leases {}, read leases {}, hold max {:?}; part store rev +{rev}, {rows} member rows restamped per write",
+        median(costs.iter().map(|cost| cost.wall).collect()),
+        median(costs.iter().map(|cost| cost.write_leases).collect()),
+        median(costs.iter().map(|cost| cost.read_leases).collect()),
+        median(costs.iter().map(|cost| cost.hold_max).collect()),
+    );
+
+    let probe = Probe::start();
+    for ordinal in 0..BURST {
+        put(&site, 0, doc, format!("seq{ordinal}")).await;
+    }
+    let sequential = probe.stop();
+    sequential.instr("burst of 100, one after another", BURST);
+
+    // at once: every write is in flight before the first commits
+    let handle = {
+        let DocLookup::Ready(handle) = site
+            .hive
+            .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+            .await
+            .unwrap()
+        else {
+            panic!("the hive holds the document");
+        };
+        handle
+    };
+    let probe = Probe::start();
+    join_all((0..BURST).map(|ordinal| {
+        let handle = &handle;
+        async move {
+            handle
+                .with_document(move |tx| tx.put(ROOT, format!("par{ordinal}"), "v"))
+                .await
+                .expect("the individual writes")
+        }
+    }))
+    .await;
+    let concurrent = probe.stop();
+    concurrent.instr("burst of 100, all at once", BURST);
+    COUNTING.store(false, Relaxed);
+    eprintln!(
+        "COST burst of {BURST}: one after another {:?} ({:?} per write, {} restarts); at once {:?} ({:?} per write, {} commits, {} restarts)",
+        sequential.wall,
+        sequential.wall / BURST as u32,
+        sequential.restarts,
+        concurrent.wall,
+        concurrent.wall / BURST as u32,
+        concurrent.write_leases,
+        concurrent.restarts,
+    );
+    drop(handle);
+    site.shutdown().await;
+}
+
+/// Grant, revoke, and grant again N times over: the certificates the hive stores and what the
+/// verdict (the effective power) costs to read after each round.
+#[tokio::test]
+async fn census_a_re_grant_after_n_revocations() {
+    use future_form::Sendable;
+    use keyline::contract::Keyline;
+
+    let site = Site::open(&[1, 2]).await;
+    let doc = site.create(0).await;
+    let keyline = keyline_sqlite::SqliteKeyline::<(), sqlite_rs::Database>::new(site.db());
+    let certificates = async || {
+        let db = site.db();
+        let x = db.begin_read().await.unwrap();
+        let count = x
+            .query("SELECT count(*) FROM keyline_certificates", ())
+            .await
+            .unwrap()
+            .one::<i64>()
+            .unwrap();
+        <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
+            .await
+            .unwrap();
+        count
+    };
+    let (subject, audience) = (doc.into(), site.id(1));
+    // the second individual needs the first's card to be granted anything
+    let card = site.hive.local_keyhive_contact_card(site.who[1]).await;
+    site.hive
+        .receive_keyhive_contact_card(site.who[0], &card)
+        .await
+        .expect("takes the card");
+    COUNTING.store(true, Relaxed);
+    let mut done = 0;
+    for revocations in sizes("BIG_HIVE_COSTS_REVOCATIONS", &[1, 10]) {
+        while done < revocations {
+            site.grant(0, doc, audience, Power::Read).await;
+            site.hive
+                .revoke_doc_access(site.who[0], doc, audience)
+                .await
+                .expect("revokes");
+            done += 1;
+        }
+        let before = certificates().await;
+        let probe = Probe::start();
+        site.grant(0, doc, audience, Power::Read).await;
+        let regrant = probe.stop();
+        let after = certificates().await;
+        regrant.instr(
+            &format!("re-grant after {revocations} revocations"),
+            revocations,
+        );
+        let probe = Probe::start();
+        let power = Keyline::<Sendable>::effective_power(&keyline, subject, audience)
+            .await
+            .unwrap();
+        let verdict = probe.stop();
+        verdict.instr(
+            &format!("verdict after {revocations} revocations"),
+            revocations,
+        );
+        assert_eq!(power.value, Some(Power::Read), "the re-grant stands");
+        eprintln!(
+            "COST re-grant after {revocations} revocations: {:?}, {} certificates issued by it, {after} stored; verdict {:?}",
+            regrant.wall,
+            after - before,
+            verdict.wall,
+        );
+        // the grant just made is revoked again so the next size starts from a revoked audience
+        site.hive
+            .revoke_doc_access(site.who[0], doc, audience)
+            .await
+            .expect("revokes");
+        done += 1;
+    }
+    COUNTING.store(false, Relaxed);
+    site.shutdown().await;
+}
+
+/// Time until `reads` holds for each of `docs`, polled every millisecond, as the p50 and the
+/// last.
+async fn arrivals(
+    site: &Site,
+    i: usize,
+    docs: &[DocumentId],
+    key: &'static str,
+) -> (Duration, Duration) {
+    let start = Instant::now();
+    let mut waiting: Vec<DocumentId> = docs.to_vec();
+    let mut at = BTreeMap::new();
+    let deadline = start + Duration::from_secs(600);
+    while !waiting.is_empty() {
+        let mut still = Vec::new();
+        for doc in waiting {
+            if site.reads(i, doc, key).await {
+                at.insert(doc, start.elapsed());
+            } else {
+                still.push(doc);
+            }
+        }
+        waiting = still;
+        assert!(
+            Instant::now() < deadline,
+            "{} documents never arrived",
+            waiting.len()
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let mut times: Vec<Duration> = at.into_values().collect();
+    times.sort();
+    (times[times.len() / 2], *times.last().unwrap())
+}
+
+/// Two hives, each scenario on a pair of its own so that one does not load the other: one document
+/// of many changes, and many documents under one group, from the link (which declares the parts
+/// both ways) to readable on the other hive.
+#[tokio::test]
+async fn census_time_to_ready_between_two_hives() {
+    tracing_if_asked();
+    COUNTING.store(true, Relaxed);
+
+    // one document of N changes, granted to b directly
+    let changes = sizes("BIG_HIVE_COSTS_CHANGES", &[100])[0];
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    let big = a
+        .hive
+        .create_doc(
+            a.who[0],
+            NewDoc {
+                content: Some(history(changes)),
+                ..NewDoc::default()
+            },
+        )
+        .await
+        .expect("founds");
+    // the last change's key is the one that says every change arrived
+    let last: &'static str = Box::leak(format!("k{}", changes - 1).into_boxed_str());
+    link(&a, 0, &b, 0).await;
+    let probe = Probe::start();
+    a.grant(0, big, b.id(0), Power::Read).await;
+    let (_, arrived) = arrivals(&b, 0, &[big], last).await;
+    let one = probe.stop();
+    one.instr(
+        &format!("grant and sync one document of {changes} changes"),
+        changes,
+    );
+    eprintln!("COST time to ready, one document of {changes} changes: {arrived:?}");
+    a.shutdown().await;
+    b.shutdown().await;
+
+    // many documents under one group, which b is then made a member of: one grant reaches them all
+    let docs = sizes("BIG_HIVE_COSTS_PART_DOCS", &[20])[0];
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    let group = a
+        .hive
+        .create_group_with_parents(a.who[0], Vec::new())
+        .await
+        .expect("founds a group");
+    let probe = Probe::start();
+    let mut members = Vec::new();
+    for _ in 0..docs {
+        members.push(
+            a.hive
+                .create_doc(
+                    a.who[0],
+                    NewDoc {
+                        parents: vec![group.into()],
+                        content: Some(history(1)),
+                        ..NewDoc::default()
+                    },
+                )
+                .await
+                .expect("founds"),
+        );
+    }
+    let founded = probe.stop();
+    founded.instr(&format!("found {docs} documents under a group"), docs);
+    link(&a, 0, &b, 0).await;
+    callers_reset();
+    let probe = Probe::start();
+    a.hive
+        .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
+        .await
+        .expect("adds b");
+    let (half, all) = arrivals(&b, 0, &members, "k0").await;
+    let many = probe.stop();
+    many.instr(
+        &format!("add a member and sync {docs} documents of a part"),
+        docs,
+    );
+    callers_dump("a part sync");
+    eprintln!("COST time to ready, {docs} documents of a part: half {half:?}, all {all:?}");
+    COUNTING.store(false, Relaxed);
+    a.shutdown().await;
+    b.shutdown().await;
 }

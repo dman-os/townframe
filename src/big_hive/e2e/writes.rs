@@ -488,7 +488,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         else {
             panic!("the cipher encrypts");
         };
-        let translator = Translator::<future_form::Local, _, _>::new(
+        let translator = Translator::new(
             std::sync::Arc::new(|_| MemorySigner::from_bytes(&SIGNER_SEED)),
             world.directory(),
         );
