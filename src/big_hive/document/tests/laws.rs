@@ -471,9 +471,13 @@ fn law_5_a_dropped_document_that_was_behind_has_a_stale_frontier() {
 #[test]
 fn law_5_a_commit_that_finds_unapplied_content_fetches_it_even_when_blocked() {
     let mut sim = live();
-    sim.remote_write(0, false);
+    // (something readable first: a document that has read nothing parks instead of blocking)
+    sim.remote_write(0, true);
     sim.deliver_all();
     assert!(sim.complete_kind(0, "decrypt", false));
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
     assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
     sim.write(0, WriteKind::Normal);
     assert!(sim.complete_kind(0, "encrypt", false));
@@ -484,12 +488,8 @@ fn law_5_a_commit_that_finds_unapplied_content_fetches_it_even_when_blocked() {
     sim.quiesce();
     // (the new change builds on the one that has no key, so it is not visible either; but the
     // machine has read the tree through it)
-    assert_eq!(sim.live(0), Some(keys(&["l1"])));
-    assert!(
-        sim.describe(0).starts_with("live@3/blocked"),
-        "{}",
-        sim.describe(0)
-    );
+    assert_eq!(sim.live(0), Some(keys(&["l1", "r1"])));
+    assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
 }
 
 #[test]
@@ -509,6 +509,334 @@ fn law_6_parked_means_blocked() {
     assert_eq!(sim.in_flight(0), ["hydrate"]);
     sim.quiesce();
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
+}
+
+/// A document that serves what it can read while it is live (a change that arrived with no key is
+/// `blocked`, law 5) serves the same when it is hydrated from the same rows after an eviction or a
+/// restart: hydration does not park the whole document on one change it cannot open. Found by
+/// the stress: a node read a document, restarted with no peer that could send the missing key,
+/// and could no longer read what it had read.
+#[test]
+fn law_6_a_cold_hydration_serves_what_it_can_read_beside_content_without_a_key() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
+    assert_eq!(sim.live(0), Some(keys(&["r1"])), "live, it serves r1");
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(
+        !sim.describe(0).starts_with("parked"),
+        "cold, it serves r1 as it did live: {}",
+        sim.describe(0)
+    );
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+}
+/// A restart where every key is present: the cold document serves all of it and is not blocked.
+#[test]
+fn law_6_a_cold_hydration_with_every_key_serves_everything() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    sim.quiesce();
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).starts_with("live"), "{}", sim.describe(0));
+    assert!(!sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1", "r2"])));
+}
+
+/// What a cold hydration left blocked opens when its key arrives, as it does on the live path:
+/// the epoch move reads again and the document is no longer blocked.
+#[test]
+fn law_6_a_key_arriving_after_a_cold_hydration_opens_what_it_blocked() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    sim.grant_keys(0);
+    sim.deliver_all();
+    sim.quiesce();
+    assert!(!sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1", "r2"])));
+}
+
+/// A hydrated document blocked on content it cannot read still follows the retain watermark: the
+/// driver's audit reports a change that is no longer admissible, the document is rebuilt from
+/// storage, and what it hydrates next leaves the change out and stays blocked on the rest.
+#[test]
+fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted() {
+    use automerge::ActorId;
+    use automerge::Automerge;
+    use automerge::ROOT;
+    use automerge::transaction::Transactable;
+
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::ContentRef;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+
+    let mut author = Automerge::new().with_actor(ActorId::from(vec![9]));
+    let mut changes = vec![];
+    for key in ["a", "b"] {
+        let mut tx = author.transaction();
+        tx.put(ROOT, key, 0_i64).expect("the author writes");
+        tx.commit();
+        changes.push(
+            author
+                .get_last_local_change()
+                .expect("the change just made"),
+        );
+    }
+    let blocked = vec![ContentRef([1; 32])];
+    let materialized = |changes: Vec<automerge::Change>| Materialized {
+        changes,
+        bundles: vec![],
+        rev: 1,
+        frontier_rev: 0,
+        blocked: blocked.clone(),
+        withheld: false,
+    };
+
+    let mut doc = Document::<()>::new(
+        Config::default(),
+        Start {
+            generation: 1,
+            actor: ActorId::from(vec![1]),
+            readable: true,
+            heads: true,
+            known_rev: 1,
+            frontier_rev: 0,
+        },
+    );
+    let now = web_time::Instant::now();
+    let mut out = vec![];
+    doc.opened();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a handle hydrates: {out:?}");
+    };
+    doc.hydrated(call, Outcome::Done(materialized(changes.clone())));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Notify { heads, .. }] = &out[..] else {
+        panic!("it serves what it read: {out:?}");
+    };
+    assert_eq!(heads, &[changes[1].hash()]);
+    assert_eq!(doc.missing(), &blocked[..], "and is blocked on the rest");
+
+    // the audit finds the second change ruled out by a revocation that arrived
+    doc.retracted();
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a retraction rebuilds from storage: {out:?}");
+    };
+    doc.hydrated(call, Outcome::Done(materialized(changes[..1].to_vec())));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Notify { heads, .. }] = &out[..] else {
+        panic!("the rebuilt document is told: {out:?}");
+    };
+    assert_eq!(heads, &[changes[0].hash()], "the retracted change is gone");
+    assert_eq!(doc.missing(), &blocked[..]);
+
+    // blocked, it is not asked about a checkpoint (the `Notify` above was all it issued); it is
+    // once the keys arrive and it has read everything
+    doc.tree_changed(2);
+    out.clear();
+    doc.flush(now, &mut out);
+    let Some(Command::Decrypt { call, .. }) = out
+        .iter()
+        .find(|command| matches!(command, Command::Decrypt { .. }))
+    else {
+        panic!("a tree change reads again: {out:?}");
+    };
+    assert!(
+        !out.iter()
+            .any(|command| matches!(command, Command::Cover { .. })),
+        "no cover while blocked: {out:?}"
+    );
+    let mut unblocked = materialized(changes.clone());
+    unblocked.rev = 2;
+    unblocked.blocked = vec![];
+    doc.decrypted(*call, Outcome::Done(unblocked));
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        out.iter()
+            .any(|command| matches!(command, Command::Cover { .. })),
+        "unblocked, it is asked: {out:?}"
+    );
+}
+
+/// A hydration and a live read that are given the same answer end in the same phase: a document
+/// that read nothing and lacks a key parks (an empty, writable live document could fork the
+/// history), one that read something is live and blocked on the rest, and one that read it all is
+/// live. A parked document then wakes on a learned key (a tree change or an epoch move) the same
+/// way along both paths.
+#[test]
+fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
+    use automerge::ActorId;
+    use automerge::Automerge;
+    use automerge::ROOT;
+    use automerge::transaction::Transactable;
+
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::ContentRef;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Phase;
+    use crate::document::Remote;
+    use crate::document::Start;
+
+    #[derive(Debug, PartialEq)]
+    enum Kind {
+        Parked,
+        Blocked,
+        Ready,
+    }
+    fn kind(doc: &Document<()>) -> Kind {
+        match &doc.phase {
+            Phase::Parked { .. } => Kind::Parked,
+            Phase::Live(live) if matches!(live.remote, Remote::Blocked { .. }) => Kind::Blocked,
+            Phase::Live(_) => Kind::Ready,
+            other => panic!(
+                "not settled: {}",
+                std::mem::discriminant(other).eq(&std::mem::discriminant(&Phase::Cold))
+            ),
+        }
+    }
+
+    let mut author = Automerge::new().with_actor(ActorId::from(vec![9]));
+    let mut tx = author.transaction();
+    tx.put(ROOT, "a", 0_i64).expect("the author writes");
+    tx.commit();
+    let change = author
+        .get_last_local_change()
+        .expect("the change just made");
+    let blocked = vec![ContentRef([1; 32])];
+    let answer = |readable: bool, lacking: bool, rev| Materialized {
+        changes: if readable {
+            vec![change.clone()]
+        } else {
+            vec![]
+        },
+        bundles: vec![],
+        rev,
+        frontier_rev: 0,
+        blocked: if lacking { blocked.clone() } else { vec![] },
+        withheld: false,
+    };
+    let now = web_time::Instant::now();
+    let start = || {
+        Document::<()>::new(
+            Config::default(),
+            Start {
+                generation: 1,
+                actor: ActorId::from(vec![1]),
+                readable: true,
+                heads: true,
+                known_rev: 1,
+                frontier_rev: 0,
+            },
+        )
+    };
+    // a document hydrated from `found`
+    let hydrated = |found: Materialized| {
+        let mut doc = start();
+        let mut out = vec![];
+        doc.opened();
+        doc.flush(now, &mut out);
+        let [Command::Hydrate { call }] = out[..] else {
+            panic!("a handle hydrates: {out:?}");
+        };
+        doc.hydrated(call, Outcome::Done(found));
+        doc
+    };
+    // an empty live document (hydrated from an empty tree) that then reads `found` live
+    let read_live = |found: Materialized| {
+        let mut doc = hydrated(answer(false, false, 1));
+        let mut out = vec![];
+        doc.tree_changed(2);
+        doc.flush(now, &mut out);
+        let Some(Command::Decrypt { call, .. }) = out
+            .iter()
+            .find(|command| matches!(command, Command::Decrypt { .. }))
+        else {
+            panic!("a tree change reads again: {out:?}");
+        };
+        doc.decrypted(*call, Outcome::Done(found));
+        doc
+    };
+
+    for (readable, lacking, expected) in [
+        (false, true, Kind::Parked),
+        (true, true, Kind::Blocked),
+        (true, false, Kind::Ready),
+    ] {
+        let from_hydration = hydrated(answer(readable, lacking, 1));
+        let from_live_read = read_live(answer(readable, lacking, 2));
+        assert_eq!(
+            kind(&from_hydration),
+            expected,
+            "hydrated, readable={readable} lacking={lacking}"
+        );
+        assert_eq!(
+            kind(&from_live_read),
+            expected,
+            "live, readable={readable} lacking={lacking}"
+        );
+        if expected != Kind::Ready {
+            assert_eq!(from_hydration.missing(), &blocked[..]);
+            assert_eq!(from_live_read.missing(), &blocked[..]);
+        }
+    }
+
+    // a parked document wakes on a learned key along both paths: new content (a tree change) or
+    // a keyhive epoch move reads it again
+    for from_live in [false, true] {
+        for by_epoch in [false, true] {
+            let mut doc = if from_live {
+                read_live(answer(false, true, 2))
+            } else {
+                hydrated(answer(false, true, 1))
+            };
+            assert_eq!(kind(&doc), Kind::Parked);
+            if by_epoch {
+                doc.epoch_moved(true);
+            } else {
+                doc.tree_changed(9);
+            }
+            let mut out = vec![];
+            doc.flush(now, &mut out);
+            assert!(
+                matches!(out[..], [Command::Hydrate { .. }]),
+                "live={from_live} epoch={by_epoch}: asked again, not parked: {out:?}"
+            );
+        }
+    }
 }
 
 /// Content that arrives can carry the key of what a document is parked on (a write's envelope
@@ -622,6 +950,8 @@ fn law_7_eviction() {
     sim.drop_handle(0, 0);
     assert!(!sim.evictable(0), "hydrating");
     assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(!sim.evictable(0), "a checkpoint is being asked (law 15)");
+    assert!(sim.complete_kind(0, "cover", false));
     assert!(sim.evictable(0));
     sim.interest(0, true);
     assert!(!sim.evictable(0), "an interest");
@@ -632,6 +962,11 @@ fn law_7_eviction() {
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
     sim.deliver_all();
+    assert!(
+        !sim.evictable(0),
+        "the write's revision is asked about (law 15)"
+    );
+    assert!(sim.complete_kind(0, "cover", false));
     assert!(sim.evictable(0));
     // evicting loses nothing: a new machine finds the write
     sim.evict(0);
@@ -679,6 +1014,8 @@ fn a_failed_call_backs_off_and_retries() {
 fn a_stale_handle_is_refused() {
     let mut sim = live();
     sim.drop_handle(0, 0);
+    // (a checkpoint question in flight keeps the machine from being evictable: law 15)
+    assert!(sim.complete_kind(0, "cover", false));
     sim.evict(0);
     sim.open(0);
     // the rig checks that the reply is `StaleHandle` and that nothing was written
@@ -939,4 +1276,216 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             .any(|command| matches!(command, Command::PublishFrontier { .. })),
         "a document in the scope publishes its stale frontier: {out:?}"
     );
+}
+
+/// The checkpoint trigger (law 15), at the machine: what makes the question worth asking, and
+/// what does not.
+mod checkpoint_trigger {
+    use crate::document::CallId;
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+    use big_automata::rev::Rev;
+
+    fn start(heads: bool, rev: Rev) -> Document<()> {
+        let mut doc = Document::<()>::new(
+            Config::default(),
+            Start {
+                generation: 1,
+                actor: automerge::ActorId::from(vec![1]),
+                readable: true,
+                heads,
+                known_rev: rev,
+                frontier_rev: rev,
+            },
+        );
+        doc.interest_acquired();
+        doc
+    }
+
+    fn found(rev: Rev) -> Outcome<Materialized> {
+        Outcome::Done(Materialized {
+            changes: vec![],
+            bundles: vec![],
+            rev,
+            frontier_rev: rev,
+            blocked: vec![],
+            withheld: false,
+        })
+    }
+
+    fn flush(doc: &mut Document<()>) -> Vec<Command<()>> {
+        let mut out = vec![];
+        doc.flush(web_time::Instant::now(), &mut out);
+        out
+    }
+
+    /// The call of the one `Cover` among `out`, if any.
+    fn cover(out: &[Command<()>]) -> Option<CallId> {
+        let mut calls = out.iter().filter_map(|command| match command {
+            Command::Cover { call } => Some(*call),
+            _ => None,
+        });
+        let call = calls.next();
+        assert!(calls.next().is_none(), "one question at a time: {out:?}");
+        call
+    }
+
+    /// A document hydrated at `rev` and asked about it, the question answered.
+    fn asked(heads: bool, rev: Rev) -> Document<()> {
+        let mut doc = start(heads, rev);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(rev));
+        let call = cover(&flush(&mut doc)).expect("a live document is asked about once");
+        doc.covered(call, Outcome::Done(()));
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "answered, it is not asked again"
+        );
+        doc
+    }
+
+    /// A live, readable, in-scope document is asked once per revision it applied, and not again
+    /// for the same one (a reader that cannot write the checkpoint costs one question, not a
+    /// stream of them).
+    #[test]
+    fn a_checkpoint_is_asked_once_per_applied_revision() {
+        let mut doc = asked(true, 1);
+        // the tree moves on: the machine reads it, and is asked again about what it applied
+        doc.tree_changed(2);
+        let out = flush(&mut doc);
+        let [Command::Decrypt { call, .. }] = out[..] else {
+            panic!("a tree that moved is read: {out:?}");
+        };
+        assert!(cover(&out).is_none(), "not while it is behind");
+        doc.decrypted(call, found(2));
+        let call = cover(&flush(&mut doc)).expect("the new revision is asked about");
+        doc.covered(call, Outcome::Done(()));
+        // a repeated or older feed row changes nothing
+        doc.tree_changed(2);
+        doc.tree_changed(1);
+        assert!(cover(&flush(&mut doc)).is_none());
+    }
+
+    /// An epoch move changes the rule's answer with no commit to show for it (a member added
+    /// beside a head), so it is asked again about the same revision.
+    #[test]
+    fn an_epoch_move_asks_again_about_the_same_revision() {
+        let mut doc = asked(true, 1);
+        doc.epoch_moved(true);
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_some(),
+            "a membership change reopens the question: {out:?}"
+        );
+    }
+
+    /// Not while the document is behind the tree or waiting on keys (a checkpoint cannot supply
+    /// them), nor unreadable.
+    #[test]
+    fn a_checkpoint_is_not_asked_while_blocked_or_unreadable() {
+        let mut doc = start(true, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        // hydrated on content with no key yet: parked, nothing to cover
+        doc.hydrated(
+            call,
+            Outcome::Done(Materialized {
+                blocked: vec![crate::document::ContentRef([7; 32])],
+                ..match found(1) {
+                    Outcome::Done(found) => found,
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_none(),
+            "a parked document asks nothing: {out:?}"
+        );
+
+        // keys arrive: it hydrates, and is asked
+        doc.epoch_moved(true);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("the epoch move reads again");
+        };
+        doc.hydrated(call, found(1));
+        let call = cover(&flush(&mut doc)).expect("readable and up to date");
+        doc.covered(call, Outcome::Done(()));
+
+        // access lost: no question, whatever moves
+        doc.epoch_moved(false);
+        doc.tree_changed(2);
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "an unreadable document is not asked"
+        );
+    }
+
+    /// Out of the heads scope a document is never asked about, however much it applies; the
+    /// scope taking it in asks it.
+    #[test]
+    fn an_out_of_scope_document_is_never_checkpointed() {
+        let mut doc = start(false, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "out of scope after a hydration"
+        );
+        doc.tree_changed(2);
+        let out = flush(&mut doc);
+        let [Command::Decrypt { call, .. }] = out[..] else {
+            panic!("a tree that moved is read: {out:?}");
+        };
+        doc.decrypted(call, found(2));
+        doc.epoch_moved(true);
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_none(),
+            "out of scope after a read and an epoch move: {out:?}"
+        );
+        assert!(!doc.evictable(), "(held by its interest)");
+        doc.interest_released();
+        assert!(
+            doc.evictable(),
+            "nothing is owed for a checkpoint out of the scope"
+        );
+
+        // the scope takes it in
+        doc.heads_moved(true);
+        let out = flush(&mut doc);
+        assert!(cover(&out).is_some(), "in the scope it is asked: {out:?}");
+    }
+
+    /// A question in flight keeps the machine from being evictable (an eviction would drop the
+    /// driver with a checkpoint half written), and a cancelled one is asked again.
+    #[test]
+    fn a_question_in_flight_is_not_evictable_and_a_cancelled_one_is_asked_again() {
+        let mut doc = start(true, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        doc.interest_released();
+        let call = cover(&flush(&mut doc)).expect("asked");
+        assert!(!doc.evictable(), "a checkpoint is being asked");
+        doc.covered(call, Outcome::Cancelled);
+        assert!(!doc.evictable(), "a cancelled question is still owed");
+        let call = cover(&flush(&mut doc)).expect("asked again");
+        doc.covered(call, Outcome::Failed);
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "a failed question waits for the tree or the epoch to move"
+        );
+        assert!(doc.evictable());
+    }
 }

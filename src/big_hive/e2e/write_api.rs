@@ -188,13 +188,22 @@ fn a_write_keyhive_refuses_is_denied_alone_and_in_a_plan_and_leaves_nothing() {
             .unwrap();
         assert_eq!(answer, Err(PlanError::Denied { doc: DOC }));
         assert!(document.read(handle, get("p")).await.unwrap().is_none());
-        assert!(
-            document
-                .read(handle, get("before"))
-                .await
-                .unwrap()
-                .is_some()
-        );
+        // What we wrote *before* the revocation is withheld too, which is the watermark's
+        // fail-closed rule and not a lost write (ADR 070, decision 5): the founder's revocation
+        // retains the heads the founder had applied, and the founder never held this document's
+        // content, so the revocation names no heads for it. A revoked author's changes on a
+        // document the watermark does not name are all withheld, our own included: the Document
+        // learns of the revocation, audits what it applied and rebuilds from storage without
+        // them. (Old `big_repo` never re-judged applied content, so a live handle kept showing
+        // it; it had no author filter on any commit.) The bytes stay stored and relayed.
+        while document
+            .read(handle, get("before"))
+            .await
+            .unwrap()
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
 
         document.close(handle);
         drop(held);

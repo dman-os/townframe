@@ -15,7 +15,12 @@
 //! What real keyhive does that is not obvious, and the model reproduces: content the peer wrote
 //! before the node was granted opens once the grant arrives (an invitation carries what the
 //! group's earlier key material needs), so content closed to a member is only content under an
-//! epoch concurrent with its grant ([`Fo::WriteConcurrent`]), which is GAP4. A node that was
+//! epoch concurrent with its grant ([`Fo::WriteConcurrent`]), which is GAP4. That content is in
+//! real keyhive's own shape: an editor rotates its key and writes under that update while the
+//! founder grants the node, neither having seen the other, so the invitation wraps nothing of the
+//! epoch. It stays closed until a member that holds both writes (any write, a checkpoint or not:
+//! its rotation follows both and wraps the old secret for the whole tree) and the node is sent that
+//! write's update, and then it opens by itself, named by a descendant or not. A node that was
 //! revoked before it was ever sent the document's membership has no definition of the document, and
 //! keyhive refuses what it is asked of it rather than answering that it has no key.
 
@@ -23,10 +28,8 @@ use std::collections::BTreeSet;
 
 use automerge::transaction::Transactable;
 use keyhive_codec::traits::Encode;
-use keyhive_content::application_secret::ApplicationSecret;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::membered::id::MemberedId;
-use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -52,6 +55,7 @@ use crate::keyhive_driver::tests::world::driven;
 use crate::keyhive_driver::tests::world::introduction;
 use crate::keyhive_driver::tests::world::peer;
 use crate::keyhive_driver::tests::world::quick;
+use crate::keyhive_driver::tests::world::sync;
 
 const SOURCE: u64 = 7;
 
@@ -63,7 +67,8 @@ enum Fo {
     Write { over: Vec<usize> },
     /// The peer writes the next change (it has no predecessors) under an epoch the node cannot
     /// derive: one concurrent with the node's grant, which the invitation does not cover. Its
-    /// key is reachable only through a later change that names it.
+    /// key is reachable only through a later write that follows both (the epoch it starts wraps
+    /// the secret) or through a later change that names it.
     WriteConcurrent,
     /// The peer writes a checkpoint of changes `over`: a commit whose parents are those changes,
     /// whose plaintext is the marker no change has (what an editor holding them writes when a
@@ -163,6 +168,8 @@ impl History {
             .iter()
             .map(|change| self.plains[*change].head)
             .collect();
+        // (the epoch only names the commit: what opens is decided by the keyhive writer's real
+        // rotation under it, not by the id, so a constant will do here)
         let plain = crate::cipher::checkpoint_of(&BTreeSet::from([[0xc0; 32]]), covered);
         self.states.push(automerge::AutoCommit::new());
         self.plains.push(plain.clone());
@@ -270,6 +277,39 @@ struct RealStage<'a> {
     known: BTreeSet<[u8; 32]>,
     /// The third parties added so far.
     others: Vec<Peer>,
+    /// The editor that writes in concurrent epochs ([`Fo::WriteConcurrent`]), once there is one,
+    /// and after it every other write too: it holds the history. Founded by an invitation from
+    /// the founder before the node is granted, it then does what an offline writer does in real
+    /// keyhive: rotates its own key and writes under that update while the founder grants the
+    /// node, neither having seen the other (the shape of `keys.rs`'s
+    /// `a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_writes`).
+    editor: Option<Peer>,
+}
+
+impl RealStage<'_> {
+    /// The editor, founded now if there is none: a member with `Edit` that the founder and the
+    /// node both know, in sync with the founder as of now.
+    async fn editor(&mut self) -> &Peer {
+        if self.editor.is_none() {
+            let editor = peer().await;
+            for event in introduction(&editor).await {
+                self.scene
+                    .founder
+                    .receive_static_event(event)
+                    .await
+                    .unwrap();
+            }
+            self.scene
+                .founder
+                .add_member(editor.id(), self.scene.doc, Power::Edit)
+                .await
+                .expect("the founder adds the editor");
+            self.world.introduce_us_to(&editor).await;
+            sync(&self.scene.founder, &editor).await;
+            self.editor = Some(editor);
+        }
+        self.editor.as_ref().expect("founded above")
+    }
 }
 
 impl Stage for RealStage<'_> {
@@ -283,31 +323,40 @@ impl Stage for RealStage<'_> {
             .iter()
             .map(|parent| *parent.as_bytes())
             .collect();
-        let founder = &self.scene.founder;
         let doc = self.scene.doc;
         let blob = if concurrent {
             assert!(preds.is_empty(), "a concurrent write has no predecessors");
-            // The founder writes it, so that it holds the key a descendant's envelope will carry.
-            // The blob stored is then the same content sealed again with that key, with a group
-            // secret header that names an epoch the node's CGKA group has no secret for, as for
-            // content written in an update the node's invitation did not cover.
-            let (written, key) = founder
-                .try_encrypt_content_keyed(doc, plain.head.as_bytes(), &[], &plain.bytes)
+            // An editor writes under an update of its own, which the founder's grant of the node
+            // has not seen (the grant is made without syncing), so the node's invitation wraps
+            // nothing of the epoch the write is under: GAP4 as real keyhive makes it.
+            let editor = self.editor().await;
+            editor
+                .force_pcs_update(doc)
                 .await
-                .expect("the founder encrypts");
-            let written = written.encrypted_content();
-            let (blob, _) = ApplicationSecret::new(
-                key,
-                Digest::from([0xa1; 32]),
-                Digest::from([0xa2; 32]),
-                *plain.head.as_bytes(),
-                written.pred_refs,
-            )
-            .try_encrypt::<Vec<u8>>(Identifier::from(doc), &[], &plain.bytes)
-            .expect("a change with no predecessors seals");
-            blob.encode().into_bytes()
+                .expect("the editor rotates its key");
+            editor
+                .try_encrypt_content(doc, plain.head.as_bytes(), &[], &plain.bytes)
+                .await
+                .expect("the editor encrypts")
+                .encrypted_content()
+                .encode()
+                .into_bytes()
+        } else if self.editor.is_some() {
+            // The editor holds the history, and a write of it after the founder's grant has seen
+            // the grant: its write rotates under an update after both, which is what closes the
+            // gap for the node once it is sent.
+            let editor = self.editor.as_ref().expect("checked");
+            sync(&self.scene.founder, editor).await;
+            editor
+                .try_encrypt_content(doc, plain.head.as_bytes(), &preds, &plain.bytes)
+                .await
+                .expect("the editor encrypts")
+                .encrypted_content()
+                .encode()
+                .into_bytes()
         } else {
-            founder
+            self.scene
+                .founder
                 .try_encrypt_content(doc, plain.head.as_bytes(), &preds, &plain.bytes)
                 .await
                 .expect("the founder encrypts")
@@ -359,6 +408,11 @@ impl Stage for RealStage<'_> {
     }
 
     async fn deliver(&mut self) {
+        // the founder serves the node what it holds, which includes the editor's updates once it
+        // has been sent them
+        if let Some(editor) = &self.editor {
+            sync(editor, &self.scene.founder).await;
+        }
         let fresh: Vec<StaticEvent<_>> = self
             .scene
             .founder
@@ -387,8 +441,13 @@ impl Stage for RealStage<'_> {
 /// - A write rotates the peer's leaf, and so starts an epoch, when the group's membership changed
 ///   since its last write (any grant, revocation or addition) and the first write ever. The
 ///   epoch's other writes are under the same key. An item is closed to the node if its epoch is
-///   one concurrent with the grant, one that began after the node's revocation, or one whose
-///   starting write the node has not been sent (the update operation travels in the events).
+///   one that began after the node's revocation, one whose starting write the node has not been
+///   sent (the update operation travels in the events), or one concurrent with the grant
+///   (GAP4: the invitation wraps only what its adder could derive) *and not yet closed by a later
+///   epoch*: a write after the grant starts an epoch whose update follows both the old epoch and
+///   the grant, and wraps the old secret for every member of the tree, so once the node has been
+///   sent that update the old content opens by itself, named by a descendant or not (the editor's
+///   later write, or its checkpoint, is such a write).
 /// - The peer serves a node that is not a member nothing, so what a revoked node was not sent
 ///   before its revocation stays unsent.
 /// - The document is unknown if the node was never sent anything as a member.
@@ -402,6 +461,8 @@ struct FakeStage {
     clock: usize,
     /// When the node was last sent events while it was a member; zero if it never was.
     served: usize,
+    /// When the node was last granted; zero if it never was.
+    granted: usize,
     /// The membership changed since the peer's last write.
     dirty: bool,
     /// The peer's current epoch: when its first write was, and whether it began after a revocation.
@@ -420,6 +481,7 @@ impl FakeStage {
             revoked: false,
             clock: 0,
             served: 0,
+            granted: 0,
             dirty: true,
             epoch: None,
             written: Vec::new(),
@@ -454,6 +516,7 @@ impl Stage for FakeStage {
     async fn grant(&mut self) {
         self.clock += 1;
         self.member = true;
+        self.granted = self.clock;
         self.dirty = true;
     }
 
@@ -481,11 +544,19 @@ impl Stage for FakeStage {
     async fn reload(&mut self) {}
 
     fn about_to_ask(&mut self) {
+        // an epoch that began after the grant and whose starting write the node was sent: its
+        // update follows the grant and every epoch before it
+        let closes_the_gap = self
+            .written
+            .iter()
+            .any(|(_, _, (began, after_revocation))| {
+                *began > self.granted && *began <= self.served && !*after_revocation
+            });
         let closed = self
             .written
             .iter()
             .filter(|(_, concurrent, (began, after_revocation))| {
-                *concurrent || *after_revocation || *began > self.served
+                (*concurrent && !closes_the_gap) || *after_revocation || *began > self.served
             })
             .map(|(head, _, _)| *head)
             .collect();
@@ -516,6 +587,7 @@ async fn real_run(script: &[Fo]) -> Vec<Said> {
                 scene: &scene,
                 known: BTreeSet::new(),
                 others: Vec::new(),
+                editor: None,
             },
             script,
         )
@@ -584,12 +656,14 @@ async fn content_from_before_the_grant_opens_when_the_grant_arrives() {
     assert_eq!(said[8], Said::Opened(vec![Some(true); 3]));
 }
 
-/// Content under an epoch the node cannot derive (concurrent with its grant, GAP4) is closed to
-/// it, and opens through a later write that names it as a predecessor (that write's envelope
-/// carries the key), in whatever order the batch is. The key it learned is remembered, so a write
-/// of the node's own can name the old content, and a read again from the rows keeps it.
+/// Content under an epoch the node cannot derive (the editor's update is concurrent with the
+/// node's grant, GAP4) opens once an editor that holds both writes: the write rotates under an
+/// update after both, which wraps the old secret for every member, so the node opens it once it
+/// has been sent that update, alone or in a batch with the write that names it as a predecessor,
+/// in whatever order the batch is. The key it learned is remembered, so a write of the node's own
+/// can name the old content, and a read again from the rows keeps it.
 #[tokio::test(flavor = "current_thread")]
-async fn content_under_an_epoch_we_cannot_derive_opens_through_a_descendant_in_either_order() {
+async fn content_under_an_epoch_we_cannot_derive_opens_once_an_editor_who_holds_both_writes() {
     for batch in [[1, 0], [0, 1]] {
         let said = both(&[
             Fo::WriteConcurrent,
@@ -604,7 +678,11 @@ async fn content_under_an_epoch_we_cannot_derive_opens_through_a_descendant_in_e
             prepare(&[0]),
         ])
         .await;
-        assert_eq!(said[4], Said::Opened(vec![None]), "alone it has no key");
+        assert_eq!(
+            said[4],
+            Said::Opened(vec![Some(true)]),
+            "alone, from the later update"
+        );
         assert_eq!(
             said[5],
             Said::Opened(vec![Some(true), Some(true)]),
@@ -645,9 +723,12 @@ async fn old_content_opens_alone_once_its_key_was_learned_even_after_a_reload() 
 }
 
 /// GAP4 closed (docs/scratch/big-hive-known-problems.md, P4): content under an epoch the node
-/// cannot derive, with no descendant, opens once an editor who holds it writes a checkpoint of it
-/// (a commit whose parent it is and whose envelope carries its key): read together, or after, the
-/// content opens, and the key it learned lets a write name it.
+/// cannot derive, with nothing descending from it, opens once an editor who holds it writes a
+/// checkpoint of it (a commit whose parent it is and whose envelope carries its key). The
+/// checkpoint is a write like any other, so what closes the gap is the rotation it makes after
+/// both the epoch and the grant, which travels to the node in the events: the content opens before
+/// the checkpoint's own item is read, and the key it learned lets a write name it. This is the
+/// shape the Document machine's `Command::Cover` exists to produce when nobody else writes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_checkpoint_of_the_old_content_opens_it_though_nothing_descends_from_it() {
     let said = both(&[
@@ -663,30 +744,59 @@ async fn a_checkpoint_of_the_old_content_opens_it_though_nothing_descends_from_i
     .await;
     assert_eq!(
         said[4],
-        Said::Opened(vec![None]),
-        "alone, before the checkpoint is read"
+        Said::Opened(vec![Some(true)]),
+        "alone, before the checkpoint is read: its update was sent with the events"
     );
     assert_eq!(said[5], Said::Opened(vec![Some(true), Some(true)]));
     assert_eq!(said[6], Said::Opened(vec![Some(true)]), "learned");
     assert_eq!(said[7], Said::Prepared(true));
 }
 
-/// With no descendant and no checkpoint (no editor that holds the content has written one), content
-/// under an epoch the node cannot derive stays closed, and a write on it is refused: its key is
-/// not held.
+/// The gap is closed by what is *sent*, not by what is written: with no later write at all (no
+/// editor that holds the content has written anything since the grant) content under an epoch the
+/// node cannot derive stays closed, and a write on it is refused: its key is not held. The first
+/// write after, once sent, opens it.
 #[tokio::test(flavor = "current_thread")]
-async fn without_any_descendant_the_old_content_stays_closed_and_unlearned() {
+async fn until_a_later_write_is_sent_the_old_content_stays_closed_and_unlearned() {
     let said = both(&[
         Fo::WriteConcurrent,
         Fo::Grant,
-        write(&[0]),
+        Fo::Deliver,
+        decrypt(&[0]),
+        prepare(&[0]),
+        Fo::Checkpoint { over: vec![0] },
+        decrypt(&[0]),
         Fo::Deliver,
         decrypt(&[0]),
         prepare(&[0]),
     ])
     .await;
-    assert_eq!(said[4], Said::Opened(vec![None]));
-    assert_eq!(said[5], Said::Prepared(false));
+    assert_eq!(said[3], Said::Opened(vec![None]));
+    assert_eq!(said[4], Said::Prepared(false));
+    assert_eq!(
+        said[6],
+        Said::Opened(vec![None]),
+        "written but not sent: the node cannot know of it"
+    );
+    assert_eq!(said[8], Said::Opened(vec![Some(true)]), "sent");
+    assert_eq!(said[9], Said::Prepared(true));
+}
+
+/// What a later write names does not matter to the gap: a write that names nothing, written
+/// after the grant and sent, closes it just as the one that names the content.
+#[tokio::test(flavor = "current_thread")]
+async fn a_later_write_that_names_nothing_closes_the_gap_too() {
+    let said = both(&[
+        Fo::WriteConcurrent,
+        Fo::Grant,
+        write(&[]),
+        Fo::Deliver,
+        decrypt(&[0]),
+        prepare(&[0]),
+    ])
+    .await;
+    assert_eq!(said[4], Said::Opened(vec![Some(true)]));
+    assert_eq!(said[5], Said::Prepared(true));
 }
 
 /// A descendant read in an earlier batch opens its ancestor when the ancestor arrives in a later
@@ -760,13 +870,14 @@ async fn several_closed_items_open_through_one_descendant_in_every_order() {
 /// A missing key is an answer, in position: the items around it open.
 #[tokio::test(flavor = "current_thread")]
 async fn a_closed_item_is_no_key_in_position_and_the_rest_of_the_batch_opens() {
+    // two writes before the grant open with it; the concurrent one has no later write to close it
     let said = both(&[
+        write(&[]),
+        write(&[]),
         Fo::WriteConcurrent,
         Fo::Grant,
-        write(&[]),
-        write(&[]),
         Fo::Deliver,
-        decrypt(&[1, 0, 2]),
+        decrypt(&[1, 2, 0]),
     ])
     .await;
     assert_eq!(said[5], Said::Opened(vec![Some(true), None, Some(true)]));

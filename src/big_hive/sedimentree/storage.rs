@@ -27,6 +27,27 @@ use super::write::commit_id_of;
 use super::write::rev_from_sql;
 use crate::sqlite::queries;
 
+/// One stored item's place in a tree's causal graph, with who signed it: what a reader needs to
+/// judge a change against a revocation's watermark without opening any blob.
+#[derive(Debug, Clone)]
+pub struct Authored {
+    pub head: CommitId,
+    /// The key that signed the item (the node that committed it).
+    pub author: [u8; 32],
+    /// A loose commit's parents, or a fragment's boundary.
+    pub parents: BTreeSet<CommitId>,
+    /// The commits a fragment absorbed (empty for a loose commit), each as the prefix a
+    /// fragment keeps of its id.
+    pub checkpoints: BTreeSet<sedimentree_core::fragment::checkpoint::Checkpoint>,
+}
+
+/// What [`SedimentreeStore::authored`] read: every loose commit and fragment of one tree.
+#[derive(Debug, Default)]
+pub struct Skeleton {
+    pub commits: Vec<Authored>,
+    pub fragments: Vec<Authored>,
+}
+
 /// What [`SedimentreeStore::unseen`] read.
 #[derive(Debug)]
 pub struct Unseen {
@@ -142,6 +163,39 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 commits,
                 fragments,
             })
+        })
+        .await
+    }
+
+    /// The causal skeleton of tree `id` with the author of each item, in one snapshot: one scan of
+    /// the item rows, which carry the signed metadata and not the blobs. It is O(the tree), so a
+    /// caller asks only when it must judge a revoked author's items.
+    pub async fn authored(&self, id: SedimentreeId) -> Result<Skeleton, Error> {
+        self.snapshot(async |tx| {
+            let mut skeleton = Skeleton::default();
+            for row in queries::tree_items(tx, id.as_bytes().to_vec()).await? {
+                let head = commit_id_of(&row.head);
+                if row.kind == 0 {
+                    let signed = Signed::<LooseCommit>::try_decode(&row.signed)?;
+                    let payload = signed.try_decode_trusted_payload()?;
+                    skeleton.commits.push(Authored {
+                        head,
+                        author: signed.issuer().to_bytes(),
+                        parents: payload.parents().clone(),
+                        checkpoints: BTreeSet::new(),
+                    });
+                } else {
+                    let signed = Signed::<Fragment>::try_decode(&row.signed)?;
+                    let payload = signed.try_decode_trusted_payload()?;
+                    skeleton.fragments.push(Authored {
+                        head,
+                        author: signed.issuer().to_bytes(),
+                        parents: payload.boundary().clone(),
+                        checkpoints: payload.checkpoints().clone(),
+                    });
+                }
+            }
+            Ok(skeleton)
         })
         .await
     }

@@ -239,8 +239,21 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     assert!(!h1.reads(B1, d1, "one").await, "b1 reads D1");
     assert!(!h2.reads(B2, d1, "one").await, "b2 reads D1");
     assert!(!h2.reads(A2, d2, "two").await, "a2 reads D2");
-    // b2 holds read only: its write is accepted locally, and no other view reads it, since
-    // a change whose author never held Edit is withheld (backend.rs)
+    // b2 holds read only: its write is refused locally, and a change it authored regardless
+    // (the refusal lifted for the test) is read by no other view, since a change whose author
+    // never held Edit is withheld (backend.rs)
+    let DocLookup::Ready(handle) = h2.hive.get_doc(h2.who[B2], &d2).await.unwrap() else {
+        panic!("the hive holds the document");
+    };
+    let refused = handle
+        .with_document(|tx| tx.put(ROOT, "intrusion", "v"))
+        .await;
+    assert!(
+        matches!(refused, Err(crate::coordinator::PlanError::Denied { .. })),
+        "{refused:?}"
+    );
+    drop(handle);
+    h2.hive.write_regardless_of_standing();
     h2.write(B2, d2, "intrusion").await;
     h1.write(B1, d2, "ping").await;
     until("b2 reads the ping", async || h2.reads(B2, d2, "ping").await).await;

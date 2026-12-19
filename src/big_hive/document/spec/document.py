@@ -212,7 +212,7 @@ def node(s) -> str:
         f"{ph}{rm} A{ids(s['applied'])}@{s['appliedRev']} K{s['known']} F{s['frev']}{fr}{pub} "
         f"M{ids(s['missing'])} W{w} Q{queue} "
         f"r{flag(s['reads'])}h{flag(s['h'])}i{flag(s['interest'])} T{ids(s['told'])} "
-        f"S{s['stopping']} b{flag(s['backoff'])}a{flag(s['aw'])}R{flag(s['readable'])} "
+        f"S{s['stopping']} b{flag(s['backoff'])}a{flag(s['aw'])}R{flag(s['readable'])}V{s['cov']} "
         f"|T{tree} k{ids(s['keys'])} w{s['wfrev']} e{s['epoch']}/{s['encEp']} "
         f"s{ids(s['hsnap'])}/{ids(s['dsnap'])} H{ids(s['hubKeys'])}/{s['hubEpoch']} "
         f"d{flag(s['rd'])} n{s['nextId']} m{s['membersLeft']} q{flag(s['stopReq'])}"
@@ -228,7 +228,7 @@ EVENT_FIELDS = {
 CMD_FIELDS = {
     "Hydrate": (), "Decrypt": ("a", "set"), "Prepare": ("set",), "Commit": ("set", "b", "c"),
     "Settle": ("s",), "Reply": ("a", "s", "set"), "Ingested": ("a", "s"),
-    "Notify": ("s", "set"), "Publish": ("a", "set"), "Cancel": (), "NewActor": (),
+    "Notify": ("s", "set"), "Publish": ("a", "set"), "Cancel": (), "NewActor": (), "Cover": (),
     "Stopped": (), "StopRefused": (),
 }
 

@@ -51,6 +51,15 @@ pub trait Documents {
     /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
     /// unregistered one would be refused as no access. Idempotent.
     fn register(&self, names: &DocNames) -> impl Future<Output = ()> + Send;
+
+    /// What [`lend`](Self::lend) holds until it is dropped.
+    type Lent: Send;
+
+    /// The document `names` is known to the node's storage policy, for one caller's pull of it,
+    /// without being the hive's: it is not registered, so a pull that is refused leaves no
+    /// trace. A caller's pull ([`HiveSync::sync_doc`]) lends the document for the pull and
+    /// [registers](Self::register) it once the pull stored something.
+    fn lend(&self, names: &DocNames) -> Self::Lent;
 }
 
 /// What our Keyline says of an identity's standing over a document.
@@ -228,11 +237,21 @@ where
         names: &DocNames,
     ) -> Result<(), SyncDocFailure> {
         let inner = &self.inner;
-        inner.docs.register(names).await;
-        let error = match inner.pull.pull(provider, names.tree).await {
-            Ok(()) => return Ok(()),
+        // The pull stores the tree through a policy that knows a tree only by the documents the
+        // hive holds, so the document is lent to it for the pull and registered after: a pull
+        // that is refused (a stranger's ask, whether the document exists or not) leaves no row.
+        // A registry that missed the tree as it arrived is caught up by the caller's wait on the
+        // Document (`Hub::settled` reads where the tree stands).
+        let lent = inner.docs.lend(names);
+        let pulled = inner.pull.pull(provider, names.tree).await;
+        let error = match pulled {
+            Ok(()) => {
+                inner.docs.register(names).await;
+                return Ok(());
+            }
             Err(error) => error,
         };
+        drop(lent);
         if let Some(not_served) = error.downcast_ref::<NotServed>() {
             return Err(match not_served.why {
                 SyncRefusal::RemoteNotFound => SyncDocFailure::NotFound,

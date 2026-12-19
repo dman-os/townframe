@@ -3,9 +3,12 @@
 //! never lowers, so the answer does not depend on the order grants and revocations arrive in).
 //! Every byte is stored and served as before; the backend leaves the items of any other author
 //! out of a read, and automerge holds back the descendants of a change it never received. A
-//! keyhive move (a grant ingested) makes a Document read again. What this does not cover: a
-//! write by an editor *after* its revocation is still applied (that needs the revocation's
-//! `retain` watermark enforced when reading, which is not built).
+//! keyhive move (a grant ingested) makes a Document read again. An author that held `Edit` and
+//! holds it no more is cut by its revocation's `retain` watermark: only the changes that are
+//! ancestors of (or equal to) the heads the revoker had applied count, a document the watermark
+//! does not name fails closed, concurrent revocations intersect, a late revocation rebuilds a
+//! Document that applied what it now rules out, and a re-issued delegation re-admits (see
+//! `backend`'s docs, and the `watermark` section below).
 //!
 //! These stay on the fake cipher: they arrive commits signed by arbitrary authors (`[7; 32]`)
 //! and hand-write the Keyline grants and revocations that author is judged by, neither of which
@@ -15,9 +18,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
 use keyline::power::Power;
+use keyline::revocation::Revocation;
 use keyline::test_utils::delegation;
 use keyline::test_utils::id;
 use keyline::test_utils::revocation;
@@ -40,9 +45,14 @@ const AUTHOR: u8 = 7;
 /// A history of three changes, `a`, `b` and `c`, each depending on the one before. `a` and `c`
 /// are signed by the document's writer and `b` by [`AUTHOR`]: so `c` is the descendant of a
 /// change that may not materialize.
-async fn arrive_chain(world: &World) {
-    let chain = author_chain(&["a", "b", "c"]);
-    for (change, author) in chain.iter().zip([WRITER, AUTHOR, WRITER]) {
+async fn arrive_chain(world: &World) -> Vec<automerge::Change> {
+    arrive_by(world, &["a", "b", "c"], &[WRITER, AUTHOR, WRITER]).await
+}
+
+/// A history of one change per key, each depending on the one before, signed by `authors`.
+async fn arrive_by(world: &World, keys: &[&'static str], authors: &[u8]) -> Vec<automerge::Change> {
+    let chain = author_chain(keys);
+    for (change, author) in chain.iter().zip(authors.iter().copied()) {
         let commit = sealed_commit_by(
             author,
             tree(0),
@@ -53,41 +63,60 @@ async fn arrive_chain(world: &World) {
         .await;
         arrive(&world.rig, 0, vec![commit], vec![]).await;
     }
+    chain
 }
 
 fn document() -> Identifier {
     Identifier::from(doc_key(0))
 }
 
+/// The Keyline of the world's database, in the shape the hive stores revocations in.
+type Watermarks = ContentHeads<crate::cipher::Ref>;
+
+fn keyline(world: &World) -> SqliteKeyline<Watermarks, Database> {
+    SqliteKeyline::<Watermarks, Database>::new(world.db.clone())
+}
+
+/// The delegation of `power` over the document to [`AUTHOR`], by the document itself.
+fn granted(power: Power) -> keyline::test_utils::Issued<keyline::delegation::Delegation> {
+    delegation(document(), id(AUTHOR), document(), power)
+}
+
 async fn grant(world: &World, power: Power) {
-    Keyline::<future_form::Sendable>::insert(
-        &SqliteKeyline::<(), Database>::new(world.db.clone()),
-        vec![signed(delegation(
-            document(),
-            id(AUTHOR),
-            document(),
-            power,
-        ))],
-    )
-    .await
-    .expect("the grant is ingested");
+    Keyline::<future_form::Sendable>::insert(&keyline(world), vec![signed(granted(power))])
+        .await
+        .expect("the grant is ingested");
 }
 
-/// Revoke the `Edit` grant of [`AUTHOR`].
-async fn revoke(world: &World) {
-    let granted = delegation(document(), id(AUTHOR), document(), Power::Edit);
-    Keyline::<future_form::Sendable>::insert(
-        &SqliteKeyline::<(), Database>::new(world.db.clone()),
-        vec![signed(revocation::<()>(document(), granted.digest()))],
+/// The revocation of the grant of `power` to [`AUTHOR`] that retains, for the documents of
+/// `retain`, the heads it names.
+fn revoking(
+    power: Power,
+    retain: impl IntoIterator<Item = (Identifier, Vec<automerge::ChangeHash>)>,
+) -> keyline::test_utils::Issued<Revocation<Watermarks>> {
+    revocation::<Watermarks>(document(), granted(power).digest()).retaining(
+        retain
+            .into_iter()
+            .map(|(subject, heads)| (subject, heads.iter().map(|head| head.0).collect()))
+            .collect(),
     )
-    .await
-    .expect("the revocation is ingested");
 }
 
-/// What the Document shows of `a`, `b` and `c`.
-async fn shown(doc: &DocumentHandle<Out>, handle: Handle) -> [bool; 3] {
-    let mut shown = [false; 3];
-    for (slot, key) in shown.iter_mut().zip(["a", "b", "c"]) {
+async fn insert(world: &World, revocation: keyline::test_utils::Issued<Revocation<Watermarks>>) {
+    Keyline::<future_form::Sendable>::insert(&keyline(world), vec![signed(revocation)])
+        .await
+        .expect("the revocation is ingested");
+}
+
+/// Revoke the `Edit` grant of [`AUTHOR`], retaining the heads `heads` of the document.
+async fn revoke_retaining(world: &World, heads: &[automerge::ChangeHash]) {
+    insert(world, revoking(Power::Edit, [(document(), heads.to_vec())])).await;
+}
+
+/// What the Document shows of the first `N` of `a`, `b`, `c` and `d`.
+async fn shown<const N: usize>(doc: &DocumentHandle<Out>, handle: Handle) -> [bool; N] {
+    let mut shown = [false; N];
+    for (slot, key) in shown.iter_mut().zip(["a", "b", "c", "d"]) {
         *slot = doc.read(handle, get(key)).await.unwrap().is_some();
     }
     shown
@@ -95,7 +124,11 @@ async fn shown(doc: &DocumentHandle<Out>, handle: Handle) -> [bool; 3] {
 
 /// Tell the Document the keyhive moved, as the Hub does when a grant is ingested, and wait for
 /// it to show `expected`.
-async fn moved_until(doc: &DocumentHandle<Out>, handle: Handle, expected: [bool; 3]) {
+async fn moved_until<const N: usize>(
+    doc: &DocumentHandle<Out>,
+    handle: Handle,
+    expected: [bool; N],
+) {
     doc.send(Input::Notice(Notice {
         readable: Some(true),
         ..Notice::default()
@@ -172,13 +205,14 @@ fn a_grant_below_edit_applies_nothing() {
 }
 
 /// The grant arrives after the content: the Document reads again on the keyhive move and shows
-/// the change and its descendants. A revocation afterwards does not unapply them, in this
-/// Document or in one hydrated afresh.
+/// the change and its descendants. A revocation afterwards that retains the whole history (its
+/// watermark is the heads that include them) does not unapply them, in this Document or in one
+/// hydrated afresh.
 #[test]
-fn a_later_grant_applies_them_and_a_later_revocation_does_not_unapply() {
+fn a_later_grant_applies_them_and_a_later_revocation_that_retains_them_does_not_unapply() {
     local(async {
         let mut world = World::new().await;
-        arrive_chain(&world).await;
+        let chain = arrive_chain(&world).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
         assert_eq!(shown(&doc, handle).await, [true, false, false]);
@@ -186,7 +220,7 @@ fn a_later_grant_applies_them_and_a_later_revocation_does_not_unapply() {
         grant(&world, Power::Edit).await;
         moved_until(&doc, handle, [true, true, true]).await;
 
-        revoke(&world).await;
+        revoke_retaining(&world, &[chain[2].hash()]).await;
         doc.send(Input::Notice(Notice {
             readable: Some(true),
             ..Notice::default()
@@ -218,6 +252,286 @@ fn a_grant_before_the_content_applies_it_on_arrival() {
         let doc = world.start(0).await;
         let handle = doc.open().await;
         assert_eq!(shown(&doc, handle).await, [true, true, true]);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+// ── the watermark ───────────────────────────────────────────────────────────────────────────
+//
+// A history `a` (the writer), then `b`, `c` and `d` by [`AUTHOR`], each on the one before. A
+// revocation of AUTHOR that retains the heads `[b]` keeps `a` and `b` and cuts `c` and `d`.
+
+const CUT: [bool; 4] = [true, true, false, false];
+
+async fn arrive_cut_history(world: &World) -> Vec<automerge::Change> {
+    arrive_by(
+        world,
+        &["a", "b", "c", "d"],
+        &[WRITER, AUTHOR, AUTHOR, AUTHOR],
+    )
+    .await
+}
+
+/// The law: a revoked author's change outside the watermark is withheld, one inside it is
+/// applied, and the descendants of a withheld change wait with it. The whole history is stored.
+async fn watermark_cuts_a_revoked_author(plant: bool) {
+    let mut world = World::new().await;
+    if plant {
+        world
+            .backend
+            .inner
+            .ignore_watermark
+            .store(true, Ordering::SeqCst);
+    }
+    let chain = arrive_cut_history(&world).await;
+    grant(&world, Power::Edit).await;
+    revoke_retaining(&world, &[chain[1].hash()]).await;
+    assert_eq!(world.commits(0).await.len(), 4, "all of it is stored");
+    let doc = world.start(0).await;
+    let handle = doc.open().await;
+    assert_eq!(shown(&doc, handle).await, CUT);
+    doc.close(handle);
+    drop(doc);
+    world.finish().await;
+}
+
+#[test]
+fn a_revoked_authors_change_outside_the_watermark_is_withheld_and_one_inside_applies() {
+    local(watermark_cuts_a_revoked_author(false));
+}
+
+/// A backend that does not enforce the watermark (a revoked author is an editor) is caught.
+#[test]
+fn a_backend_that_ignores_the_watermark_is_caught() {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        local(watermark_cuts_a_revoked_author(true));
+    }))
+    .is_err();
+    assert!(
+        caught,
+        "the law did not catch a backend that ignores the watermark"
+    );
+}
+
+/// The verdict is the same whatever order the content, the grant and the revocation arrive in
+/// (a revocation that arrives before the delegation it revokes waits for it).
+#[test]
+fn the_verdict_does_not_depend_on_the_order_things_arrive_in() {
+    #[derive(Clone, Copy, Debug)]
+    enum Arrival {
+        Content,
+        Grant,
+        Revoke,
+    }
+    use Arrival::*;
+    for order in [
+        [Content, Grant, Revoke],
+        [Content, Revoke, Grant],
+        [Grant, Content, Revoke],
+        [Grant, Revoke, Content],
+        [Revoke, Content, Grant],
+        [Revoke, Grant, Content],
+    ] {
+        local(async move {
+            let mut world = World::new().await;
+            // the history is built once, so its hashes are fixed before anything arrives
+            let chain = author_chain(&["a", "b", "c", "d"]);
+            for arrival in order {
+                match arrival {
+                    Content => {
+                        for (change, author) in chain.iter().zip([WRITER, AUTHOR, AUTHOR, AUTHOR]) {
+                            let commit = sealed_commit_by(
+                                author,
+                                tree(0),
+                                commit_id(change.hash()),
+                                change.deps().iter().copied().map(commit_id).collect(),
+                                change.raw_bytes(),
+                            )
+                            .await;
+                            arrive(&world.rig, 0, vec![commit], vec![]).await;
+                        }
+                    }
+                    Grant => grant(&world, Power::Edit).await,
+                    Revoke => revoke_retaining(&world, &[chain[1].hash()]).await,
+                }
+            }
+            let doc = world.start(0).await;
+            let handle = doc.open().await;
+            assert_eq!(shown(&doc, handle).await, CUT, "arrival order {order:?}");
+            doc.close(handle);
+            drop(doc);
+            world.finish().await;
+        });
+    }
+}
+
+/// A revocation that arrives after the Document applied the author's changes rebuilds it
+/// without the ones outside the watermark, from storage (the stored bytes are all still there).
+#[test]
+fn a_late_revocation_rebuilds_the_document_without_what_is_outside_the_watermark() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, [true; 4]);
+
+        revoke_retaining(&world, &[chain[1].hash()]).await;
+        moved_until(&doc, handle, CUT).await;
+        assert_eq!(world.commits(0).await.len(), 4, "nothing was dropped");
+
+        // a Document hydrated afresh agrees
+        doc.close(handle);
+        world.stop(0, doc).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, CUT);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// A document the revocation does not name, or names with no heads, fails closed: none of the
+/// revoked author's changes on it apply, those from before the revocation included.
+#[test]
+fn a_revocation_that_names_nothing_for_the_document_withholds_all_of_its_authors_changes() {
+    local(async {
+        let mut world = World::new().await;
+        arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, [true; 4]);
+
+        // names another document only
+        let other = vec![(id(99), vec![])];
+        insert(&world, revoking(Power::Edit, other)).await;
+        moved_until(&doc, handle, [true, false, false, false]).await;
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn an_empty_watermark_retains_nothing() {
+    local(async {
+        let mut world = World::new().await;
+        arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        revoke_retaining(&world, &[]).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, [true, false, false, false]);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// An author cut off with no revocation of its own (its issuer was revoked: a cascade) fails
+/// closed the same way.
+#[test]
+fn an_author_cut_off_by_a_cascade_has_all_its_changes_withheld() {
+    local(async {
+        let mut world = World::new().await;
+        arrive_cut_history(&world).await;
+        let intermediary = id(50);
+        // the document delegates Edit to an intermediary, which delegates it to AUTHOR
+        Keyline::<future_form::Sendable>::insert(
+            &keyline(&world),
+            vec![
+                signed(delegation(
+                    document(),
+                    intermediary,
+                    document(),
+                    Power::Admin,
+                )),
+                signed(delegation(
+                    intermediary,
+                    id(AUTHOR),
+                    document(),
+                    Power::Edit,
+                )),
+            ],
+        )
+        .await
+        .expect("the delegations are ingested");
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, [true; 4]);
+
+        // the intermediary is revoked, which kills AUTHOR's delegation with it
+        let revoke_intermediary = revocation::<Watermarks>(
+            document(),
+            delegation(document(), intermediary, document(), Power::Admin).digest(),
+        );
+        insert(&world, revoke_intermediary).await;
+        moved_until(&doc, handle, [true, false, false, false]).await;
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// Concurrent revocations combine by intersection: a change must precede the heads of every one.
+/// Two grants of AUTHOR (at different powers, so two delegations) are revoked, one retaining
+/// `b` and the other `c`, in either order.
+#[test]
+fn concurrent_revocations_combine_by_intersection() {
+    for flip in [false, true] {
+        local(async move {
+            let mut world = World::new().await;
+            let chain = arrive_cut_history(&world).await;
+            grant(&world, Power::Edit).await;
+            grant(&world, Power::Admin).await;
+            let mut revocations = [
+                revoking(Power::Edit, [(document(), vec![chain[1].hash()])]),
+                revoking(Power::Admin, [(document(), vec![chain[2].hash()])]),
+            ];
+            if flip {
+                revocations.reverse();
+            }
+            for revocation in revocations {
+                insert(&world, revocation).await;
+            }
+            let doc = world.start(0).await;
+            let handle = doc.open().await;
+            assert_eq!(
+                shown(&doc, handle).await,
+                CUT,
+                "`c` precedes one watermark and not the other, so it is withheld"
+            );
+            doc.close(handle);
+            drop(doc);
+            world.finish().await;
+        });
+    }
+}
+
+/// A re-issued delegation (a re-grant that cites the revocation it is issued past) re-admits what
+/// the revocation had withheld, in the Document that withheld it.
+#[test]
+fn a_regrant_readmits_what_the_watermark_withheld() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        let revocation = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
+        let regrant = granted(Power::Edit).reissue(revocation.digest());
+        insert(&world, revocation).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, CUT);
+
+        Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(regrant)])
+            .await
+            .expect("the re-grant is ingested");
+        moved_until(&doc, handle, [true; 4]).await;
         doc.close(handle);
         drop(doc);
         world.finish().await;

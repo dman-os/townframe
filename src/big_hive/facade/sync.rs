@@ -56,7 +56,6 @@ use crate::hub::RoundEnd;
 use crate::hub::RoundFailure;
 use crate::hub::Settled;
 use crate::sync::SyncDocFailure;
-use crate::translate::Directory as _;
 
 /// What a sync of a document learned once the Document settled. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,8 +121,10 @@ impl<D: SqliteDb> BigHive<D> {
     ) -> Result<SyncDocReceipt, SyncDocError> {
         let by = self.acting(by);
         let principal = PeerId::new(Identifier::from(by).to_bytes());
-        let id = self.directory.register(doc, by).await;
-        let names = self.directory.names(id);
+        // The view is named, not registered: the content path registers it once the pull stored
+        // content, so a refused ask (a stranger's, for a document that exists or not) leaves no
+        // row, `doc_ids` does not list it and `get_doc` says `Missing`.
+        let names = super::directory::names_of(doc, by);
         // (the content path is held for the pull only: the wait after it is long, and the node's
         // stop expects to hold the only one)
         {
@@ -144,6 +145,10 @@ impl<D: SqliteDb> BigHive<D> {
                     SyncDocFailure::Failed(error) => SyncDocError::TransportError(error),
                 })?;
         }
+        let id = self
+            .directory
+            .lookup(doc, by)
+            .expect("a pull that stored content registered the view");
         match self.hub.settled(id).await {
             Ok(Settled::Applied) => Ok(SyncDocReceipt::Applied),
             Ok(Settled::Stored) => Ok(SyncDocReceipt::Stored),

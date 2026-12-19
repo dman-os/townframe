@@ -96,6 +96,10 @@ struct Index {
     next: DocId,
     /// The names reserved for a founding that has not committed (see the module docs).
     reserved: BTreeSet<DocId>,
+    /// The documents a caller's pull is asking a peer for, with how many pulls are asking: told
+    /// to the storage policy by [`DocDirectory::document_of`] and nothing else (see
+    /// [`DocDirectory::lend`]).
+    asking: BTreeMap<DocumentId, usize>,
 }
 
 impl Index {
@@ -112,6 +116,26 @@ impl Index {
             .or_default()
             .insert(individual, doc);
         self.of.entry(individual).or_default().insert(doc);
+    }
+}
+
+/// A document on loan to the storage policy for one caller's pull ([`DocDirectory::lend`]).
+pub(crate) struct Asking {
+    index: Arc<RwLock<Index>>,
+    keyhive: DocumentId,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let mut index = self.index.write().expect("never held across a panic");
+        let count = index
+            .asking
+            .get_mut(&self.keyhive)
+            .expect("a loan is counted until it ends");
+        *count -= 1;
+        if *count == 0 {
+            index.asking.remove(&self.keyhive);
+        }
     }
 }
 
@@ -148,6 +172,7 @@ impl<D: SqliteDb> DocDirectory<D> {
             of: BTreeMap::new(),
             next: 1,
             reserved: BTreeSet::new(),
+            asking: BTreeMap::new(),
         };
         for row in rows {
             let doc = DocId::try_from(row.doc_id).expect("a stored doc id is positive");
@@ -219,6 +244,28 @@ impl<D: SqliteDb> DocDirectory<D> {
         index.insert(doc, keyhive, individual);
         index.reserved.insert(doc);
         doc
+    }
+
+    /// Let the storage policy know `keyhive` while a caller's pull asks a peer for it, without
+    /// registering it: the node's policy tells a tree by the documents the directory holds
+    /// ([`Directory::document_of`]), so a pull of one it does not know is refused as no access,
+    /// yet a pull that is refused must leave no row (a refused ask of a stranger registers
+    /// nothing, whether or not the document exists). Only `document_of` sees the loan: the name,
+    /// the views and [`lookup`](Self::lookup) do not, so nothing that needs a [`DocId`] (a
+    /// publish, a payload, a handle) finds it. The loan ends when the guard drops; the caller
+    /// [registers](Self::register) the document once the pull stored it.
+    pub(crate) fn lend(&self, keyhive: DocumentId) -> Asking {
+        *self
+            .index
+            .write()
+            .expect("never held across a panic")
+            .asking
+            .entry(keyhive)
+            .or_default() += 1;
+        Asking {
+            index: Arc::clone(&self.index),
+            keyhive,
+        }
     }
 
     /// The founding that reserved `doc` committed: its name is the document's from now on.
@@ -334,7 +381,14 @@ impl<D: SqliteDb> Directory for DocDirectory<D> {
     fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId> {
         // a tree id comes off the wire, so one that is not a key names no document
         let keyhive = DocumentId::from(Identifier::from_bytes(*tree.as_bytes()).ok()?);
-        self.holds(keyhive).then_some(keyhive)
+        (self.holds(keyhive)
+            || self
+                .index
+                .read()
+                .expect("never held across a panic")
+                .asking
+                .contains_key(&keyhive))
+        .then_some(keyhive)
     }
 
     fn views_of(&self, tree: SedimentreeId) -> Vec<DocId> {
@@ -373,6 +427,12 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
         self.directory
             .register(names.keyhive, names.individual)
             .await;
+    }
+
+    type Lent = Asking;
+
+    fn lend(&self, names: &DocNames) -> Asking {
+        self.directory.lend(names.keyhive)
     }
 
     async fn entitlement(

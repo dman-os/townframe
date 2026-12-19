@@ -177,6 +177,12 @@ pub trait Catalog: Directory {
     /// asked: whether it owes the node a frontier. Read with the readability, so the two answers
     /// are of the same moment as nearly as the stores allow.
     fn heads(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
+
+    /// Whether the individual each document is a view of may write it now, in the order asked:
+    /// its **current** effective power is `Edit` or more. This is the standing of our own write
+    /// at this moment, not "ever held `Edit`" (the Document's author filter over what others
+    /// wrote), so a downgrade or revocation refuses the next write.
+    fn writable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 }
 
 /// The sessions and routes the Hub asks the layer above for (`big_node` implements it).
@@ -327,6 +333,11 @@ enum Input<O, P, L> {
     Availability {
         doc: DocId,
         reply: oneshot::Sender<Availability>,
+    },
+    /// Which of `docs` the node may write now ([`Catalog::writable`]).
+    Writable {
+        docs: Vec<DocId>,
+        reply: oneshot::Sender<Vec<bool>>,
     },
     Ready {
         doc: DocId,
@@ -646,6 +657,10 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// (`docs/scratch/big-hive-runtime.md`, the locking table at line 470; commits serialize in
     /// SQLite regardless). The answer is the same either way
     /// ([`PlanError`] names what the Document's [`Rejected`] meant).
+    ///
+    /// Before either route runs, every document is checked for write standing
+    /// ([`Catalog::writable`]): one the acting individual may not write refuses the whole plan
+    /// with [`PlanError::Denied`], with nothing prepared or stored.
     pub async fn submit(&self, mut writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
         #[cfg(test)]
         let delegate = writes.len() == 1 && !self.through_coordinator;
@@ -654,6 +669,9 @@ impl<O, P, L> HubHandle<O, P, L> {
         if delegate {
             let (doc, work) = writes.pop().expect("one write");
             let held = self.open(doc).await?;
+            if let Some(doc) = self.unwritable(&[doc]).await {
+                return Ok(Err(PlanError::Denied { doc }));
+            }
             let document = held.document();
             let handle = document.open().await;
             let outcome = match work {
@@ -677,9 +695,31 @@ impl<O, P, L> HubHandle<O, P, L> {
         for doc in docs {
             held.push(self.open(doc).await?);
         }
+        let docs: Vec<DocId> = held.iter().map(|held| held.doc).collect();
+        if let Some(doc) = self.unwritable(&docs).await {
+            return Ok(Err(PlanError::Denied { doc }));
+        }
         let answer = self.plans.submit(writes).await;
         drop(held);
         Ok(answer)
+    }
+
+    /// The first of `docs` this node may not write now, if any: the write gate of
+    /// [`submit`](Self::submit), run once every document of the plan is demanded and before any
+    /// of them prepares, encrypts or stores anything, so a refusal leaves no trace. Old
+    /// `big_repo` refused the same way on the local commit path (`has_doc_write_access`,
+    /// `runtime2/native.rs:740`, gating `doc_worker.rs:1077`: "local access is not writable").
+    /// keyhive itself lets a reader encrypt, so nothing below this gate would refuse.
+    async fn unwritable(&self, docs: &[DocId]) -> Option<DocId> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Writable {
+            docs: docs.to_vec(),
+            reply,
+        });
+        let writable = answer.await.expect("the loop answers every write standing");
+        docs.iter()
+            .zip(writable)
+            .find_map(|(doc, writable)| (!writable).then_some(*doc))
     }
 
     /// Whether the document can be used now: missing (no content this node can read), pending
@@ -1100,6 +1140,13 @@ where
                 // a caller that gave up needs no answer
                 if reply.send(self.hub.availability(doc, held)).is_err() {
                     tracing::debug!(doc, "the caller stopped waiting for an availability");
+                }
+            }
+            Input::Writable { docs, reply } => {
+                let writable = self.catalog.writable(&docs).await;
+                // a caller that gave up needs no answer
+                if reply.send(writable).is_err() {
+                    tracing::debug!("the caller stopped waiting for a write standing");
                 }
             }
             Input::Ready { doc, reply } => {

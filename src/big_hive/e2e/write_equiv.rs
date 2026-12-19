@@ -1234,3 +1234,63 @@ fn ingest_whose_dependency_is_not_held_is_not_ready_rather_than_denied() {
         });
     }
 }
+
+/// A node that does not hold `Edit` over a document refuses to write it, as `big_repo` did on the
+/// local commit path ("local access is not writable"): the plan is answered
+/// [`PlanError::Denied`] naming the document, on every route (one document as the Hub routes it,
+/// one through the coordinator, and a plan of two documents of which only one is unwritable, which
+/// refuses the writable one's part too), before anything is prepared, encrypted or stored. keyhive
+/// lets a reader encrypt, so without the Hub's gate such a write would commit. Once the standing
+/// is back the same write lands.
+#[test]
+fn a_write_without_write_standing_is_denied_on_every_route_and_stores_nothing() {
+    for route in [Route::AsRouted, Route::ThroughCoordinator] {
+        local(async move {
+            // no injected fault: the real keyhive would encrypt for a reader
+            let world = HubWorld::real(hub_config(None), &[0, 1]).await;
+            world.enroll(0).await;
+            world.enroll(1).await;
+            world.catalog.unwritable.lock().unwrap().insert(0);
+            let hub = match route {
+                Route::AsRouted => world.hub.clone(),
+                Route::ThroughCoordinator => world.hub.clone().through_coordinator(),
+            };
+            let one = hub
+                .submit(vec![(
+                    0,
+                    Work::Op(edit("k".into(), "v".into(), "m".into())),
+                )])
+                .await
+                .unwrap();
+            assert_eq!(one, Err(PlanError::Denied { doc: 0 }), "{route:?}");
+            let plan = hub
+                .submit(vec![
+                    (1, Work::Op(edit("k".into(), "v".into(), "m".into()))),
+                    (0, Work::Op(edit("k".into(), "v".into(), "m".into()))),
+                ])
+                .await
+                .unwrap();
+            assert_eq!(plan, Err(PlanError::Denied { doc: 0 }), "{route:?}");
+            let burst = hub
+                .submit(vec![(0, Work::Changes(author(7)))])
+                .await
+                .unwrap();
+            assert_eq!(burst, Err(PlanError::Denied { doc: 0 }), "{route:?}");
+            assert_eq!(
+                world.backend.commits.load(Ordering::SeqCst),
+                0,
+                "{route:?}: nothing was stored, not even the writable document's part"
+            );
+            world.catalog.unwritable.lock().unwrap().clear();
+            hub.submit(vec![(
+                0,
+                Work::Op(edit("k".into(), "v".into(), "m".into())),
+            )])
+            .await
+            .unwrap()
+            .expect("the write lands once the standing is back");
+            drop(hub);
+            world.finish().await;
+        });
+    }
+}
