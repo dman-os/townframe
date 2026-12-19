@@ -58,6 +58,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let block = unsafe { System.alloc(layout) };
         if !block.is_null() {
             Self::count(layout.size() as i64);
+            profile::allocated(block, layout.size());
         }
         block
     }
@@ -66,11 +67,14 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let block = unsafe { System.alloc_zeroed(layout) };
         if !block.is_null() {
             Self::count(layout.size() as i64);
+            profile::allocated(block, layout.size());
         }
         block
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // forgotten before the address can be handed out again
+        profile::freed(block);
         unsafe { System.dealloc(block, layout) };
         if COUNTING.load(Relaxed) {
             LIVE.fetch_sub(layout.size() as i64, Relaxed);
@@ -78,11 +82,139 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        profile::freed(block);
         let moved = unsafe { System.realloc(block, layout, new_size) };
         if !moved.is_null() {
             Self::count(new_size as i64 - layout.size() as i64);
+            profile::allocated(moved, new_size);
         }
         moved
+    }
+}
+
+/// A heap profile: while on, every allocation's stack is recorded against its address, so the
+/// bytes still live afterwards can be attributed to who allocated them. Slow (a stack walk per
+/// allocation) and only for [`census_heap_of_an_individual_by_owner`].
+mod profile {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const DEPTH: usize = 64;
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static TABLE: Mutex<Option<Table>> = Mutex::new(None);
+
+    thread_local! {
+        /// The profiler's own allocations (its tables, the unwinder's) are not profiled.
+        static INSIDE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[derive(Default)]
+    struct Table {
+        /// address -> (stack, size)
+        live: HashMap<usize, (u32, usize)>,
+        stacks: Vec<Box<[usize]>>,
+        interned: HashMap<Box<[usize]>, u32>,
+    }
+
+    /// Run `body` unless the profiler is already running on this thread.
+    fn guarded(body: impl FnOnce()) {
+        if INSIDE
+            .try_with(|inside| inside.replace(true))
+            .unwrap_or(true)
+        {
+            return;
+        }
+        body();
+        INSIDE.with(|inside| inside.set(false));
+    }
+
+    pub(super) fn allocated(block: *mut u8, size: usize) {
+        if !ON.load(Relaxed) {
+            return;
+        }
+        guarded(|| {
+            let mut frames = [0usize; DEPTH];
+            let mut depth = 0;
+            // SAFETY: the callback only copies instruction pointers, and this thread is not
+            // inside another walk (`guarded`).
+            unsafe {
+                backtrace::trace_unsynchronized(|frame| {
+                    frames[depth] = frame.ip() as usize;
+                    depth += 1;
+                    depth < DEPTH
+                });
+            }
+            let mut table = TABLE.lock().unwrap();
+            let Some(table) = table.as_mut() else { return };
+            let stack = match table.interned.get(&frames[..depth]) {
+                Some(stack) => *stack,
+                None => {
+                    let id = table.stacks.len() as u32;
+                    let boxed: Box<[usize]> = frames[..depth].into();
+                    table.stacks.push(boxed.clone());
+                    table.interned.insert(boxed, id);
+                    id
+                }
+            };
+            table.live.insert(block as usize, (stack, size));
+        });
+    }
+
+    pub(super) fn freed(block: *mut u8) {
+        if !ON.load(Relaxed) {
+            return;
+        }
+        guarded(|| {
+            if let Some(table) = TABLE.lock().unwrap().as_mut() {
+                table.live.remove(&(block as usize));
+            }
+        });
+    }
+
+    pub(super) fn start() {
+        guarded(|| *TABLE.lock().unwrap() = Some(Table::default()));
+        ON.store(true, Relaxed);
+    }
+
+    /// Stop, and return the live bytes and blocks per stack with the stack's frames symbolised,
+    /// innermost first, largest first.
+    pub(super) fn stop() -> Vec<(usize, usize, Vec<String>)> {
+        ON.store(false, Relaxed);
+        let table = TABLE.lock().unwrap().take().expect("started");
+        let mut per_stack: HashMap<u32, (usize, usize)> = HashMap::new();
+        for (stack, size) in table.live.values() {
+            let entry = per_stack.entry(*stack).or_default();
+            entry.0 += size;
+            entry.1 += 1;
+        }
+        let mut out: Vec<_> = per_stack
+            .into_iter()
+            .map(|(stack, (bytes, blocks))| {
+                let frames = table.stacks[stack as usize]
+                    .iter()
+                    .map(|ip| {
+                        let mut name = String::new();
+                        // an ip inside an inlined call resolves to several symbols, innermost first
+                        backtrace::resolve(*ip as *mut std::ffi::c_void, |symbol| {
+                            if let Some(found) = symbol.name() {
+                                if !name.is_empty() {
+                                    name.push_str(" <inlined-into> ");
+                                }
+                                name.push_str(&found.to_string());
+                            }
+                        });
+                        name
+                    })
+                    .collect();
+                (bytes, blocks, frames)
+            })
+            .collect();
+        out.sort_by_key(|(bytes, ..)| std::cmp::Reverse(*bytes));
+        out
     }
 }
 
@@ -396,7 +528,7 @@ fn callers_dump(op: &str) {
         .into_iter()
         .collect();
     callers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    for (caller, count) in callers.iter().take(25) {
+    for (caller, count) in callers.iter().take(80) {
         eprintln!("INSTR sql caller of {op} x16 {count}: {caller}");
     }
 }
@@ -709,7 +841,10 @@ async fn arrivals(
             "{} documents never arrived",
             waiting.len()
         );
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::sleep(Duration::from_millis(
+            sizes("BIG_HIVE_COSTS_POLL_MS", &[1])[0] as u64,
+        ))
+        .await; // INSTR
     }
     let mut times: Vec<Duration> = at.into_values().collect();
     times.sort();
@@ -782,12 +917,15 @@ async fn census_time_to_ready_between_two_hives() {
     founded.instr(&format!("found {docs} documents under a group"), docs);
     link(&a, 0, &b, 0).await;
     callers_reset();
+    tracing::info!("INSTR part sync begin"); // INSTR
     let probe = Probe::start();
     a.hive
         .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
         .await
         .expect("adds b");
+    tracing::info!("INSTR part sync member added"); // INSTR
     let (half, all) = arrivals(&b, 0, &members, "k0").await;
+    tracing::info!("INSTR part sync arrived"); // INSTR
     let many = probe.stop();
     many.instr(
         &format!("add a member and sync {docs} documents of a part"),
@@ -798,4 +936,117 @@ async fn census_time_to_ready_between_two_hives() {
     COUNTING.store(false, Relaxed);
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// Where the heap of a served individual lives: allocations made while adding
+/// `BIG_HIVE_COSTS_HEAP_ADDED` (10) individuals to a hive that already serves one, and still live
+/// afterwards, grouped by the first and the outermost frame of ours (this repo, keyhive,
+/// subduction, tokio...) on the allocating stack. Prints `HEAP` lines per individual and writes
+/// the largest full stacks to `BIG_HIVE_COSTS_HEAP_STACKS` if set.
+#[tokio::test]
+async fn census_heap_of_an_individual_by_owner() {
+    let added: usize = std::env::var("BIG_HIVE_COSTS_HEAP_ADDED")
+        .map_or(10, |value| value.parse().expect("a count"));
+    Site::open(&[1]).await.shutdown().await;
+    let mut site = Site::open(&[1]).await;
+    COUNTING.store(true, Relaxed);
+    let before = live();
+    profile::start();
+    for seed in 2..=(added as u8 + 1) {
+        site.add_individual(seed).await;
+    }
+    for individual in site.who.clone() {
+        site.hive.local_keyhive_contact_card(individual).await;
+    }
+    // read before `stop`, whose symbolisation allocates a few MB of its own
+    let total = live() - before;
+    let stacks = profile::stop();
+    COUNTING.store(false, Relaxed);
+
+    let per = |bytes: usize| bytes / added;
+    let profiled: usize = stacks.iter().map(|(bytes, ..)| bytes).sum();
+    eprintln!(
+        "HEAP counted {} KB, profiled live {} KB, per individual {} KB (of {added} added)",
+        total / 1024,
+        profiled / 1024,
+        per(profiled) / 1024
+    );
+    // the queues were 96% of 2.2 MB; a ring sized for a lone node would put it back
+    assert!(
+        per(profiled) < 512 * 1024,
+        "a served individual holds {} KB",
+        per(profiled) / 1024
+    );
+    const OWNERS: &[&str] = &[
+        "big_hive::",
+        "keyhive_core::",
+        "keyhive_crypto::",
+        "keyhive_sqlite::",
+        "keyline_sqlite::",
+        "keyline::",
+        "beekem::",
+        "keyhive_content::",
+        "subduction_",
+        "sedimentree_core::",
+        "big_automata",
+        "sqlite_rs::",
+        "tokio::",
+        "async_channel::",
+        "irpc::",
+        "automerge::",
+        "n0_future::",
+    ];
+    // the frame's owner, or None for std/alloc/hashbrown and the like
+    let owner = |frame: &str| -> Option<&'static str> {
+        let trimmed = frame.trim_start_matches('<');
+        OWNERS
+            .iter()
+            .find(|prefix| trimmed.starts_with(**prefix))
+            .copied()
+    };
+    let short = |name: &str| -> String {
+        let name = name.rsplit_once("::h").map_or(name, |(head, _)| head);
+        name.chars().take(600).collect()
+    };
+    for (label, from_outer) in [("allocating-crate", false), ("outermost-crate", true)] {
+        let mut by_owner: BTreeMap<&str, usize> = BTreeMap::new();
+        for (bytes, _blocks, frames) in &stacks {
+            let found = if from_outer {
+                frames.iter().rev().find_map(|frame| owner(frame))
+            } else {
+                frames.iter().find_map(|frame| owner(frame))
+            };
+            *by_owner.entry(found.unwrap_or("(none)")).or_default() += bytes;
+        }
+        let mut rows: Vec<_> = by_owner.into_iter().collect();
+        rows.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+        for (name, bytes) in rows {
+            eprintln!("HEAP {label} {name}: {} B per individual", per(bytes));
+        }
+    }
+    let mut by_site: BTreeMap<String, usize> = BTreeMap::new();
+    for (bytes, _blocks, frames) in &stacks {
+        let site = frames
+            .iter()
+            .find(|frame| owner(frame).is_some())
+            .map_or_else(|| "(none)".to_owned(), |frame| short(frame));
+        *by_site.entry(site).or_default() += bytes;
+    }
+    let mut rows: Vec<_> = by_site.into_iter().collect();
+    rows.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    for (name, bytes) in rows.iter().take(40) {
+        eprintln!("HEAP site {name}: {} B per individual", per(*bytes));
+    }
+    if let Some(path) = std::env::var_os("BIG_HIVE_COSTS_HEAP_STACKS") {
+        use std::fmt::Write as _;
+        let mut dump = String::new();
+        for (bytes, blocks, frames) in stacks.iter().take(150) {
+            writeln!(dump, "{} B/individual in {blocks} blocks", per(*bytes)).unwrap();
+            for frame in frames.iter().take(30) {
+                writeln!(dump, "    {}", short(frame)).unwrap();
+            }
+        }
+        std::fs::write(path, dump).unwrap();
+    }
+    site.shutdown().await;
 }

@@ -316,6 +316,13 @@ pub enum Peering<P, L> {
         default_principal: L,
         connection: super::Connection,
     },
+    /// The embedder made one of the peer's standing connections its current one
+    /// ([`Hub::peer_promoted`]).
+    Promoted {
+        peer: P,
+        principal: L,
+        connection: super::Connection,
+    },
     /// A connection of `peer` as our `principal` ended: the peer goes only if it was its last.
     Disconnected {
         peer: P,
@@ -1348,6 +1355,11 @@ where
                         default_principal,
                         connection,
                     } => self.hub.peer_connected(peer, default_principal, connection),
+                    Peering::Promoted {
+                        peer,
+                        principal,
+                        connection,
+                    } => self.hub.peer_promoted(&peer, &principal, connection),
                     Peering::Disconnected {
                         peer,
                         principal,

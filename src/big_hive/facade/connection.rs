@@ -44,9 +44,14 @@ pub enum Ended {
     /// The transport failed or was disconnected under the session; the text is the transport's.
     Transport(String),
     /// Subduction dropped the session (a handler failed, say) with the transport still up. The
-    /// hive then closes the transport, so a session never lingers as a zombie link.
+    /// hive does **not** close the transport: it is the embedder's, and an embedder that leaves
+    /// it up leaves a link nothing is served over.
     SessionDropped,
-    /// [`ServingNode::close_connection`](super::ServingNode::close_connection) closed it.
+    /// [`ServingNode::replace`](super::ServingNode::replace) made another connection of the peer
+    /// its current one. This one's transport is still up and is the embedder's to close.
+    Replaced,
+    /// [`ServingNode::close_connection`](super::ServingNode::close_connection) closed it, and its
+    /// transport with it.
     Closed,
     /// The node stopped.
     Shutdown,

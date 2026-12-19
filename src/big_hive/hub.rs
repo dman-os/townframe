@@ -200,7 +200,16 @@
 //!     session and the round carry on, and the replaced connection's end (or an end reported
 //!     twice, or of a connection the Hub never heard of) changes nothing. The peer goes only
 //!     with its last connection, and when the current one ends the newest that remains is
-//!     current (the old Hub's `Arc::ptr_eq` gate and promotion of the survivor).
+//!     current (the old Hub's `Arc::ptr_eq` gate and promotion of the survivor). The one thing a
+//!     stale end does change: a round in flight may have gone out over the connection that
+//!     ended, where nothing answers it, so it is told to stop and **runs again** (with its
+//!     waiters and queued demand) when the stop is reported, never before (one round of a peer
+//!     at a time). Otherwise the peer's round never ended and no later round could start.
+//! 17. **The embedder may choose the current connection.** [`Hub::peer_promoted`] makes a
+//!     standing connection of a peer its current one, and the displaced one stays until its own
+//!     end, which then changes nothing (law 14). The peer is connected throughout: there is no
+//!     moment between the two at which it has no connection, which is what lets an embedder
+//!     replace a peer's connection without a gap.
 //! 13. **A Document a coordinator plan holds or is owed a prepare by is never stopped.** Callers
 //!     are served only by a machine that runs and is not being asked to stop ([`Hub::serving`]),
 //!     and a plan keeps its documents demanded until its reply, so the Hub does not ask for a

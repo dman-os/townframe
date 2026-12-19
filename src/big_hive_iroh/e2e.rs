@@ -6,7 +6,8 @@
 //! What is covered, end to end:
 //!
 //! - founding a document, a grant, writes on both sides and their convergence;
-//! - a superseded connection's end firing, and only its own;
+//! - a redial replacing the first connection, the crate closing its transport, and a simultaneous
+//!   dial leaving both sites the same connection;
 //! - an identity that is not its endpoint's, refused on both sides of the binding.
 
 use std::sync::Arc;
@@ -331,8 +332,12 @@ async fn two_hives_found_grant_write_on_both_sides_and_converge_over_iroh() {
     b.shutdown().await;
 }
 
+/// A redial of a peer supersedes the first connection by the crate's policy: the hive replaces
+/// it ([`big_hive::Ended::Replaced`]) and the crate closes its QUIC connection, on the side that
+/// replaced it and (by the closing) on the side that was left. The newer one stands and carries a
+/// document. [`IrohHive::close`] still closes exactly the connection it names.
 #[tokio::test]
-async fn a_superseded_connection_ends_on_its_own_and_leaves_the_newer_one() {
+async fn a_redial_replaces_the_first_connection_and_the_crate_closes_its_transport() {
     let (a, b) = (Site::open(1).await, Site::open(2).await);
     a.introduce(&b).await;
     b.introduce(&a).await;
@@ -345,22 +350,31 @@ async fn a_superseded_connection_ends_on_its_own_and_leaves_the_newer_one() {
     })
     .await;
 
-    a.iroh.close(&first).await;
-    // the first's end is applied before close returns, and its QUIC connection is closed
-    first.ended().await;
+    // the first is over, and the crate, which owns the transport, closed it. Both ends settle the
+    // peer's connections by the same rule, so b may close the first's QUIC connection before a's
+    // own replacement is applied (a's second dial is still being made while b accepts it): a is
+    // then told of the transport's end, which is the same connection ending either way
+    assert!(matches!(
+        first.ended().await,
+        big_hive::Ended::Replaced | big_hive::Ended::Transport(_)
+    ));
+    first.quic.closed().await;
     assert!(
         second.ended().now_or_never().is_none(),
         "the newer connection of the same peer stands"
     );
+    assert_eq!(
+        a.core.node.connections(b.id()).await,
+        [second.hive().clone()]
+    );
 
-    // the newer one still carries a document
+    // the newer one carries a document
     let doc = a.create().await;
     a.write(doc, "over_the_newer", "write").await;
     a.grant(doc, b.id(), Power::Edit).await;
     assert_eq!(b.read(doc, "over_the_newer").await, "write");
 
-    // and the accepting side sees the same end per connection: b's handle of the closed one ends
-    // (accepts may land in either order), and the other's stays pending
+    // the accepting side sees the closed QUIC connection as its first's end, and only it
     let theirs = b.accepted.lock().unwrap().clone();
     until("one of b's connections ends", async || {
         theirs
@@ -372,7 +386,54 @@ async fn a_superseded_connection_ends_on_its_own_and_leaves_the_newer_one() {
     .await;
 
     a.iroh.close(&second).await;
-    second.ended().await;
+    assert_eq!(second.ended().await, big_hive::Ended::Closed);
+    second.quic.closed().await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Two sites dial each other at once. Each sees the two connections finish in an order of its
+/// own, and the policy keeps the one dialed by the smaller endpoint id on both sides, so the pair
+/// is left with the same connection and a session over it (a "newer wins" rule would have each
+/// close what the other kept).
+#[tokio::test]
+async fn a_simultaneous_dial_leaves_both_sites_the_same_connection() {
+    let (a, b) = (Site::open(1).await, Site::open(2).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+
+    let (a_dialed, b_dialed) = tokio::join!(a.iroh.dial(b.addr()), b.iroh.dial(a.addr()));
+    let (a_dialed, b_dialed) = (a_dialed.expect("a dials b"), b_dialed.expect("b dials a"));
+    until("each accepts the other's dial", async || {
+        a.accepted.lock().unwrap().len() == 1 && b.accepted.lock().unwrap().len() == 1
+    })
+    .await;
+    let a_accepted = a.accepted.lock().unwrap()[0].clone();
+    let b_accepted = b.accepted.lock().unwrap()[0].clone();
+
+    // the survivor is the connection dialed by the smaller endpoint id, which is the same
+    // connection seen from both ends, and the other, dialed by the larger id, is gone at both
+    let a_is_smaller = a.id().to_bytes() < b.id().to_bytes();
+    let (kept, kept_theirs, lost, lost_theirs) = if a_is_smaller {
+        (&a_dialed, &b_accepted, &b_dialed, &a_accepted)
+    } else {
+        (&b_dialed, &a_accepted, &a_dialed, &b_accepted)
+    };
+    until(
+        "the larger id's dial is replaced on both sides",
+        async || lost.is_closed() && lost_theirs.is_closed(),
+    )
+    .await;
+    assert!(!kept.is_closed() && !kept_theirs.is_closed());
+    assert_eq!(a.core.node.connections(b.id()).await.len(), 1);
+    assert_eq!(b.core.node.connections(a.id()).await.len(), 1);
+
+    // and the pair has a session
+    let doc = a.create().await;
+    a.write(doc, "after_the_race", "held").await;
+    a.grant(doc, b.id(), Power::Edit).await;
+    assert_eq!(b.read(doc, "after_the_race").await, "held");
 
     a.shutdown().await;
     b.shutdown().await;

@@ -61,3 +61,12 @@ ceiling = 2
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "a reconcile's answer and a drain's answer go through a caller's one-shot; a closed receiver means the caller dropped its future before the Hub resolved it, so there is nobody to tell and the Hub's own state does not depend on it"
 reference = "docs/scratch/big-hive-runtime.md"
+
+[[exemptions]]
+code = "ERROR_SEND_DISCARDED"
+path = "src/big_hive/facade.rs"
+symbol = "module::BigHive < D >::create_doc"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the founding's answer goes through a caller's one-shot; a closed receiver means the caller dropped its future before the founding ended, and the founding runs to its end all the same (the directory is settled or released inside the task), so there is nobody to tell"
+reference = "docs/scratch/big-hive-runtime.md"
