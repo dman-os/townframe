@@ -78,6 +78,7 @@ use big_automata::kit::walk::WriteBatch;
 use big_automata::part_store::LogInterest;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
@@ -405,7 +406,7 @@ impl<D: SqliteDb> Env<D> {
                 self.parts
                     .read(
                         &work::arrivals_selector(),
-                        after,
+                        &Cursor::whole(after),
                         until,
                         Limits {
                             max_entries: std::num::NonZeroUsize::new(limit)
@@ -416,7 +417,10 @@ impl<D: SqliteDb> Env<D> {
                     )
                     .await
                     .expect("the arrivals read");
-                (page.through, !page.entries.is_empty())
+                // A walk's positions are revs, so a page that ends inside a revision extends the
+                // step to that revision's end: the step's documents are read later, page by
+                // page, by `work::trees_candidates`.
+                (page.through.rev, !page.entries.is_empty())
             }
         }
     }

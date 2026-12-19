@@ -479,7 +479,8 @@ impl Rig {
                     })
                     .await?
                     .expect("the part is readable");
-                let pages = filter_objects(self.part.clone(), pages, seed, &self.requester).await?;
+                let pages =
+                    filter_objects(self.part.clone(), pages.pages, seed, &self.requester).await?;
                 self.delivered.push(pages.clone());
                 self.machine.on_obj_page(pages, &mut self.out);
             }

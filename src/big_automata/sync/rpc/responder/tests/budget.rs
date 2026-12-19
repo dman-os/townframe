@@ -50,7 +50,10 @@ async fn walk(responder: &RpcResponder<CountingStore>, hint: u32) -> Vec<LeafBuc
             .await
             .unwrap()
             .unwrap();
-        let page = page.remove(&BuckId::ROOT).expect("a page for the bucket");
+        let page = page
+            .pages
+            .remove(&BuckId::ROOT)
+            .expect("a page for the bucket");
         assert!(
             !page.entries.is_empty() || page.next_after.is_none(),
             "an empty page reads as the bucket's end: {page:?}"

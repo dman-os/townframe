@@ -35,7 +35,14 @@ pub(super) fn config() -> Config {
 }
 
 pub(super) fn advance(route: Route, drained: bool) -> (TargetId, Route, TargetOutcome) {
-    (0, route, TargetOutcome::Advance { resume: 9, drained })
+    (
+        0,
+        route,
+        TargetOutcome::Advance {
+            resume: Cursor::whole(9),
+            drained,
+        },
+    )
 }
 
 pub(super) fn refused(route: Route) -> (TargetId, Route, TargetOutcome) {
@@ -46,7 +53,7 @@ pub(super) fn refused(route: Route) -> (TargetId, Route, TargetOutcome) {
 pub(super) fn named(client: &ReplayClient, page: &PageSession) -> BTreeSet<Route> {
     page.targets
         .iter()
-        .map(|(id, _)| client.route_of(*id).unwrap().clone())
+        .map(|cursor| client.route_of(cursor.target).unwrap().clone())
         .collect()
 }
 
@@ -55,7 +62,7 @@ struct Rig {
     client: ReplayClient,
     now: Instant,
     /// A route missing here has cursor 0; `None` is no cursor.
-    cursors: BTreeMap<Route, Option<Rev>>,
+    cursors: BTreeMap<Route, Option<Cursor<LogKey>>>,
 }
 
 impl Rig {
@@ -94,7 +101,12 @@ impl Rig {
             self.now,
             &self.client,
             window,
-            |route| cursors.get(route).copied().unwrap_or(Some(0)),
+            |route| {
+                cursors
+                    .get(route)
+                    .cloned()
+                    .unwrap_or(Some(Cursor::whole(0)))
+            },
             &mut out,
         );
         out
@@ -263,16 +275,16 @@ fn law_2_a_round_names_every_route_with_a_cursor_and_no_other() {
     rig.ack(part_route(2));
     rig.ack(part_route(3));
     rig.cursors.insert(part_route(2), None);
-    rig.cursors.insert(part_route(3), Some(7));
+    rig.cursors.insert(part_route(3), Some(Cursor::whole(7)));
     let out = rig.flush();
     let (_, routes, page) = rig.round_of(&out, Lane::Bulk).unwrap();
     assert_eq!(routes, set([part_route(1), part_route(3)]));
     let cursor_of_3 = page
         .targets
         .iter()
-        .find(|(id, _)| rig.client.route_of(*id) == Some(&part_route(3)))
-        .map(|(_, cursor)| *cursor);
-    assert_eq!(cursor_of_3, Some(7));
+        .find(|cursor| rig.client.route_of(cursor.target) == Some(&part_route(3)))
+        .map(|cursor| cursor.cursor.clone());
+    assert_eq!(cursor_of_3, Some(Cursor::whole(7)));
 }
 
 #[test]

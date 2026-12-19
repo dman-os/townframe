@@ -88,7 +88,8 @@ fn summary(id: BuckId, len: u32, live_count: u32, changed_at: Rev) -> BucketSumm
     BucketSummary {
         id,
         // only equality matters here, and both sides carry the same pair
-        fp: (BucketFingerprint::default(), BucketFingerprint::default()),
+        live_fp: BucketFingerprint::default(),
+        dead_fp: BucketFingerprint::default(),
         len,
         live_count,
         changed_at,

@@ -129,7 +129,7 @@ pub async fn a_part_made_again_is_a_new_generation<B: Backend>(backend: &B) -> R
         "no tombstone of the old life is owed to anyone"
     );
     let routes = LogRoutes {
-        parts: [(part(0), 0)].into(),
+        parts: [(part(0), Cursor::whole(0))].into(),
         objects: default(),
     };
     let page = harness
@@ -208,7 +208,7 @@ impl Client {
         let until = harness.oracle.latest_rev();
         if self.cursor < until {
             let routes = LogRoutes {
-                parts: [(part(0), self.cursor)].into(),
+                parts: [(part(0), Cursor::whole(self.cursor))].into(),
                 objects: default(),
             };
             let page = harness
@@ -228,7 +228,7 @@ impl Client {
                     self.members.remove(obj);
                 }
             }
-            self.cursor = page.rows.through;
+            self.cursor = page.rows.through.settled_rev();
         }
         Ok(())
     }
@@ -311,7 +311,12 @@ pub async fn a_read_names_the_generation_of_each_part_it_reads<B: Backend>(backe
         .await?;
     let routes = LogRoutes {
         // part 0 permitted, part 1 held but not granted, part 2 unknown
-        parts: [(part(0), 0), (part(1), 0), (part(2), 0)].into(),
+        parts: [
+            (part(0), Cursor::whole(0)),
+            (part(1), Cursor::whole(0)),
+            (part(2), Cursor::whole(0)),
+        ]
+        .into(),
         objects: default(),
     };
     let head = harness.oracle.latest_rev();

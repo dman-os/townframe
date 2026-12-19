@@ -11,6 +11,7 @@ use super::world::WorldBackend;
 use super::*;
 use crate::kit::Clock;
 use crate::okv::OkvStore;
+use crate::rev::Cursor;
 use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevSource;
@@ -141,7 +142,13 @@ impl Run {
             max_bytes: None,
         };
         store
-            .read(&crate::okv::Selector::All, 0, latest, limits, &mut page)
+            .read(
+                &crate::okv::Selector::All,
+                &Cursor::whole(0),
+                latest,
+                limits,
+                &mut page,
+            )
             .await
             .unwrap();
         page.entries.len()
@@ -414,7 +421,7 @@ impl RevSource for OneWriter {
     fn read(
         &self,
         selector: &Self::Selector,
-        after: u64,
+        after: &Cursor<Vec<u8>>,
         until: u64,
         limits: Limits,
         page: &mut Page<Vec<u8>, Vec<u8>>,

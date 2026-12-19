@@ -186,6 +186,13 @@ fn dropping_is_atomic_with_its_transaction() -> Res<()> {
 }
 
 #[test]
+fn a_revision_ten_times_the_page_pages_out_and_converges() -> Res<()> {
+    block_on(laws::a_revision_ten_times_the_page_pages_out_and_converges(
+        &Memory,
+    ))
+}
+
+#[test]
 fn a_dropped_part_is_gone() -> Res<()> {
     block_on(laws::a_dropped_part_is_gone(&Memory))
 }

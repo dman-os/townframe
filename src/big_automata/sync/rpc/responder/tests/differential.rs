@@ -129,7 +129,12 @@ async fn run(ops: Vec<Op>) {
                     })
                     .collect::<Map<_, _>>();
                 let answer = responder.part_summaries(&principal, request).await.unwrap();
-                assert_eq!(answer, Ok(expected));
+                assert_eq!(
+                    answer,
+                    Ok(PartSummariesResponse {
+                        summaries: expected
+                    })
+                );
             }
             Op::List {
                 principal,
@@ -169,7 +174,7 @@ async fn run(ops: Vec<Op>) {
                                     .cloned(),
                             );
                         }
-                        cut
+                        GetChangedBucketsResponse { buckets: cut }
                     })
                     .ok_or(BucketsError::UnknownPart);
                 assert_eq!(
@@ -252,6 +257,7 @@ async fn run(ops: Vec<Op>) {
                             })
                             .collect::<Map<_, _>>()
                     })
+                    .map(|pages| LeafBucketsResponse { pages })
                     .ok_or(BucketsError::UnknownPart);
                 let calls = rig.store.calls();
                 let answer = responder.leaf_buckets(&principal, request).await.unwrap();

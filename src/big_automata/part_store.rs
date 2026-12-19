@@ -125,6 +125,8 @@ use crate::long_poll::LongPollHub;
 use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Cursor;
+pub use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::part::Generation;
@@ -158,14 +160,6 @@ pub enum AccessLevel {
     Admin,
 }
 
-strike! {
-    #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]]
-    /// A log row's key. Members sort object first, so an object's rows are one key range.
-    pub enum LogKey {
-        Member { obj: ObjKey, part: PartKey },
-    }
-}
-
 /// What a long-poll on the log can watch: the unit a commit reports its changes in
 /// ([`PartStoreServe::long_poll`]), and the unit a change of policy wakes polls by
 /// ([`PolicyChange`]).
@@ -182,14 +176,11 @@ pub enum LogInterest {
     Policy,
 }
 
-impl LogKey {
-    /// The interests a row of this key is a change of.
-    pub fn interests(&self) -> [LogInterest; 2] {
-        match self {
-            Self::Member { obj, part } => [
-                LogInterest::Part(part.clone()),
-                LogInterest::Object(obj.clone()),
-            ],
+impl LogInterest {
+    /// The interests a row of `key` is a change of.
+    pub fn of_row(key: &LogKey) -> [Self; 2] {
+        match key {
+            LogKey::Member { obj, part } => [Self::Part(part.clone()), Self::Object(obj.clone())],
         }
     }
 }
@@ -232,8 +223,8 @@ strike! {
         /// skipping the removal for want of a cursor that "saw" the membership would strand
         /// it there.
         Routes(pub struct LogRoutes {
-            pub parts: BTreeMap<PartKey, Rev>,
-            pub objects: BTreeMap<ObjKey, Rev>,
+            pub parts: BTreeMap<PartKey, Cursor<LogKey>>,
+            pub objects: BTreeMap<ObjKey, Cursor<LogKey>>,
         }),
     }
 }
@@ -253,13 +244,25 @@ impl LogSelector {
 
 impl LogRoutes {
     /// Which routes carry the member row `(obj, part)` at `rev`: `(part route, object route)`.
-    /// A route carries the row when its bound is below `rev`. The two answers are kept apart
+    /// A route carries the row when its bound (a cursor in `(rev, key)` order) is before it. The two answers are kept apart
     /// because an [authorized read](PartStoreServe::read_authorized) admits them on different
     /// grounds.
     pub fn carriers(&self, obj: &ObjKey, part: &PartKey, rev: Rev) -> (bool, bool) {
+        // The row is after a bound when it has a later rev, or the bound is inside its rev and
+        // before the row'"'"'s key: compared in parts, so no `LogKey` is built per row.
+        let after = |bound: &Cursor<LogKey>| {
+            rev > bound.rev
+                || (rev == bound.rev
+                    && bound.key.as_ref().is_some_and(
+                        |LogKey::Member {
+                             obj: bound_obj,
+                             part: bound_part,
+                         }| { (obj, part) > (bound_obj, bound_part) },
+                    ))
+        };
         (
-            self.parts.get(part).is_some_and(|bound| rev > *bound),
-            self.objects.get(obj).is_some_and(|bound| rev > *bound),
+            self.parts.get(part).is_some_and(after),
+            self.objects.get(obj).is_some_and(after),
         )
     }
 }
@@ -595,7 +598,7 @@ pub trait PartStoreServe {
     fn policy_changed(&self, change: PolicyChange) {
         self.long_poll().poked(change.interests());
     }
-    /// The log rows `principal` may read on `routes` in `(after, until]`, with each route's
+    /// The log rows `principal` may read on `routes` after the `after` cursor and up to `until`, with each route's
     /// verdict and the payloads of the rows' objects, into `page`.
     ///
     /// - A part route is `Permitted` while the policy grants the principal the part, and
@@ -611,14 +614,14 @@ pub trait PartStoreServe {
     ///
     /// `after`, `until`, `limits` and the page's shape are
     /// [`RevSource::read`](crate::rev::RevSource::read)'s, except that the window may be empty:
-    /// `after == until` decides every verdict and reads no row (`rows.through == until`). A
+    /// `after` at the end of `until` decides every verdict and reads no row (`rows.through` is the end of `until`). A
     /// responder whose targets are all caught up still owes the client their verdicts (law 7 of
     /// [`replay`](crate::replay)).
     fn read_authorized(
         &self,
         principal: &PeerKey,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,

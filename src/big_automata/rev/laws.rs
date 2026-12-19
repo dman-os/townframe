@@ -38,6 +38,7 @@ use crate::okv::laws::put;
 use crate::okv::laws::selector;
 use crate::okv::laws::transaction;
 use crate::okv::oracle::Oracle;
+use crate::rev::Cursor;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
@@ -72,12 +73,12 @@ pub trait StreamBackend: Clone + Send + Sync + 'static {
     async fn rollback(&self, writer: &Self::Writer, batches: Batches) -> Res<()>;
     /// The source's selector for an okv selector over the written keys.
     fn selector(&self, selector: &Selector<Bytes>) -> <Self::Source as RevSource>::Selector;
-    /// The page the source must return for a read of `(after, until]`, given the log.
+    /// The page the source must return for a read after `after` until `until`, given the log.
     fn expected(
         &self,
         oracle: &Oracle<Bytes, Bytes>,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<Key<Self>>,
         until: Rev,
         limits: Limits,
     ) -> Page<Key<Self>, Value<Self>>;
@@ -175,7 +176,7 @@ impl<B: StreamBackend> StreamHarness<B> {
             .expected(
                 &self.oracle,
                 selector,
-                start,
+                &Cursor::whole(start),
                 latest,
                 limits(usize::MAX, None),
             )
@@ -190,7 +191,7 @@ impl<B: StreamBackend> StreamHarness<B> {
 /// The stream's consumer: folds pages into its view and checks each against the laws.
 struct Consumer<B: StreamBackend> {
     start: Rev,
-    progress: Rev,
+    progress: Cursor<Key<B>>,
     view: BTreeMap<Key<B>, Entry<Key<B>, Value<B>>>,
     page: Page<Key<B>, Value<B>>,
 }
@@ -199,7 +200,7 @@ impl<B: StreamBackend> Consumer<B> {
     fn new(start: Rev) -> Self {
         Self {
             start,
-            progress: start,
+            progress: Cursor::whole(start),
             view: default(),
             page: default(),
         }
@@ -247,9 +248,9 @@ impl<B: StreamBackend> Consumer<B> {
         if caught_up_before {
             assert!(stream.caught_up(), "caught_up flipped back");
         }
-        assert_eq!(stream.caught_up(), self.page.through >= snapshot_rev);
+        assert_eq!(stream.caught_up(), self.page.through.is_past(snapshot_rev));
         // Replay reads up to the snapshot; live reads up to the latest commit the stream saw.
-        let until = if self.progress < snapshot_rev {
+        let until = if !self.progress.is_past(snapshot_rev) {
             snapshot_rev
         } else {
             latest
@@ -258,11 +259,11 @@ impl<B: StreamBackend> Consumer<B> {
             self.page,
             harness
                 .backend
-                .expected(&harness.oracle, selector, self.progress, until, limits),
-            "page after {progress} until {until}",
+                .expected(&harness.oracle, selector, &self.progress, until, limits),
+            "page after {progress:?} until {until}",
             progress = self.progress
         );
-        self.progress = self.page.through;
+        self.progress = self.page.through.clone();
         for entry in self.page.entries.drain(..) {
             self.view.insert(entry.key.clone(), entry);
         }
@@ -290,16 +291,20 @@ pub async fn stream_follows<B: StreamBackend>(backend: &B, script: StreamScript)
             StreamStep::Commit(batches) => harness.commit(batches).await?,
             StreamStep::Rollback(batches) => harness.rollback(batches).await?,
             StreamStep::Next(limits) => {
-                if consumer.progress < harness.oracle.latest_rev() {
+                if !consumer.progress.is_past(harness.oracle.latest_rev()) {
                     consumer
                         .next(&mut stream, &mut harness, &selector, limits, None)
                         .await?;
                 }
             }
-            StreamStep::Resume => stream = harness.stream(&selector, consumer.progress),
+            StreamStep::Resume => {
+                // a restart resumes from what is settled: the rest of a split revision is read again
+                consumer.progress = Cursor::whole(consumer.progress.settled_rev());
+                stream = harness.stream(&selector, consumer.progress.rev);
+            }
         }
     }
-    while consumer.progress < harness.oracle.latest_rev() {
+    while !consumer.progress.is_past(harness.oracle.latest_rev()) {
         consumer
             .next(&mut stream, &mut harness, &selector, limits(2, None), None)
             .await?;
@@ -323,7 +328,10 @@ pub async fn stream_commit_during_replay<B: StreamBackend>(backend: &B) -> Res<(
     consumer
         .next(&mut stream, &mut harness, &all, limits(2, None), None)
         .await?;
-    assert_eq!((consumer.progress, stream.snapshot_rev()), (2, Some(4)));
+    assert_eq!(
+        (consumer.progress.settled_rev(), stream.snapshot_rev()),
+        (2, Some(4))
+    );
 
     harness
         .commit(vec![vec![put(5, b"5")], vec![put(6, b"6")]])
@@ -331,13 +339,13 @@ pub async fn stream_commit_during_replay<B: StreamBackend>(backend: &B) -> Res<(
     consumer
         .next(&mut stream, &mut harness, &all, limits(2, None), None)
         .await?;
-    assert_eq!(consumer.progress, 4);
+    assert_eq!(consumer.progress, Cursor::whole(4));
     assert!(stream.caught_up());
 
     consumer
         .next(&mut stream, &mut harness, &all, limits(2, None), None)
         .await?;
-    assert_eq!(consumer.progress, 6);
+    assert_eq!(consumer.progress, Cursor::whole(6));
     assert_eq!(consumer.live_view(), harness.expected_view(&all, 0));
     Ok(())
 }
@@ -367,7 +375,7 @@ pub async fn stream_overwrite_of_unread_key<B: StreamBackend>(backend: &B) -> Re
     consumer
         .next(&mut stream, &mut harness, &all, limits(2, None), None)
         .await?;
-    assert_eq!(consumer.progress, 5);
+    assert_eq!(consumer.progress, Cursor::whole(5));
     assert_eq!(consumer.live_view(), harness.expected_view(&all, 0));
     Ok(())
 }
@@ -392,7 +400,10 @@ pub async fn stream_commit_during_read<B: StreamBackend>(backend: &B) -> Res<()>
             Some(race),
         )
         .await?;
-    assert_eq!((consumer.progress, stream.snapshot_rev()), (3, Some(3)));
+    assert_eq!(
+        (consumer.progress.settled_rev(), stream.snapshot_rev()),
+        (3, Some(3))
+    );
     assert!(stream.caught_up());
     assert!(
         consumer.view.values().all(|entry| entry.rev != 2),
@@ -402,7 +413,7 @@ pub async fn stream_commit_during_read<B: StreamBackend>(backend: &B) -> Res<()>
     consumer
         .next(&mut stream, &mut harness, &all, limits(10, None), None)
         .await?;
-    assert_eq!(consumer.progress, 4);
+    assert_eq!(consumer.progress, Cursor::whole(4));
     assert_eq!(consumer.live_view(), harness.expected_view(&all, 0));
     Ok(())
 }
@@ -472,7 +483,7 @@ pub async fn stream_follows_current_state<B: StreamBackend>(
                 }
             };
             let mut stream = stream;
-            while consumer.progress < harness.oracle.latest_rev() {
+            while !consumer.progress.is_past(harness.oracle.latest_rev()) {
                 consumer
                     .next(&mut stream, &mut harness, &all, one, None)
                     .await?;
@@ -528,7 +539,7 @@ where
     async fn read(
         &self,
         selector: &Self::Selector,
-        after: Rev,
+        after: &Cursor<Self::Key>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Self::Key, Self::Value>,

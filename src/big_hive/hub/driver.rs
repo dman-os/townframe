@@ -56,9 +56,10 @@
 //! its own readability. A tree that belongs to no document of this hive is skipped, and still
 //! counts toward the revision's completeness.
 //!
-//! **Completeness.** A page never splits a revision, so a revision is complete when the next row
-//! has another revision, and the page's `through` is complete when the page ends
-//! ([`Hub::feed_complete`]). Only then may the Hub's cursor move.
+//! **Completeness.** A page is hard-capped, so a revision bigger than a page spans several. A
+//! revision is complete when the next row has another revision, or when a page's `through` is
+//! past it ([`Hub::feed_complete`]): a page ending inside a revision completes only the ones
+//! before it. Only then may the Hub's cursor move.
 //!
 //! **Startup.** The feed is a stream *after the Hub's saved cursor*, so a restart replays only
 //! rows the cursor did not settle. When it has replayed to the revision the hive was at when the
@@ -115,6 +116,7 @@ use big_automata::kit::Clock;
 use big_automata::kit::calls::Aborts;
 use big_automata::kit::calls::Event;
 use big_automata::kit::calls::Pool;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -158,7 +160,7 @@ use crate::document::driver::Reports;
 use crate::executor::Rows;
 use crate::translate::Directory;
 
-/// How many feed entries a step reads at most. A page may exceed it by one revision.
+/// How many feed entries a step reads at most.
 const PAGE: Limits = Limits {
     max_entries: NonZeroUsize::new(256).unwrap(),
     max_bytes: None,
@@ -895,7 +897,7 @@ impl<O, P, L> HubHandle<O, P, L> {
 type Demanded<O> = oneshot::Sender<Result<DocumentHandle<O>, Draining>>;
 
 /// The change feed's place in its sequence.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Phase {
     /// Replaying the rows after the saved cursor, up to the hive's revision at startup.
     Replay {
@@ -903,7 +905,7 @@ enum Phase {
     },
     /// The startup stale query: rows of `(after, until]`, where `until` is the saved cursor.
     Scan {
-        after: Rev,
+        after: Cursor<SedimentreeId>,
         until: Rev,
     },
     Live,
@@ -916,7 +918,7 @@ impl Phase {
             Self::Live
         } else {
             Self::Scan {
-                after: 0,
+                after: Cursor::whole(0),
                 until: cursor,
             }
         }
@@ -944,7 +946,7 @@ enum Call<T: RevSource<Key = SedimentreeId, Value = ()>, P, L> {
     /// Read the next page of the feed, and with it `scan`'s window if the phase is a scan.
     Feed {
         feed: Feed<T>,
-        scan: Option<(Rev, Rev)>,
+        scan: Option<(Cursor<SedimentreeId>, Rev)>,
     },
 }
 
@@ -959,9 +961,9 @@ enum Done<T: RevSource<Key = SedimentreeId, Value = ()>> {
     },
     Fed {
         feed: Feed<T>,
+        /// The rows of the feed's page, whose `through` is the progress: every row up to it is in
+        /// `rows` or an earlier page. It may be inside a revision, which the next page finishes.
         rows: Vec<FeedRow>,
-        /// The page's progress: every revision at or below it is in `rows` or an earlier page.
-        through: Rev,
         scanned: bool,
     },
 }
@@ -982,14 +984,13 @@ impl<T: RevSource<Key = SedimentreeId, Value = ()>> std::fmt::Debug for Done<T> 
                 .field("outcome", outcome)
                 .finish(),
             Done::Fed {
+                feed,
                 rows,
-                through,
                 scanned,
-                ..
             } => formatter
                 .debug_struct("Fed")
                 .field("rows", rows)
-                .field("through", through)
+                .field("through", &feed.page.through)
                 .field("scanned", scanned)
                 .finish(),
         }
@@ -1057,6 +1058,7 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, 
             },
         },
         Call::Feed { mut feed, scan } => {
+            let scanned = scan.is_some();
             match scan {
                 None => feed
                     .stream
@@ -1065,17 +1067,15 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, 
                     .expect("the change feed reads"),
                 Some((after, until)) => backend
                     .trees()
-                    .read(&(), after, until, PAGE, &mut feed.page)
+                    .read(&(), &after, until, PAGE, &mut feed.page)
                     .await
                     .expect("the change feed reads"),
             }
-            let rows = rows_of(&*backend, &*catalog, &feed.page, scan.is_some()).await;
-            let through = feed.page.through;
+            let rows = rows_of(&*backend, &*catalog, &feed.page, scanned).await;
             Done::Fed {
                 feed,
                 rows,
-                through,
-                scanned: scan.is_some(),
+                scanned,
             }
         }
     }
@@ -1566,10 +1566,10 @@ where
     async fn every_doc(&self) -> Vec<DocId> {
         let trees = self.backend.trees();
         let until = trees.latest_rev().await.expect("the change feed reads");
-        let (mut after, mut page, mut docs) = (0, Page::default(), Vec::new());
-        while after < until {
+        let (mut after, mut page, mut docs) = (Cursor::whole(0), Page::default(), Vec::new());
+        while !after.is_past(until) {
             trees
-                .read(&(), after, until, PAGE, &mut page)
+                .read(&(), &after, until, PAGE, &mut page)
                 .await
                 .expect("the change feed reads");
             docs.extend(
@@ -1578,7 +1578,7 @@ where
                     .filter(|entry| entry.value.is_some())
                     .flat_map(|entry| self.catalog.views_of(entry.key)),
             );
-            after = page.through;
+            after = page.through.clone();
         }
         docs
     }
@@ -1657,29 +1657,31 @@ where
             Done::Fed {
                 feed,
                 rows,
-                through,
                 scanned,
             } => {
+                let through = feed.page.through.clone();
                 self.touched.extend(rows.iter().map(|row| row.doc));
                 let mut rows = rows.into_iter().peekable();
                 while let Some(row) = rows.next() {
                     self.hub.feed(row);
-                    // a page never splits a revision: it is complete when the next row is another's
-                    if !scanned && rows.peek().is_none_or(|next| next.rev != row.rev) {
+                    // a row of a revision followed by another's ends it; the page's last row
+                    // ends its revision only if the page's `through` is past it (a revision
+                    // bigger than a page continues on the next one)
+                    if !scanned && rows.peek().is_some_and(|next| next.rev != row.rev) {
                         self.hub.feed_complete(row.rev);
                     }
                 }
                 if !scanned {
-                    self.hub.feed_complete(through);
+                    self.hub.feed_complete(through.settled_rev());
                 }
-                self.phase = match self.phase {
-                    Phase::Replay { until } if through >= until => Phase::scan(self.cursor),
-                    Phase::Scan { until, .. } if through >= until => Phase::Live,
+                self.phase = match &self.phase {
+                    Phase::Replay { until } if through.is_past(*until) => Phase::scan(self.cursor),
+                    Phase::Scan { until, .. } if through.is_past(*until) => Phase::Live,
                     Phase::Scan { until, .. } => Phase::Scan {
                         after: through,
-                        until,
+                        until: *until,
                     },
-                    phase => phase,
+                    phase => phase.clone(),
                 };
                 self.feed = Some(feed);
             }
@@ -1845,8 +1847,8 @@ where
         if !self.draining
             && let Some(feed) = self.feed.take()
         {
-            let scan = match self.phase {
-                Phase::Scan { after, until } => Some((after, until)),
+            let scan = match &self.phase {
+                Phase::Scan { after, until } => Some((after.clone(), *until)),
                 Phase::Replay { .. } | Phase::Live => None,
             };
             issued.push(self.issue(Call::Feed { feed, scan }));

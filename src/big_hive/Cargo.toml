@@ -49,12 +49,12 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
 keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
-sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c" }
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c" }
-subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c" }
-subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", features = ["handler"] }
-subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", features = ["std"] }
-subduction_composed = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", features = ["std"] }
+sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
+subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
+subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", features = ["handler"] }
+subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", features = ["std"] }
+subduction_composed = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", features = ["std"] }
 async-lock.workspace = true
 zeroize = "1"
 automerge = "0.12.0"
@@ -103,7 +103,7 @@ tempfile.workspace = true
 # The heap census (`e2e::costs`) attributes live bytes to the stack that allocated them.
 backtrace = "0.3.77"
 # The upstream `MinimizedTreeStore` conformance checks, and the fork's signer for sealing fixtures.
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", features = ["conformance", "test_utils"] }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", features = ["conformance", "test_utils"] }
 # The executor suite signs fixtures (certificates, CGKA operations) and builds the stores rows.
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", features = ["test_utils"] }
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", features = ["arbitrary"] }

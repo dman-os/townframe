@@ -18,6 +18,7 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -201,7 +202,7 @@ impl<D: SqliteDb> SqlitePartTx<D> {
             wakeups.send_replace(rev);
             let mut changes = BTreeMap::<LogInterest, u64>::new();
             for key in &stamped {
-                for interest in key.interests() {
+                for interest in LogInterest::of_row(key) {
                     *changes.entry(interest).or_default() += 1;
                 }
             }
@@ -358,12 +359,15 @@ impl<D: SqliteDb, P: Clone + Send + Sync> RevSource for SqlitePartStore<D, P> {
     async fn read(
         &self,
         selector: &LogSelector,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut Page<LogKey, LogEntry>,
     ) -> Res<()> {
-        assert!(after < until, "empty read window ({after}, {until}]");
+        assert!(
+            after.rev < until || (after.rev == until && after.key.is_some()),
+            "empty read window after {after:?} until {until}"
+        );
         snapshot!(self, reader => {
             let latest = read::latest_rev(&reader).await?;
             assert!(until <= latest, "read until {until} past the committed rev {latest}");
@@ -399,7 +403,7 @@ where
         &self,
         principal: &PeerKey,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,

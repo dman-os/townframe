@@ -1,7 +1,7 @@
 //! The naive okv model the laws check backends against.
 //!
 //! It keeps the whole commit log and answers every question by brute force over it: the current
-//! state is a fold of the log, and a read sorts that state and cuts whole revisions off the front.
+//! state is a fold of the log, and a read sorts that state and cuts rows off the front.
 //! It is meant to be small enough to be obviously right, not fast.
 
 use std::num::NonZeroUsize;
@@ -11,6 +11,7 @@ use crate::okv::Mutation;
 use crate::okv::Pruned;
 use crate::okv::Selector;
 use crate::okv::row_bytes;
+use crate::rev::Cursor;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
@@ -143,24 +144,33 @@ where
         Some(Entry { key, rev, value })
     }
 
-    /// The current rows of the selected keys with a rev in `(after, until]`, in `(rev, key)`
-    /// order.
-    pub fn window(&self, selector: &Selector<K>, after: Rev, until: Rev) -> Vec<Entry<K, V>> {
+    /// The current rows of the selected keys after the `after` cursor with a rev at most
+    /// `until`, in `(rev, key)` order.
+    pub fn window(
+        &self,
+        selector: &Selector<K>,
+        after: &Cursor<K>,
+        until: Rev,
+    ) -> Vec<Entry<K, V>> {
         let mut rows = self
             .state()
             .into_values()
-            .filter(|entry| selector.matches(&entry.key) && entry.rev > after && entry.rev <= until)
+            .filter(|entry| {
+                selector.matches(&entry.key)
+                    && entry.rev <= until
+                    && after.precedes(entry.rev, &entry.key)
+            })
             .collect::<Vec<_>>();
         rows.sort_by(|left, right| (left.rev, &left.key).cmp(&(right.rev, &right.key)));
         rows
     }
 
-    /// What a read of `(after, until]` must return: the window, cut after the last whole
-    /// revision that fits the limits (the first revision always fits).
+    /// What a read after `after` until `until` must return: the window, cut after the last row
+    /// that fits the limits (the first row always fits).
     pub fn read(
         &self,
         selector: &Selector<K>,
-        after: Rev,
+        after: &Cursor<K>,
         until: Rev,
         limits: Limits,
     ) -> Page<K, V> {
@@ -168,22 +178,27 @@ where
         let max_bytes = limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
         let mut taken = 0;
         let mut bytes = 0usize;
-        let mut through = until;
-        for revision in window.chunk_by(|left, right| left.rev == right.rev) {
-            let revision_bytes = revision
-                .iter()
-                .map(|entry| row_bytes(&entry.key, entry.value.as_ref()))
-                .fold(0usize, usize::saturating_add);
+        for entry in &window {
+            let cost = row_bytes(&entry.key, entry.value.as_ref());
             if taken > 0
-                && (taken + revision.len() > limits.max_entries.get()
-                    || bytes.saturating_add(revision_bytes) > max_bytes)
+                && (taken == limits.max_entries.get() || bytes.saturating_add(cost) > max_bytes)
             {
-                through = window[taken - 1].rev;
                 break;
             }
-            taken += revision.len();
-            bytes = bytes.saturating_add(revision_bytes);
+            taken += 1;
+            bytes = bytes.saturating_add(cost);
         }
+        let through = match window.get(taken) {
+            None => Cursor::whole(until),
+            Some(next) => {
+                let last = &window[taken - 1];
+                if next.rev == last.rev {
+                    Cursor::within(last.rev, last.key.clone())
+                } else {
+                    Cursor::whole(last.rev)
+                }
+            }
+        };
         let mut entries = window;
         entries.truncate(taken);
         Page { entries, through }

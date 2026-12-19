@@ -16,6 +16,7 @@ use big_automata::okv::Mutation as Okv;
 use big_automata::okv::Selector;
 use big_automata::okv::laws::Bytes;
 use big_automata::okv::oracle::Oracle;
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -137,17 +138,22 @@ impl StreamBackend for Trees {
 
     /// The oracle's whole window, with each key as its tree and each value as the tree's
     /// existence, cut after the last whole revision that fits the limits (an entry costs its
-    /// 32 byte key; the first revision always fits).
+    /// 32 byte key; the first row always fits).
     fn expected(
         &self,
         oracle: &Oracle<Bytes, Bytes>,
         _: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<SedimentreeId>,
         until: Rev,
         page_limits: Limits,
     ) -> Page<SedimentreeId, ()> {
-        let window = oracle.read(&Selector::All, after, until, limits(usize::MAX, None));
-        let entries: Vec<_> = window
+        let window = oracle.read(
+            &Selector::All,
+            &Cursor::whole(0),
+            until,
+            limits(usize::MAX, None),
+        );
+        let mut entries: Vec<_> = window
             .entries
             .into_iter()
             .map(|entry| Entry {
@@ -155,21 +161,26 @@ impl StreamBackend for Trees {
                 rev: entry.rev,
                 value: entry.value.map(|_| ()),
             })
+            .filter(|entry| after.precedes(entry.rev, &entry.key))
             .collect();
+        entries.sort_by_key(|entry| (entry.rev, entry.key));
         let max_entries = page_limits
             .max_bytes
             .map_or(page_limits.max_entries.get(), |bytes| {
                 page_limits.max_entries.get().min((bytes.get() / 32).max(1))
             });
-        let mut taken = 0;
-        let mut through = until;
-        for revision in entries.chunk_by(|left, right| left.rev == right.rev) {
-            if taken > 0 && taken + revision.len() > max_entries {
-                through = entries[taken - 1].rev;
-                break;
+        let taken = entries.len().min(max_entries);
+        let through = match entries.get(taken) {
+            None => Cursor::whole(until),
+            Some(next) => {
+                let last = &entries[taken - 1];
+                if next.rev == last.rev {
+                    Cursor::within(last.rev, last.key)
+                } else {
+                    Cursor::whole(last.rev)
+                }
             }
-            taken += revision.len();
-        }
+        };
         Page {
             entries: entries.into_iter().take(taken).collect(),
             through,
@@ -202,10 +213,10 @@ proptest! {
     }
 }
 
-/// A read bounded below a revision that holds several trees returns the whole revision, and a
-/// source another process wrote is read without any watch having moved.
+/// A revision that holds several trees pages under the bound, the next page continuing inside it,
+/// and a source another process wrote is read without any watch having moved.
 #[test]
-fn a_revision_over_the_bound_is_one_page_and_a_foreign_commit_is_read_by_latest_rev() {
+fn a_revision_over_the_bound_is_several_pages_and_a_foreign_commit_is_read_by_latest_rev() {
     block_on(async {
         let (reader, writer) = Trees.open().await.unwrap();
         let batch = vec![
@@ -229,11 +240,20 @@ fn a_revision_over_the_bound_is_one_page_and_a_foreign_commit_is_read_by_latest_
         assert_eq!(latest, 1);
         let mut page = Page::default();
         reader
-            .read(&(), 0, latest, limits(2, None), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(2, None), &mut page)
             .await
             .unwrap();
-        assert_eq!(page.entries.len(), 4);
+        assert_eq!(page.entries.len(), 2);
         assert!(page.entries.iter().all(|entry| entry.rev == 1));
-        assert_eq!(page.through, 1);
+        let inside = Cursor::within(1, page.entries[1].key);
+        assert_eq!(page.through, inside);
+        let mut rest = Page::default();
+        reader
+            .read(&(), &inside, latest, limits(2, None), &mut rest)
+            .await
+            .unwrap();
+        assert_eq!(rest.entries.len(), 2);
+        assert!(rest.entries[0].key > page.entries[1].key);
+        assert_eq!(rest.through, Cursor::whole(1));
     });
 }

@@ -29,6 +29,7 @@ use super::fresh_db;
 use super::pcs_hash;
 use super::seal;
 use super::tree_id;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -271,16 +272,16 @@ fn every_statement_is_served_by_an_index() {
             max_bytes: None,
         };
         store
-            .read(&(), 0, latest, limits(1000), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(1000), &mut page)
             .await
             .unwrap();
         // A window with a revision over the bound, and one cut mid-window.
         store
-            .read(&(), 0, latest, limits(1), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(1), &mut page)
             .await
             .unwrap();
         store
-            .read(&(), 0, latest, limits(2), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(2), &mut page)
             .await
             .unwrap();
 

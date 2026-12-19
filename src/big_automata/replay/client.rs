@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 
 use crate::interlude::*;
 
-use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::Route;
@@ -24,7 +25,11 @@ use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
+use big_automata_rpc_core::replay::TargetGeneration;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSeq;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
@@ -70,7 +75,7 @@ strike! {
             sent: bool,
         }>,
         /// Scratch for checking a page's verdicts against its request.
-        round_buf: Map<TargetId, (Rev, bool)>,
+        round_buf: Map<TargetId, (Cursor<LogKey>, bool)>,
         refused_buf: Set<TargetId>,
     }
 }
@@ -106,10 +111,14 @@ pub enum RoundOutcome {
 }
 
 /// What a round answered for one target, for the caller (the cursor machine and the pacer).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetOutcome {
-    /// Resume the target from `resume` (law 8). `drained` is a pacing hint (law 10).
-    Advance { resume: Rev, drained: bool },
+    /// Resume the target from `resume` (law 8), which may be inside a revision. `drained` is a
+    /// pacing hint (law 10).
+    Advance {
+        resume: Cursor<LogKey>,
+        drained: bool,
+    },
     /// The client may not read the route now. The route is blocked and stays wanted; its
     /// cursor stays where it was (law 7).
     Refused,
@@ -251,11 +260,18 @@ impl ReplayClient {
             if self.pending.is_empty() && self.removals.is_empty() {
                 return None;
             }
-            let additions: Vec<(TargetId, Route)> =
-                std::mem::take(&mut self.pending).into_iter().collect();
+            let additions: Vec<TargetAddition> = std::mem::take(&mut self.pending)
+                .into_iter()
+                .map(|(target, route)| TargetAddition { target, route })
+                .collect();
             let generations = additions
                 .iter()
-                .filter_map(|(id, route)| Some((*id, *self.lives.get(route)?)))
+                .filter_map(|TargetAddition { target, route }| {
+                    Some(TargetGeneration {
+                        target: *target,
+                        generation: *self.lives.get(route)?,
+                    })
+                })
                 .collect();
             let update = UpdateSession {
                 session_id: self.session_id,
@@ -264,8 +280,8 @@ impl ReplayClient {
                 generations,
                 removals: std::mem::take(&mut self.removals).into_iter().collect(),
             };
-            for (id, route) in &update.additions {
-                *self.routes.get_mut(route).expect(ERROR_IMPOSSIBLE) = Standing::InFlight(*id);
+            for TargetAddition { target, route } in &update.additions {
+                *self.routes.get_mut(route).expect(ERROR_IMPOSSIBLE) = Standing::InFlight(*target);
             }
             self.seq = self.seq.checked_add(1).expect(ERROR_IMPOSSIBLE);
             self.in_flight = Some(InFlight {
@@ -359,7 +375,7 @@ impl ReplayClient {
         let named = update
             .additions
             .iter()
-            .filter(|(id, _)| self.refused_buf.contains(id))
+            .filter(|addition| self.refused_buf.contains(&addition.target))
             .count();
         if self.refused_buf.len() != refused.len() || named != refused.len() {
             // Put it back: a faulty answer acknowledges nothing.
@@ -367,7 +383,7 @@ impl ReplayClient {
             return Err(ferr!("the server refused ids the update did not add"));
         }
         let mut blocked = 0;
-        for (id, route) in update.additions {
+        for TargetAddition { target: id, route } in update.additions {
             let refused = self.refused_buf.contains(&id);
             match self.routes.get_mut(&route) {
                 Some(standing) if *standing == Standing::InFlight(id) => {
@@ -399,7 +415,7 @@ impl ReplayClient {
     fn unwind_in_flight(&mut self) {
         let InFlight { update, .. } = self.in_flight.take().expect(ERROR_IMPOSSIBLE);
         self.removals.extend(update.removals);
-        for (id, route) in update.additions {
+        for TargetAddition { target: id, route } in update.additions {
             self.removals.insert(id);
             if let Some(standing) = self.routes.get_mut(&route)
                 && *standing == Standing::InFlight(id)
@@ -436,7 +452,7 @@ impl ReplayClient {
     /// when it gives none. The cursors are the caller's: this machine keeps none (law 9).
     pub fn round(
         &self,
-        mut cursor_of: impl FnMut(&Route) -> Option<Rev>,
+        mut cursor_of: impl FnMut(&Route) -> Option<Cursor<LogKey>>,
         limit: u32,
         hold_ms: u32,
         linger_ms: Option<u32>,
@@ -444,7 +460,12 @@ impl ReplayClient {
         let targets: Vec<_> = self
             .acked
             .iter()
-            .filter_map(|(id, route)| cursor_of(route).map(|cursor| (*id, cursor)))
+            .filter_map(|(id, route)| {
+                cursor_of(route).map(|cursor| TargetCursor {
+                    target: *id,
+                    cursor,
+                })
+            })
             .collect();
         (!targets.is_empty()).then_some(PageSession {
             session_id: self.session_id,
@@ -496,20 +517,29 @@ impl ReplayClient {
             }
         };
         self.check_page(request, page)?;
-        for &(id, verdict) in &page.verdicts {
+        for TargetVerdict {
+            target: id,
+            verdict,
+        } in &page.verdicts
+        {
+            let id = *id;
             let Some(route) = self.acked.get(&id) else {
                 continue;
             };
             let outcome = match verdict {
-                Verdict::Events { resume, drained } => TargetOutcome::Advance { resume, drained },
+                Verdict::Events { resume, drained } => TargetOutcome::Advance {
+                    resume: resume.clone(),
+                    drained: *drained,
+                },
                 Verdict::Refused => TargetOutcome::Refused,
                 Verdict::GenerationChanged => TargetOutcome::GenerationChanged,
             };
-            outcomes.push((id, route.clone(), outcome));
-            if matches!(
+            let blocked = matches!(
                 outcome,
                 TargetOutcome::Refused | TargetOutcome::GenerationChanged
-            ) {
+            );
+            outcomes.push((id, route.clone(), outcome));
+            if blocked {
                 // The server keeps holding the id; dropping it and re-adding the route under
                 // a fresh id lets admission (law 4) decide when the route is readable again.
                 let route = self.acked.remove(&id).expect(ERROR_IMPOSSIBLE);
@@ -529,9 +559,13 @@ impl ReplayClient {
             request
                 .targets
                 .iter()
-                .map(|(id, cursor)| (*id, (*cursor, false))),
+                .map(|TargetCursor { target, cursor }| (*target, (cursor.clone(), false))),
         );
-        for (id, verdict) in &page.verdicts {
+        for TargetVerdict {
+            target: id,
+            verdict,
+        } in &page.verdicts
+        {
             let Some((cursor, answered)) = self.round_buf.get_mut(id) else {
                 return Err(ferr!(
                     "the page answers target {id}, which the round did not name"
@@ -541,10 +575,10 @@ impl ReplayClient {
                 return Err(ferr!("the page answers target {id} twice"));
             }
             if let Verdict::Events { resume, .. } = verdict
-                && resume < cursor
+                && resume.cmp(cursor).is_lt()
             {
                 return Err(ferr!(
-                    "the page resumes target {id} at {resume}, below {cursor}"
+                    "the page resumes target {id} at {resume:?}, below {cursor:?}"
                 ));
             }
         }

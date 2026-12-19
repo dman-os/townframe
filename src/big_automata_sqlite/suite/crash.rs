@@ -14,6 +14,7 @@ use big_automata::part_store::laws::set;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartOracle;
 use big_automata::part_store::oracle::PartWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -51,9 +52,18 @@ async fn assert_state(store: &Store, oracle: &PartOracle) -> Res<()> {
         };
         let mut page = Page::default();
         store
-            .read(&LogSelector::All, 0, latest, limits, &mut page)
+            .read(
+                &LogSelector::All,
+                &Cursor::whole(0),
+                latest,
+                limits,
+                &mut page,
+            )
             .await?;
-        assert_eq!(page, oracle.read(&LogSelector::All, 0, latest, limits));
+        assert_eq!(
+            page,
+            oracle.read(&LogSelector::All, &Cursor::whole(0), latest, limits)
+        );
     }
     let objs = (0..4).map(obj).collect::<Vec<_>>();
     assert_eq!(

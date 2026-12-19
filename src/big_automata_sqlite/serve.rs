@@ -8,9 +8,11 @@ use big_automata::part_store::Judge;
 use big_automata::part_store::LeafEntry;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LeafPageFill;
+use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::ObjState;
 use big_automata::part_store::ReadVerdict;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata_rpc_core::BuckLevel;
 use big_automata_rpc_core::Rev;
@@ -70,11 +72,7 @@ async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
         if permitted {
             // The object's key and the two bounds ride beside the parts of each statement.
             for parts in sql::chunk_rows(granted, 1, 3) {
-                arms.push(Arm::ObjectIn {
-                    obj,
-                    lo: *lo,
-                    parts,
-                });
+                arms.push(Arm::ObjectIn { obj, lo, parts });
             }
         }
     }
@@ -85,14 +83,14 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
     x: &X,
     judge: &mut Judge<'_, P, X>,
     routes: &LogRoutes,
-    after: Rev,
+    after: &Cursor<LogKey>,
     until: Rev,
     limits: Limits,
     page: &mut AuthorizedPage,
 ) -> Res<()> {
     assert!(
-        after <= until,
-        "read window ({after}, {until}] runs backwards"
+        after.rev <= until,
+        "read window after {after:?} until {until} runs backwards"
     );
     let latest = read::latest_rev(x).await?;
     assert!(
@@ -117,10 +115,10 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
     let mut arms = Vec::new();
     page.objects = object_routes(x, judge, routes, &mut arms).await?;
 
-    if after == until {
+    if after.rev == until && after.key.is_none() {
         // The empty window: verdicts only.
         page.rows.entries.clear();
-        page.rows.through = until;
+        page.rows.through = Cursor::whole(until);
     } else {
         arms.extend(
             routes
@@ -128,16 +126,15 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
                 .iter()
                 .zip(&page.parts)
                 .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
-                .map(|((part, lo), _)| Arm::Part { part, lo: *lo }),
+                .map(|((part, lo), _)| Arm::Part { part, lo }),
         );
-        (page.rows.entries, page.rows.through) =
-            log::read_arms(x, &arms, after, until, limits).await?;
+        log::read_arms(x, &arms, after, until, limits, &mut page.rows).await?;
         // A part's rows are the same for every reader of the store: the policy drops those of the
         // objects it does not list to this one (the individual serving the read lacks standing).
         // The window's end stays: a row dropped here is not one the reader is owed.
         let mut kept = Vec::with_capacity(page.rows.entries.len());
         for entry in std::mem::take(&mut page.rows.entries) {
-            let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
+            let LogKey::Member { obj, .. } = &entry.key;
             if judge.lists(obj).await? {
                 kept.push(entry);
             }
@@ -155,7 +152,7 @@ async fn page_payloads(x: &impl QueryExecutor, page: &mut AuthorizedPage) -> Res
         .iter()
         .filter(|entry| entry.value.is_some())
         .map(|entry| match &entry.key {
-            big_automata::part_store::LogKey::Member { obj, .. } => obj,
+            LogKey::Member { obj, .. } => obj,
         })
         .collect::<BTreeSet<_>>();
     page.payloads.clear();

@@ -19,6 +19,7 @@ use automerge::ChangeHash;
 use beekem::id::TreeId;
 use beekem::operation::CgkaOperation;
 use big_automata::part_store::PartStoreRead;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -272,7 +273,7 @@ impl<D: SqliteDb> Rig<D> {
                 max_bytes: None,
             };
             self.trees
-                .read(&(), 0, latest, limits, &mut page)
+                .read(&(), &Cursor::whole(0), latest, limits, &mut page)
                 .await
                 .unwrap();
         }

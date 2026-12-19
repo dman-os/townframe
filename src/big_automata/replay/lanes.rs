@@ -66,7 +66,8 @@ use std::collections::BTreeSet;
 use crate::kit::Instant;
 use crate::replay::client::ReplayClient;
 use crate::replay::client::TargetOutcome;
-use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::TargetId;
@@ -308,7 +309,7 @@ impl Lanes {
         now: Instant,
         client: &ReplayClient,
         window: usize,
-        mut cursor_of: impl FnMut(&Route) -> Option<Rev>,
+        mut cursor_of: impl FnMut(&Route) -> Option<Cursor<LogKey>>,
         out: &mut Vec<LanesCommand>,
     ) {
         self.last_flush = Some(now);
@@ -381,7 +382,12 @@ impl Lanes {
             let routes = page
                 .targets
                 .iter()
-                .map(|(id, _)| client.route_of(*id).expect(ERROR_IMPOSSIBLE).clone())
+                .map(|cursor| {
+                    client
+                        .route_of(cursor.target)
+                        .expect(ERROR_IMPOSSIBLE)
+                        .clone()
+                })
                 .collect();
             available -= limit;
             self.state_mut(lane).flight = Some(Flight {
