@@ -1414,3 +1414,18 @@ site was not followed.
 ### 12.5 Summary of the IO judgement
 
 Worse: **C11** causal decrypt (confirmed; ancestors, recovered keys, `initial_keys`), **C17** doc-pull diagnostics, **C24** multi-connection and per-connection close (panics), **C23** end watcher (also C25). Missing: **C3/C34** concurrent-epoch checkpoint and its resolver rule, **C12** ciphertext store, **C25** connection-end signal, **C5** Public-agent write path, **C14** id-first founding, whole-document import (**C32**). Better: C1, C2, C6, C7, C10, C16, C18, C19, C20, C26, C28, C30, C31.
+
+## 13. Above the hive: what big_cabinet's datum store dropped from the old facet store
+
+Found by the ADR 071 lane on 2026-11-29 while it surveyed walker use sites. This is not a big_hive port row. It is recorded here so the big_cabinet move onto big_hive does not lose it. The old store is `src/daybook_core/stores.rs` with `index/facet_set.rs`, `facet_delta.rs` and `facet_ref.rs`. The new one is `src/big_cabinet/datum_store*`. Each row is **open** until the operator decides it on the big_cabinet day.
+
+| Row | Old facet store | big_cabinet datum store | Fate |
+|---|---|---|---|
+| K1 | `versions(from, to)`: the write points between two versions, with their authors | none | **open**: a consumer that needs history or authorship has nothing to ask |
+| K2 | `local_writer_actor` and the local-write filter (tell a write we made from one we received) | none | **open** |
+| K3 | A typed event diff over consecutive versions | none | **open** |
+| K4 | `reload`, `apply_external_snapshot`, `try_mutate`/`mutate_sync` | none | **open** (probably subsumed by the hive's handle; to check) |
+| K5 | Facet-set queries by blob digest and by branch id | none | **open** |
+| K6 | `FacetDelta` provenance | none | **open** |
+| K7 | `facet_ref` plug references | none | **dropped**: plugs-specific, legitimately gone |
+| K8 | The facet store's walk: a `SerialDeltaWalker` that wakes an in-memory projection, which reloads idempotently (no cursor needed) | `DatumStoreHandle` long-polls with an in-memory `after`; no walker | **open**: the cursorless walk is ADR 071's `Start::Head` plus `ack(head)` |

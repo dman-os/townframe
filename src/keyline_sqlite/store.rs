@@ -87,15 +87,15 @@ impl<W, D: SqliteDb> Clone for SqliteKeyline<W, D> {
 }
 
 /// A read snapshot, or the shared transaction of a routed handle, and the version it was read at.
-struct Snapshot<D: SqliteDb> {
-    tx: Reader<D>,
+pub(crate) struct Snapshot<D: SqliteDb> {
+    pub(crate) tx: Reader<D>,
     version: i64,
 }
 
 impl<D: SqliteDb> Snapshot<D> {
     /// End the snapshot, and return the version its answers carry. An error before this drops
     /// the snapshot, which releases it.
-    async fn finish(self) -> Result<Version, Error> {
+    pub(crate) async fn finish(self) -> Result<Version, Error> {
         self.tx.end().await?;
         Ok(version_from_sql(self.version))
     }
@@ -307,7 +307,7 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         read::ask(tx, &question).await
     }
 
-    async fn snapshot(&self) -> Result<Snapshot<D>, Error> {
+    pub(crate) async fn snapshot(&self) -> Result<Snapshot<D>, Error> {
         let tx = match &self.route {
             Some(route) => route.tx.reader(&self.db).await?,
             None => Reader::snapshot(&self.db).await?,

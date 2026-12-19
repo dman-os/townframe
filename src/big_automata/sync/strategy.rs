@@ -58,10 +58,7 @@ pub fn decide_peer_strat(
             let mode = modes.get(part_key).copied().unwrap_or(default_mode);
             // The threshold is on the count the peer published, not on the gap between
             // cursors: a large gap can hold one relevant change, and a small one hundreds.
-            let dirty = summary
-                .dirty
-                .member_changes
-                .saturating_add(summary.dirty.access_changes);
+            let dirty = summary.dirty.member_changes;
             // A peer that keeps no bucket levels offers no walk: like the original, whose
             // summary carried a bucket strat only for `deepest_bucket_level > 0`, a large dirty
             // count then degrades to the cursor.

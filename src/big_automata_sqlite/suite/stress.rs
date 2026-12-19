@@ -128,7 +128,7 @@ impl Serving {
     /// Open (or reopen) the node's file.
     async fn open(path: &Path, time: &Time) -> Res<Arc<Self>> {
         let db = RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE);
-        let store = Store::open(db.clone(), time.clock(), super::rng()).await?;
+        let store = Store::open(db.clone(), time.clock(), super::rng(), SqliteAccessRows).await?;
         Ok(Arc::new(Self {
             server: Arc::new(InProcessServer::new(store.clone(), time.clone())),
             cursors: SqlitePeerCursors::new(db),
@@ -470,7 +470,8 @@ impl Cluster {
             serving.store.ensure_parts(&mut tx, &parts).await?;
             serving
                 .store
-                .grant_access(
+                .policy()
+                .grant(
                     &mut tx,
                     &parts
                         .iter()

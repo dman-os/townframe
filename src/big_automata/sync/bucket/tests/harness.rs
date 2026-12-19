@@ -24,6 +24,7 @@ use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::PayloadDigest;
 use crate::part_store::bucket_summary::BucketSummary;
+use crate::part_store::laws::GrantStore;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
 use crate::rev::Rev;
@@ -43,7 +44,9 @@ use crate::sync::rpc::summary::PartSummariesRequest;
 
 /// Each side's store as the harness reaches it: through the part store traits, plus the memory
 /// store's own `begin`.
-pub trait Store: PartStoreWrite<Tx = MemoryPartTx> + PartStoreRead + PartStoreServe {
+pub trait Store:
+    PartStoreWrite<Tx = MemoryPartTx> + GrantStore + PartStoreRead + PartStoreServe
+{
     fn begin_tx(&self) -> MemoryPartTx;
 }
 

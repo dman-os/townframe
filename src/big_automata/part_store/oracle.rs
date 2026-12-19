@@ -102,15 +102,6 @@ impl PartOracle {
                 rows.insert(key, LogEntry::Member(Membership { added_at }));
             }
         }
-        for ((part, principal), level) in &self.access {
-            rows.insert(
-                LogKey::Access {
-                    part: part.clone(),
-                    principal: principal.clone(),
-                },
-                LogEntry::Access(*level),
-            );
-        }
         rows
     }
 
@@ -140,9 +131,7 @@ impl PartOracle {
         }
         if stamped {
             for key in after.keys().chain(before.keys()) {
-                let part = match key {
-                    LogKey::Member { part, .. } | LogKey::Access { part, .. } => part,
-                };
+                let LogKey::Member { part, .. } = key;
                 self.parts.insert(part.clone());
             }
         }
@@ -206,21 +195,16 @@ impl PartOracle {
                         });
                     }
                 }
+                // The policy's writes stamp no row: the log is membership only.
                 PartWrite::GrantAccess(grants) => {
                     for (part, principal, level) in grants {
-                        stamped |= self.step(rev, |oracle| {
-                            oracle.parts.insert(part.clone());
-                            oracle.access.insert((part, principal), level);
-                            None
-                        });
+                        self.parts.insert(part.clone());
+                        self.access.insert((part, principal), level);
                     }
                 }
                 PartWrite::RevokeAccess(revokes) => {
                     for revoke in revokes {
-                        stamped |= self.step(rev, |oracle| {
-                            oracle.access.remove(&revoke);
-                            None
-                        });
+                        self.access.remove(&revoke);
                     }
                 }
             }
@@ -489,10 +473,6 @@ impl PartOracle {
         part: &PartKey,
         since: Rev,
     ) -> Option<PartSummary> {
-        let access = LogKey::Access {
-            part: part.clone(),
-            principal: principal.clone(),
-        };
         self.permits(principal, part).then(|| PartSummary {
             generation: self.generation,
             latest_cursor: self
@@ -507,10 +487,6 @@ impl PartOracle {
                     .member_rows(part)
                     .filter(|(_, rev, _)| *rev > since)
                     .count() as u64,
-                access_changes: self
-                    .log
-                    .get(&access)
-                    .map_or(0, |(rev, _)| u64::from(*rev > since)),
             },
         })
     }
@@ -569,11 +545,8 @@ impl PartOracle {
                 .collect(),
         });
         let rows = self.read_where(after, until, limits, |key, rev| {
-            let readable_part = match key {
-                LogKey::Member { part, .. } | LogKey::Access { part, .. } => {
-                    self.permits(principal, part)
-                }
-            };
+            let LogKey::Member { part, .. } = key;
+            let readable_part = self.permits(principal, part);
             readable_part && permitted.selects(key, rev)
         });
         let payloads = rows
@@ -582,7 +555,6 @@ impl PartOracle {
             .filter(|entry| entry.value.is_some())
             .map(|entry| match &entry.key {
                 LogKey::Member { obj, .. } => (obj.clone(), self.payloads[obj].clone()),
-                LogKey::Access { .. } => unreachable!("an authorized read carries no access row"),
             })
             .collect::<BTreeMap<_, _>>()
             .into_iter()

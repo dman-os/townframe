@@ -26,6 +26,7 @@ use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::MemoryPartStore;
+use crate::sync::bucket::BucketMachine;
 
 /// The local store the driver reads, with reads that can be told to fail and a count of the
 /// bucket reads that went through.
@@ -162,23 +163,41 @@ async fn law_9_a_failing_cursor_write_crashes_the_loop() {
     );
 }
 
+/// A part of one more member than the bucket-walk threshold of changes (its dirt is member rows
+/// alone, and the one-byte keys of `publish` stop at 256), readable by the driver.
+async fn publish_past_the_walk_threshold(peer: &ScriptedPeer) {
+    use crate::part_store::laws::grant;
+    use crate::part_store::oracle::PartWrite;
+    let keys = (0..=BucketMachine::BUCKET_DIRTY_THRESHOLD as u16)
+        .map(|index| ObjKey::new(&index.to_be_bytes()))
+        .collect::<Vec<_>>();
+    peer.commit(vec![
+        grant(&[(1, 0)]),
+        PartWrite::SetPayloads(
+            keys.iter()
+                .map(|key| (key.clone(), serde_json::json!(10)))
+                .collect(),
+        ),
+        PartWrite::AddMembers(keys.iter().map(|key| (key.clone(), part(1))).collect()),
+    ])
+    .await;
+}
+
 /// The part holds more than the bucket-walk threshold of changes, so the driver walks the
 /// peer's buckets and filters them against the local store, which is then told to fail. The
 /// control run, with the store healthy, proves the walk reads the store at all: a crash from a
 /// walk that never happened would pass for the law.
 #[tokio::test(start_paused = true)]
 async fn law_9_a_failing_local_store_read_crashes_the_loop() {
-    let objs: Vec<u8> = (0..=255).collect();
-
     let peer = ScriptedPeer::new();
-    peer.publish(1, &objs, 10).await;
+    publish_past_the_walk_threshold(&peer).await;
     let healthy = FlakyStore::default();
     let facts_loop = start(&peer, MemoryPeerCursors::default(), healthy.clone());
     until(|| healthy.bucket_reads.load(Ordering::SeqCst) > 0).await;
     facts_loop.abort();
 
     let peer = ScriptedPeer::new();
-    peer.publish(1, &objs, 10).await;
+    publish_past_the_walk_threshold(&peer).await;
     let flaky = FlakyStore::default();
     flaky.failing.store(true, Ordering::SeqCst);
     let message = crash_of(start(&peer, MemoryPeerCursors::default(), flaky.clone())).await;

@@ -60,5 +60,7 @@ impl std::fmt::Debug for Rng {
 /// Keyed task scheduling with backoff and parking. Public for the machines of other crates that
 /// keep one task per key (the Hub's catch-up of documents).
 pub mod scheduler;
+/// A walk over a stamped source: concurrent jobs, a position that moves over the settled prefix.
+pub mod walk;
 /// A stream cursor that only advances past settled jobs.
 pub mod watermark;

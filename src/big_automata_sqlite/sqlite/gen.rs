@@ -8,36 +8,10 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
 ];
 
-pub const ACCESS_PERMITS_SQL: &str = include_str!("queries/access_permits.sql");
-pub async fn access_permits(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, principal: Vec<u8>) -> SqlResult<i64> {
-    let set = db.query(ACCESS_PERMITS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await?;
-    set.one()
-}
-
-pub const ACCESS_REV_SQL: &str = include_str!("queries/access_rev.sql");
-pub async fn access_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, principal: Vec<u8>) -> SqlResult<Option<i64>> {
-    let set = db.query(ACCESS_REV_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await?;
+pub const ACCESS_LEVEL_SQL: &str = include_str!("queries/access_level.sql");
+pub async fn access_level(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>, part_key: Vec<u8>) -> SqlResult<Option<Option<i64>>> {
+    let set = db.query(ACCESS_LEVEL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.optional()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AllAccessRowsRow {
-    pub part_key: Vec<u8>,
-    pub principal: Vec<u8>,
-    pub level: Option<i64>,
-    pub rev: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for AllAccessRowsRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(AllAccessRowsRow { part_key: row.get::<Vec<u8>>("part_key")?, principal: row.get::<Vec<u8>>("principal")?, level: row.get::<Option<i64>>("level")?, rev: row.get::<i64>("rev")? })
-    }
-}
-
-pub const ALL_ACCESS_ROWS_SQL: &str = include_str!("queries/all_access_rows.sql");
-pub async fn all_access_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<AllAccessRowsRow>> {
-    let set = db.query(ALL_ACCESS_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
-    set.all()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -272,26 +246,6 @@ impl crate::sqlite_rs_alias::FromRow for RoutePartRowsRow {
 pub const ROUTE_PART_ROWS_SQL: &str = include_str!("queries/route_part_rows.sql");
 pub async fn route_part_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<RoutePartRowsRow>> {
     let set = db.query(ROUTE_PART_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RouteReadableObjectRowsRow {
-    pub part_key: Vec<u8>,
-    pub rev: i64,
-    pub live: i64,
-    pub added_at: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for RouteReadableObjectRowsRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(RouteReadableObjectRowsRow { part_key: row.get::<Vec<u8>>("part_key")?, rev: row.get::<i64>("rev")?, live: row.get::<i64>("live")?, added_at: row.get::<i64>("added_at")? })
-    }
-}
-
-pub const ROUTE_READABLE_OBJECT_ROWS_SQL: &str = include_str!("queries/route_readable_object_rows.sql");
-pub async fn route_readable_object_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>, obj_key: Vec<u8>, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<RouteReadableObjectRowsRow>> {
-    let set = db.query(ROUTE_READABLE_OBJECT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(obj_key), crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 

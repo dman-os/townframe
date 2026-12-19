@@ -103,6 +103,7 @@ use big_automata::PartKey;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::rev::Rev;
+use big_automata_sqlite::SqliteAccessRows as AccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt;
@@ -770,7 +771,7 @@ impl<D: SqliteDb> BigHive<D> {
             .into_iter()
             .collect();
 
-        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone())
+        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone(), AccessRows)
             .await
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;

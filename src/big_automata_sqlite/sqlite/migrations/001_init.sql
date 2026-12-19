@@ -17,7 +17,7 @@ INSERT INTO big_automata_meta (id, rev, generation) VALUES (1, 0, randomblob(16)
 
 CREATE TABLE big_automata_parts (
       part_key BLOB PRIMARY KEY
-      -- the rev of the part's latest member row; access rows do not move it
+      -- the rev of the part's latest member row
     , latest_cursor INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 
@@ -65,17 +65,14 @@ CREATE TABLE big_automata_pending (
     , PRIMARY KEY (obj_key, part_key)
 ) STRICT, WITHOUT ROWID;
 
--- The log's access rows; a revocation is a tombstone (level NULL).
+-- The stored grants of `SqliteAccessRows`, the stock access policy. Not part of the log: a
+-- grant stamps no rev, a revocation deletes its row.
 CREATE TABLE big_automata_access (
       part_key BLOB NOT NULL
     , principal BLOB NOT NULL
-    , level INTEGER CHECK (level IS NULL OR level BETWEEN 0 AND 3)
-    , rev INTEGER NOT NULL
+    , level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 3)
     , PRIMARY KEY (part_key, principal)
 ) STRICT, WITHOUT ROWID;
-
-CREATE INDEX big_automata_access_by_rev
-    ON big_automata_access (rev, part_key, principal);
 
 -- Each part's bucket summaries at every level, maintained by the write that moves a member.
 -- `buck_id` is `BuckId`'s packed (level << 16 | index), so a range of ids is a range of
