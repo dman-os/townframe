@@ -95,12 +95,14 @@ enum Parsed {
 }
 
 fn parse(event: &StaticEvent<Ref>) -> Parsed {
-    match event {
+    try_parse(event).expect("a handed-in event decodes")
+}
+
+/// [`parse`] for events a remote node handed over unvetted: `None` when a payload does not decode.
+fn try_parse(event: &StaticEvent<Ref>) -> Option<Parsed> {
+    Some(match event {
         StaticEvent::Delegated(signed) => {
-            let delegation: Delegation = signed
-                .encoded()
-                .decode()
-                .expect("a handed-in delegation decodes");
+            let delegation: Delegation = signed.encoded().decode().ok()?;
             Parsed::Delegation {
                 digest: signed.digest(),
                 subject: delegation.subject,
@@ -109,19 +111,13 @@ fn parse(event: &StaticEvent<Ref>) -> Parsed {
             }
         }
         StaticEvent::Revoked(signed) => {
-            let revocation: Revocation<ContentHeads<Ref>> = signed
-                .encoded()
-                .decode()
-                .expect("a handed-in revocation decodes");
+            let revocation: Revocation<ContentHeads<Ref>> = signed.encoded().decode().ok()?;
             Parsed::Revocation {
                 revoked: revocation.revoke,
             }
         }
         StaticEvent::CgkaOperation(signed) => {
-            let op: CgkaOperation = signed
-                .encoded()
-                .decode()
-                .expect("a handed-in CGKA operation decodes");
+            let op: CgkaOperation = signed.encoded().decode().ok()?;
             Parsed::Cgka {
                 doc: Identifier::from(op.doc_id),
                 issuer: signed.issuer(),
@@ -137,7 +133,7 @@ fn parse(event: &StaticEvent<Ref>) -> Parsed {
         StaticEvent::PrekeyRotated(signed) => Parsed::Prekey {
             issuer: signed.issuer(),
         },
-    }
+    })
 }
 
 /// What the filter needs of the store that the events do not say, collected by the caller (the
@@ -329,6 +325,71 @@ fn keep(events: Vec<StaticEvent<Ref>>, inputs: Inputs) -> (Vec<StaticEvent<Ref>>
     let dropped = total - kept.len();
     (kept, dropped)
 }
+
+/// Most events a welcome proof may carry: a group's establishing closure is its founding, its
+/// delegations (one per member) and the members' prekey events, which a realm group keeps in the
+/// tens. A bound, so a proof cannot push an unbounded batch into the hive.
+pub(crate) const WELCOME_MAX_EVENTS: usize = 256;
+
+/// Whether `events` is only what establishes `group` (see [`LockedOp::Ingest`]'s `welcome`): the
+/// group's own delegations (subject `group`), revocations of those, and the prekey operations of
+/// the individuals those delegations name (issuer or audience). Anything else (a delegation about
+/// another subject, a CGKA operation, a prekey operation of a stranger, an event that does not
+/// decode, more than [`WELCOME_MAX_EVENTS`]) makes the whole batch not a proof of `group`. A proof
+/// comes from a remote node, so it is judged without the reach the closure filter uses: the only
+/// thing it may add to the graph is this one group's establishment. Signatures are keyhive's to
+/// verify on ingest.
+///
+/// `device` ties the proof to what the inviter authenticated: the device whose realm card it
+/// received, and whose session it is talking to. The invitee mints the group, so the inviter
+/// cannot name it in advance; it accepts the group only if that device is a member of it (a
+/// delegation of `group` to `device` that the batch does not revoke). A proof of a group that does
+/// not contain the device is no use to the admission and is refused.
+pub(crate) fn establishes(
+    group: Identifier,
+    device: Identifier,
+    events: &[StaticEvent<Ref>],
+) -> bool {
+    if events.len() > WELCOME_MAX_EVENTS {
+        return false;
+    }
+    let Some(parsed) = events.iter().map(try_parse).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let (mut delegations, mut named) = (BTreeSet::new(), BTreeSet::new());
+    for event in &parsed {
+        if let Parsed::Delegation {
+            digest,
+            subject,
+            audience,
+            issuer,
+        } = event
+            && *subject == group
+        {
+            delegations.insert(*digest);
+            named.extend([*audience, *issuer]);
+        }
+    }
+    let revoked: BTreeSet<_> = parsed
+        .iter()
+        .filter_map(|event| match event {
+            Parsed::Revocation { revoked } => Some(*revoked),
+            _ => None,
+        })
+        .collect();
+    let device_is_member = parsed.iter().any(|event| {
+        matches!(event, Parsed::Delegation { digest, subject, audience, .. }
+            if *subject == group && *audience == device && !revoked.contains(digest))
+    });
+    device_is_member
+        && parsed.iter().all(|event| match event {
+            Parsed::Delegation { subject, .. } => *subject == group,
+            Parsed::Revocation { revoked } => delegations.contains(revoked),
+            Parsed::Cgka { .. } => false,
+            Parsed::Prekey { issuer } => named.contains(issuer),
+        })
+}
+
 /// `op` with what lies outside `who`'s closure left out (see [`closure`]): of an ingest, the
 /// events that are not about a subject `who` reaches. Nothing else is filtered.
 ///
@@ -347,11 +408,22 @@ where
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
-    let Operation::Ingest { from, peer, events, welcome } = op else {
+    let Operation::Ingest {
+        from,
+        peer,
+        events,
+        welcome,
+    } = op
+    else {
         return Ok(op);
     };
     if welcome {
-        return Ok(Operation::Ingest { from, peer, events, welcome });
+        return Ok(Operation::Ingest {
+            from,
+            peer,
+            events,
+            welcome,
+        });
     }
     let (kept, dropped) =
         within(hive, who, inst, events, Identifier::from_bytes(peer).ok()).await?;

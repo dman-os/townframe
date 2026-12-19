@@ -129,7 +129,10 @@ pub struct KeylineDrawers {
 
 impl crate::hive::DocRealms for KeylineDrawers {
     fn is_steward(&self, who: IndividualId) -> bool {
-        self.stewards.read().expect("never held across a panic").contains(&who)
+        self.stewards
+            .read()
+            .expect("never held across a panic")
+            .contains(&who)
     }
 
     fn for_drawer(&self, drawer: DrawerId) -> futures::future::BoxFuture<'_, Option<IndividualId>> {
@@ -139,6 +142,39 @@ impl crate::hive::DocRealms for KeylineDrawers {
                 .await
                 .expect("the realm index reads")
                 .map(|realm| realm.device)
+        })
+    }
+
+    fn for_listed<'a>(
+        &'a self,
+        doc: &'a DocId,
+    ) -> futures::future::BoxFuture<'a, Option<IndividualId>> {
+        Box::pin(async move {
+            let node = Identifier::from_bytes(doc.to_bytes32().ok()?).ok()?;
+            for drawer in self
+                .listing
+                .drawers_listing(doc)
+                .await
+                .expect("the listing reads")
+            {
+                let Some(realm) = self
+                    .realms
+                    .get(drawer)
+                    .await
+                    .expect("the realm index reads")
+                else {
+                    continue;
+                };
+                if self
+                    .hive
+                    .standing(node, &[Identifier::from(realm.device)])
+                    .await[0]
+                    >= Some(Power::Edit)
+                {
+                    return Some(realm.device);
+                }
+            }
+            None
         })
     }
 
@@ -198,7 +234,10 @@ impl KeylineDrawers {
             realms,
         };
         for entry in this.realms.realm_entries().await? {
-            this.stewards.write().expect("never held across a panic").insert(entry.realm.steward);
+            this.stewards
+                .write()
+                .expect("never held across a panic")
+                .insert(entry.realm.steward);
         }
         // admissions prepared before a restart are still awaited
         for entry in this.realms.realm_entries().await? {
@@ -229,7 +268,10 @@ impl KeylineDrawers {
 
     /// The contact card of this node's realm device in `drawer`: what a peer needs to run a keyhive
     /// round with the realm, and the identity a session to it is dialed at.
-    pub async fn realm_card(&self, drawer: DrawerId) -> Result<keyhive_core::contact_card::ContactCard, HostError> {
+    pub async fn realm_card(
+        &self,
+        drawer: DrawerId,
+    ) -> Result<keyhive_core::contact_card::ContactCard, HostError> {
         let realm = self.entry(drawer).await?.realm;
         Ok(self.hive.local_keyhive_contact_card(realm.device).await)
     }
@@ -247,9 +289,17 @@ impl KeylineDrawers {
         let drawer = reserved.drawer();
         let realm = self
             .realms
-            .mint(drawer, reserved.proxy(), &reserved.descriptor(), realm_default)
+            .mint(
+                drawer,
+                reserved.proxy(),
+                &reserved.descriptor(),
+                realm_default,
+            )
             .await?;
-        self.stewards.write().expect("never held across a panic").insert(realm.steward);
+        self.stewards
+            .write()
+            .expect("never held across a panic")
+            .insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
             self.minted(&realm).await;
@@ -286,17 +336,17 @@ impl KeylineDrawers {
     /// Make this node's realm in a drawer it is about to be admitted to, and found its group: the
     /// principal the inviter admits (a member manager's `add_member`, an owner's seat). The
     /// drawer is followed once its descriptor reaches this node ([module docs](self)).
-    pub async fn prepare_admission(
-        &self,
-        reference: DrawerRef,
-    ) -> Result<Admission, HostError> {
+    pub async fn prepare_admission(&self, reference: DrawerRef) -> Result<Admission, HostError> {
         let reservation = self.hive.reserve_group();
         let group = super::found::key(reservation.id());
         let realm = self
             .realms
             .mint(reference.drawer, group, &reference.descriptor, false)
             .await?;
-        self.stewards.write().expect("never held across a panic").insert(realm.steward);
+        self.stewards
+            .write()
+            .expect("never held across a panic")
+            .insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
             self.minted(&realm).await;
@@ -319,7 +369,10 @@ impl KeylineDrawers {
         // what the inviter needs to know G before it admits it: the signed events that establish it
         let proof = self
             .hive
-            .keyhive_events_of(realm.steward, Identifier::from_bytes(group.0).expect("a group is a key"))
+            .keyhive_events_of(
+                realm.steward,
+                Identifier::from_bytes(group.0).expect("a group is a key"),
+            )
             .await;
         Ok(Admission { group, card, proof })
     }
@@ -327,8 +380,8 @@ impl KeylineDrawers {
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
     /// followed.
     async fn await_admission(&self, entry: &RealmEntry) {
-        let document = crate::hive::document_id(&entry.descriptor)
-            .expect("a descriptor id is a document id");
+        let document =
+            crate::hive::document_id(&entry.descriptor).expect("a descriptor id is a document id");
         let interest = self
             .hive
             .interest(entry.realm.device, Subject::Document(document))
@@ -414,7 +467,10 @@ impl KeylineDrawers {
             Ok(open) => {
                 self.listing.track(&open).await?;
                 // followed from here on: the follower holds the descriptor's interest
-                self.pending.lock().expect("never held across a panic").remove(&drawer);
+                self.pending
+                    .lock()
+                    .expect("never held across a panic")
+                    .remove(&drawer);
                 Ok(match self.listing.standing(group, drawer).await? {
                     Some(standing) => Judged::Stands(standing),
                     None => Judged::Lost,
@@ -509,7 +565,10 @@ impl KeylineDrawers {
                 observer.forgotten(&entry.realm).await;
             }
             self.realms.forget(drawer).await?;
-            self.pending.lock().expect("never held across a panic").remove(&drawer);
+            self.pending
+                .lock()
+                .expect("never held across a panic")
+                .remove(&drawer);
         }
         Ok(())
     }
@@ -635,7 +694,12 @@ mod tests {
         let drawers = service(&test).await;
         let first = drawers.default_drawer().await.unwrap();
         assert_eq!(drawers.default_drawer().await.unwrap(), first, "stable");
-        let entry = drawers.realms.realm_entry(first.drawer).await.unwrap().unwrap();
+        let entry = drawers
+            .realms
+            .realm_entry(first.drawer)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(entry.realm_default, "the realm row says it is the default");
         assert_eq!(entry.reference(), first);
         let views = drawers.list_drawers().await.unwrap();
@@ -652,8 +716,14 @@ mod tests {
         );
         assert_eq!(drawers.list_drawers().await.unwrap().len(), 2);
         // a drawer this node holds no realm in is not its to open
-        let stranger = DrawerRef { drawer: DrawerId::new(GroupKey([5; 32])), descriptor: first.descriptor.clone() };
-        assert!(matches!(drawers.get(stranger).await, Err(HostError::NoRealm(_))));
+        let stranger = DrawerRef {
+            drawer: DrawerId::new(GroupKey([5; 32])),
+            descriptor: first.descriptor.clone(),
+        };
+        assert!(matches!(
+            drawers.get(stranger).await,
+            Err(HostError::NoRealm(_))
+        ));
         // a restart over the same database and keyring finds the same default
         let again = service(&test).await;
         assert_eq!(again.default_drawer().await.unwrap(), first);
@@ -666,18 +736,30 @@ mod tests {
         let test = node(1).await;
         let drawers = service(&test).await;
         let (reference, owner) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(reference.clone()).await.unwrap().group;
+        let group = drawers
+            .prepare_admission(reference.clone())
+            .await
+            .unwrap()
+            .group;
         // admission has not happened: the drawer is pending, neither listed nor lapsed
         assert!(drawers.list_drawers().await.unwrap().is_empty());
         assert!(drawers.held_drawers().await.unwrap().is_empty());
 
-        owner.add_member(group_id(group), MemberLevel::Read).await.unwrap();
+        owner
+            .add_member(group_id(group), MemberLevel::Read)
+            .await
+            .unwrap();
         let view = |views: Vec<DrawerView>| views.into_iter().next().unwrap().standing;
         assert_eq!(
             view(drawers.list_drawers().await.unwrap()),
-            Standing::Member { level: MemberLevel::Read }
+            Standing::Member {
+                level: MemberLevel::Read
+            }
         );
-        assert_eq!(drawers.held_drawers().await.unwrap(), vec![reference.clone()]);
+        assert_eq!(
+            drawers.held_drawers().await.unwrap(),
+            vec![reference.clone()]
+        );
         // only a lapsed drawer is dismissed
         drawers.dismiss(reference.drawer).await.unwrap();
         assert_eq!(drawers.list_drawers().await.unwrap().len(), 1);
@@ -685,37 +767,66 @@ mod tests {
         owner.remove_member(group_id(group)).await.unwrap();
         let lapsed = view(drawers.list_drawers().await.unwrap());
         assert!(matches!(lapsed, Standing::Lapsed { .. }), "{lapsed:?}");
-        assert_eq!(view(drawers.list_drawers().await.unwrap()), lapsed, "kept, with its position");
+        assert_eq!(
+            view(drawers.list_drawers().await.unwrap()),
+            lapsed,
+            "kept, with its position"
+        );
         assert!(drawers.held_drawers().await.unwrap().is_empty());
         drawers.dismiss(reference.drawer).await.unwrap();
         assert!(drawers.list_drawers().await.unwrap().is_empty());
-        assert!(drawers.realms.get(reference.drawer).await.unwrap().is_none(), "the realm was given up");
+        assert!(
+            drawers
+                .realms
+                .get(reference.drawer)
+                .await
+                .unwrap()
+                .is_none(),
+            "the realm was given up"
+        );
         drop((owner, drawers));
         test.hive.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exists_elsewhere() {
+    async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exists_elsewhere()
+    {
         let test = node(1).await;
         let drawers = service(&test).await;
         let hive = &test.hive;
 
         // as a curator and member: a doc created in the drawer is owned and listed at once
         let (curated, owner) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(curated.clone()).await.unwrap().group;
+        let group = drawers
+            .prepare_admission(curated.clone())
+            .await
+            .unwrap()
+            .group;
         owner.add_curator(group_id(group)).await.unwrap();
-        owner.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
-        let by_curator = drawers
-            .add_doc(AddDoc { drawer: curated.clone(), doc: None })
+        owner
+            .add_member(group_id(group), MemberLevel::Edit)
             .await
             .unwrap();
-        assert_eq!((by_curator.kind, by_curator.listed), (EntryKind::Owned, true));
+        let by_curator = drawers
+            .add_doc(AddDoc {
+                drawer: curated.clone(),
+                doc: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (by_curator.kind, by_curator.listed),
+            (EntryKind::Owned, true)
+        );
 
         // a doc the node's realm founded elsewhere is supplied into Shared; a curator lists it
         let device = drawers.realm(curated.drawer).await.unwrap().device;
         let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
         let shared = drawers
-            .add_doc(AddDoc { drawer: curated.clone(), doc: Some(crate::hive::doc_id(elsewhere)) })
+            .add_doc(AddDoc {
+                drawer: curated.clone(),
+                doc: Some(crate::hive::doc_id(elsewhere)),
+            })
             .await
             .unwrap();
         assert_eq!((shared.kind, shared.listed), (EntryKind::Shared, true));
@@ -733,13 +844,26 @@ mod tests {
 
         // as a plain member: the doc is owned, and is not listed until a curator attests it
         let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(plain.clone()).await.unwrap().group;
-        owner_of_plain.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
-        let by_member = drawers
-            .add_doc(AddDoc { drawer: plain.clone(), doc: None })
+        let group = drawers
+            .prepare_admission(plain.clone())
+            .await
+            .unwrap()
+            .group;
+        owner_of_plain
+            .add_member(group_id(group), MemberLevel::Edit)
             .await
             .unwrap();
-        assert_eq!((by_member.kind, by_member.listed), (EntryKind::Owned, false));
+        let by_member = drawers
+            .add_doc(AddDoc {
+                drawer: plain.clone(),
+                doc: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (by_member.kind, by_member.listed),
+            (EntryKind::Owned, false)
+        );
         drop((owner, owner_of_plain, drawers));
         test.hive.shutdown().await;
     }

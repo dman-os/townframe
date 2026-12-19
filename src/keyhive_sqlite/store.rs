@@ -129,6 +129,27 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(epochs)
     }
 
+    /// The key epoch of `doc` as the transaction `tx` sees it ([`Session::doc_epoch`]). The epoch
+    /// table is the replica's, not an individual's, so it needs no handle: a commit that checks an
+    /// epoch inside its own transaction does not pick an individual to read it as.
+    pub async fn doc_epoch_in(
+        tx: &impl sqlite_rs::QueryExecutor,
+        doc: DocumentId,
+    ) -> Result<u64, Error> {
+        crate::session::shared_doc_epoch(tx, doc).await
+    }
+
+    /// Replace the content heads of `doc` in the transaction `tx`
+    /// ([`Session::put_content_heads`]). The heads are the replica's, one copy every individual
+    /// shares, so a frontier's publication needs no individual to write them as.
+    pub async fn put_content_heads_in(
+        tx: &impl sqlite_rs::Executor,
+        doc: DocumentId,
+        heads: &[T],
+    ) -> Result<(), Error> {
+        crate::session::shared_put_content_heads(tx, doc, heads).await
+    }
+
     /// The individual whose secrets this handle reads and writes.
     pub fn individual(&self) -> IndividualId {
         self.individual

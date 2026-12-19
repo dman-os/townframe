@@ -100,6 +100,31 @@ pub(crate) async fn registered(tx: &impl QueryExecutor) -> Result<Vec<Individual
         .collect()
 }
 
+/// The key epoch of `doc` as `tx` sees it (see [`Session::doc_epoch`]); the table is the replica's,
+/// so no individual is involved.
+pub(crate) async fn shared_doc_epoch(
+    tx: &impl QueryExecutor,
+    doc: DocumentId,
+) -> Result<u64, Error> {
+    let epoch = queries::doc_epoch(tx, document_bytes(doc)).await?;
+    Ok(epoch.map_or(0, count))
+}
+
+/// Replace the content heads of `doc` in `tx` (see [`Session::put_content_heads`]); the table is
+/// the replica's, so no individual is involved.
+pub(crate) async fn shared_put_content_heads<T: ContentRef>(
+    tx: &impl Executor,
+    doc: DocumentId,
+    heads: &[T],
+) -> Result<(), Error> {
+    let mut blob = Vec::new();
+    for head in heads {
+        head.encode_into(&mut blob);
+    }
+    queries::content_heads_put(tx, document_bytes(doc), blob).await?;
+    Ok(())
+}
+
 fn stored(table: &'static str, key: &[u8], source: impl Into<StoredFault>) -> Error {
     Error::Stored {
         table,
@@ -334,8 +359,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     /// grows. 0 for a document with none. A point read of `kh_doc_epoch`, which the insert of
     /// each operation bumps (a trigger, so an ignored duplicate does not).
     pub async fn doc_epoch(&self, doc: DocumentId) -> Result<u64, Error> {
-        let epoch = queries::doc_epoch(self.tx, document_bytes(doc)).await?;
-        Ok(epoch.map_or(0, count))
+        shared_doc_epoch(self.tx, doc).await
     }
 
     pub async fn list_individuals(&self) -> Result<Vec<IndividualId>, Error> {
@@ -657,12 +681,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
     }
 
     pub async fn put_content_heads(&self, doc: DocumentId, heads: &[T]) -> Result<(), Error> {
-        let mut blob = Vec::new();
-        for head in heads {
-            head.encode_into(&mut blob);
-        }
-        queries::content_heads_put(self.tx, document_bytes(doc), blob).await?;
-        Ok(())
+        shared_put_content_heads(self.tx, doc, heads).await
     }
 
     pub async fn cache_content_key(

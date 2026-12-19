@@ -5,7 +5,7 @@ Scope: namespaces in the big_automata part store, its SQLite backend, its XRPC w
 blobs and the hive's local-only parts onto them.
 Updated: 2026-12-03
 
-Status: proposal for the operator and nodules. Nothing is implemented. Facts are at the stack tip `188173079` and
+Status: accepted (operator, 2026-12-03, decisions in §4); nodules agreed §2.4. Nothing is implemented. Facts are at the stack tip `188173079` and
 nodules' `node-142-opfs-blob-store`.
 
 ## 1. The problem
@@ -41,9 +41,10 @@ own. Access stays the namespace's policy's business.
 
 ### 2.1 Identity
 
-- On the wire and in code: a short stable string, `Namespace(Arc<str>)`, e.g. `hive.docs`, `hive.heads`, `blobs`.
-  Owners declare them as constants; there is no registry service.
-- In SQLite: a local integer `namespace_id` from `big_automata_namespaces(namespace_id, name UNIQUE, served)`. The
+- On the wire and in code: a stable NSID-shaped string (the lexicon naming rule: reverse domain, then name),
+  `Namespace(Arc<str>)`, e.g. `org.townframe.hive.docs`, `org.townframe.hive.heads`, `org.townframe.blobs`. Owners
+  declare them as constants; there is no registry service.
+- In SQLite: a small local integer `namespace_id` (every row carries it, never the string) from `big_automata_namespaces(namespace_id, name UNIQUE, served)`. The
   integer never goes on the wire (the old stack's lesson, `big_sync/rpc.rs:92`).
 - `served` is fixed when the namespace is opened: a local-only namespace (heads, frontier scopes, the access feed) is
   refused to every remote by the store itself, before any policy runs.
@@ -131,10 +132,12 @@ databases). A local-only namespace has no policy call at all: the store refuses 
 
 The old stack (`big_sync`, `big_repo`) keeps its `scope_key` and is not touched.
 
-## 4. Open questions for the operator
+## 4. Decisions (operator, 2026-12-03)
 
-a. **Shared rev (proposed) or one rev per namespace?** Per-namespace revs make each namespace's cursor dense but lose
-   the single commit rev for cross-namespace transactions. I recommend shared.
-b. **Do the hive's local-only families become namespaces in this change (step 3), or later?** Proposed: in this
-   change, since they are the case that motivates "local-only" and they remove an isolation-by-convention.
-c. **Names:** dotted owner-prefixed strings (`hive.docs`, `blobs`) as protocol constants. Any naming rule you want?
+a. **Shared rev.** Density per namespace buys nothing: reads go through per-part indexes, so a sparse sequence costs
+   no reader anything. Cross-namespace transactions have no known use case beyond the hive writing a document and its
+   heads row together (which becomes one once heads is a namespace); a shared rev keeps that one commit either way.
+b. **The hive's local-only families become namespaces in this change** (heads, frontier scopes, `frontier-all`, the
+   access feed), dropping their key prefixes.
+c. **Names are NSIDs**, as lexicon names are. Related, filed as ledger C97: the part-store payloads themselves (object
+   payloads, and the replay and sync bodies, C44) should be lexicon-shaped so they evolve the way XRPC methods do.

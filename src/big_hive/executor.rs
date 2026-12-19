@@ -232,9 +232,7 @@ pub struct DocCommit {
     pub frontier: Option<FrontierWrite>,
     /// The keyhive document whose key epoch [`DocCommit::if_epoch`] is checked against.
     pub keyhive_doc: DocumentId,
-    /// The individual of ours whose view the document is: its epoch is read through that
-    /// individual's store.
-    pub individual: IndividualId,
+
     /// The key epoch the content was encrypted under (the coordinator's
     /// [`DocRows::if_epoch`](crate::coordinator::DocRows::if_epoch)), if the plan expects one.
     pub if_epoch: Option<Epoch>,
@@ -318,11 +316,14 @@ pub struct CommitPlan<T: ContentRef, W> {
     pub docs: Vec<DocCommit>,
     pub certificates: Vec<VerifiedCertificate<W>>,
     /// The sealed keyhive rows (key pairs, content keys, waiting events) by the individual of ours
-    /// they belong to, each written under that individual's key-encryption keys. A plan may cover
-    /// views of several individuals (a write of several documents, each as its own view's
-    /// individual), so the rows are kept apart: a row sealed under one individual's keys is never
-    /// written through another's store.
+    /// they belong to, each written under that individual's key-encryption keys. A plan may carry
+    /// writes by several individuals (a write of several documents, each by its own writer), so
+    /// the rows are kept apart: a row sealed under one individual's keys is never written through
+    /// another's store.
     pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
+    /// The content heads each frontier of the plan publishes: one copy every individual shares
+    /// (`kh_content_heads`), so no individual's rows and no individual's store.
+    pub content_heads: Vec<(DocumentId, Vec<T>)>,
     pub parts: PartRows,
     /// The caller's own rows, written last, in this transaction ([`Rows`]).
     pub rows: Option<Rows>,
@@ -335,6 +336,7 @@ impl<T: ContentRef, W> CommitPlan<T, W> {
             docs: Vec::new(),
             certificates: Vec::new(),
             keyhive: BTreeMap::new(),
+            content_heads: Vec::new(),
             parts: PartRows::default(),
             rows: None,
         }
@@ -771,6 +773,7 @@ where
             docs,
             certificates,
             keyhive,
+            content_heads,
             mut parts,
             rows,
         } = plan;
@@ -790,6 +793,7 @@ where
             )
         };
 
+        Self::put_heads(x, &content_heads).await?;
         for (individual, keyhive) in &keyhive {
             let store = (self.stores)(*individual);
             let session = store.session(x);
@@ -923,15 +927,24 @@ where
         })
     }
 
+    /// The content heads the plan's frontiers publish, one copy for every individual.
+    async fn put_heads(x: &D::Write, content_heads: &[(DocumentId, Vec<T>)]) -> Result<(), Stop> {
+        for (doc, heads) in content_heads {
+            SqliteKeyhiveStore::<T, D>::put_content_heads_in(x, *doc, heads)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+        }
+        Ok(())
+    }
+
     /// A document whose epoch is not the one its content was encrypted under stops the write.
     async fn check_epochs(&self, x: &D::Write, docs: &[DocCommit]) -> Result<(), Stop> {
         for doc in docs {
             let Some(if_epoch) = doc.if_epoch else {
                 continue;
             };
-            let now = (self.stores)(doc.individual)
-                .session(x)
-                .doc_epoch(doc.keyhive_doc)
+            // the epoch table is the replica's, read as no particular individual
+            let now = SqliteKeyhiveStore::<T, D>::doc_epoch_in(x, doc.keyhive_doc)
                 .await
                 .map_err(at(Stage::Epoch))?;
             if now != if_epoch {

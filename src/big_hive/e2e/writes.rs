@@ -12,6 +12,7 @@ use crate::e2e::author_chain;
 use crate::executor::frontier_part;
 use crate::hub::Notice;
 use crate::translate;
+use crate::translate::Planned;
 
 fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
     out.expect("the read is answered")
@@ -520,7 +521,11 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             std::sync::Arc::new(|_| MemorySigner::from_bytes(&SIGNER_SEED)),
             world.directory(),
         );
-        let (docs, keyhive) = translator
+        let Planned {
+            docs,
+            keyhive,
+            content_heads,
+        } = translator
             .plan(vec![Write {
                 doc: did,
                 changes: Some((encrypted.clone(), extras)),
@@ -547,6 +552,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                     docs,
                     certificates: Vec::new(),
                     keyhive,
+                    content_heads,
                     parts: PartRows::default(),
                     rows: None,
                 })

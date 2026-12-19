@@ -14,9 +14,6 @@ use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::query::Predicate;
 use big_hive::OpenOptions;
-use keyed_frontier_sqlite::SqliteFrontierCodec;
-use keyed_frontier_sqlite::SqliteFrontierSelector;
-use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use big_sync_core::keyed_frontier::FrontierEntry;
 use big_sync_core::keyed_frontier::KeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontierError;
@@ -24,6 +21,9 @@ use big_sync_core::revisioned_store::KeyedFrontierRevisionReader;
 use big_sync_core::revisioned_store::RevisionedStore;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use keyed_frontier_sqlite::SqliteFrontierCodec;
+use keyed_frontier_sqlite::SqliteFrontierSelector;
+use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::Database;
@@ -40,11 +40,10 @@ use utils_rs::prelude::async_trait;
 use utils_rs::prelude::ferr;
 
 use super::datum_ref::DatumRefEdge;
-use crate::hive::Acting;
-use crate::hive::DocHandle;
-use crate::hive::Hive;
 use crate::doc::gate::Gate;
 use crate::doc::gate::Verdict;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
 use crate::schema::SchemaRepo;
 
 mod queries {
@@ -169,7 +168,8 @@ struct Prepared {
     /// scanned, keyed by origin. A route whose tag declares no reference
     /// position is absent rather than empty, so `settle` replaces only the
     /// edges of routes the projection actually read.
-    ref_edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,}
+    ref_edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,
+}
 
 #[derive(Clone)]
 pub struct DatumSetStore {
@@ -257,7 +257,9 @@ impl DatumSetStore {
         transaction: &mut sqlite_rs::Tx,
         docs: impl IntoIterator<Item = DocId>,
     ) -> Res<()> {
-        let datum_key = LISTING_MOVED.parse().expect("the listing key is well formed");
+        let datum_key = LISTING_MOVED
+            .parse()
+            .expect("the listing key is well formed");
         self.frontier
             .apply_in_context(
                 transaction,
@@ -988,7 +990,6 @@ impl DatumSetStore {
     pub(crate) async fn backfill_reference_tags(
         &self,
         hive: &Arc<Hive>,
-        acting: Acting,
         concurrency: NonZeroUsize,
     ) -> Res<()> {
         let seen: BTreeSet<String> = queries::ref_tags(&self.sql).await?.into_iter().collect();
@@ -1019,8 +1020,7 @@ impl DatumSetStore {
                 let store = self.clone();
                 let hive = Arc::clone(hive);
                 let unseen = Arc::clone(&unseen);
-                let acting = acting.clone();
-                tasks.push(async move { store.backfill_doc(&hive, acting, &unseen, doc_id).await });
+                tasks.push(async move { store.backfill_doc(&hive, &unseen, doc_id).await });
             }
             let Some(extracted) = tasks.next().await else {
                 break;
@@ -1041,11 +1041,10 @@ impl DatumSetStore {
     async fn backfill_doc(
         &self,
         hive: &Arc<Hive>,
-        acting: Acting,
         tags: &BTreeSet<String>,
         doc_id: DocId,
     ) -> Res<bool> {
-        let Some(handle) = held(hive, &acting, &doc_id).await? else {
+        let Some(handle) = held(hive, &doc_id).await? else {
             return Ok(false);
         };
         // The routes that were stored at the same heads are read together.
@@ -1102,7 +1101,7 @@ impl DatumSetStore {
 
     /// The projection of `work`'s document, ready to settle: `None` when it cannot be made yet
     /// (the hive does not hold the document, or not the heads), which the worker retries.
-    async fn prepare(&self, hive: &Arc<Hive>, acting: &Acting, work: Work) -> Res<Option<Prepared>> {
+    async fn prepare(&self, hive: &Arc<Hive>, work: Work) -> Res<Option<Prepared>> {
         let previous = self.doc_state(&work.doc_id).await?;
         if work.state.heads.is_none() {
             return Ok(Some(Prepared {
@@ -1125,27 +1124,21 @@ impl DatumSetStore {
                 ref_edges: BTreeMap::new(),
             }));
         }
-        let Some(handle) = held(hive, acting, &work.doc_id).await? else {
+        let Some(handle) = held(hive, &work.doc_id).await? else {
             return Ok(None);
         };
         self.project(&handle, work, previous).await
     }
 
     /// Run the worker until it is stopped: [`worker::drive`] over the hive's heads part.
-    pub async fn run(
-        &self,
-        hive: Arc<Hive>,
-        acting: Acting,
-        concurrency: NonZeroUsize,
-    ) -> Res<()> {
-        self.run_until(hive, acting, concurrency, std::future::pending(), &mut None)
+    pub async fn run(&self, hive: Arc<Hive>, concurrency: NonZeroUsize) -> Res<()> {
+        self.run_until(hive, concurrency, std::future::pending(), &mut None)
             .await
     }
 
     pub(crate) async fn run_until(
         &self,
         hive: Arc<Hive>,
-        acting: Acting,
         concurrency: NonZeroUsize,
         shutdown: impl std::future::Future<Output = ()> + Send,
         ready: &mut Option<tokio::sync::oneshot::Sender<Res<()>>>,
@@ -1153,9 +1146,8 @@ impl DatumSetStore {
         // Before walking anything: the walk only carries documents the worker has not settled
         // yet, so the edges of a tag that newly declares references would never be extracted from
         // the entries already stored for it.
-        self.backfill_reference_tags(&hive, acting.clone(), concurrency)
-            .await?;
-        worker::drive(self, hive, acting, concurrency, shutdown, ready).await
+        self.backfill_reference_tags(&hive, concurrency).await?;
+        worker::drive(self, hive, concurrency, shutdown, ready).await
     }
 }
 
@@ -1190,18 +1182,20 @@ impl RevisionedStore for DatumSetStore {
 /// The hive's handle on `doc_id`, if the hive holds the document. The hive answers a handle for
 /// any id, and its waiting reads wait for a document that is not held for ever, which a worker
 /// must not do.
-async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
+async fn held(hive: &Arc<Hive>, doc_id: &DocId) -> Res<Option<DocHandle>> {
     let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
-    // a read carries no realm: it opens as the most senior local individual with access
-    // no local individual reads the doc (held for others): nothing to index
-    let Some(reader) = acting.for_doc(hive, doc_id).await else {
-        return Ok(None);
-    };
     let handle = hive
-        .get_doc(reader, &document, OpenOptions::default())
+        .get_doc(&document, OpenOptions::default())
         .await
         .map_err(|error| ferr!("{error:?}"))?;
-    Ok(handle.is_held().await.then_some(handle))
+    if !handle.is_held().await {
+        return Ok(None);
+    }
+    // held for others (no individual of the hive reads it): nothing to index
+    match handle.try_read(|_| ()).await {
+        Err(big_hive::ReadError::Unreadable) => Ok(None),
+        _ => Ok(Some(handle)),
+    }
 }
 
 /// Whether the gate accepts the datum `route` names at `heads` with a value, the precondition of
@@ -1338,7 +1332,6 @@ fn push_conjunction(
     }
     query.push(")");
 }
-
 
 /// `InDrawer`: the candidate is a doc the drawer lists. A drawer's membership is its listing (ADR 073):
 /// the entries the listing worker keeps in `big_cabinet_listing_entries`, joined on the doc id in the

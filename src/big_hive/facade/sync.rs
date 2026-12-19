@@ -147,10 +147,10 @@ impl<D: SqliteDb> BigHive<D> {
     ) -> Result<SyncDocReceipt, SyncDocError> {
         let by = self.acting(by);
         let principal = PeerId::new(Identifier::from(by).to_bytes());
-        // The view is named, not registered: the content path registers it once the pull stored
-        // content, so a refused ask (a stranger's, for a document that exists or not) leaves no
-        // row, `doc_ids` does not list it and `get_doc` says `Missing`.
-        let names = super::directory::names_of(doc, by);
+        // The document is named, not registered: the content path registers it once the pull
+        // stored content, so a refused ask (a stranger's, for a document that exists or not)
+        // leaves no row, `doc_ids` does not list it and `get_doc` says `Missing`.
+        let names = super::directory::names_of(doc);
         // (the content path is held for the pull only: the wait after it is long, and the node's
         // stop expects to hold the only one)
         {
@@ -170,8 +170,8 @@ impl<D: SqliteDb> BigHive<D> {
         }
         let id = self
             .directory
-            .lookup(doc, by)
-            .expect("a pull that stored content registered the view");
+            .lookup(doc)
+            .expect("a pull that stored content registered the document");
         Ok(match self.hub.settled(id).await? {
             Settled::Applied => SyncDocReceipt::Applied,
             Settled::Stored => SyncDocReceipt::Stored,

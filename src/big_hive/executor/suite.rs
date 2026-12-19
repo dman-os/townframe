@@ -222,11 +222,7 @@ impl<D: SqliteDb> Rig<D> {
 
     /// A plan of just these documents, as the rig's individual.
     pub(crate) async fn plan(&self, docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
-        let mut plan = plan(docs).await;
-        for doc in &mut plan.docs {
-            doc.individual = self.who;
-        }
-        plan
+        plan(docs).await
     }
 
     pub(crate) async fn run(&self, docs: Vec<Doc>) -> Executed {
@@ -437,7 +433,6 @@ impl Doc {
                     epoch: self.frontier_epoch,
                 }),
             keyhive_doc: doc_key(self.id),
-            individual: fixture_individual(),
             if_epoch: self.if_epoch,
         }
     }

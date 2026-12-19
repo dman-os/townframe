@@ -22,7 +22,10 @@
 //! Hub's grace after ([`hub::Config::interest_grace`](crate::hub::Config)). It routes the subject
 //! to the sessions of the individual whose peers stand over it (Hub law 11); a document that is
 //! held also stays alive while it is leased. It never reads or writes the subject: a handle
-//! does ([`BigHive::get_doc`]), and a handle opened with [`OpenOptions::interest`] holds one.
+//! does ([`BigHive::get_doc`]), and a handle opened with [`OpenOptions::interested`] holds one,
+//! as the individual it names: the identity that asks peers is visible to them, so an interest is
+//! opened **as** an individual, and two individuals' interests in one document are two interests
+//! (their leases, routes and eligible sessions do not overwrite each other).
 //!
 //! # What a document's interest fetches
 //!
@@ -50,9 +53,9 @@
 //! peer's head again (`Network::verify`), and the part is not synced until it has. Ready then
 //! means the documents the group governs are stored, not that each has been applied.
 //!
-//! A [`Subject::Document`] is `Ready` when the hive holds a view of it that has applied what is
-//! stored (the Hub's availability of the view), which for a document fetched by its object route
-//! is once the fetch has stored the tree and the Document has caught up with it.
+//! A [`Subject::Document`] is `Ready` when the hive's one machine of it has applied what is
+//! stored (the Hub's availability of the document), which for a document fetched by its object
+//! route is once the fetch has stored the tree and the Document has caught up with it.
 //!
 //! Waiting follows the rule that every watch is a wake-up and then a read of state:
 //! [`Interest::changed`] resolves when anything the Hub or the network saw may have changed the
@@ -91,19 +94,20 @@ pub enum Subject {
 /// How [`BigHive::get_doc`] holds the document it opens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenOptions {
-    /// Count the hold as interest: the document is wanted from peers for as long as the handle
-    /// lives and the Hub's grace after. `false`, the default, keeps the document running and asks
-    /// nothing of anyone: a projection or an index reading what is already here.
+    /// Count the hold as interest of this individual: the document is wanted from peers, as it,
+    /// for as long as the handle lives and the Hub's grace after. `None`, the default, keeps the
+    /// document running and asks nothing of anyone: a projection or an index reading what is
+    /// already here.
     ///
     /// A document the hive does not hold is `Missing` whatever this says, and no interest is
     /// taken then: wanting an absent document is [`BigHive::interest`].
-    pub interest: bool,
+    pub interest: Option<IndividualId>,
 }
 
 impl OpenOptions {
-    /// Hold the document and want it.
-    pub fn interested() -> Self {
-        Self { interest: true }
+    /// Hold the document and want it, as `by`.
+    pub fn interested(by: IndividualId) -> Self {
+        Self { interest: Some(by) }
     }
 }
 
@@ -234,13 +238,10 @@ impl<D: SqliteDb> Interest<D> {
     ///
     /// The Hub's name for the subject is asked again each time: a document that was absent when
     /// the interest was taken is named by its keyhive id, and once the hive holds it (it arrived
-    /// through any individual, a sibling's connection included) the individual's own view of it
-    /// answers, registered here if no one has yet.
+    /// through any individual, a sibling's connection included) the document's one name answers.
     pub async fn availability(&self) -> Availability {
         let hub_subject = match self.hub_subject {
-            crate::hub::Subject::Absent { .. } => {
-                self.hive.hub_subject(self.by, self.subject).await
-            }
+            crate::hub::Subject::Absent { .. } => self.hive.hub_subject(self.by, self.subject),
             held => held,
         };
         self.hive.hub.availability(hub_subject).await
@@ -276,7 +277,7 @@ impl<D: SqliteDb> BigHive<D> {
         subject: Subject,
     ) -> Result<Interest<D>, Draining> {
         let by = self.acting(by);
-        let hub_subject = self.hub_subject(by, subject).await;
+        let hub_subject = self.hub_subject(by, subject);
         // Counted before leased: the hive's set lists a subject from the moment it is asked for,
         // and a caller that watches it never finds the lease without the entry
         let counted = self.interests.acquire(by, subject, hub_subject);
@@ -304,23 +305,16 @@ impl<D: SqliteDb> BigHive<D> {
     /// Where `subject` stands for `by` now, with no interest taken and nothing started.
     pub async fn availability(&self, by: IndividualId, subject: &Subject) -> Availability {
         let by = self.acting(by);
-        self.hub
-            .availability(self.hub_subject(by, *subject).await)
-            .await
+        self.hub.availability(self.hub_subject(by, *subject)).await
     }
 
-    /// The Hub's name for `subject` as `by`. A document the hive holds a view of is that view,
-    /// registered if it is held only through another individual; one it does not hold is named
-    /// by its keyhive id.
-    async fn hub_subject(&self, by: IndividualId, subject: Subject) -> crate::hub::Subject {
+    /// The Hub's name for `subject` as `by`. A document the hive holds is its one name, owned by
+    /// `by`; one it does not hold is named by its keyhive id.
+    fn hub_subject(&self, by: IndividualId, subject: Subject) -> crate::hub::Subject {
         let me = Identifier::from(by).to_bytes();
         match subject {
-            Subject::Document(doc) => match self.directory.lookup(doc, by) {
-                Some(view) => crate::hub::Subject::Doc { by: me, doc: view },
-                None if self.directory.holds(doc) => crate::hub::Subject::Doc {
-                    by: me,
-                    doc: self.directory.register(doc, by).await,
-                },
+            Subject::Document(doc) => match self.directory.lookup(doc) {
+                Some(doc) => crate::hub::Subject::Doc { by: me, doc },
                 None => crate::hub::Subject::Absent {
                     by: me,
                     doc: doc.to_bytes(),

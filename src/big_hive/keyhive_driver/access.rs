@@ -103,6 +103,9 @@ impl From<MembershipError> for AccessError {
         match error {
             MembershipError::Refused => Self::Refused,
             MembershipError::Draining => Self::Draining,
+            MembershipError::NotAProof => {
+                unreachable!("only a welcome proof is refused as no proof")
+            }
         }
     }
 }

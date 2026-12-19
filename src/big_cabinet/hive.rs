@@ -112,6 +112,13 @@ pub trait DocRealms: Send + Sync {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> futures::future::BoxFuture<'_, Option<IndividualId>>;
 
+    /// The realm device a write of `doc` is made as: the device of a drawer that lists it (not delisted)
+    /// and stands at Edit over it, or `None` when no realm of this node can write the doc.
+    fn for_listed<'a>(
+        &'a self,
+        doc: &'a DocId,
+    ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
+
     /// The realm device of the drawer a placement names, for a doc that is being created in it and
     /// is listed nowhere yet.
     fn for_placement<'a>(
@@ -143,7 +150,8 @@ pub async fn readers(hive: &Hive, doc: &DocId) -> Vec<IndividualId> {
         .individuals_with_access(&[document], keyline::power::Power::Read)
         .await
         .remove(0);
-    readers.sort_by_key(|(who, power)| (std::cmp::Reverse(*power), Identifier::from(*who).to_bytes()));
+    readers
+        .sort_by_key(|(who, power)| (std::cmp::Reverse(*power), Identifier::from(*who).to_bytes()));
     readers.into_iter().map(|(who, _)| who).collect()
 }
 
@@ -156,7 +164,9 @@ pub struct Acting {
 
 impl std::fmt::Debug for Acting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Acting").field("node", &self.node).finish_non_exhaustive()
+        f.debug_struct("Acting")
+            .field("node", &self.node)
+            .finish_non_exhaustive()
     }
 }
 
@@ -173,31 +183,49 @@ impl Acting {
     /// Bind the node's realms, once, when the drawer service is up. Every clone of this
     /// `Acting` sees them.
     pub fn bind(&self, realms: std::sync::Arc<dyn DocRealms>) {
-        let previous = self.realms.lock().expect("never held across a panic").replace(realms);
+        let previous = self
+            .realms
+            .lock()
+            .expect("never held across a panic")
+            .replace(realms);
         assert!(previous.is_none(), "the node's realms are bound once");
     }
 
     /// Release the node's realms, which hold the hive: the node does this before it shuts the hive
     /// down, and every clone of this `Acting` acts as the node's individual from then on.
     pub fn unbind(&self) {
-        self.realms.lock().expect("never held across a panic").take();
+        self.realms
+            .lock()
+            .expect("never held across a panic")
+            .take();
     }
 
     fn bound(&self) -> Option<std::sync::Arc<dyn DocRealms>> {
-        self.realms.lock().expect("never held across a panic").clone()
+        self.realms
+            .lock()
+            .expect("never held across a panic")
+            .clone()
     }
 
-    /// The individual a read of `doc` opens as: the most senior local individual with access
-    /// ([`senior_reader`]), never a realm's steward (it signs admin acts only, and a read then a
-    /// conditional write through the device would span two views). A read carries no realm. A doc the
-    /// hive does not hold is not denied: it is read as [`Self::senior_local`], so an absent doc is "not
-    /// found" or "not observed" and an interest in it can open before the doc arrives. `None` only
-    /// when the hive holds the doc and no local individual reads it (held for others): the graph would
-    /// deny any individual, so the caller answers an access error.
+    /// The individual a standing, availability or interest question about `doc` is asked as: the most
+    /// senior local individual with access (`senior_reader`), never a realm's steward (it signs admin
+    /// acts only). Reads no longer ask: a handle is of no individual (one machine per document, and a
+    /// read is `Unreadable` when none reads it). A doc the hive does not hold is not denied: it is
+    /// asked as [`Self::senior_local`], so an absent doc is "not found" or "not observed" and an
+    /// interest in it can open before the doc arrives. `None` only when the hive holds the doc and no
+    /// local individual reads it (held for others): the caller answers an access error.
     pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> Option<IndividualId> {
         let realms = self.bound();
-        let is_steward = |who: &IndividualId| realms.as_ref().is_some_and(|realms| realms.is_steward(*who));
-        if let Some(reader) = readers(hive, doc).await.into_iter().find(|who| !is_steward(who)) {
+        let is_steward = |who: &IndividualId| {
+            realms
+                .as_ref()
+                .is_some_and(|realms| realms.is_steward(*who))
+        };
+        if let Some(reader) = readers(hive, doc)
+            .await
+            .into_iter()
+            .find(|who| !is_steward(who))
+        {
             return Some(reader);
         }
         let held = match document_id(doc) {
@@ -214,16 +242,34 @@ impl Acting {
         let realms = self.bound();
         hive.individuals()
             .into_iter()
-            .filter(|who| !realms.as_ref().is_some_and(|realms| realms.is_steward(*who)))
+            .filter(|who| {
+                !realms
+                    .as_ref()
+                    .is_some_and(|realms| realms.is_steward(*who))
+            })
             .min_by_key(|who| Identifier::from(*who).to_bytes())
             .expect("a node's hive has registered individuals")
     }
 
     /// The individual a write through `drawer` is made as: this node's realm device there.
-    pub async fn for_drawer(&self, drawer: big_cabinet_core::drawer::node::DrawerId) -> IndividualId {
+    pub async fn for_drawer(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> IndividualId {
         match self.bound() {
             Some(realms) => realms.for_drawer(drawer).await.unwrap_or(self.node),
             None => self.node,
+        }
+    }
+
+    /// The realm device that may write `doc`, resolved through the drawers that list it like any
+    /// write; `None` when no local realm stands at Edit over it (a doc this node can only read). A node whose
+    /// realms are not bound writes as its one individual.
+    pub async fn for_listed(&self, doc: &DocId) -> Option<IndividualId> {
+        match self.bound() {
+            Some(realms) => realms.for_listed(doc).await,
+            // no realms bound: the node's one individual writes everything
+            None => Some(self.node),
         }
     }
 
@@ -292,7 +338,11 @@ pub(crate) fn in_causal_order(changes: Vec<automerge::Change>) -> Vec<automerge:
         assert!(!ready.is_empty(), "the changes of a document are acyclic");
         for hash in ready {
             emitted.insert(hash);
-            ordered.push(remaining.remove(&hash).expect("a ready change is remaining"));
+            ordered.push(
+                remaining
+                    .remove(&hash)
+                    .expect("a ready change is remaining"),
+            );
         }
     }
     ordered
@@ -301,11 +351,9 @@ pub(crate) fn in_causal_order(changes: Vec<automerge::Change>) -> Vec<automerge:
 /// The keyhive identity of a cabinet document. A `DocId` that is not 32 bytes of a valid key is
 /// no document of any hive, which a caller that took it from a request answers as an invalid id.
 pub fn document_id(doc: &DocId) -> Result<DocumentId, DocsError> {
-    let bytes = doc
-        .to_bytes32()
-        .map_err(|_| DocsError::InvalidDocId {
-            doc_id: doc.clone(),
-        })?;
+    let bytes = doc.to_bytes32().map_err(|_| DocsError::InvalidDocId {
+        doc_id: doc.clone(),
+    })?;
     let identifier = Identifier::from_bytes(bytes).map_err(|_| DocsError::InvalidDocId {
         doc_id: doc.clone(),
     })?;
@@ -399,11 +447,7 @@ pub(crate) mod test_support {
             )
             .expect("a signing key is a valid key");
             let hive = BigHive::open(
-                Arc::new(Storage {
-                    db,
-                    who,
-                    seed,
-                }),
+                Arc::new(Storage { db, who, seed }),
                 big_hive::Config {
                     actor_base: Some(crate::doc::actor_base()),
                     ..big_hive::Config::default()
@@ -448,7 +492,6 @@ pub(crate) mod test_support {
             let handle = self
                 .hive
                 .get_doc(
-                    self.who,
                     &crate::hive::document_id(doc_id).unwrap(),
                     big_hive::OpenOptions::default(),
                 )
@@ -458,14 +501,20 @@ pub(crate) mod test_support {
             let before = fork.clone();
             let answer = edit(&mut fork);
             let mut heads = handle
-                .ingest(super::in_causal_order(before.get_changes_added(&fork)))
+                .ingest(
+                    self.who,
+                    super::in_causal_order(before.get_changes_added(&fork)),
+                )
                 .await
                 .unwrap()
                 .heads;
             heads.sort();
             let mut live = handle.read(|doc| doc.get_heads()).await.unwrap();
             live.sort();
-            assert_eq!(live, heads, "the ingested changes are the live document's heads");
+            assert_eq!(
+                live, heads,
+                "the ingested changes are the live document's heads"
+            );
             (answer, heads)
         }
     }
@@ -508,20 +557,26 @@ mod tests {
         let handle = hive
             .hive
             .get_doc(
-                hive.who,
                 &super::document_id(&doc).unwrap(),
                 big_hive::OpenOptions::default(),
             )
             .await
             .unwrap();
         let (live, has_b) = handle
-            .read(|doc| (doc.get_heads(), doc.get(automerge::ROOT, "b").unwrap().is_some()))
+            .read(|doc| {
+                (
+                    doc.get_heads(),
+                    doc.get(automerge::ROOT, "b").unwrap().is_some(),
+                )
+            })
             .await
             .unwrap();
         assert!(has_b);
         assert_eq!(live, heads);
         handle
-            .read_at(heads, |tx| assert!(tx.get(automerge::ROOT, "b").unwrap().is_some()))
+            .read_at(heads, |tx| {
+                assert!(tx.get(automerge::ROOT, "b").unwrap().is_some())
+            })
             .await
             .unwrap();
         drop(handle);

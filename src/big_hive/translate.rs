@@ -128,14 +128,11 @@ use crate::executor::KeyhiveRows;
 use crate::executor::Verdict;
 use crate::sedimentree::Save;
 
-/// What the store names a hive document by: the names of one *view*, a keyhive document as one of
-/// our individuals acts on it (what a [`DocId`] names).
+/// What the store names a hive document by: the names of one document, a keyhive document (what a
+/// [`DocId`] names).
 #[derive(Debug, Clone)]
 pub struct DocNames {
-    /// The individual of ours the view is of: whose keys decrypt it, whose signature its writes
-    /// carry and whose standing decides whether it is readable.
-    pub individual: IndividualId,
-    /// The document's sedimentree (shared by every view of the document).
+    /// The document's sedimentree.
     pub tree: SedimentreeId,
     /// The keyhive document whose key epoch a commit is validated against.
     pub keyhive: DocumentId,
@@ -151,21 +148,21 @@ pub struct DocNames {
 /// by the translator and the Hub driver (through [`Catalog`](crate::hub::driver::Catalog)) and by
 /// sync's keyline policy. Implemented by whatever owns the registry of documents.
 ///
-/// A [`DocId`] names a *view*: one keyhive document as one of our individuals acts on it. A
-/// document held by several individuals is several views, which share its tree, its frontier and
-/// its keyhive document and differ in everything the individual decides.
+/// A [`DocId`] names a *document*: one keyhive document, however many of our individuals stand over
+/// it. What an individual decides (the signature and actor of its writes, whose keys open the
+/// content) is named by each write, not by the document.
 pub trait Directory {
-    /// The store's names for the view `doc`.
+    /// The store's names for the document `doc`.
     fn names(&self, doc: DocId) -> DocNames;
 
     /// The keyhive document whose sedimentree is `tree`, or `None` if this hive holds no such
-    /// document (yet), in any view. A tree is named by [`DocNames::tree`], not assumed to be its
+    /// document (yet). A tree is named by [`DocNames::tree`], not assumed to be its
     /// document's own id.
     fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId>;
 
-    /// The views registered of the document whose sedimentree is `tree`: where a change of the
-    /// tree is delivered.
-    fn views_of(&self, tree: SedimentreeId) -> Vec<DocId>;
+    /// The document whose sedimentree is `tree`, if it is registered: where a change of the tree
+    /// is delivered.
+    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
 }
 
 /// What an encryption leaves for the commit of one of its changes, besides the ciphertext.
@@ -183,6 +180,8 @@ pub struct ItemExtras {
 /// carry: what each change's commit needs, and the keyhive rows of the whole batch.
 #[derive(Clone)]
 pub struct Extras {
+    /// The individual that wrote the changes: it signs their commits, and its keyhive made `rows`.
+    pub by: IndividualId,
     pub items: Vec<ItemExtras>,
     pub rows: KeyhiveRows<Ref>,
 }
@@ -205,12 +204,12 @@ pub struct Write {
     pub if_epoch: Option<Epoch>,
 }
 
-/// The signer of an individual of ours: how a [`Translator`] signs a write as the individual of
-/// the view it is of. An individual whose keys the hive has not opened has none, and asking for it
-/// is a programming error: a write is encrypted by the individual's keyhive first, which opens it.
+/// The signer of an individual of ours: how a [`Translator`] signs a write as the individual that
+/// wrote it. An individual whose keys the hive has not opened has none, and asking for it is a
+/// programming error: a write is encrypted by the individual's keyhive first, which opens it.
 pub type Signers<S> = std::sync::Arc<dyn Fn(IndividualId) -> S + Send + Sync>;
 
-/// Turns [`Write`]s into the executor's rows, signing each as the individual of its view.
+/// Turns [`Write`]s into the executor's rows, signing each as the individual that wrote it.
 ///
 /// The signer is subduction's `Signer`, a `future_form` trait, used in its `Sendable` form: a browser signer wraps its JS handles in `SendWrapper` (ADR 039 section 1).
 pub struct Translator<S, N> {
@@ -227,21 +226,21 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
         self.directory.names(doc)
     }
 
-    /// The executor's rows for `writes`: one [`DocCommit`] per write, in order, and the merged
-    /// keyhive rows of each individual a write is of.
-    pub async fn plan(
-        &self,
-        writes: Vec<Write>,
-    ) -> (Vec<DocCommit>, BTreeMap<IndividualId, KeyhiveRows<Ref>>) {
+    /// The executor's rows for `writes`: one [`DocCommit`] per write, in order, the merged
+    /// keyhive rows of each individual that wrote one, and the content heads the frontiers
+    /// publish (one copy every individual shares, so no individual's rows).
+    pub async fn plan(&self, writes: Vec<Write>) -> Planned {
         let mut docs = Vec::with_capacity(writes.len());
         let mut keyhive: BTreeMap<IndividualId, KeyhiveRows<Ref>> = BTreeMap::new();
+        let mut content_heads = Vec::new();
         for write in writes {
             let names = self.directory.names(write.doc);
-            let signer = (self.signers)(names.individual);
             let mut commits = Vec::new();
             let mut fragments = Vec::new();
             if let Some((encrypted, extras)) = write.changes {
-                let Extras { items, rows } = *extras;
+                let Extras { by, items, rows } = *extras;
+                // each change is signed as the individual that wrote it
+                let signer = (self.signers)(by);
                 assert_eq!(
                     encrypted.ciphertexts.len(),
                     items.len(),
@@ -297,18 +296,14 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
                         }
                     }
                 }
-                absorb(keyhive.entry(names.individual).or_default(), rows);
+                absorb(keyhive.entry(by).or_default(), rows);
             }
             // The heads the document has applied are the content heads keyhive records in a
             // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
             // the frontier that publishes them, in the same transaction, and a change's hash is
             // its content reference.
             if let Some(row) = &write.frontier {
-                keyhive
-                    .entry(names.individual)
-                    .or_default()
-                    .content_heads
-                    .push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
+                content_heads.push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
             }
             let frontier = write.frontier.map(|row| FrontierWrite {
                 obj: names.frontier,
@@ -324,12 +319,22 @@ impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
                 fragments,
                 frontier,
                 keyhive_doc: names.keyhive,
-                individual: names.individual,
                 if_epoch: write.if_epoch,
             });
         }
-        (docs, keyhive)
+        Planned {
+            docs,
+            keyhive,
+            content_heads,
+        }
     }
+}
+
+/// What [`Translator::plan`] makes of a commit's writes.
+pub struct Planned {
+    pub docs: Vec<DocCommit>,
+    pub keyhive: BTreeMap<IndividualId, KeyhiveRows<Ref>>,
+    pub content_heads: Vec<(DocumentId, Vec<Ref>)>,
 }
 
 fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
@@ -427,7 +432,7 @@ fn plain_batch(drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)> {
 
 /// What an encryption of `items` answered, as the machines' batch and what the commits need
 /// besides.
-fn extras(prepared: Prepared, items: Vec<Item>) -> (EncryptedBatch, Box<Extras>) {
+fn extras(prepared: Prepared, by: IndividualId, items: Vec<Item>) -> (EncryptedBatch, Box<Extras>) {
     assert_eq!(
         prepared.pcs_update_hashes.len(),
         items.len(),
@@ -456,6 +461,7 @@ fn extras(prepared: Prepared, items: Vec<Item>) -> (EncryptedBatch, Box<Extras>)
             epoch: prepared.epoch,
         },
         Box::new(Extras {
+            by,
             items,
             rows: prepared.rows,
         }),
@@ -479,7 +485,7 @@ pub(crate) async fn encrypt<C: Cipher>(
     };
     match cipher.prepare_encrypt(doc, by, plains).await {
         Err(Refused) => Outcome::Denied,
-        Ok(prepared) => Outcome::Done(extras(prepared, items)),
+        Ok(prepared) => Outcome::Done(extras(prepared, by, items)),
     }
 }
 
@@ -515,11 +521,11 @@ impl Genesis {
     /// The write that stores this genesis once it is `prepared`: one commit per change and the
     /// fragments, with the first frontier. The tree has no revision yet, so the frontier is
     /// written against revision 0, and the document has no earlier epoch to validate.
-    pub(crate) fn write(self, doc: DocId, prepared: Prepared) -> Write {
+    pub(crate) fn write(self, doc: DocId, by: IndividualId, prepared: Prepared) -> Write {
         let epoch = prepared.epoch;
         Write {
             doc,
-            changes: Some(extras(prepared, self.items)),
+            changes: Some(extras(prepared, by, self.items)),
             frontier: Some(FrontierRow {
                 heads: self.heads,
                 if_prior_rev: 0,
@@ -570,7 +576,7 @@ impl Unsealed {
     pub(crate) fn write(self, prepared: Prepared) -> Write {
         Write {
             doc: self.doc,
-            changes: Some(extras(prepared, self.items)),
+            changes: Some(extras(prepared, self.by, self.items)),
             frontier: self.frontier,
             if_epoch: None,
         }
@@ -606,6 +612,7 @@ pub(crate) async fn checkpoint<C: Cipher>(
                 epoch: prepared.epoch,
             },
             Box::new(Extras {
+                by,
                 items: vec![ItemExtras {
                     head,
                     parents,

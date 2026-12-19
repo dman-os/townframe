@@ -27,7 +27,8 @@ impl DocsService {
         let kinds = self
             .authorize_write(context, &caller.authority, &params.doc_id)
             .await?;
-        self.authorize_drawer_write(&caller.authority, &params.doc_id, params.drawer).await?;
+        self.authorize_drawer_write(&caller.authority, &params.doc_id, params.drawer)
+            .await?;
         if params
             .set
             .keys()
@@ -131,7 +132,8 @@ impl DocsService {
     ) -> Result<Vec<ChangeHash>, Failure> {
         let instr_start = web_time::Instant::now(); // INSTR
         let doc_id = plan.document.clone();
-        let document = self.handle_as(&doc_id, plan.individual).await?;
+        let document = self.handle(&doc_id).await?;
+        let plan_individual = plan.individual;
         let instr_handle = instr_start.elapsed(); // INSTR
         let (base, predecessors) = {
             let (doc_id, mode, keys) = (
@@ -202,7 +204,7 @@ impl DocsService {
         if conditional {
             edit = edit.if_heads(base);
         }
-        let edited = match document.edit(edit).await {
+        let edited = match document.edit(plan_individual, edit).await {
             Ok(edited) => edited,
             Err(PlanError::Refused {
                 why: Rejected::Aborted(error),
@@ -248,7 +250,10 @@ impl DocsService {
     /// `NoWriteAccess`, a capability can authorize a write the node's own standing refuses), or
     /// the document is not in a state to be written. A failure of the hive's own leaves the
     /// outcome to the boot pass.
-    fn edit_failure(doc_id: &DocId, error: PlanError<DocsError, std::convert::Infallible>) -> Failure {
+    fn edit_failure(
+        doc_id: &DocId,
+        error: PlanError<DocsError, std::convert::Infallible>,
+    ) -> Failure {
         match error {
             PlanError::Absent(_) => Failure::Refused(DocsError::DocNotFound {
                 doc_id: doc_id.clone(),

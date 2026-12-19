@@ -61,7 +61,7 @@ async fn interest_in_a_document_not_yet_held_arrives_and_becomes_ready() {
     // yet, and the interest option takes interest at once (the same subject, so the set is one)
     let mut absent = b
         .hive
-        .get_doc(b.who[0], &doc, OpenOptions::interested())
+        .get_doc(&doc, OpenOptions::interested(b.who[0]))
         .await
         .unwrap();
     assert_eq!(absent.availability().await, Availability::Missing);
@@ -71,7 +71,7 @@ async fn interest_in_a_document_not_yet_held_arrives_and_becomes_ready() {
     // the grant reaches B, which pulls the document its part now names
     a.grant(0, doc, b.id(0), Power::Read).await;
     ready(&mut interest).await;
-    assert!(b.reads(0, doc, "k").await, "a ready document reads");
+    assert!(b.reads(doc, "k").await, "a ready document reads");
     // the absent handle is bound by the arrival and reads it
     absent.ready().await.expect("not draining");
     assert!(
@@ -90,7 +90,7 @@ async fn interest_in_a_document_not_yet_held_arrives_and_becomes_ready() {
     // lists once
     let mut held = b
         .hive
-        .get_doc(b.who[0], &doc, OpenOptions::interested())
+        .get_doc(&doc, OpenOptions::interested(b.who[0]))
         .await
         .unwrap();
     held.interest()
@@ -141,7 +141,7 @@ async fn interest_in_a_group_waits_for_standing_and_pulls_its_documents() {
         Availability::Missing,
         "B does not stand in the group"
     );
-    assert!(!b.reads(0, doc, "k").await);
+    assert!(!b.reads(doc, "k").await);
 
     a.hive
         .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
@@ -164,7 +164,7 @@ async fn interest_in_a_group_waits_for_standing_and_pulls_its_documents() {
     // (applying what is stored is the Document's own catch-up, which readiness of a group does
     // not wait for)
     until("B reads what the group governs", async || {
-        b.reads(0, doc, "k").await
+        b.reads(doc, "k").await
     })
     .await;
 
@@ -183,7 +183,7 @@ async fn dropping_interest_stops_the_demand() {
     let doc = a.create(0).await;
     a.write(0, doc, "k").await;
     a.grant(0, doc, b.id(0), Power::Read).await;
-    until("B reads the document", async || b.reads(0, doc, "k").await).await;
+    until("B reads the document", async || b.reads(doc, "k").await).await;
 
     let by = b.who[0];
     let mut demand_changes = b.hive.interests(by);
@@ -215,7 +215,7 @@ async fn dropping_interest_stops_the_demand() {
     // a handle that holds the document through the interest option lets it go with the handle
     let held = b
         .hive
-        .get_doc(by, &doc, OpenOptions::interested())
+        .get_doc(&doc, OpenOptions::interested(b.who[0]))
         .await
         .unwrap();
     assert_eq!(demand(&b.hive, by).await, 1);
@@ -273,7 +273,7 @@ async fn a_document_in_no_declared_part_arrives_by_its_interest_and_the_route_go
     })
     .await;
     ready(&mut interest).await;
-    assert!(b.reads(0, doc, "k").await, "a ready document reads");
+    assert!(b.reads(doc, "k").await, "a ready document reads");
     assert!(
         !b.hive.doc_ids().contains(&unwanted),
         "a document nobody wants and no part carries was not pulled"
@@ -282,7 +282,7 @@ async fn a_document_in_no_declared_part_arrives_by_its_interest_and_the_route_go
     // the route stays on the object: what A writes next reaches B with no part to carry it
     a.write(0, doc, "k2").await;
     until("B reads what A wrote after", async || {
-        b.reads(0, doc, "k2").await
+        b.reads(doc, "k2").await
     })
     .await;
 
@@ -321,12 +321,12 @@ async fn the_route_of_a_document_interest_survives_a_reconnect() {
     })
     .await;
     until("what A wrote while B was away reaches it", async || {
-        b.reads(0, doc, "k2").await
+        b.reads(doc, "k2").await
     })
     .await;
     a.write(0, doc, "k3").await;
     until("and what A writes after follows", async || {
-        b.reads(0, doc, "k3").await
+        b.reads(doc, "k3").await
     })
     .await;
 
@@ -350,11 +350,7 @@ async fn a_handle_opened_before_its_document_arrives_is_bound_by_the_arrival() {
     let doc = a.create(0).await;
     a.write(0, doc, "k").await;
 
-    let mut handle = b
-        .hive
-        .get_doc(b.who[0], &doc, OpenOptions::default())
-        .await
-        .unwrap();
+    let mut handle = b.hive.get_doc(&doc, OpenOptions::default()).await.unwrap();
     assert_eq!(handle.availability().await, Availability::Missing);
     assert!(handle.interest().is_none(), "the default open asks nothing");
     assert_eq!(demand(&b.hive, b.who[0]).await, 0);
@@ -368,10 +364,7 @@ async fn a_handle_opened_before_its_document_arrives_is_bound_by_the_arrival() {
         let hive = Arc::clone(&b.hive);
         async move {
             // a second handle, on the same absent document, whose read waits for it
-            let waiter = hive
-                .get_doc(hive.individuals()[0], &doc, OpenOptions::default())
-                .await
-                .unwrap();
+            let waiter = hive.get_doc(&doc, OpenOptions::default()).await.unwrap();
             // arrival binds the handle, which is not the content being here: ready is
             waiter.ready().await.unwrap();
             waiter
@@ -426,14 +419,10 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
     let theirs = a.create(0).await;
     a.write(0, theirs, "k").await;
     let own = b.create(0).await;
-    let own_handle = b
-        .hive
-        .get_doc(b.who[0], &own, OpenOptions::default())
-        .await
-        .unwrap();
+    let own_handle = b.hive.get_doc(&own, OpenOptions::default()).await.unwrap();
     let absent = b
         .hive
-        .get_doc(b.who[0], &theirs, OpenOptions::default())
+        .get_doc(&theirs, OpenOptions::default())
         .await
         .unwrap();
 
@@ -441,10 +430,12 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
         let mut plan = Plan::new(&b.hive);
         plan.edit(
             &own_handle,
+            b.who[0],
             DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "own")),
         );
         plan.edit(
             &absent,
+            b.who[0],
             DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "theirs")),
         );
         plan
@@ -455,7 +446,7 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
         "a document not held is named, not waited for"
     );
     assert!(
-        !b.reads(0, own, "p").await,
+        !b.reads(own, "p").await,
         "the entry of the held document was not committed"
     );
 
@@ -472,8 +463,8 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
         .write_docs(plan_of())
         .await
         .expect("the same handle is found when the plan is written");
-    assert!(b.reads(0, own, "p").await);
-    assert!(b.reads(0, theirs, "p").await);
+    assert!(b.reads(own, "p").await);
+    assert!(b.reads(theirs, "p").await);
 
     drop((own_handle, absent));
     a.shutdown().await;
