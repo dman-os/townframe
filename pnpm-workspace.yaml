@@ -1,5 +1,6 @@
 packages:
   - ./src/big_automata_web/
+  - ./src/big_hive_web/
   - ./src/btress_auth/
   - ./src/btress_sysadmin/
   - ./src/dayframe_web/

@@ -1,11 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MigrationState {
-    Applied,
-    Pending,
-}
-
 pub fn migration_status<'sql>(
     connection: &RusConnection,
     table: &str,
@@ -15,15 +9,7 @@ pub fn migration_status<'sql>(
         crate::query::valid_identifier(table),
         "invalid migration table name"
     );
-    for (index, migration) in migrations.iter().enumerate() {
-        let expected = i64::try_from(index).expect("migration count fits i64") + 1;
-        if migration.version != expected {
-            return Err(SqlError::InvalidQuery(format!(
-                "migration versions must be contiguous starting at 1; expected {expected}, found {}",
-                migration.version
-            )));
-        }
-    }
+    validate_migrations(migrations)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
         [table],
@@ -41,38 +27,7 @@ pub fn migration_status<'sql>(
             applied.push(record?);
         }
     }
-    for (index, (version, stored)) in applied.iter().enumerate() {
-        let Some(migration) = migrations.get(index) else {
-            return Err(SqlError::Unexpected(format!(
-                "database has unknown migration version {version}"
-            )));
-        };
-        if *version != migration.version {
-            return Err(SqlError::Unexpected(format!(
-                "migration history is not a contiguous prefix at version {version}"
-            )));
-        }
-        if *stored != checksum(migration.sql) {
-            return Err(SqlError::Unexpected(format!(
-                "migration {} ({}) checksum changed after being applied",
-                migration.version, migration.name
-            )));
-        }
-    }
-    Ok(migrations
-        .iter()
-        .enumerate()
-        .map(|(index, migration)| {
-            (
-                *migration,
-                if index < applied.len() {
-                    MigrationState::Applied
-                } else {
-                    MigrationState::Pending
-                },
-            )
-        })
-        .collect())
+    judge_history(&applied, migrations)
 }
 
 pub fn run_migrations(
@@ -123,15 +78,6 @@ fn apply_migrations(
         transaction.commit()?;
     }
     Ok(())
-}
-
-fn checksum(sql: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in sql.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
 }
 
 #[cfg(test)]

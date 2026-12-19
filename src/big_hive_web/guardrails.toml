@@ -1,0 +1,15 @@
+version = 1
+role = "application"
+dependency_reason = "The browser host of big_hive's storage: opens sqlite_rs's browser databases, migrates them to the schema of the hive's stores (big_hive, keyline_sqlite, keyhive_sqlite, big_automata_sqlite) and runs their reads and writes in a page."
+allowed_dependencies = [
+    "big_automata",
+    "big_automata_sqlite",
+    "big_hive",
+    "keyhive_sqlite",
+    "keyline_sqlite",
+    "sqlite_rs",
+]
+allow_external_api_types = false
+
+# The page only has behaviour in a browser; the native binary is empty.
+[builds.wasm32-unknown-unknown]
