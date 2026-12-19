@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
+use big_automata::rev::RevSource as _;
 use future_form::Sendable;
 use futures::executor::block_on;
 use keyhive_crypto::identifier::Identifier;
@@ -368,4 +369,99 @@ fn a_store_that_lets_a_non_writers_fragment_cover_is_caught() {
     .is_err();
     PLANT.with(|slot| slot.set(None));
     assert!(caught, "the law did not catch a covering relay");
+}
+
+/// The verdict is not final: a grant that arrives after the fragment (the keyhive race the sync
+/// retry loop exists for) promotes the stored fragment on the next rejudge, which prunes what it
+/// spans, and the tree ends where it would have had the grant come first. Run in both orders.
+async fn a_grant_that_arrives_late_promotes_the_fragment(late: bool) {
+    let db = fresh_db().await;
+    let store = keyed(&db);
+    if !late {
+        grant(&db, OTHER, Power::Edit).await;
+    }
+    chain(&store).await;
+    fragment(&store, OTHER, B2, &[C1, C0], 0).await;
+    if late {
+        assert_eq!(
+            rows(&store, &db).await,
+            (heads(&[C0, C1, B2, C3]), vec![(pooled(B2), false)]),
+            "stored non-covering before the grant"
+        );
+        assert!(
+            !store.rejudge(tree_id(TREE)).await.unwrap(),
+            "nothing to promote before the grant"
+        );
+        grant(&db, OTHER, Power::Edit).await;
+        let before = store.latest_rev().await.unwrap();
+        assert!(store.rejudge(tree_id(TREE)).await.unwrap(), "promoted");
+        assert!(store.latest_rev().await.unwrap() > before, "the rev moves");
+    }
+    assert_eq!(
+        rows(&store, &db).await,
+        (heads(&[C3]), vec![(pooled(B2), true)]),
+        "late: {late}"
+    );
+    // settled: another rejudge changes nothing and moves nothing
+    let settled = store.latest_rev().await.unwrap();
+    assert!(!store.rejudge(tree_id(TREE)).await.unwrap());
+    assert_eq!(store.latest_rev().await.unwrap(), settled);
+}
+
+#[test]
+fn law_1_a_late_grant_promotes_the_stored_fragment_and_prunes_what_it_spans() {
+    for late in [false, true] {
+        block_on(a_grant_that_arrives_late_promotes_the_fragment(late));
+    }
+}
+
+/// A store that never judges again leaves the late-granted fragment inert, and the law above
+/// catches it.
+#[test]
+fn a_store_that_never_rejudges_is_caught() {
+    PLANT.with(|slot| slot.set(Some(Plant::NeverRejudge)));
+    let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        block_on(a_grant_that_arrives_late_promotes_the_fragment(true));
+    }))
+    .is_err();
+    PLANT.with(|slot| slot.set(None));
+    assert!(
+        caught,
+        "the law did not catch a verdict that is never asked again"
+    );
+}
+
+/// Only standing now promotes: a grant revoked before the rejudge leaves the fragment inert, a
+/// reader's grant does too, and a covering fragment is never judged again, so a revocation after
+/// its promotion does not undo what it pruned.
+#[test]
+fn law_1_a_rejudge_promotes_on_standing_now_and_a_promotion_is_final() {
+    block_on(async {
+        let db = fresh_db().await;
+        let store = keyed(&db);
+        chain(&store).await;
+        fragment(&store, OTHER, B2, &[C1, C0], 0).await;
+
+        grant(&db, OTHER, Power::Read).await;
+        assert!(!store.rejudge(tree_id(TREE)).await.unwrap());
+        grant(&db, OTHER, Power::Edit).await;
+        revoke(&db, OTHER, Power::Edit).await;
+        revoke(&db, OTHER, Power::Read).await;
+        assert!(!store.rejudge(tree_id(TREE)).await.unwrap());
+        assert_eq!(
+            rows(&store, &db).await,
+            (heads(&[C0, C1, B2, C3]), vec![(pooled(B2), false)])
+        );
+
+        // another writer's grant over the same document, then a promotion, then a revocation
+        let other = 9;
+        fragment(&store, other, D4, &[C3, B2, C1, C0], 0).await;
+        grant(&db, other, Power::Edit).await;
+        assert!(store.rejudge(tree_id(TREE)).await.unwrap());
+        let promoted = rows(&store, &db).await;
+        assert!(promoted.1.contains(&(pooled(D4), true)));
+        revoke(&db, other, Power::Edit).await;
+        assert!(!store.rejudge(tree_id(TREE)).await.unwrap());
+        assert_eq!(rows(&store, &db).await, promoted);
+    });
 }

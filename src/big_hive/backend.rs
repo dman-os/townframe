@@ -158,6 +158,12 @@ pub trait Backend {
     /// The revision of `doc`'s tree now (0 if it was never written).
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
 
+    /// Judge again which stored fragments of `docs` may cover, after the local Keyline's standing
+    /// over them moved: a fragment stored before its author's grant arrived is promoted now, and
+    /// what it covers is pruned (the sedimentree store's law 1). Moves a tree's revision only if
+    /// a fragment was promoted, so call it before reading the revisions that follow the move.
+    fn rejudge_covering(&self, docs: &[DocId]) -> impl Future<Output = ()>;
+
     /// The Hub's saved feed cursor (0 on a hive that never saved one).
     fn load_cursor(&self) -> impl Future<Output = Rev>;
 
@@ -329,6 +335,15 @@ where
             .rev(self.translator.names(doc).tree)
             .await
             .expect("the sedimentree store failed a read")
+    }
+
+    async fn rejudge_covering(&self, docs: &[DocId]) {
+        for doc in docs {
+            self.trees
+                .rejudge(self.translator.names(*doc).tree)
+                .await
+                .expect("the sedimentree store failed a rejudge");
+        }
     }
 
     async fn load_cursor(&self) -> Rev {

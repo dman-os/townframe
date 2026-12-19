@@ -32,6 +32,7 @@ mod plans;
 mod rounds;
 mod test2;
 mod write_api;
+mod write_equiv;
 mod writes;
 
 use std::collections::BTreeMap;
@@ -233,6 +234,14 @@ pub(crate) struct Faulty {
     reading: AtomicUsize,
     pub most_reading: AtomicUsize,
     dawdle: Mutex<Option<std::time::Duration>>,
+    /// The one turn the Hub's reads share, when a test of law 9 of the driver skeleton installed
+    /// it ([`Faulty::one_turn`]).
+    pub(crate) turn: Mutex<
+        Option<(
+            big_automata::kit::calls::turn::OneTurn,
+            watch::Receiver<bool>,
+        )>,
+    >,
 }
 
 impl Faulty {
@@ -266,8 +275,21 @@ impl Faulty {
             reading: AtomicUsize::new(0),
             most_reading: AtomicUsize::new(0),
             dawdle: Mutex::default(),
+            turn: Mutex::default(),
         });
         (backend, faults)
+    }
+
+    /// From now on the Hub's feed reads and its frontier reads share one turn, which a feed read
+    /// holds until the returned sender opens the gate (and, with the gate open, across the polls
+    /// it takes to finish): the fixture of law 9 of the driver skeleton.
+    pub(crate) fn one_turn(
+        &self,
+    ) -> (big_automata::kit::calls::turn::OneTurn, watch::Sender<bool>) {
+        let turn = big_automata::kit::calls::turn::OneTurn::default();
+        let (open, gate) = watch::channel(false);
+        *self.turn.lock().unwrap() = Some((turn.clone(), gate));
+        (turn, open)
     }
 
     /// Every read from now on takes `how_long` longer, so reads of different documents overlap.
@@ -315,6 +337,10 @@ impl Backend for Faulty {
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.inner.tree_rev(doc).await
+    }
+
+    async fn rejudge_covering(&self, docs: &[DocId]) {
+        self.inner.rejudge_covering(docs).await;
     }
 
     async fn load_cursor(&self) -> Rev {

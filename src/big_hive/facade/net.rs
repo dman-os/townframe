@@ -147,7 +147,6 @@ use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
-use crate::keyhive_driver::MemberHook;
 use crate::keyhive_driver::Sessions;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
@@ -629,7 +628,6 @@ pub(super) struct Peers<D: SqliteDb> {
     keyhive: Handle,
     access: Access,
     signer: SubductionSigner,
-    members: Arc<MemberHook<D>>,
     content: Arc<Content<D>>,
     keyline: keyline_sqlite::SqliteKeyline<(), D>,
     directory: DocDirectory<D>,
@@ -647,7 +645,6 @@ impl<D: SqliteDb> Clone for Peers<D> {
             keyhive: self.keyhive.clone(),
             access: self.access.dupe(),
             signer: self.signer.clone(),
-            members: Arc::clone(&self.members),
             content: Arc::clone(&self.content),
             keyline: self.keyline.clone(),
             directory: self.directory.clone(),
@@ -693,7 +690,6 @@ impl<D: SqliteDb> Peers<D> {
         trees: Trees<D>,
         directory: DocDirectory<D>,
         keyhive: Handle,
-        members: Arc<MemberHook<D>>,
     ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Session>) {
         let us = PeerId::from(signer.verifying_key());
         let policy = KeylinePolicy::new(
@@ -739,7 +735,7 @@ impl<D: SqliteDb> Peers<D> {
             });
         let mut tasks = NodeTasks(Vec::new());
         tasks.spawn(listener, manager);
-        let (content, release) = Content::start(
+        let content = Content::start(
             db.clone(),
             parts.clone(),
             clock,
@@ -751,7 +747,6 @@ impl<D: SqliteDb> Peers<D> {
             backoff,
         )
         .await;
-        members.bind(*us.as_bytes(), release);
         let rounds = NetRounds {
             handler: handler.clone(),
             access: access.dupe(),
@@ -767,7 +762,6 @@ impl<D: SqliteDb> Peers<D> {
                 keyhive,
                 access,
                 signer,
-                members,
                 content: Arc::new(content),
                 keyline: keyline_sqlite::SqliteKeyline::new(db),
                 directory,
@@ -893,7 +887,6 @@ impl<D: SqliteDb> Peers<D> {
 
     /// Disconnect every peer and stop the node's tasks, waiting for them to end.
     pub(super) async fn stop(self, tasks: NodeTasks) {
-        self.members.unbind(self.us.as_bytes());
         Arc::try_unwrap(self.content)
             .unwrap_or_else(|_| panic!("the content path outlived the hive's other holders"))
             .stop()
@@ -1011,7 +1004,6 @@ impl<D: SqliteDb> BigHive<D> {
             self.trees.clone(),
             self.directory.clone(),
             self.keyhive.clone(),
-            Arc::clone(&self.members),
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();

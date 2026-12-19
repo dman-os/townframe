@@ -46,11 +46,7 @@ impl BackendRig for Download {
     const DOWNLOADS: bool = true;
 
     fn fresh(&self) -> MemoryBackend {
-        MemoryBackend::new(
-            PeerKey::new(&[1]),
-            MemoryPartStore::default(),
-            MemoryPartStore::default(),
-        )
+        MemoryBackend::new(MemoryPartStore::default(), MemoryPartStore::default())
     }
 
     async fn peer_holds(
@@ -164,95 +160,20 @@ async fn the_hinted_memory_backend_obeys_the_backend_laws() -> Res<()> {
     sync_backend_laws(&Hinted).await
 }
 
-/// The held wants' bounds reach the memory backend: a peer's notifications of objects that are
-/// not members are parked up to the per-peer cap, oldest dropped first, and expire with the
-/// TTL; only what is still parked is fetched when the membership arrives.
+/// Two peers of one node notify the same object in different parts, before the node is a member
+/// of either. Each is fetched at once, and what both advertised merges: the newer payload wins
+/// whichever peer's notification came first.
 #[tokio::test]
-async fn the_parked_notifications_of_a_peer_are_capped_and_expire() -> Res<()> {
+async fn notifications_of_two_peers_before_membership_are_fetched_and_merged() -> Res<()> {
     use crate::driver::ObjJob;
     use crate::driver::Settle;
-    use crate::driver::SyncBackend;
-    use crate::durable_outbox::HeldConfig;
-    use crate::part_store::laws::obj;
-    use crate::part_store::laws::part;
-
-    let source = MemoryPartStore::default();
-    let peer = PeerKey::new(&[1]);
-    let backend = MemoryBackend::new(peer.clone(), MemoryPartStore::default(), source.clone())
-        .with_held_config(HeldConfig {
-            max_per_peer: 2,
-            ttl: Duration::from_secs(30),
-        });
-    let notify = async |n: u8| -> Res<()> {
-        let mut tx = source.begin();
-        stage(
-            &source,
-            &mut tx,
-            PartWrite::SetPayloads(vec![(obj(n), LwwPayload::at(n))]),
-        )
-        .await?;
-        tx.commit();
-        let job = ObjJob {
-            obj: obj(n),
-            add: vec![part(1)],
-            remove: vec![],
-            payload: Some(LwwPayload::at(n)),
-        };
-        assert_eq!(
-            backend.record(job).await?,
-            Settle::Done,
-            "a parked job is done"
-        );
-        backend.advance_clock(Duration::from_secs(10));
-        Ok(())
-    };
-    let payload_of = async |n: u8| -> Res<Option<ObjPayload>> {
-        Ok(observe(&backend, &obj(n))
-            .await?
-            .and_then(|state| state.content.map(|(p, _)| p)))
-    };
-
-    for n in 1..=3 {
-        notify(n).await?;
-    }
-    assert_eq!(backend.parked_by(&peer).await?, 2, "the cap");
-    // object 1 was the oldest and was dropped: nothing is fetched for it
-    backend.member_added(&obj(1), &part(1)).await?;
-    assert_eq!(payload_of(1).await?, None, "a dropped want was fetched");
-    backend.member_added(&obj(2), &part(1)).await?;
-    assert_eq!(payload_of(2).await?, Some(LwwPayload::at(2)));
-    // object 3 was first seen at 20s and lives 30s: the notification at 50s expires it
-    backend.advance_clock(Duration::from_secs(20));
-    notify(4).await?;
-    assert_eq!(
-        backend.parked_by(&peer).await?,
-        1,
-        "object 3 outlived its ttl"
-    );
-    backend.member_added(&obj(3), &part(1)).await?;
-    assert_eq!(payload_of(3).await?, None, "an expired want was fetched");
-    backend.member_added(&obj(4), &part(1)).await?;
-    assert_eq!(payload_of(4).await?, Some(LwwPayload::at(4)));
-    Ok(())
-}
-
-/// Two peers of one node notify the same object in different parts. A membership added to
-/// either part releases the want and merges what both advertised; one added to a third part
-/// releases nothing.
-#[tokio::test]
-async fn notifications_of_two_peers_naming_different_parts_release_by_part() -> Res<()> {
-    use crate::driver::ObjJob;
     use crate::driver::SyncBackend;
     use crate::part_store::laws::obj;
     use crate::part_store::laws::part;
 
     let (from_a, from_b) = (MemoryPartStore::default(), MemoryPartStore::default());
-    let a = MemoryBackend::new(
-        PeerKey::new(&[1]),
-        MemoryPartStore::default(),
-        from_a.clone(),
-    );
-    let b = a.sibling(PeerKey::new(&[2]), from_b.clone());
+    let a = MemoryBackend::new(MemoryPartStore::default(), from_a.clone());
+    let b = a.sibling(from_b.clone());
     for (store, value) in [(&from_a, 10), (&from_b, 11)] {
         let mut tx = store.begin();
         stage(
@@ -269,17 +190,19 @@ async fn notifications_of_two_peers_naming_different_parts_release_by_part() -> 
         remove: vec![],
         payload: Some(LwwPayload::at(value)),
     };
-    a.record(job(1, 10)).await?;
-    b.record(job(2, 11)).await?;
     let payload_of = async || -> Res<Option<ObjPayload>> {
         Ok(observe(&a, &obj(1))
             .await?
             .and_then(|state| state.content.map(|(p, _)| p)))
     };
-    a.member_added(&obj(1), &part(3)).await?;
-    assert_eq!(payload_of().await?, None, "a part nobody named released it");
-    // part 2 was named by peer B alone; the release merges both providers' payloads
-    a.member_added(&obj(1), &part(2)).await?;
-    assert_eq!(payload_of().await?, Some(LwwPayload::at(11)));
+    for (backend, job) in [(&a, job(1, 10)), (&b, job(2, 11))] {
+        assert_eq!(backend.record(job.clone()).await?, Settle::Fetch);
+        backend.fetch(job).await?;
+    }
+    assert_eq!(
+        payload_of().await?,
+        Some(LwwPayload::at(11)),
+        "both were fetched and the newer won"
+    );
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! database and the hive's sedimentrees.
 //!
 //! The design keeps `big_automata`'s sync unchanged (part replay, heads comparison, a pull per
-//! sedimentree, a durable outbox and held wants). This module is the hive's half of it: the
+//! sedimentree and a durable outbox). This module is the hive's half of it: the
 //! backends those drivers are generic over, and nothing else. There is no new machine here.
 //!
 //! # What `big_automata` asks of a backend
@@ -12,8 +12,8 @@
 //! | `driver::SyncBackend` | `PeerDriver`, one per (peer connection, backend) | `record(ObjJob) -> Settle`, `fetch(ObjJob)` | `record` is short and never waits on bytes: `Done` lets the replay cursor pass the job, `Fetch` asks for `fetch` first. A job's `add`/`remove` parts are a notification that the object changed there, never membership. |
 //! | `driver::PeerCursors` | the same driver | `read`, `write` | per (peer, backend, part) replay cursors, a small table beside the part store. Implemented by `big_automata_sqlite::SqlitePeerCursors`. |
 //! | `driver::BigSyncRpcClient` | the same driver | summaries, buckets, replay session | the transport to the peer. Implemented by `big_automata_iroh`; the tests here call the real responders in process. |
-//! | `durable_outbox::OutboxBackend` | `OutboxHandle`, one per hive | `fetch(&Job) -> Fetched`, `land(obj, version) -> bool` | `fetch` makes the want's content durable and may be long, cancel-safe (the future is dropped) and idempotent; an `Err` is a network error and the outbox tries the next provider and backs off. `land` deletes the want row if it still holds the fetched version, in a transaction the backend begins. |
-//! | `okv::OkvStore` | `OutboxHandle`, `WantsTable`, `HeldTable` | rev-stamped rows in the caller's transaction | the wants and held tables. Implemented by `big_automata_sqlite::SqliteOkv`. |
+//! | `durable_outbox::OutboxBackend` | `OutboxHandle`, one per hive | `fetch(&Job) -> Fetched`, `land(obj, version) -> bool` | `fetch` makes the want's content durable and may be long, cancel-safe (the future is dropped) and idempotent; an `Err` is a network error and the outbox tries the next provider and backs off, `Fetched::Refused` is the provider's final answer. `land` deletes the want row if it still holds the fetched version, in a transaction the backend begins; `refuse` drops a refusing provider from the row. |
+//! | `okv::OkvStore` | `OutboxHandle`, `WantsTable` | rev-stamped rows in the caller's transaction | the wants table. Implemented by `big_automata_sqlite::SqliteOkv`. |
 //! | `part_store::{PartStoreWrite, PartStoreRead, PartStoreServe}` and `rev::RevSource` | the responders, the drivers' bucket walks, the group-part worker | | the part store: parts, memberships, payloads, grants. Implemented by `big_automata_sqlite::SqlitePartStore`, in the same database and the same transactions as the hive's sedimentrees, keyhive and Keyline rows. |
 //!
 //! `SqlitePartStore` is `big_automata`'s own store with `big_automata`'s semantics (the laws in
@@ -21,14 +21,14 @@
 //! part-store side: it opens one on its database (`SqlitePartStore::open`) and writes the tree
 //! objects' payloads (the sedimentree store) and memberships (the keyhive driver) through it. A
 //! [`SqlitePartTx`] is one SQLite write
-//! transaction that also carries okv batches, which is what lets a membership, a held want's
-//! release and a recorded fetch want commit together.
+//! transaction that also carries okv batches, which is what lets a recorded fetch want commit
+//! with the rows beside it.
 //!
 //! # What the hive adds: [`HiveSync`]
 //!
-//! One [`HiveSync`] per node serving the hive (one per identity, each with wants and held tables
-//! of its own, shared by every peer connection of the node). It owns the wants table and the
-//! held table (two okv tables of the hive's database) and is both backends.
+//! One [`HiveSync`] per node serving the hive (one per identity, each with a wants table of its
+//! own, shared by every peer connection of the node). It owns the wants table (an okv table of
+//! the hive's database) and is both backends.
 //!
 //! # What peers replay: the tree object, with sedimentree heads
 //!
@@ -55,23 +55,21 @@
 //! A peer's replay of a part names a tree object. `record` decides, in one transaction:
 //!
 //! 1. A removal-only job changes nothing: `Done`.
-//! 2. The object names a document through [`Documents`]. The notification is a member
-//!    notification when the document is known and its object is in one of the job's `add` parts
-//!    of ours (the group-part worker adds it as keyhive's membership lands; pending memberships
-//!    count, as for `obj_states`).
-//! 3. A member notification is recorded into the **wants table** (`WantsTable::record`, law 1: in
-//!    the same transaction as the admission), keyed by the tree object, advertised by the
-//!    peer, with the identity [`identity_of`] the payload's heads. `Done`.
-//!    A payload whose heads are not an array of strings is the peer's malformed input: it is
-//!    rejected here (counted by `HiveSync::rejected_payloads`, logged with the peer, object and
-//!    parts) and settled `Done` like any other entry, so it never holds the part's cursor.
-//! 4. A notification of an object we are not a member of is **held** (`HeldTable::hold`, naming
-//!    its parts) and answered `Done`: the cursor passes it and the held want waits for the
-//!    membership. It never fails (a failure would stop the part's cursor), and a membership that
-//!    lands between the check and the hold is caught by looking again after holding.
-//! 5. [`HiveSync::release_in`] is the membership source's hook. Called in the transaction that
-//!    adds `(object, part)`, it releases the held want and records its providers into the wants
-//!    table (law 19), so a crash keeps both the membership and the want or neither.
+//! 2. A payload whose heads are not an array of strings, or an object key that names no
+//!    document ([`Documents::by_object`]), is the peer's malformed input: it is rejected here
+//!    (counted by `HiveSync::rejected_payloads`, logged with the peer and object) and settled
+//!    `Done` like any other entry, so it never holds the part's cursor.
+//! 3. **Every other notification is a want**, recorded into the wants table
+//!    (`WantsTable::record`, law 1: in the same transaction as the admission), keyed by the
+//!    tree object, advertised by the peer, with the identity [`identity_of`] the payload's
+//!    heads. `Done`. **Whether we are a member of the object is not asked.** The peer replayed
+//!    the part to us because, by its own Keyline, we may read it (`big_automata`'s replay
+//!    admission), and the pull is authorized against that same Keyline, so a fetch that
+//!    succeeds proves the grant and waiting for our own group-part worker adds nothing. What
+//!    lands for a document we turn out never to read is a disk cost (see the ledger on
+//!    collecting it): no Document starts on an unreadable one. A notification is never held,
+//!    so a revocation or a membership that moves between the replay and the fetch costs
+//!    nothing here.
 //!
 //! `fetch` of the `SyncBackend` is never reached: `record` always settles.
 //!
@@ -87,6 +85,14 @@
 //! same database but not the same transaction, since subduction writes the tree), and the
 //! outbox then calls `land`, a transaction that deletes the want row if it still holds the
 //! version fetched. A crash between the two is one idempotent re-pull.
+//!
+//! **A pull the provider does not serve is its final answer** (`big_automata` outbox law 16).
+//! A revocation may land between its replay and our fetch, and the pull then comes back
+//! [`NotServed`]. That is not a network error: the fetch answers `Fetched::Refused`, nothing
+//! is retried and no backoff starts, the next connected provider of the want goes at once, and
+//! the provider is dropped from the want in a transaction of its own (`OutboxBackend::refuse`),
+//! which withdraws the want when it was the last. The provider's next notification of the
+//! object brings it back.
 //!
 //! A want's identity is the advertised tree's heads, so newer heads from the same peer are a new
 //! version: it cancels a pull that may have started before the heads existed, and the next pull

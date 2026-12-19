@@ -487,3 +487,42 @@ fn a_relays_fragment_leaves_the_history_intact_and_a_writers_prunes_it() {
         world.finish().await;
     });
 }
+
+/// Content written before its writer's grant reaches the replica ends up minimized after the
+/// grant: a fragment whose author held no standing when it arrived is stored beside the commits
+/// it spans, and the keyhive move that reports the grant (what the keyhive driver tells the Hub
+/// when a locked operation commits) makes the Hub driver judge it again and prune them.
+#[test]
+fn a_grant_after_the_fragment_minimizes_the_tree_through_the_hub() {
+    use crate::hub::driver::Config;
+    local(async {
+        let world = hub_driver::HubWorld::new(Config::default()).await;
+        let source = fragmented(1);
+        let late = stage(&source, RELAY).await;
+        arrive(&world.rig, 0, all_commits(&source).await, vec![]).await;
+        arrive(&world.rig, 0, vec![], late.fragments).await;
+        let loose = async || {
+            Storage::<future_form::Sendable>::list_commit_ids(&world.rig.trees, tree(0))
+                .await
+                .unwrap()
+                .len()
+        };
+        let before = loose().await;
+
+        let document = Identifier::from(doc_key(0));
+        Keyline::<future_form::Sendable>::insert(
+            &SqliteKeyline::<(), Database>::new(world.db.clone()),
+            vec![signed(delegation(
+                document,
+                id(RELAY),
+                document,
+                Power::Edit,
+            ))],
+        )
+        .await
+        .expect("the grant arrives late");
+        world.hub.epoch_moved(vec![DocId::from(0u8)]);
+        world.until(async || loose().await < before).await;
+        world.finish().await;
+    });
+}

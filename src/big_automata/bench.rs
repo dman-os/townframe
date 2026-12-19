@@ -347,7 +347,7 @@ pub async fn sync_once(
         driver_config,
         Arc::clone(&clock),
         facts.clone(),
-        MemoryBackend::new(peer_key.clone(), local.clone(), source),
+        MemoryBackend::new(local.clone(), source),
         MemoryPeerCursors::default(),
         local,
     );

@@ -188,6 +188,25 @@ pub async fn fragment_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct InertFragmentsRow {
+    pub head: Vec<u8>,
+    pub digest: Vec<u8>,
+    pub signed: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for InertFragmentsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(InertFragmentsRow { head: row.get::<Vec<u8>>("head")?, digest: row.get::<Vec<u8>>("digest")?, signed: row.get::<Vec<u8>>("signed")? })
+    }
+}
+
+pub const INERT_FRAGMENTS_SQL: &str = include_str!("queries/inert_fragments.sql");
+pub async fn inert_fragments(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<InertFragmentsRow>> {
+    let set = db.query(INERT_FRAGMENTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.all()
+}
+
 pub const LATEST_REV_SQL: &str = include_str!("queries/latest_rev.sql");
 pub async fn latest_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(LATEST_REV_SQL, &[]).await?;
@@ -198,6 +217,11 @@ pub const LIVE_TREE_IDS_SQL: &str = include_str!("queries/live_tree_ids.sql");
 pub async fn live_tree_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(LIVE_TREE_IDS_SQL, &[]).await?;
     set.all()
+}
+
+pub const PROMOTE_FRAGMENT_SQL: &str = include_str!("queries/promote_fragment.sql");
+pub async fn promote_fragment(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec<u8>, fragment_head: Vec<u8>, digest: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PROMOTE_FRAGMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(fragment_head), crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await
 }
 
 pub const REGISTER_DOCUMENT_SQL: &str = include_str!("queries/register_document.sql");

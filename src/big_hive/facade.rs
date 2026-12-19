@@ -355,7 +355,6 @@ pub struct BigHive<D: SqliteDb> {
     clock: Clock,
     backoff: Backoff,
     trees: crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
-    members: Arc<crate::keyhive_driver::MemberHook<D>>,
     keyline: SqliteKeyline<(), D>,
     /// The node serving as the hive's own identity, which the Hub's network and rounds and the
     /// notice pump reach it through.
@@ -399,7 +398,6 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
-        let members = crate::keyhive_driver::MemberHook::new();
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
@@ -409,7 +407,6 @@ impl<D: SqliteDb> BigHive<D> {
             signer,
             Arc::new(|| OsRng),
             PARTITIONS,
-            Arc::clone(&members),
         )
         .await;
         let keyhive_loop = n0_future::task::spawn(async move {
@@ -527,7 +524,6 @@ impl<D: SqliteDb> BigHive<D> {
             clock: Arc::clone(&clock),
             backoff: config.backoff,
             trees,
-            members,
             keyline: SqliteKeyline::new(db.clone()),
             slot,
             db,

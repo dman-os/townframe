@@ -133,15 +133,12 @@ use crate::sync::PeerCursor;
 /// the node removed.
 ///
 /// The notification can overtake the source: it arrives for an object the source has not yet
-/// added to the part. Discarding it would leave the object in the part, once the source adds
-/// it, with nothing to fetch it. So `record` of a job whose object is a member of none of its
-/// parts **parks** it and answers `Done` (the cursor passes it), in the backend's
-/// [held wants](crate::durable_outbox::HeldTable): keyed by object, with the peer the backend
-/// syncs from as provider, bounded per peer and by a TTL, so a peer cannot grow them without
-/// limit and a dropped one is just dropped. The source's "membership added" hook is the other
-/// half: it adds the object to the part and releases the parked want, which is then fetched
-/// from its recorded providers. A job whose object is a member is fetched as usual; a removal
-/// changes nothing.
+/// added to the part. It is **fetched at once, membership or not.** The peer replayed the part
+/// to us because, by its own authorization, we may read it (the replay's admission), and the
+/// fetch is authorized against that same authority, so a successful fetch already proves the
+/// grant, and waiting for the node's own source adds nothing. What lands for an object the
+/// node never becomes a member of is only a disk cost: the embedder reads membership, not the
+/// fetched object, to decide what it serves and what it opens. A removal changes nothing.
 ///
 /// A job that keeps failing waits out its backoff outside the receive window (law 7 of
 /// `ObjectJobs`), so it does not stop the peer's other objects, but it still owes its cursors:

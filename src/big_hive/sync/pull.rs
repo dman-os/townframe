@@ -26,9 +26,9 @@ use utils_rs::prelude::eyre;
 pub trait Pull {
     /// Bring the local copy of `tree` up to date with `peer`'s, storing what the peer has that
     /// we lack in the hive's [`SedimentreeStore`](crate::sedimentree). Cancel-safe and
-    /// idempotent. An error is a network-level failure (no connection to the peer, the peer
-    /// refusing or not holding the tree, a timeout); the outbox tries the next provider and backs
-    /// off.
+    /// idempotent. An error is a network-level failure (a transport error, a timeout); the outbox
+    /// tries the next provider and backs off. A peer that does not serve the tree (it refuses, or
+    /// does not hold it) is [`NotServed`], which is its final answer, not a failure to retry.
     fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
 }
 
@@ -71,6 +71,12 @@ where
     async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
         let session = (self.sessions)(peer)
             .ok_or_else(|| eyre::eyre!("no subduction session to the peer {peer}"))?;
+        // A session whose connection is not (yet) up is a network failure to retry, not the
+        // peer's answer: subduction would call it "not served", which a caller takes as final.
+        eyre::ensure!(
+            self.node.get_connection(&session).await.is_some(),
+            "no connection to {session} yet"
+        );
         // No subscription: a want is a one-shot catch-up, and a live subscription is the
         // hub's decision about a session, not a fetch's.
         let (succeeded, _stats, errors) = self

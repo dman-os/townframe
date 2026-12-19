@@ -548,6 +548,22 @@ impl<O> Document<O> {
                         out: None,
                     });
                 }
+                // A change whose dependencies are neither held nor earlier in the burst cannot be
+                // encrypted (keyhive holds no key for those predecessors) and automerge would only
+                // queue it: refuse before anything is applied, so the document is untouched.
+                let mut known: BTreeSet<ChangeHash> = BTreeSet::new();
+                let mut missing: Vec<ChangeHash> = Vec::new();
+                for change in &fresh {
+                    for dep in change.deps() {
+                        if !known.contains(dep) && live.doc.get_change_meta_by_hash(dep).is_none() {
+                            missing.push(*dep);
+                        }
+                    }
+                    known.insert(change.hash());
+                }
+                if !missing.is_empty() {
+                    return Err(Rejected::MissingDependencies(missing));
+                }
                 // the chunk form, as for a closure's change
                 // Each change is applied and its fragment taken before the next: the fragment of
                 // a change is built from the document as it is after that change, in order, so

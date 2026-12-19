@@ -108,7 +108,7 @@ async fn a_call_holding_what_the_cursor_write_needs_is_polled_while_the_loop_wai
         clock(),
         Facts::new(),
         HoldingBackend {
-            memory: MemoryBackend::new(PeerKey::new(&[1]), local.clone(), peer.store().clone()),
+            memory: MemoryBackend::new(local.clone(), peer.store().clone()),
             writer: Arc::clone(&writer),
             held: obj(2),
             cursor_write_asked: asked_rx,

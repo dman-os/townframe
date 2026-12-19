@@ -24,7 +24,6 @@ use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
 use big_automata::driver::RouteUpdate;
 use big_automata::durable_outbox::DriverConfig as OutboxConfig;
-use big_automata::durable_outbox::HeldConfig;
 use big_automata::durable_outbox::OutboxHandle;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::okv::Selector;
@@ -119,8 +118,11 @@ fn session_of(peer: &PeerKey) -> Option<Session> {
 }
 
 /// The documents both hives know: document `n` has the names the executor suite gives it.
+///
+/// `.1` says our own Keyline does not yet know the standing a pull needs of its ends (the node's
+/// policy is a test's own, so the flag stands for it).
 #[derive(Clone)]
-struct Docs(Vec<u8>);
+struct Docs(Vec<u8>, Arc<std::sync::atomic::AtomicBool>);
 
 fn names(doc: u8) -> DocNames {
     DocNames {
@@ -140,6 +142,10 @@ impl Documents for Docs {
     }
 
     async fn register(&self, _: &DocNames) {}
+
+    async fn serving(&self, _: &DocNames, _: &[PeerKey]) -> bool {
+        !self.1.load(Ordering::SeqCst)
+    }
 }
 
 impl Directory for Docs {
@@ -203,6 +209,8 @@ struct Hive {
     node: Arc<Node>,
     sync: HiveBackend,
     probe: Probe,
+    /// Set: this hive's own Keyline is behind on the standing a pull needs ([`Docs`]).
+    withheld: Arc<std::sync::atomic::AtomicBool>,
     serving: Arc<Serving>,
     outbox: OutboxHandle,
     /// Every loop this hive runs: a finished one is a crash.
@@ -244,12 +252,16 @@ impl Hive {
             .signer(signer)
             .storage(
                 trees.clone(),
-                Arc::new(KeylinePolicy::new(keyline.clone(), Docs(DOCS.to_vec()))),
+                Arc::new(KeylinePolicy::new(
+                    keyline.clone(),
+                    Docs(DOCS.to_vec(), Arc::default()),
+                )),
             )
             .minimized_tree_store(trees.clone())
             .spawner(TokioSpawn)
             .timer(Timer)
             .build::<Sendable, Conn>();
+        let withheld = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let probe = Probe {
             inner: Arc::new(SubductionPull::new(
                 Arc::clone(&node),
@@ -261,8 +273,8 @@ impl Hive {
         let sync = HiveSync::open(
             parts.clone(),
             probe.clone(),
-            Docs(DOCS.to_vec()),
-            HeldConfig::default(),
+            Docs(DOCS.to_vec(), Arc::clone(&withheld)),
+            None,
             Arc::new(|| {
                 u64::try_from(
                     web_time::SystemTime::now()
@@ -306,6 +318,7 @@ impl Hive {
             node,
             sync,
             probe,
+            withheld,
             outbox,
             tasks,
             drivers: vec![],
@@ -443,16 +456,12 @@ impl Hive {
         self.probe.pull(&source.key, tree(doc)).await
     }
 
-    /// The membership source says `doc`'s object is now in the group: the add and the release of
-    /// the want held for it are one transaction.
+    /// The membership source says `doc`'s object is now in the group. Only the membership moves:
+    /// a notification is a want whether or not the node is a member yet.
     async fn member_added(&self, doc: u8) {
         let mut tx = self.parts.begin().await.unwrap();
         self.parts
             .add_members(&mut tx, &[(doc_obj(doc), group())])
-            .await
-            .unwrap();
-        self.sync
-            .release_in(&mut tx, &names(doc), &group())
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -493,10 +502,6 @@ impl Hive {
 
     async fn wants(&self) -> usize {
         Self::live(&self.sync.wants_store()).await
-    }
-
-    async fn held(&self) -> usize {
-        Self::live(&self.sync.held_store()).await
     }
 
     /// Poll until `cond` holds. A loop of the hive that ended is a crash, so it fails the test
@@ -543,7 +548,6 @@ async fn a_tree_change_on_a_becomes_a_want_on_b_and_a_pull_of_the_tree() {
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
     assert_eq!(a.heads(1).await.len(), 2);
-    assert_eq!(b.held().await, 0);
     assert_eq!(
         *b.probe.calls.lock().unwrap(),
         vec![(a.key.clone(), tree(1))],
@@ -605,55 +609,156 @@ async fn a_want_survives_its_provider_being_down_and_is_pulled_when_it_is_up() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_notification_of_a_document_b_is_not_a_member_of_is_held_until_membership_arrives() {
+async fn a_notification_of_a_document_b_is_not_a_member_of_is_fetched_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
     a.publish(1, &[0, 1], &b.key).await;
     b.follow(&a).await;
 
-    // The notification is parked, not fetched and not failed.
-    b.until(async || b.held().await == 1).await;
-    assert_eq!(b.wants().await, 0);
-    assert_eq!(b.pulls(), 0);
-    assert!(b.heads(1).await.is_empty());
-
-    // The membership arrives; the want is released in its transaction and fetched from the peer
-    // that advertised it.
-    b.member_added(1).await;
-    assert_eq!(b.held().await, 0);
+    // The notification is a want and is fetched before B's own membership exists: B's keyhive
+    // has not caught up, and nothing waits for it.
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
     assert_eq!(
         *b.probe.calls.lock().unwrap(),
         vec![(a.key.clone(), tree(1))]
     );
+
+    // The membership arrives later and fetches nothing more: it only moves the membership.
+    b.member_added(1).await;
+    assert_eq!(b.pulls(), 1);
+    assert_eq!(b.wants().await, 0);
 }
 
+/// A pull that is not served because OUR Keyline has not yet heard of the standing the pull
+/// needs (the race with our keyhive's pull of the grant) is not the provider's answer: the want
+/// stays, and is retried, until our Keyline catches up and the pull is served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_want_that_names_no_part_of_the_membership_is_not_released() {
+async fn a_pull_our_own_keyline_withholds_is_retried_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
+    let mut b = Hive::open(dir.path().join("b.sqlite"), 2).await;
+    for doc in DOCS {
+        a.grant(doc, 1, POWER).await;
+        a.grant(doc, 2, POWER).await;
+        // B's Keyline has heard of B and not yet of A's standing over the document
+        b.grant(doc, 2, POWER).await;
+    }
+    b.member_added(1).await;
+    Hive::dial(&b, &a).await;
+    a.publish(1, &[0, 1], &b.key).await;
+    b.withheld.store(true, Ordering::SeqCst);
+    b.follow(&a).await;
+
+    b.until(async || b.pulls() >= 3).await;
+    assert_eq!(b.wants().await, 1, "the want waits for B's Keyline");
+    assert!(b.heads(1).await.is_empty());
+
+    // B's Keyline catches up: the retry is served
+    // (the grant first: the flag stands for the Keyline, which is asked before each pull)
+    b.grant(1, 1, POWER).await;
+    b.withheld.store(false, Ordering::SeqCst);
+    b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
+        .await;
+}
+
+/// A pull that fails to be served is classified by what OUR Keyline said **before** the pull. It
+/// was classified after, and a grant that landed during the pull made our own withholding look
+/// like the provider's refusal: the want was dropped for good, with nothing to bring it back
+/// (the "never read" failures of the first run of this change). Pinned with a pull that
+/// delivers the grant while it runs and is then not served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_refusal() {
+    use big_automata::durable_outbox::Fetched;
+    use big_automata::durable_outbox::Job;
+    use big_automata::durable_outbox::OutboxBackend;
+
+    /// Not served, after taking the flag down: our Keyline caught up while the pull ran.
+    struct GrantDuring(Arc<std::sync::atomic::AtomicBool>);
+    impl Pull for GrantDuring {
+        async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
+            self.0.store(false, Ordering::SeqCst);
+            Err(NotServed {
+                session: session_of(peer).unwrap(),
+                tree,
+            }
+            .into())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let b = Hive::open(dir.path().join("b.sqlite"), 2).await;
+    let withheld = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sync = HiveSync::open(
+        b.parts.clone(),
+        GrantDuring(Arc::clone(&withheld)),
+        Docs(DOCS.to_vec(), Arc::clone(&withheld)),
+        None,
+        Arc::new(|| 0),
+        "/pin",
+    )
+    .await
+    .unwrap();
+    let job = Job {
+        obj: doc_obj(1),
+        version: 1,
+        identity: big_automata::ByteKey::new(b"x"),
+        provider: PeerKey::new(&[1; 32]),
+    };
+    assert!(
+        sync.fetch(&job).await.is_err(),
+        "our Keyline was behind when the pull began: a retry, not the provider's answer"
+    );
+    // asked again, with the Keyline already up to date, the same answer is the provider's
+    assert!(matches!(sync.fetch(&job).await, Ok(Fetched::Refused)));
+}
+
+/// A session whose connection is not up yet is a network failure to retry, not "not served":
+/// subduction answers both `false`, and the caller takes "not served" as the provider's final
+/// answer (the "never read" failures of restarts, where the part replay is up before the
+/// connection is).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_with_no_connection_yet_is_a_failure_to_retry_not_a_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
+    let c = Hive::open(dir.path().join("c.sqlite"), 3).await;
+    c.grant(1, 1, POWER).await;
+    // C never dialed A
+    let error = c.pull(&a, 1).await.unwrap_err();
+    assert!(
+        error.downcast_ref::<NotServed>().is_none(),
+        "no connection is not a refusal: {error:?}"
+    );
+}
+
+/// Law 16, as the hive meets it: a provider that does not serve the pull (here A's Keyline
+/// revoked B between the replay and the fetch) is dropped from the want without a retry or a
+/// backoff. The pull is made once, however long B waits, and A's next notification of the
+/// object, once A serves B again, brings it back and is fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_that_refuses_the_pull_is_dropped_and_not_retried() {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
     a.publish(1, &[0, 1], &b.key).await;
+    a.revoke(1, 2, POWER).await;
     b.follow(&a).await;
-    b.until(async || b.held().await == 1).await;
 
-    // A membership of another document, or of another part, releases nothing.
-    let mut tx = b.parts.begin().await.unwrap();
-    assert!(
-        !b.sync
-            .release_in(&mut tx, &names(2), &group())
-            .await
-            .unwrap()
-    );
-    assert!(
-        !b.sync
-            .release_in(&mut tx, &names(1), &big_automata::PartKey::new(b"other"))
-            .await
-            .unwrap()
-    );
-    tx.rollback().await.unwrap();
-    assert_eq!(b.held().await, 1);
-    assert_eq!(b.pulls(), 0);
+    // the want was recorded, fetched once, refused, and dropped with its provider
+    b.until(async || b.pulls() == 1 && b.wants().await == 0)
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(b.pulls(), 1, "a refusal is not retried");
+    assert_eq!(b.wants().await, 0, "and the want is gone with its provider");
+    assert!(b.heads(1).await.is_empty());
+
+    // A serves B again and notifies again: the provider is back, and the pull succeeds
+    // (a new delegation: the revoked one stays revoked)
+    a.grant(1, 2, Power::Edit).await;
+    a.publish(1, &[0, 1, 3], &b.key).await;
+    b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
+        .await;
+    assert_eq!(b.pulls(), 2);
 }
 
 /// A tree payload a well-behaved peer never serves, one shape per `n`.
@@ -684,7 +789,6 @@ async fn malformed_entries_do_not_wedge_the_part(malformed: usize) {
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
     assert_eq!(b.sync.rejected_payloads(), malformed as u64);
-    assert_eq!(b.held().await, 0, "a rejected entry is not held either");
 
     // The cursor passed every entry: a later change is replayed and pulled.
     a.publish(1, &[0, 1, 3], &b.key).await;
@@ -817,7 +921,7 @@ async fn the_policy_filters_trees_to_those_the_peer_may_read() {
     for doc in [1, 2] {
         a.grant(doc, 2, POWER).await;
     }
-    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec()));
+    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec(), Arc::default()));
     let b = PeerId::new(*id(2).as_bytes());
     let c = PeerId::new(*id(3).as_bytes());
     let every = |trees: &[u8]| trees.iter().map(|doc| tree(*doc)).collect::<Vec<_>>();

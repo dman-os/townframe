@@ -413,7 +413,7 @@ impl ScriptedBackend {
     pub(super) fn new(local: MemoryPartStore, source: MemoryPartStore) -> Self {
         Self {
             inner: Arc::new(BackendInner {
-                memory: MemoryBackend::new(PeerKey::new(&[1]), local, source),
+                memory: MemoryBackend::new(local, source),
                 state: default(),
                 hold_fetches: tokio::sync::watch::channel(false).0,
                 fail_records: AtomicUsize::new(0),
