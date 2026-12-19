@@ -25,8 +25,33 @@ use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
 
+/// The cached package for one prepared guest component on the test binary's one engine. The
+/// component is compiled once and reused across incarnations, as a composition root does.
+async fn component_package(name: &'static str) -> Result<WasmPackage, String> {
+    static ENGINE: std::sync::OnceLock<WasmEngine> = std::sync::OnceLock::new();
+    static CACHE: std::sync::Mutex<std::collections::BTreeMap<&'static str, WasmPackage>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(package) = CACHE.lock().unwrap().get(name) {
+        return Ok(package.clone());
+    }
+    let engine = ENGINE.get_or_init(|| {
+        WasmEngine::new(
+            wash_runtime::wasmtime::Engine::new(&wasm_rt_wasmtime::engine_config())
+                .expect("the node's config is valid"),
+        )
+        .expect("the node's engine can host micros")
+    });
+    let package = WasmPackage::from_env(engine, name).await?;
+    Ok(CACHE
+        .lock()
+        .unwrap()
+        .entry(name)
+        .or_insert_with(|| package.clone())
+        .clone())
+}
+
 async fn counter_package() -> WasmPackage {
-    super::component_package("counter")
+    component_package("counter")
         .await
         .expect("prepared counter component is valid")
 }
@@ -353,7 +378,7 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
         // The declaration of the guest component this test loads (`context_micro.rs`).
         let consumer_manifest = crate::context_micro::manifest();
         let counter_package = counter_package().await;
-        let consumer_package = super::component_package("context")
+        let consumer_package = component_package("context")
             .await
             .expect("prepared context component is valid");
         let micro = |identity: &clay_host::MicroId,

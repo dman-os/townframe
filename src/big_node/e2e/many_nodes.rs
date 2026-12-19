@@ -160,8 +160,8 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     let mut identities = BTreeSet::new();
     for running in &running {
         identities.insert((
-            running.node.contact_card().await.id().to_bytes(),
-            format!("{:?}", running.node.authority.service.node_public_key()),
+            running.node.core.contact_card().await.id().to_bytes(),
+            format!("{:?}", running.node.core.authority.service.node_public_key()),
         ));
     }
     assert_eq!(identities.len(), NODES);

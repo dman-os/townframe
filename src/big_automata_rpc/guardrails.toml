@@ -6,7 +6,6 @@ allowed_dependencies = [
     "big_automata_rpc_core",
     "method_core",
     "service_client_core_rs",
-    "service_client_native_rs",
     "service_core_rs",
     "service_utils_rs",
 ]
@@ -19,5 +18,5 @@ features = []
 
 [builds.native]
 
-# Both halves: the serving half sits on the portable cores of service_utils_rs and service_client_native_rs.
+# Both halves: the serving half sits on the portable cores of service_utils_rs and service_client_core_rs.
 [builds.wasm32-unknown-unknown]

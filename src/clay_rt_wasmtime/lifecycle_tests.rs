@@ -17,7 +17,7 @@ impl Wasmtime {
     /// raw-WIT fixture of the engine-only scenarios.
     async fn load_fixture(name: &str) -> Self {
         Self(
-            WasmPackage::from_env(name)
+            WasmPackage::from_env(super::tests::shared(), name)
                 .await
                 .unwrap_or_else(|error| panic!("prepared {name} component is valid: {error}")),
         )

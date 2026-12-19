@@ -568,7 +568,7 @@ async fn native_transport_calls_a_hosted_protocol_over_iroh() {
     use crate::sample::PutValue;
     use crate::sample::SampleProtocol;
     use crate::sample::SubscribeEvents;
-    use service_client_native_rs::Transport;
+    use service_client_core_rs::transport::Transport;
     let (sample, stop) = crate::sample::boot("initial");
     let mut router = XrpcRouter::new(1024 * 1024);
     SampleProtocol::mount(&mut router, Arc::clone(&sample.host)).expect("mount sample protocol");
@@ -580,7 +580,7 @@ async fn native_transport_calls_a_hosted_protocol_over_iroh() {
         )
         .spawn();
     let client_endpoint = iroh_test_endpoint().await.expect("client endpoint");
-    let client = service_client_native_rs::Client::new(Transport::<SampleProtocol>::iroh(
+    let client = service_client_core_rs::transport::Client::new(Transport::<SampleProtocol>::remote(
         IrohHttp::new(client_endpoint.clone(), server_endpoint.addr(), 1024 * 1024),
     ));
     let put = client

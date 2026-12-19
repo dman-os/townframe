@@ -100,7 +100,11 @@ fn scan_packages() -> (Vec<PackageFiles>, Vec<String>) {
 pub async fn desktop_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
-    assemble(store, dayframe_native::wasmtime_engine).await
+    assemble(
+        store,
+        dayframe_native::wasmtime_engine(dayframe_native::standalone_wasmtime()),
+    )
+    .await
 }
 
 /// The composition with its packages run by `engine`: the engine the packages run on is the

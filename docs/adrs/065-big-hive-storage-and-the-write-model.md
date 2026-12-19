@@ -117,7 +117,7 @@ Several were first lost on a pin bump and rediscovered missing.
 ### 8. One database per hive; reads across processes, one writer
 
 - All replicated state is in one SQLite database per hive (a node may hold N), in one transaction across sedimentree, Keyline,
-  CGKA and part store (the durable outbox of big_automata is not among them: the hive has none, ADR 060 decision 8, revised 2026-11-28). A hive acts as several individuals over this one database, each with its own scope of the secret tables and one shared copy of the public Keyline tables (ADR 066). No files: keys come from `secrets_rs`, which owns the `0600` question, not big_hive. The stores sit
+  CGKA and part store (the durable outbox of big_automata is not among them: the hive has none, ADR 060 decision 8, revised 2026-11-28). A hive acts as several individuals over this one database, each with its own scope of the secret tables and one shared copy of the public Keyline tables (ADR 066). No files: keys come from `secret_utils_rs`, which owns the `0600` question, not big_hive. The stores sit
   behind traits so a Postgres store can replace SQLite later; it is not built now.
 - Several processes may read the same store; only one serves. Every cache is checked against a revision row (the tree store, Keyline,
   the per-document epoch), so a second reader stays correct whenever it is turned on. A read-only open is deliverable but deferred.

@@ -1,0 +1,26 @@
+[package]
+name = "big_nodule_blobs"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_blobs.workspace = true
+big_blobs_core.workspace = true
+big_cabinet_core.workspace = true
+big_nodule_rt.workspace = true
+service_utils_rs.workspace = true
+
+#
+# misc
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

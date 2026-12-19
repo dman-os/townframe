@@ -3,6 +3,20 @@ use clay_guest_session::capabilities::RowAttachment;
 use clay_surface::SurfaceTree;
 use wasmtime::component::Resource;
 
+/// The engine every test shares, built from the node's own configuration so that what the tests
+/// prove holds on the engine nodules run on too.
+pub(super) fn shared() -> &'static WasmEngine {
+    static SHARED: OnceLock<WasmEngine> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        WasmEngine::new(Engine::new(&wasm_rt_wasmtime::engine_config()).expect("the node's config is valid"))
+            .expect("the node's engine can host micros")
+    })
+}
+
+fn engine() -> Engine {
+    shared().engine.clone()
+}
+
 pub(super) struct RecordingSink {
     tree: Mutex<Option<SurfaceTree<ComponentRef>>>,
     changed: tokio::sync::Notify,
@@ -113,7 +127,7 @@ fn counter_context() -> InitialContext {
 }
 
 async fn counter_package() -> WasmPackage {
-    WasmPackage::from_env("counter")
+    WasmPackage::from_env(shared(), "counter")
         .await
         .expect("prepared counter component is valid")
 }
@@ -205,7 +219,7 @@ async fn capability_delivery(
         .push(state.collections.grant(projection.clone()).unwrap())
         .unwrap();
     let reader_rep = reader.rep();
-    let mut store = Store::new(&engine().unwrap(), state);
+    let mut store = Store::new(&engine(), state);
     let lease_rep = store
         .run_concurrent(async |accessor| {
             HasSelf::<WasmStoreState>::acquire(
@@ -356,7 +370,7 @@ fn registration_writer_resources_release_budget_and_reuse_table_slots() {
         .put(vec![2], WriteBasis::Concurrent, vec![2])
         .unwrap();
     let first_rep = first.rep();
-    let mut store = Store::new(&engine().unwrap(), state);
+    let mut store = Store::new(&engine(), state);
     let stale = ResourceAny::try_from_resource(first, &mut store).unwrap();
     let first = stale
         .try_into_resource::<RegistrationWriter>(&mut store)
@@ -523,7 +537,7 @@ async fn registration_writer_adapter_revokes_without_affecting_other_instances()
         .unwrap();
     let writer_rep = writer.rep();
     let other_rep = other.rep();
-    let mut store = Store::new(&engine().unwrap(), state);
+    let mut store = Store::new(&engine(), state);
     store
         .run_concurrent(async |accessor| {
             let put = async |rep, basis, body| {
@@ -844,7 +858,7 @@ async fn registration_writer_surfaces_invalid_attachment_for_fabricated_capabili
         .unwrap()
         .unwrap();
     let reference_rep = reference.rep();
-    let mut store = Store::new(&engine().unwrap(), state);
+    let mut store = Store::new(&engine(), state);
 
     let fabricated = store
         .run_concurrent(async |accessor| {
@@ -930,7 +944,7 @@ async fn capability_bank_table_drops_release_reference_and_proxy_capacity() {
             proxies: 1,
         },
     );
-    let mut store = Store::new(&engine().unwrap(), state);
+    let mut store = Store::new(&engine(), state);
     let lease = cap_wit::Host::publish_presentation(store.data_mut(), "view".into())
         .unwrap()
         .unwrap();
@@ -1173,7 +1187,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
     let host = Host::new();
     let owner = host.start("sleeper");
     let ended = host.observe_instance(&owner).unwrap();
-    let package = WasmPackage::from_env("sleeper")
+    let package = WasmPackage::from_env(shared(), "sleeper")
         .await
         .expect("prepared sleeper component is valid");
     let (runtime, driver) =
@@ -1231,7 +1245,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
 async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
     let host = Host::new();
     let owner = host.start("overbudget");
-    let package = WasmPackage::from_env("overbudget")
+    let package = WasmPackage::from_env(shared(), "overbudget")
         .await
         .expect("prepared overbudget component is valid");
     let (runtime, driver) =
@@ -1430,7 +1444,7 @@ async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() 
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WasmPackage::from_env("collection-probe")
+    let package = WasmPackage::from_env(shared(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let projection =
@@ -1540,7 +1554,7 @@ async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WasmPackage::from_env("collection-probe")
+    let package = WasmPackage::from_env(shared(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let registrations = bytes_registrations(NonZeroUsize::new(64).unwrap(), [21, 22]);
@@ -1651,7 +1665,7 @@ async fn collection_probe_capability_publication_redemption_and_closure_cross_th
 
     let host = Host::new();
     let owner = host.start("collection-probe");
-    let package = WasmPackage::from_env("collection-probe")
+    let package = WasmPackage::from_env(shared(), "collection-probe")
         .await
         .expect("prepared collection probe is valid");
     let registrations = bytes_registrations(NonZeroUsize::new(64).unwrap(), [41, 42]);
@@ -1844,7 +1858,7 @@ async fn packages_share_one_engine_and_one_linker() {
     let second = counter_package().await;
     assert!(Engine::same(&first.engine, &second.engine));
     assert!(Arc::ptr_eq(&first.linker, &second.linker));
-    assert!(Engine::same(&first.engine, &engine().unwrap()));
+    assert!(Engine::same(&first.engine, &engine()));
 }
 
 #[tokio::test]
@@ -1861,7 +1875,7 @@ async fn precompiled_artifacts_are_reused_by_content() {
             .as_nanos()
     ));
     let artifact = {
-        let engine = engine().unwrap();
+        let engine = engine();
         // The cache directory is process-global configuration that can be set once, and this is
         // the only test that sets it: it then names the directory for the rest of the binary.
         set_component_cache_directory(directory.clone());
@@ -1883,8 +1897,8 @@ async fn precompiled_artifacts_are_reused_by_content() {
         artifact
     };
     // A warm load produces a component on the shared engine, from the published artifact.
-    let package = WasmPackage::from_bytes(bytes).await.unwrap();
-    assert!(Engine::same(&package.engine, &engine().unwrap()));
+    let package = WasmPackage::from_bytes(shared(), bytes).await.unwrap();
+    assert!(Engine::same(&package.engine, &engine()));
     assert!(artifact.exists());
     std::fs::remove_dir_all(directory).ok();
 }
@@ -1915,7 +1929,7 @@ fn uniquely_padded_counter() -> Vec<u8> {
 async fn compiling_a_package_leaves_the_polling_thread_free() {
     let bytes = uniquely_padded_counter();
     let mut ticks = 0u32;
-    let compile = WasmPackage::from_bytes(bytes);
+    let compile = WasmPackage::from_bytes(shared(), bytes);
     tokio::pin!(compile);
     loop {
         tokio::select! {
@@ -1938,7 +1952,7 @@ async fn compiling_a_package_leaves_the_polling_thread_free() {
 async fn a_paused_clock_does_not_advance_while_a_package_compiles() {
     let started = tokio::time::Instant::now();
     let package = tokio::select! {
-        package = WasmPackage::from_bytes(uniquely_padded_counter()) => package.unwrap(),
+        package = WasmPackage::from_bytes(shared(), uniquely_padded_counter()) => package.unwrap(),
         () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
             panic!("the paused clock jumped to a 30 s timer while the compile was in flight")
         }

@@ -140,7 +140,7 @@ These are critique, not decisions.
 
 - **The transport is settled; the network is not.** One iroh endpoint per identity is forced (ADR 066 decision 4), so two drawers' identities present no common endpoint key. What still links them to a relay that sees both connections is the source IP address and timing, which is the later IP-privacy layer; until then a relay or colluding relays can correlate by address, and the operator's own note is that this is separate from, and second to, per-context identities.
 - **The KEK claim is half the blast-radius argument and is untested.** "Each identity's secrets under their own KEK" limits one identity's leak only if the KEKs are not all held in the same process memory or
-  reachable from the same keyring. The secrets store (`secrets_rs`) is not designed here.
+  reachable from the same keyring. The secrets store (`secret_utils_rs`) is not designed here.
 - **Invite semantics rest on unverified Keyline behaviour.** The re-grant step is the fix for chain-dependent delegations, but whether revoking the invite principal after the re-grant leaves the re-granted identity untouched
   is what `design/keyline` must confirm (the ADR says so; no one has checked). There is also an interval in which the invitee holds a valid add-authority that the inviter has not yet confirmed.
 - **The staging group is visible.** The inviter confirms "who it is" by watching a group: that group and the self-add are Keyline certificates every relay can see. It tells a relay that an invite was redeemed and when.

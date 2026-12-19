@@ -1,0 +1,14 @@
+version = 1
+role = "runtime"
+dependency_reason = "The WASI 0.3 host (cli, clocks, random, filesystem, http) that wasip3 guests link against on the wasm-component-model polyfill, shared by every embedder of it: clay micros and nodule executors."
+allowed_dependencies = []
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]
+
+[builds.wasm32-unknown-unknown]

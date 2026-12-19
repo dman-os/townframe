@@ -15,8 +15,8 @@ use crate::sample::SampleProtocol;
 use crate::sample::SubscribeEvents;
 use futures::future::join_all;
 use method_core::ContextError;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 
 #[tokio::test]
 async fn unary_admission_is_bounded_by_permits_not_by_queue_depth() {

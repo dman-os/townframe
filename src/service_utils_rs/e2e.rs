@@ -13,8 +13,8 @@ use crate::sample::Sample;
 use crate::sample::SampleProtocol;
 use crate::sample::boot;
 use crate::xrpc;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -81,7 +81,7 @@ impl Stack {
             .await
             .expect("start HTTP server");
         let http_base = Url::parse(&format!("http://{address}/")).expect("base URL");
-        let xrpc = Client::new(Transport::xrpc(
+        let xrpc = Client::new(Transport::remote(
             XrpcClient::new(http_base.clone(), HTTP_BODY_LIMIT).expect("HTTP client"),
         ));
 

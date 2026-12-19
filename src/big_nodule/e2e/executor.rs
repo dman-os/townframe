@@ -8,12 +8,6 @@ use super::dispatch::not_ready;
 use super::dispatch::serving_cartridge;
 use super::dispatch::serving_cartridge_of;
 use super::id;
-use crate::executor::HandlerSpec;
-use crate::executor::Hosted;
-use crate::executor::NoduleExecutor;
-use crate::executor::Reensure;
-use crate::executor::RoutineCapabilities;
-use crate::requests::MissingAuthorityLookup;
 use async_trait::async_trait;
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
@@ -35,14 +29,20 @@ use big_cartridges_core::Digest;
 use big_cartridges_core::example_cartridge;
 use big_cartridges_core::protocol::InstallCartridge;
 use big_cartridges_core::protocol::UninstallCartridge;
-use big_dispatch::Provider;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::NotReadyReason;
 use big_dispatch_core::Readiness;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use big_nodule_core::config::artifact_key;
 use big_nodule_core::inventory::ArtifactState;
+use big_nodule_exec::authority::MissingAuthorityLookup;
+use big_nodule_exec::executor::HandlerSpec;
+use big_nodule_exec::executor::Hosted;
+use big_nodule_exec::executor::NoduleExecutor;
+use big_nodule_exec::executor::Reensure;
+use big_nodule_exec::executor::RoutineCapabilities;
 use serde_json::json;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
@@ -86,13 +86,13 @@ struct Delivering {
 impl Provider for Delivering {
     async fn call(
         &self,
-        caller: &big_dispatch::Caller,
+        caller: &big_dispatch_router::Caller,
         operation: &str,
         request: &RequestContext,
         context: &big_dispatch_core::InvocationContext,
         input: serde_json::Value,
         body: Option<big_dispatch_core::Body>,
-    ) -> Result<big_dispatch_core::Body, big_dispatch::ProviderError> {
+    ) -> Result<big_dispatch_core::Body, big_dispatch_router::ProviderError> {
         {
             // Every cartridge's operations reach this one provider, but only the last
             // `ensure`d cartridge's routines are known here.

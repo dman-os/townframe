@@ -14,8 +14,8 @@ use crate::CallOrigin;
 use crate::ClientError;
 use crate::RequestContext;
 use method_core::ContextError;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use std::sync::Arc;
 
 fn nsid_log(nsid: &str) -> Vec<String> {
