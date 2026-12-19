@@ -17,6 +17,12 @@
 // The world part: the tree (the list of revisions, each the set of changes one commit landed: a
 //   remote change or a whole write or burst; a revision number is its index plus one), the keys, the
 //   published frontier revision, the epoch, and what the Hub has been told.
+// Not modelled: a change's actor and sequence number, and what the backend withholds. So the
+//   machine's second reason to ask for another actor (a read gives it a change of its own actor
+//   that the document does not apply, because it waits behind a withheld change or a missing key:
+//   `retire_actor`, law 12 of the Hub) has no edge here, and neither had the case it guards:
+//   a write that repeats a sequence number once a change of the actor is withheld. It is pinned by
+//   `e2e::authors::a_write_after_a_late_revocation_withheld_the_documents_own_change_repeats_no_sequence_number`.
 // The key snapshot of a read call in flight (`hsnap`, `dsnap`) is the world's keys when the call
 //   was issued: a read answers under the keys it began with, however long ago (the race of a key
 //   that arrives mid-read).

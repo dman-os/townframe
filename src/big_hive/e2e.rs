@@ -33,6 +33,7 @@ mod hub_keyhive;
 mod laws;
 mod multi_individual;
 mod nodes;
+pub(crate) use nodes::registration_gate;
 mod plans;
 mod real;
 mod rounds;

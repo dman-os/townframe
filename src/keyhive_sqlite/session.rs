@@ -262,12 +262,14 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     ) -> Result<BTreeMap<IndividualId, Vec<Arc<KeyOp>>>, Error> {
         let mut found: BTreeMap<IndividualId, Vec<Arc<KeyOp>>> = BTreeMap::new();
         for chunk in who.chunks(MAX_PARAMS) {
-            let mut sql = Sql::new("SELECT individual_id\n     , digest\n     , signed\n  FROM kh_prekey_op\n WHERE individual_id IN ");
+            let mut sql = Sql::new(
+                "SELECT individual_id\n     , digest\n     , signed\n  FROM kh_prekey_op\n WHERE individual_id IN ",
+            );
             sql.bind_list(chunk.iter().map(|id| individual_bytes(*id)));
-            for (individual, digest, signed) in sql
-                .query(self.tx)
-                .await?
-                .all::<(Vec<u8>, Vec<u8>, Vec<u8>)>()?
+            for (individual, digest, signed) in
+                sql.query(self.tx)
+                    .await?
+                    .all::<(Vec<u8>, Vec<u8>, Vec<u8>)>()?
             {
                 let op = prekey_op(&individual, &digest, &signed)?;
                 let id = Identifier::decode_field(&individual, "individual_id")
@@ -366,7 +368,8 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
         let mut ops = Vec::new();
         for chunk in docs.chunks(MAX_PARAMS) {
-            let mut sql = Sql::new("SELECT digest\n     , signed\n  FROM kh_cgka_op\n WHERE doc_id IN ");
+            let mut sql =
+                Sql::new("SELECT digest\n     , signed\n  FROM kh_cgka_op\n WHERE doc_id IN ");
             sql.bind_list(chunk.iter().map(|doc| document_bytes(*doc)));
             for (digest, signed) in sql.query(self.tx).await?.all::<(Vec<u8>, Vec<u8>)>()? {
                 ops.push(cgka_op(&digest, &signed)?);

@@ -398,6 +398,47 @@ fn a_late_revocation_rebuilds_the_document_without_what_is_outside_the_watermark
     });
 }
 
+/// Law 12 assumes a Document that hydrates holds its own last change and continues its sequence.
+/// A change the Document made on top of an author's change, which a late revocation then
+/// withholds, waits with it (automerge holds back the descendants of a change it lacks): the
+/// rebuilt Document does not hold its own change, and a write now would make a second change
+/// with the same actor and sequence number, which the next hydration of the tree (here or at any
+/// reader) cannot apply (`DuplicateSeqNumber`, a panic). The Document must not write under an
+/// actor whose stored change it does not hold.
+#[test]
+fn a_write_after_a_late_revocation_withheld_the_documents_own_change_repeats_no_sequence_number() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_by(&world, &["a", "b"], &[WRITER, AUTHOR]).await;
+        grant(&world, Power::Edit).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, [true, true]);
+        // the Document's own change, on top of the author's
+        doc.write(handle, put("mine", "1")).await.unwrap();
+
+        // the author is revoked, retaining only `a`: `b` is withheld and `mine` waits with it
+        revoke_retaining(&world, &[chain[0].hash()]).await;
+        moved_until(&doc, handle, [true, false]).await;
+        assert_eq!(doc.read(handle, get("mine")).await.unwrap(), None);
+
+        // writing again must not reuse the sequence number `mine` has
+        doc.write(handle, put("again", "2")).await.unwrap();
+        doc.close(handle);
+        world.stop(0, doc).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(
+            doc.read(handle, get("again")).await.unwrap().as_deref(),
+            Some("2"),
+            "the second write survives a hydration of the tree"
+        );
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
 /// A document the revocation does not name, or names with no heads, fails closed: none of the
 /// revoked author's changes on it apply, those from before the revocation included.
 #[test]

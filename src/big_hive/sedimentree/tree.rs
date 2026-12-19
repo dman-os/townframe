@@ -32,6 +32,7 @@
 //! through [`SedimentreeStore::committed`], the new cache entry).
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -42,6 +43,8 @@ use future_form::Local;
 use future_form::Sendable;
 use future_form::future_form;
 use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::fragment::Fragment;
+use sedimentree_core::fragment::checkpoint::Checkpoint;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::sedimentree::Sedimentree;
 use sedimentree_core::sedimentree::minimized::MinimizedSedimentree;
@@ -206,6 +209,61 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         held
     }
 
+    /// Whether the tree `id` holds every one of `heads` ([`holds_heads`](Self::holds_heads)) and
+    /// the history under them: every commit reachable from a head through the loose commits'
+    /// parents is itself held (a loose commit, or the head or a checkpoint of a covering
+    /// fragment, the commits `Stored::absorbs` calls absorbed). A fragment's boundary is
+    /// referred to, not held.
+    ///
+    /// This is exact, with no allowance for a parent inside a fragment's range. Minimization
+    /// (`CommitDag::simplify`) drops a commit only when every range it belongs to is covered, and
+    /// a loose commit's ranges are carried down to its parents: the parent of a commit that
+    /// stays loose (a concurrent branch from the middle of what a fragment later covers) is
+    /// itself kept, with everything below it, and a parent that is a depth boundary is covered
+    /// only as a fragment's head or checkpoint. So in a minimized tree a parent that is neither
+    /// stored nor a fragment's head or checkpoint was never held, and a peer's round sends it.
+    ///
+    /// A head says nothing of its ancestors: a node that was pushed `z` of `x -> y -> z` and lost
+    /// `y` holds `z`, has `y` only as a reference, and cannot read `z`. Subduction's rounds are a
+    /// set difference of what each side holds, so a round brings `y`; it is the judgment that a
+    /// peer's heads are held that must not skip the round.
+    ///
+    /// The indexed lookups of the heads answer first, and a missing head costs no more than
+    /// before. Only a tree whose heads are all held is walked, from the cached minimized tree.
+    pub async fn holds_history(
+        &self,
+        id: SedimentreeId,
+        heads: &[sedimentree_core::loose_commit::id::CommitId],
+    ) -> Result<bool, Error> {
+        if !self.holds_heads(id, heads).await? {
+            return Ok(false);
+        }
+        if heads.is_empty() {
+            return Ok(true);
+        }
+        let tx = self.db.begin_read().await?;
+        let read = self.shared_in(&tx, id).await;
+        D::end_read(tx).await?;
+        // A tree that vanished between the two reads holds nothing. The cached tree is walked by
+        // reference.
+        let Some(tree) = read?.1 else {
+            return Ok(false);
+        };
+        // what the fragments hold, in one pass, so each ancestor is a lookup and not a scan of
+        // every fragment and its checkpoints
+        let fragment_heads: BTreeSet<_> = tree.fragments().map(Fragment::head).collect();
+        let checkpoints: BTreeSet<_> = tree
+            .fragments()
+            .flat_map(|fragment| fragment.checkpoints().iter().copied())
+            .collect();
+        let roots = heads.iter().copied().collect();
+        Ok(tree.ancestors_of(&roots).into_iter().all(|commit| {
+            tree.has_loose_commit(commit)
+                || fragment_heads.contains(&commit)
+                || checkpoints.contains(&Checkpoint::new(commit))
+        }))
+    }
+
     fn cached(&self, id: SedimentreeId, rev: i64) -> Option<Arc<MinimizedSedimentree>> {
         if planted(Plant::StaleCache) {
             return self.shared.cache.latest(id);
@@ -243,6 +301,18 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         tx: &D::Read,
         id: SedimentreeId,
     ) -> Result<(i64, Option<MinimizedSedimentree>), Error> {
+        let (rev, tree) = self.shared_in(tx, id).await?;
+        Ok((rev, tree.map(|tree| MinimizedSedimentree::clone(&tree))))
+    }
+
+    /// [`lookup_in`](Self::lookup_in) without the copy: the cache's own tree, which a reader that
+    /// only looks at it holds by reference (it is immutable, and a newer one replaces the entry,
+    /// not the tree).
+    async fn shared_in(
+        &self,
+        tx: &D::Read,
+        id: SedimentreeId,
+    ) -> Result<(i64, Option<Arc<MinimizedSedimentree>>), Error> {
         let tree_id = id.as_bytes().to_vec();
         let Some(state) = queries::tree_state(tx, tree_id.clone()).await? else {
             return Ok((0, None));
@@ -251,12 +321,10 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             return Ok((state.rev, None));
         }
         if let Some(tree) = self.cached(id, state.rev) {
-            return Ok((state.rev, Some(MinimizedSedimentree::clone(&tree))));
+            return Ok((state.rev, Some(tree)));
         }
-        let tree = Stored::read(tx, &tree_id).await?.into_tree();
-        self.shared
-            .cache
-            .insert(id, state.rev, Arc::new(MinimizedSedimentree::clone(&tree)));
+        let tree = Arc::new(Stored::read(tx, &tree_id).await?.into_tree());
+        self.shared.cache.insert(id, state.rev, Arc::clone(&tree));
         Ok((state.rev, Some(tree)))
     }
 }
@@ -336,7 +404,7 @@ impl<D: SqliteDb, M: DepthMetric> crate::sync::Holds for SedimentreeStore<D, M> 
         tree: SedimentreeId,
         heads: &[sedimentree_core::loose_commit::id::CommitId],
     ) -> bool {
-        self.holds_heads(tree, heads)
+        self.holds_history(tree, heads)
             .await
             .expect("the sedimentree store reads")
     }
