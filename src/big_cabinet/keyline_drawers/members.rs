@@ -56,6 +56,7 @@ use keyline::power::Power;
 use super::descriptor_doc;
 use super::found::key;
 use super::realm::Realm;
+use crate::hive::Founding;
 use crate::hive::Hive;
 
 fn power_of(level: Level) -> Power {
@@ -405,17 +406,15 @@ impl OpenDrawer {
         );
         plan.found(
             self.acting.steward,
-            big_hive::NewDoc {
-                parents: Vec::new(),
-                roots: Some(vec![
+            Founding::new()
+                .rooted(vec![
                     (Principal::Id(identifier(meta)), Power::Edit),
                     (Principal::Id(identifier(owners)), Power::Edit),
-                ]),
-                content: None,
-                reservation: Some(&reserved),
-            },
+                ])
+                .reserved(&reserved)
+                .into_new_doc(),
         )
-        .expect("a doc with no content is storable");
+        .expect("a seeded doc is storable");
         self.hive.write_docs(plan).await?;
         self.descriptor = next;
         Ok(inventory)
@@ -633,6 +632,46 @@ mod tests {
         assert_eq!(reopened.descriptor().inventory("sensitive"), Some(&added));
         assert!(reopened.descriptor().inventory("main").is_some());
         drop((reopened, drawer, bob));
+        hive.shutdown().await;
+    }
+
+    /// The founding seam: every doc the drawer layer founds (the descriptor, the main inventory, an added
+    /// one) reads back Ready at once, never Missing, and an inventory reads empty.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty() {
+        let (hive, who) = people(1).await;
+        let (reference, realm, mut drawer) = drawer(&hive, who[0]).await;
+        let added = drawer.add_inventory("backup").await.unwrap();
+        let main = drawer.descriptor().inventory("main").expect("founded with the drawer").clone();
+        for (doc, inventory) in [(reference.descriptor.clone(), false), (main, true), (added, true)] {
+            let id = crate::hive::document_id(&doc).unwrap();
+            let handle = hive
+                .get_doc(realm.steward, &id, big_hive::OpenOptions::default())
+                .await
+                .unwrap();
+            // a doc founded with no history never becomes ready, so the wait is bounded
+            tokio::time::timeout(std::time::Duration::from_secs(5), handle.ready())
+                .await
+                .unwrap_or_else(|_| panic!("{doc} is not ready"))
+                .unwrap();
+            assert_eq!(handle.availability().await, big_hive::Availability::Ready, "{doc}");
+            if inventory {
+                let empty = handle
+                    .read(|doc| {
+                        use automerge::ReadDoc as _;
+                        match doc.get(automerge::ROOT, "datums").unwrap() {
+                            Some((automerge::Value::Object(automerge::ObjType::Map), datums)) => {
+                                doc.keys(datums).count() == 0
+                            }
+                            _ => false,
+                        }
+                    })
+                    .await
+                    .unwrap();
+                assert!(empty, "{doc} reads empty");
+            }
+        }
+        drop(drawer);
         hive.shutdown().await;
     }
 
