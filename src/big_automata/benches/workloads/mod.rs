@@ -19,6 +19,7 @@ use big_automata::part_store::AuthorizedPage;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::memory::MemoryAccessRows;
 use big_automata::part_store::memory::NamespacedMemoryStore;
 use big_automata::replay::server::ReplayServer;
 use big_automata::rev::Cursor;
@@ -123,7 +124,7 @@ pub fn filled_part(members: usize) -> NamespacedMemoryStore {
     block_on(async {
         let mut tx = store.begin();
         store
-            .policy()
+            .policy::<MemoryAccessRows>()
             .expect("a served namespace has its policy")
             .grant(&mut tx, &[(part(), reader(), AccessLevel::Read)]);
         tx.commit();

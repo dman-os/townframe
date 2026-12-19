@@ -498,11 +498,10 @@ fn an_object_of_the_docs_namespace_keyed_like_a_frontier_is_not_the_frontier() {
     });
 }
 
-/// A write commits a document's tree arrival marker (docs namespace) and its frontier row (heads
-/// namespace) in one transaction, so both rows carry the same rev: the executor's one `Tx` is
-/// passed to two namespace handles, and a rev is the store's, not a namespace's.
+/// A write commits a document's object lane, arrival marker and frontier row in three namespaces
+/// through one transaction, at one store revision.
 #[test]
-fn a_tree_change_and_its_frontier_row_commit_at_one_rev_across_two_namespaces() {
+fn a_tree_arrival_object_route_and_frontier_commit_at_one_rev_across_namespaces() {
     block_on(async {
         let db = fresh_db().await;
         let parts = crate::declared::open_parts(
@@ -527,6 +526,14 @@ fn a_tree_change_and_its_frontier_row_commit_at_one_rev_across_two_namespaces() 
         let in_docs = crate::sqlite::queries::member_rev(
             &x,
             docs,
+            crate::sedimentree::object_lane_part().blob(),
+            ObjKey::new(tree(0).as_bytes()).blob(),
+        )
+        .await
+        .unwrap();
+        let in_arrivals = crate::sqlite::queries::member_rev(
+            &x,
+            rig.parts.arrivals().namespace_id(),
             crate::sedimentree::arrivals_part().blob(),
             crate::sedimentree::arrival_obj(&tree(0)).blob(),
         )
@@ -541,6 +548,7 @@ fn a_tree_change_and_its_frontier_row_commit_at_one_rev_across_two_namespaces() 
         .await
         .unwrap();
         sqlite_rs::Database::end_read(x).await.unwrap();
+        assert_eq!(in_docs, in_arrivals, "arrival and replay commit at one rev");
         assert_eq!(in_docs, in_heads, "one commit, one rev");
         assert!(in_docs > 1, "the second plan's rev");
     });

@@ -4,16 +4,21 @@
 
 #[cfg(target_arch = "wasm32")]
 mod node;
+#[cfg(target_arch = "wasm32")]
+mod page;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
     console_error_panic_hook::set_once();
     // The page learns why the worker died: a panic is posted before the console hook reports it.
-    let console_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        node::failed(&info.to_string());
-        console_hook(info);
-    }));
+    // The same module runs in the page (the port client), which has no one to tell.
+    if node::in_worker() {
+        let console_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            node::failed(&info.to_string());
+            console_hook(info);
+        }));
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

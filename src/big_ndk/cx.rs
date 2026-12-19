@@ -16,6 +16,7 @@ use service_core_rs::xrpc::NODULE_BLOBS_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CONFIG_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CONFIG_DOC_HEADER;
+use service_core_rs::xrpc::NODULE_CONFIG_DRAWER_HEADER;
 use service_core_rs::xrpc::NODULE_DRAWER_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_header_value;
 use service_core_rs::xrpc::bearer_token;
@@ -77,6 +78,7 @@ pub struct Cx {
     pub(crate) blobs_capability: Option<String>,
     pub(crate) actor_capability: Option<String>,
     pub(crate) config_doc: Option<String>,
+    pub(crate) config_drawer: Option<String>,
     pub(crate) config_capability: Option<String>,
     pub(crate) transport: HttpHandle,
 }
@@ -114,6 +116,15 @@ impl Cx {
             .map(|value| {
                 let value = value.to_str().map_err(|_| {
                     format!("{NODULE_CONFIG_DOC_HEADER} must be valid UTF-8 HTTP text")
+                })?;
+                Ok::<_, String>(value.to_owned())
+            })
+            .transpose()?;
+        let config_drawer = headers
+            .get(NODULE_CONFIG_DRAWER_HEADER)
+            .map(|value| {
+                let value = value.to_str().map_err(|_| {
+                    format!("{NODULE_CONFIG_DRAWER_HEADER} must be valid UTF-8 HTTP text")
                 })?;
                 Ok::<_, String>(value.to_owned())
             })
@@ -164,6 +175,7 @@ impl Cx {
             actor_capability,
             idempotency_key: metadata.idempotency_key,
             config_doc,
+            config_drawer,
             config_capability,
             transport,
         })
@@ -191,6 +203,11 @@ impl Cx {
     /// The cartridge config document delivered for this nodule.
     pub fn config_doc_id(&self) -> Option<&str> {
         self.config_doc.as_deref()
+    }
+
+    /// The drawer the cartridge config document is written through.
+    pub fn config_drawer_id(&self) -> Option<&str> {
+        self.config_drawer.as_deref()
     }
 
     /// The capability scoped to this nodule's config document and declared settings.
@@ -250,8 +267,9 @@ impl Cx {
         set: BTreeMap<String, Value>,
         remove: BTreeSet<String>,
     ) -> Result<Value, ClientError<Value>> {
-        let (Some(doc_id), Some(capability), Some(_nodule)) = (
+        let (Some(doc_id), Some(drawer), Some(capability), Some(_nodule)) = (
             &self.config_doc,
+            &self.config_drawer,
             &self.config_capability,
             self.nodule_capability(),
         ) else {
@@ -263,6 +281,7 @@ impl Cx {
             "org.example.daybook.docs.writeDatums",
             serde_json::json!({
                 "capability": capability,
+                "drawer": drawer,
                 "docId": doc_id,
                 "mode": { "mode": "atCurrent" },
                 "set": set,

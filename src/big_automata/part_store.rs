@@ -153,9 +153,11 @@ pub mod memory;
 pub mod policy;
 
 pub use policy::AccessPolicy;
+pub use policy::DynAccessPolicy;
 pub use policy::Judge;
 pub use policy::PolicyChange;
 pub use policy::Verdict;
+pub use policy::downcast_policy;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod laws;
@@ -718,6 +720,17 @@ pub enum Holding<P> {
     /// No remote may read it. The store itself refuses every serving read of it, before any
     /// policy would run, so a local-only namespace has no policy at all.
     LocalOnly,
+}
+
+/// A registered namespace's policy: shared, and of any type ([`DynAccessPolicy`]) over the store's
+/// snapshot type `Tx`.
+pub type SharedPolicy<Tx> = Arc<dyn DynAccessPolicy<Tx>>;
+
+impl<Tx: ?Sized + 'static> Holding<SharedPolicy<Tx>> {
+    /// Served under `policy`, whatever its type.
+    pub fn served(policy: impl AccessPolicy<Tx> + 'static) -> Self {
+        Self::Served(Arc::new(policy))
+    }
 }
 
 /// A store that holds several [namespaces](Namespace) and answers a serving read of any of them:

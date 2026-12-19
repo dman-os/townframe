@@ -21,6 +21,7 @@ use service_core_rs::xrpc::NODULE_BLOBS_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CONFIG_CAPABILITY_HEADER;
 use service_core_rs::xrpc::NODULE_CONFIG_DOC_HEADER;
+use service_core_rs::xrpc::NODULE_CONFIG_DRAWER_HEADER;
 use service_core_rs::xrpc::NODULE_DRAWER_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_header_value;
 
@@ -51,6 +52,7 @@ pub fn delivery_headers(
     request: &RequestContext,
     context: &InvocationContext,
     config_doc: &big_cabinet_core::dmeta::DocId,
+    config_drawer: &big_cabinet_core::drawer::node::DrawerId,
     capabilities: &RoutineCapabilities,
 ) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -112,6 +114,13 @@ pub fn delivery_headers(
                 .to_string()
                 .parse()
                 .expect("a document id is a valid header value"),
+        );
+        headers.insert(
+            NODULE_CONFIG_DRAWER_HEADER,
+            config_drawer
+                .to_string()
+                .parse()
+                .expect("a drawer id is a valid header value"),
         );
     }
     headers

@@ -1242,7 +1242,11 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     /// The documents something happened to since the waiters were last looked at: only those
     /// are asked again, so a waiter on a document that is missing costs no read per event.
     touched: BTreeSet<DocId>,
-    /// The counter of [`HubHandle::moves`], and whether something moved since it last did.
+    /// The counter of [`HubHandle::moves`], and whether something a waiter on `moves()` reads
+    /// changed since it last advanced. Kept separate from `touched` (which also re-checks local
+    /// `ready`/`settled` waiters on `Demand`/`Ready`/`Settled` and internal Document lifecycle
+    /// reports) so a `moves()` follower that opens/closes a handle on a leased document does not
+    /// wake itself in a loop.
     moved: tokio::sync::watch::Sender<u64>,
     dirty: bool,
     /// The groups whose part the network was asked to confirm since their individual stood in
@@ -1296,7 +1300,7 @@ where
                     break;
                 }
             }
-            if self.dirty || !self.touched.is_empty() {
+            if self.dirty {
                 self.dirty = false;
                 self.moved.send_modify(|moves| *moves += 1);
             }
@@ -1322,8 +1326,12 @@ where
                     let (doc, generation, report) = report.expect("the loop holds a sender");
                     self.observer
                         .record("hub.report", &(doc, generation, &report));
-                    if report == super::Report::Stopped {
-                        self.registry.remove(doc, generation);
+                    match &report {
+                        super::Report::Stopped => self.registry.remove(doc, generation),
+                        super::Report::Status(_) => self.dirty = true,
+                        super::Report::StopRefused
+                        | super::Report::NeedsActor { .. }
+                        | super::Report::Evictable => {}
                     }
                     self.touched.insert(doc);
                     self.hub.reported(doc, generation, report);
@@ -1407,12 +1415,14 @@ where
                 self.hub.interest_released(subject);
             }
             Input::Epoch(docs) => {
+                self.dirty = true;
                 self.touched.extend(docs.iter().copied());
                 for moved in self.epoch_moves(docs).await {
                     self.hub.epoch_moved(moved);
                 }
             }
             Input::Scope => {
+                self.dirty = true;
                 let docs = self.every_doc().await;
                 self.touched.extend(docs.iter().copied());
                 // what was published goes first, so a Document told it is out of the scope finds
@@ -1423,6 +1433,7 @@ where
                 }
             }
             Input::Readers => {
+                self.dirty = true;
                 let docs = self.every_doc().await;
                 self.touched.extend(docs.iter().copied());
                 for moved in self.moves_of(docs).await {
@@ -1711,6 +1722,9 @@ where
                 scanned,
             } => {
                 let through = feed.page.through.clone();
+                if !rows.is_empty() {
+                    self.dirty = true;
+                }
                 self.touched.extend(rows.iter().map(|row| row.doc));
                 let mut rows = rows.into_iter().peekable();
                 while let Some(row) = rows.next() {

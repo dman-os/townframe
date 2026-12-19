@@ -2010,6 +2010,11 @@ where
                 }
                 continue;
             }
+            // The flush can release the lock synchronously. If that made queued asks routable,
+            // run routing again: the release itself is not an event that wakes `wait`.
+            if !self.unrouted.is_empty() && self.lock.holder.is_none() {
+                continue;
+            }
             let now = (self.clock)();
             self.close_idle(now);
             let due = self.next_due();
@@ -2042,8 +2047,8 @@ where
     /// The outcomes of the calls that ended meanwhile are returned, for the loop to feed after its
     /// next flush, as with every other drive of the pool.
     async fn route_unrouted(&mut self, calls: &mut Pool<BoxFuture<'static, Done>>) -> Vec<Done> {
-        // While a locked operation runs its transaction is open: a read of Keyline waits for the
-        // run, so the asks wait for its end, which the loop is woken by.
+        // Choosing a reader reads Keyline. Leave the asks queued while the locked operation
+        // owns the transaction; `run` revisits them when a flush releases the lock.
         if self.unrouted.is_empty() || self.lock.holder.is_some() {
             return Vec::new();
         }

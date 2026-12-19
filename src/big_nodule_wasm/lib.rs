@@ -33,22 +33,21 @@ mod stdio;
 
 use async_trait::async_trait;
 use big_blobs::BlobService;
+use big_blobs_core::BlobId;
 use big_blobs_native::WorkingMount;
 use big_blobs_native::WorkingMounts;
-use big_blobs_core::BlobId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch_router::Caller;
-use big_dispatch_router::Provider;
-use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Readiness;
-use service_client_core_rs::xrpc::XrpcBody;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_nodule_exec::egress;
 use big_nodule_exec::egress::WorkloadCaller;
 use big_nodule_exec::executor::HandlerSpec;
@@ -70,6 +69,7 @@ use http_body_util::Full;
 use http_body_util::Limited;
 use http_body_util::StreamBody;
 use method_core::ByteBody;
+use service_client_core_rs::xrpc::XrpcBody;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -552,7 +552,9 @@ impl NoduleExecutor for WasmExecutor {
                     running
                         .provider
                         .set_capabilities(spec.routine_capabilities.clone());
-                    running.provider.set_config(spec.config_doc.clone());
+                    running
+                        .provider
+                        .set_config(spec.config_doc.clone(), spec.config_drawer);
                     return Hosted::Ready(Arc::clone(&running.provider) as Arc<dyn Provider>);
                 }
                 Some(_) => hosted.remove(&spec.cartridge_id),
@@ -642,7 +644,7 @@ impl NoduleExecutor for WasmExecutor {
             ingress: Arc::clone(&self.ingress),
             routines,
             routine_capabilities: Mutex::new(spec.routine_capabilities.clone()),
-            config: Mutex::new(spec.config_doc.clone()),
+            config: Mutex::new((spec.config_doc.clone(), spec.config_drawer)),
         });
         self.hosted.lock().expect("hosted lock").insert(
             spec.cartridge_id.clone(),
@@ -699,7 +701,10 @@ struct WasmProvider {
     ingress: Arc<Ingress<Sealed, Egress>>,
     routines: BTreeMap<String, RoutineTarget>,
     routine_capabilities: Mutex<BTreeMap<String, RoutineCapabilities>>,
-    config: Mutex<big_cabinet_core::dmeta::DocId>,
+    config: Mutex<(
+        big_cabinet_core::dmeta::DocId,
+        big_cabinet_core::drawer::node::DrawerId,
+    )>,
 }
 
 impl WasmProvider {
@@ -710,8 +715,12 @@ impl WasmProvider {
             .expect("routine capabilities lock") = capabilities;
     }
 
-    fn set_config(&self, doc_id: big_cabinet_core::dmeta::DocId) {
-        *self.config.lock().expect("config lock") = doc_id;
+    fn set_config(
+        &self,
+        doc_id: big_cabinet_core::dmeta::DocId,
+        drawer_id: big_cabinet_core::drawer::node::DrawerId,
+    ) {
+        *self.config.lock().expect("config lock") = (doc_id, drawer_id);
     }
 
     /// The answer to a call the guest or its host failed. The error is not flattened: a trap
@@ -796,11 +805,13 @@ impl Provider for WasmProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => {
+                return Err(big_nodule_exec::wire::descriptor_body_refused());
+            }
         };
 
         // The guest sees the contract every XRPC hop speaks, built by the shared `wire`.
-        let config_doc = self.config.lock().expect("config lock").clone();
+        let (config_doc, config_drawer) = self.config.lock().expect("config lock").clone();
         let routine = self
             .routines
             .get(operation)
@@ -815,6 +826,7 @@ impl Provider for WasmProvider {
             request,
             context,
             &config_doc,
+            &config_drawer,
             self.routine_capabilities
                 .lock()
                 .expect("routine capabilities lock")

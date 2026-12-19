@@ -162,7 +162,7 @@ pub(crate) struct GroupParts<D: SqliteDb> {
     wake: async_channel::Sender<()>,
     status: watch::Receiver<Status>,
     db: D,
-    namespace_id: i64,
+    arrivals_id: i64,
 }
 
 impl<D: SqliteDb> GroupParts<D> {
@@ -219,7 +219,7 @@ impl<D: SqliteDb> GroupParts<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x, self.namespace_id).await;
+        let trees = arrivals_head(&x, self.arrivals_id).await;
         let all = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -248,7 +248,8 @@ pub(crate) fn start<D: SqliteDb>(
     let (status_tx, status) = watch::channel(Status::default());
     let env = Arc::new(Env {
         db: db.clone(),
-        parts: parts.clone(),
+        arrivals: parts.arrivals(),
+        parts,
         heads,
         tuning: config.tuning,
         clock: Arc::clone(&clock),
@@ -259,7 +260,7 @@ pub(crate) fn start<D: SqliteDb>(
         wake,
         status,
         db,
-        namespace_id: parts.namespace_id(),
+        arrivals_id: env.arrivals.namespace_id(),
     };
     (
         handle,
@@ -272,6 +273,7 @@ pub(crate) fn start<D: SqliteDb>(
 struct Env<D: SqliteDb> {
     db: D,
     parts: HivePartStore<D>,
+    arrivals: HivePartStore<D>,
     heads: ScopeWatch,
     tuning: Tuning,
     /// The embedder's clock: the one the long-poll hub sizes its sleeps against.
@@ -301,8 +303,8 @@ enum Call {
     Refresh,
     /// Wait for a part-store commit past this rev.
     AwaitRev(big_automata_rpc_core::Rev),
-    /// Wait for a change of policy (certificates committed).
-    AwaitPolicy,
+    /// Wait for certificates past the Keyline head read by the last snapshot.
+    AwaitPolicy(Pos),
     Read {
         carrier: u64,
         source: Source,
@@ -370,7 +372,7 @@ impl<D: SqliteDb> Env<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x, self.parts.namespace_id()).await;
+        let trees = arrivals_head(&x, self.arrivals.namespace_id()).await;
         let rows = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -410,7 +412,7 @@ impl<D: SqliteDb> Env<D> {
             }
             Source::Trees => {
                 let mut page = RevPage::default();
-                self.parts
+                self.arrivals
                     .read(
                         &work::arrivals_selector(),
                         &Cursor::whole(after),
@@ -447,7 +449,7 @@ impl<D: SqliteDb> Env<D> {
         // starve each other of the pool (law 9).
         let arrived = match source {
             Source::Trees => {
-                Some(work::trees_candidates(&self.parts, from, through, self.tuning.page).await)
+                Some(work::trees_candidates(&self.arrivals, from, through, self.tuning.page).await)
             }
             Source::Keyline => None,
         };
@@ -493,26 +495,28 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
     match call {
         Call::Refresh => Outcome::Refreshed(env.snapshot().await),
         Call::AwaitRev(after) => {
-            let mut watch = RevSource::watch(&env.parts);
+            let mut watch = RevSource::watch(&env.arrivals);
             Outcome::Rev(watch.wait_past(after).await)
         }
-        Call::AwaitPolicy => {
-            // parked until a change of policy pokes it, or a long deadline passes (which is
-            // only another look at the tables)
+        Call::AwaitPolicy(after) => {
+            // Only policy pokes matter here, not rows of a hot document. A poke carries no rev
+            // and is not retained. Park first, then look for a certificate committed between
+            // the worker's last snapshot and this park. Any later commit reaches the waiter.
             let hub = env.parts.long_poll();
-            let deadline = (env.clock)() + std::time::Duration::from_secs(3600);
-            // parked after the rev it has seen, or the hub reads the park as a missed commit
-            // and wakes it at once
-            let seen = RevSource::latest_rev(&env.parts)
-                .await
-                .expect("the latest rev reads");
             let waiting = hub.park(
                 &[LogInterest::Policy],
-                seen,
-                deadline,
+                big_automata_rpc_core::Rev::MAX,
+                (env.clock)() + std::time::Duration::from_secs(3600),
                 big_automata::long_poll::Linger::NONE,
             );
-            waiting.wait(&big_automata::long_poll::RuntimeTimer).await;
+            let x = env.db.begin_read().await.expect("a read begins");
+            let head = SqliteKeyline::<(), D>::head_in(&x)
+                .await
+                .expect("the keyline head reads");
+            D::end_read(x).await.expect("the read ends");
+            if head == after {
+                waiting.wait(&big_automata::long_poll::RuntimeTimer).await;
+            }
             Outcome::Policy
         }
         Call::Read {
@@ -865,9 +869,10 @@ impl Worker {
             self.rev_awaited = true;
             pool.extend([spawn(Call::AwaitRev(self.rev_after))]);
         }
-        if !self.policy_awaited {
+        // Re-arm against a fresh snapshot, not the old head that just woke the worker.
+        if !self.policy_awaited && !self.refreshing {
             self.policy_awaited = true;
-            pool.extend([spawn(Call::AwaitPolicy)]);
+            pool.extend([spawn(Call::AwaitPolicy(self.keyline_head))]);
         }
         if !self.to_settle.is_empty() && !self.settling {
             self.settling = true;

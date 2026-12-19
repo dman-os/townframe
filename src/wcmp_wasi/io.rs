@@ -1,6 +1,7 @@
 //! stdout/stderr stream consumers and the `write-via-stream` future
-//! producer: guest lines go to process stdio; the future resolves when
-//! the guest drops the stream.
+//! producer: guest lines go to process stdio (or the JS console on
+//! `wasm32-unknown-unknown`); the future resolves when the guest drops
+//! the stream.
 
 use core::pin::Pin;
 use core::task::Context;
@@ -34,6 +35,15 @@ pub(super) enum Console {
 
 impl Console {
     fn write(self, label: &str, line: &str) {
+        // On `wasm32-unknown-unknown`, std's `println!` / `eprintln!` are silent sinks.
+        // Guest stderr goes to `console.warn` rather than `console.error` so ordinary guest
+        // diagnostics do not trip console-error assertions in browser tests.
+        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+        match self {
+            Console::Stdout => web_sys::console::log_1(&format!("{label} {line}").into()),
+            Console::Stderr => web_sys::console::warn_1(&format!("{label} {line}").into()),
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))]
         match self {
             Console::Stdout => println!("{label} {line}"),
             Console::Stderr => eprintln!("{label} {line}"),

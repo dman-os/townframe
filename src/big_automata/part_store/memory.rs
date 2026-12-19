@@ -20,8 +20,8 @@ use crate::interlude::*;
 use crate::kit::Clock;
 use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
-use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
+use crate::part_store::DynAccessPolicy;
 use crate::part_store::Holding;
 use crate::part_store::Judge;
 use crate::part_store::LeafPage;
@@ -36,6 +36,7 @@ use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::PolicyChange;
+use crate::part_store::downcast_policy;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
 use crate::rev::Page;
@@ -59,6 +60,20 @@ pub use access::MemoryAccessRows;
 
 /// The state a policy judges in: what the memory store is about to read, under its lock.
 pub struct MemoryRead<'a>(&'a State);
+
+/// A namespace's policy as the memory store holds it: of any type that judges in a
+/// [`MemoryRead`], shared.
+pub type MemoryPolicy = Arc<dyn for<'a> DynAccessPolicy<MemoryRead<'a>>>;
+
+/// A principal's judge of `policy` over `view`: the registered policy judges in a [`MemoryRead`]
+/// of any lifetime, and the judge fixes the one of this read.
+fn judge<'v, 's>(
+    policy: &'v dyn for<'b> DynAccessPolicy<MemoryRead<'b>>,
+    view: &'v MemoryRead<'s>,
+    principal: &'v PeerKey,
+) -> Judge<'v, dyn DynAccessPolicy<MemoryRead<'s>> + 'v, MemoryRead<'s>> {
+    Judge::new(policy, view, principal)
+}
 
 impl MemoryRead<'_> {
     /// Whether the store knows the part: a member row or a grant created it.
@@ -157,13 +172,13 @@ struct Shared {
 /// The in-memory part store: a set of [namespaces](Namespace), each with its policy `P`
 /// ([`MemoryAccessRows`] unless the embedder plugs in another). Clones share the store. Its
 /// parts are read and written through a [handle](Self::ns) on one namespace.
-pub struct MemoryPartStore<P = MemoryAccessRows> {
+pub struct MemoryPartStore {
     shared: Shared,
     /// Each namespace's policy; `None` for a local-only namespace.
-    policies: Arc<BTreeMap<Namespace, Option<Arc<P>>>>,
+    policies: Arc<BTreeMap<Namespace, Option<MemoryPolicy>>>,
 }
 
-impl<P> Clone for MemoryPartStore<P> {
+impl Clone for MemoryPartStore {
     fn clone(&self) -> Self {
         Self {
             shared: self.shared.clone(),
@@ -178,14 +193,14 @@ impl<P> Clone for MemoryPartStore<P> {
 ///
 /// The handle [`MemoryPartStore::serve`] answers for a name the store does not hold serves
 /// refusals only and holds no namespace: using its other traits panics.
-pub struct NamespacedMemoryStore<P = MemoryAccessRows> {
-    store: MemoryPartStore<P>,
+pub struct NamespacedMemoryStore {
+    store: MemoryPartStore,
     space: Arc<Space>,
     /// `None` for a local-only namespace and for a refusing handle: nothing is asked.
-    policy: Option<Arc<P>>,
+    policy: Option<MemoryPolicy>,
 }
 
-impl<P> Clone for NamespacedMemoryStore<P> {
+impl Clone for NamespacedMemoryStore {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -222,7 +237,7 @@ pub struct MemoryPartTx {
     told: Vec<(Namespace, PolicyChange)>,
 }
 
-impl<P> MemoryPartStore<P> {
+impl MemoryPartStore {
     /// A store holding `namespaces`, each with its policy or local-only. Its long-poll hubs read
     /// `clock`. `mints` is where generations come from: `None` mints random ones, as every real
     /// store must (no two lives of a part may share one), `Some` counts up from a counter the
@@ -231,14 +246,14 @@ impl<P> MemoryPartStore<P> {
     pub fn new(
         clock: Clock,
         mints: Option<Arc<std::sync::atomic::AtomicU64>>,
-        namespaces: impl IntoIterator<Item = (Namespace, Holding<P>)>,
+        namespaces: impl IntoIterator<Item = (Namespace, Holding<MemoryPolicy>)>,
     ) -> Self {
         let (mut states, mut spaces, mut policies) =
             (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         for (name, holding) in namespaces {
             let served = matches!(holding, Holding::Served(_));
             let policy = match holding {
-                Holding::Served(policy) => Some(Arc::new(policy)),
+                Holding::Served(policy) => Some(policy),
                 Holding::LocalOnly => None,
             };
             assert!(
@@ -277,14 +292,14 @@ impl<P> MemoryPartStore<P> {
 
     /// A store holding `namespaces`, its long-polls running on the wall clock and its generations
     /// random.
-    pub fn open(namespaces: impl IntoIterator<Item = (Namespace, Holding<P>)>) -> Self {
+    pub fn open(namespaces: impl IntoIterator<Item = (Namespace, Holding<MemoryPolicy>)>) -> Self {
         Self::new(Arc::new(crate::kit::Instant::now), None, namespaces)
     }
 
     /// The handle on `namespace`. A namespace the store does not hold is a programming error: the
     /// embedder names its own namespaces. A name from a remote request goes through
     /// [`PartStoreHost::serve`] instead.
-    pub fn ns(&self, namespace: &Namespace) -> NamespacedMemoryStore<P> {
+    pub fn ns(&self, namespace: &Namespace) -> NamespacedMemoryStore {
         let space = self
             .shared
             .spaces
@@ -313,7 +328,7 @@ impl MemoryPartStore {
     pub fn served(namespaces: impl IntoIterator<Item = Namespace>) -> Self {
         Self::open(namespaces.into_iter().map(|name| {
             let rows = MemoryAccessRows::new(name.clone());
-            (name, Holding::Served(rows))
+            (name, Holding::Served(Arc::new(rows) as MemoryPolicy))
         }))
     }
 
@@ -363,7 +378,14 @@ impl MemoryPartStore {
                     .map(|(name, policy)| {
                         (
                             name.clone(),
-                            policy.as_ref().map(|policy| Arc::new(policy.snapshot())),
+                            policy.as_ref().map(|policy| {
+                                // The store owns the stock rows and copies them. Any other policy's source of
+                                // truth is the embedder's, so the copy shares it.
+                                match downcast_policy::<_, MemoryAccessRows>(&**policy) {
+                                    Some(rows) => Arc::new(rows.snapshot()) as MemoryPolicy,
+                                    None => Arc::clone(policy),
+                                }
+                            }),
                         )
                     })
                     .collect(),
@@ -379,10 +401,12 @@ impl NamespacedMemoryStore {
     }
 }
 
-impl<P> NamespacedMemoryStore<P> {
+impl NamespacedMemoryStore {
     /// The namespace's access policy; `None` for a local-only namespace, which has none.
-    pub fn policy(&self) -> Option<&P> {
-        self.policy.as_deref()
+    pub fn policy<T: 'static>(&self) -> Option<&T> {
+        self.policy
+            .as_deref()
+            .and_then(|policy| downcast_policy(policy))
     }
 
     /// The namespace this handle is on.
@@ -422,7 +446,7 @@ impl<P> NamespacedMemoryStore<P> {
 
     /// Whether this handle asks `policy` for a serving read: not when it is local-only, which the
     /// store refuses itself.
-    fn serving(&self) -> Option<&P> {
+    fn serving(&self) -> Option<&(dyn for<'a> DynAccessPolicy<MemoryRead<'a>> + 'static)> {
         if self.space.served {
             self.policy.as_deref()
         } else {
@@ -431,12 +455,10 @@ impl<P> NamespacedMemoryStore<P> {
     }
 }
 
-impl<P: Send + Sync + 'static + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreHost
-    for MemoryPartStore<P>
-{
-    type Serve = NamespacedMemoryStore<P>;
+impl PartStoreHost for MemoryPartStore {
+    type Serve = NamespacedMemoryStore;
 
-    fn serve(&self, namespace: &Namespace) -> NamespacedMemoryStore<P> {
+    fn serve(&self, namespace: &Namespace) -> NamespacedMemoryStore {
         match self.shared.spaces.get(namespace) {
             Some(_) => self.ns(namespace),
             None => NamespacedMemoryStore {
@@ -603,7 +625,7 @@ impl State {
 
 // Every operation is one synchronous critical section, so the memory store does its work when
 // called and hands back a ready future. Staging only records the batch.
-impl<P: Send + Sync> PartStoreWrite for NamespacedMemoryStore<P> {
+impl PartStoreWrite for NamespacedMemoryStore {
     type Tx = MemoryPartTx;
 
     fn ensure_parts(
@@ -687,7 +709,7 @@ impl<P: Send + Sync> PartStoreWrite for NamespacedMemoryStore<P> {
     }
 }
 
-impl<P: Send + Sync> PartStoreRead for NamespacedMemoryStore<P> {
+impl PartStoreRead for NamespacedMemoryStore {
     fn obj_states(
         &self,
         objs: &[ObjKey],
@@ -722,7 +744,7 @@ impl<P: Send + Sync> PartStoreRead for NamespacedMemoryStore<P> {
     }
 }
 
-impl<P: Send + Sync> RevSource for NamespacedMemoryStore<P> {
+impl RevSource for NamespacedMemoryStore {
     type Key = LogKey;
     type Value = LogEntry;
     type Selector = LogSelector;
@@ -762,9 +784,7 @@ impl<P: Send + Sync> RevSource for NamespacedMemoryStore<P> {
     }
 }
 
-impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
-    for NamespacedMemoryStore<P>
-{
+impl PartStoreServe for NamespacedMemoryStore {
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send {
         std::future::ready(Ok(self.latest()))
     }
@@ -796,7 +816,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
         };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(policy, &view, principal);
+            let mut judge = judge(policy, &view, principal);
             state.read_authorized(&mut judge, routes, after, until, limits, page)
         }))
     }
@@ -811,7 +831,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
         };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(policy, &view, principal);
+            let mut judge = judge(policy, &view, principal);
             parts
                 .iter()
                 .map(|(part, since)| {
@@ -833,7 +853,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
         };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(policy, &view, principal);
+            let mut judge = judge(policy, &view, principal);
             objs.iter()
                 .map(|obj| state.readable_obj_state(&mut judge, obj))
                 .collect()
@@ -854,7 +874,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
         };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(policy, &view, principal);
+            let mut judge = judge(policy, &view, principal);
             Ok(judge
                 .grants_now(part)?
                 .then(|| state.bucket_list(part, from, to_level, since, limit)))
@@ -875,7 +895,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
         };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(policy, &view, principal);
+            let mut judge = judge(policy, &view, principal);
             Ok(judge.grants_now(part)?.then(|| {
                 bucks
                     .iter()

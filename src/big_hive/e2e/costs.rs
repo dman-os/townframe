@@ -644,7 +644,12 @@ async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
     let x = db.begin_read().await.unwrap();
     let heads = site.hive.automerge_heads_part_store();
     let mut rows = 0;
-    for namespace in [heads.docs(), heads.clone(), heads.access()] {
+    for namespace in [
+        heads.docs(),
+        heads.clone(),
+        heads.access(),
+        heads.arrivals(),
+    ] {
         rows += crate::sqlite::queries::members_restamped_since(&x, namespace.namespace_id(), rev)
             .await
             .unwrap();

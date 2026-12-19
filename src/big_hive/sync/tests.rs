@@ -89,7 +89,6 @@ use crate::executor::suite::file_db;
 use crate::executor::suite::frontier_obj;
 use big_automata_rpc_core::PartKey;
 
-use crate::GroupPartPolicy;
 use crate::HIVE_DOCS;
 use crate::HivePartStore;
 use crate::declared::PartitionState;
@@ -252,10 +251,10 @@ impl Pull for Probe {
 
 /// A hive's serving half, which a peer's driver calls in process: the real responders over the
 /// hive's part store.
-type Serving = InProcessServer<SqlitePartStore<Database, GroupPartPolicy>, RuntimeTimer>;
+type Serving = InProcessServer<SqlitePartStore<Database>, RuntimeTimer>;
 
 /// A driver's connection to a hive's serving half.
-type Wire = InProcessClient<SqlitePartStore<Database, GroupPartPolicy>, RuntimeTimer>;
+type Wire = InProcessClient<SqlitePartStore<Database>, RuntimeTimer>;
 
 type SessionOf = fn(&PeerKey) -> Option<Session>;
 type HiveBackend = HiveSync<Probe, Docs, Rounds>;
