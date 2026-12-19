@@ -554,6 +554,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             generation: 1,
             actor: automerge::ActorId::from(vec![1]),
             readable: true,
+            heads: true,
             known_rev: 1,
             frontier_rev: 0,
         },
@@ -867,4 +868,75 @@ fn law_10_a_write_at_heads_is_built_on_them_and_lands_beside_what_came_after() {
     assert_eq!(sim.live(0), Some(keys(&["l1", "l2"])));
     assert_eq!(sim.world.visible(0), keys(&["l1", "l2"]));
     sim.quiesce();
+}
+
+/// The heads scope ([`crate::scope`]), at the machine. Out of it a document owes no frontier: it
+/// is not hydrated for one (law 1 of the scope), and one that runs for a handle or an interest
+/// publishes none (law 2), though its tree is ahead of its frontier. Back in, it catches up as
+/// any stale document does (law 3).
+#[test]
+fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes_none() {
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+
+    let mut doc = Document::<()>::new(
+        Config::default(),
+        Start {
+            generation: 1,
+            actor: automerge::ActorId::from(vec![1]),
+            readable: true,
+            heads: false,
+            known_rev: 1,
+            frontier_rev: 0,
+        },
+    );
+    let now = web_time::Instant::now();
+    let mut out = vec![];
+    doc.flush(now, &mut out);
+    assert!(
+        out.is_empty(),
+        "nothing hydrates a document for heads it does not owe: {out:?}"
+    );
+    assert!(!doc.catching_up(), "it owes the Hub no catch-up");
+
+    // somebody holds it: it hydrates for them, and is still not published
+    doc.interest_acquired();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("an interest hydrates it: {out:?}");
+    };
+    doc.hydrated(
+        call,
+        Outcome::Done(Materialized {
+            changes: vec![],
+            bundles: vec![],
+            rev: 1,
+            frontier_rev: 0,
+            blocked: vec![],
+            withheld: false,
+        }),
+    );
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        !out.iter()
+            .any(|command| matches!(command, Command::PublishFrontier { .. })),
+        "a document out of the scope publishes no frontier: {out:?}"
+    );
+    assert!(!doc.catching_up());
+
+    // the scope takes it in: it catches up and publishes
+    doc.heads_moved(true);
+    assert!(doc.catching_up());
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        out.iter()
+            .any(|command| matches!(command, Command::PublishFrontier { .. })),
+        "a document in the scope publishes its stale frontier: {out:?}"
+    );
 }

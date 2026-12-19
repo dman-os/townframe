@@ -87,6 +87,18 @@ pub(crate) async fn peer() -> Peer {
     peer_with(MemorySigner::generate(&mut OsRng)).await
 }
 
+/// What `from` would send `to` of everything `to` may see, taken in by `to`.
+pub(crate) async fn sync(from: &Peer, to: &Peer) {
+    let events = from
+        .events_for_agent(to.id())
+        .await
+        .expect("the peer serves its events");
+    let pending = to
+        .ingest_unsorted_static_events(events.into_values().map(StaticEvent::from).collect())
+        .await;
+    assert!(pending.is_empty(), "everything served applies: {pending:?}");
+}
+
 /// The events that introduce `peer`: its prekey operations.
 pub(crate) async fn introduction(peer: &Peer) -> Vec<StaticEvent<Ref>> {
     peer.identity()
@@ -231,6 +243,7 @@ impl<D: SqliteDb> World<D> {
             Arc::new(|| OsRng),
             partitions(),
             64,
+            crate::scope::ScopeWatch::default(),
         ))
     }
 
@@ -244,10 +257,8 @@ impl<D: SqliteDb> World<D> {
         self.us.into()
     }
 
-    /// A peer founds a document, knowing us but not having made us a member: nothing of it is
-    /// ours to see yet ([`Scene::events`] is empty; [`World::grant`] and [`World::events_for_us`] are what a grant does and sends).
-    pub(crate) async fn unshared(&self) -> Scene {
-        let founder = peer().await;
+    /// `peer` learns our prekeys, so that it can add us to a document.
+    pub(crate) async fn introduce_us_to(&self, peer: &Peer) {
         let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), self.us, kek());
         let reader = self.db.begin_read().await.unwrap();
         let ours = store
@@ -257,8 +268,15 @@ impl<D: SqliteDb> World<D> {
             .unwrap();
         D::end_read(reader).await.unwrap();
         for op in &ours {
-            founder.receive_prekey_op(op).await.unwrap();
+            peer.receive_prekey_op(op).await.unwrap();
         }
+    }
+
+    /// A peer founds a document, knowing us but not having made us a member: nothing of it is
+    /// ours to see yet ([`Scene::events`] is empty; [`World::grant`] and [`World::events_for_us`] are what a grant does and sends).
+    pub(crate) async fn unshared(&self) -> Scene {
+        let founder = peer().await;
+        self.introduce_us_to(&founder).await;
         let doc = founder
             .generate_doc(vec![], nonempty![[0; 32]])
             .await
@@ -408,6 +426,14 @@ impl crate::cipher::Cipher for Mine {
         sealed: Vec<crate::cipher::Sealed>,
     ) -> Result<Vec<crate::cipher::Opened>, crate::cipher::Refused> {
         self.handle.decrypt(doc, sealed).await
+    }
+
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
+    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+        self.handle.checkpoint(doc, heads).await
     }
 }
 

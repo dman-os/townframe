@@ -114,6 +114,12 @@ impl From<LockedError> for AccessError {
 #[derive(Debug, Clone, Default)]
 pub struct Sessions {
     ids: Arc<AtomicU64>,
+    /// Written by the node's loop (a connection made or ended) and read from the subduction
+    /// protocol's own tasks, through [`Access`] (which peer a session is, whose card to hold),
+    /// and from the node's standing reads: the loop is not the only reader, so the table is shared.
+    /// Every use is a few non-await statements over plain maps, so a `std` mutex. (The old
+    /// runtime shared its per-peer connection tables the same way,
+    /// `big_repo/runtime2/native.rs:1600-1620`.)
     inner: Arc<Mutex<SessionTable>>,
 }
 

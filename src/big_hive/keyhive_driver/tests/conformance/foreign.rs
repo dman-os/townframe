@@ -65,6 +65,10 @@ enum Fo {
     /// derive: one concurrent with the node's grant, which the invitation does not cover. Its
     /// key is reachable only through a later change that names it.
     WriteConcurrent,
+    /// The peer writes a checkpoint of changes `over`: a commit whose parents are those changes,
+    /// whose plaintext is the marker no change has (what an editor holding them writes when a
+    /// member cannot derive their epoch).
+    Checkpoint { over: Vec<usize> },
     /// The peer makes the node a member of the document (it can write).
     Grant,
     /// The peer takes the node's standing away.
@@ -151,6 +155,19 @@ impl History {
         self.plains.push(plain.clone());
         plain
     }
+
+    /// A checkpoint of changes `over`, numbered like a change (its state is the empty document:
+    /// nothing is made on top of a checkpoint).
+    fn checkpoint(&mut self, over: &[usize]) -> Plain {
+        let covered = over
+            .iter()
+            .map(|change| self.plains[*change].head)
+            .collect();
+        let plain = crate::cipher::checkpoint_of(&BTreeSet::from([[0xc0; 32]]), covered);
+        self.states.push(automerge::AutoCommit::new());
+        self.plains.push(plain.clone());
+        plain
+    }
 }
 
 /// Run `script` on `stage`, answering what each step said.
@@ -169,6 +186,11 @@ async fn play<S: Stage>(stage: &mut S, script: &[Fo]) -> Vec<Said> {
             Fo::WriteConcurrent => {
                 let plain = history.make(&[]);
                 sealed.push(Some(stage.write(&plain, true).await));
+                Said::Done
+            }
+            Fo::Checkpoint { over } => {
+                let plain = history.checkpoint(over);
+                sealed.push(Some(stage.write(&plain, false).await));
                 Said::Done
             }
             Fo::Grant => {
@@ -622,12 +644,36 @@ async fn old_content_opens_alone_once_its_key_was_learned_even_after_a_reload() 
     );
 }
 
-/// With no descendant the node ever read, content under an epoch it cannot derive stays closed,
-/// and a write on it is refused: its key is not held.
-///
-/// GAP4 (docs/scratch/big-hive-known-problems.md, P4): such content cannot be opened without a
-/// descendant that names it, until the causal checkpoint on the write path is built. The closed
-/// answer below is what is expected today; once GAP4 is closed it becomes `Some(true)`.
+/// GAP4 closed (docs/scratch/big-hive-known-problems.md, P4): content under an epoch the node
+/// cannot derive, with no descendant, opens once an editor who holds it writes a checkpoint of it
+/// (a commit whose parent it is and whose envelope carries its key): read together, or after, the
+/// content opens, and the key it learned lets a write name it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_checkpoint_of_the_old_content_opens_it_though_nothing_descends_from_it() {
+    let said = both(&[
+        Fo::WriteConcurrent,
+        Fo::Grant,
+        Fo::Checkpoint { over: vec![0] },
+        Fo::Deliver,
+        decrypt(&[0]),
+        decrypt(&[1, 0]),
+        decrypt(&[0]),
+        prepare(&[0]),
+    ])
+    .await;
+    assert_eq!(
+        said[4],
+        Said::Opened(vec![None]),
+        "alone, before the checkpoint is read"
+    );
+    assert_eq!(said[5], Said::Opened(vec![Some(true), Some(true)]));
+    assert_eq!(said[6], Said::Opened(vec![Some(true)]), "learned");
+    assert_eq!(said[7], Said::Prepared(true));
+}
+
+/// With no descendant and no checkpoint (no editor that holds the content has written one), content
+/// under an epoch the node cannot derive stays closed, and a write on it is refused: its key is
+/// not held.
 #[tokio::test(flavor = "current_thread")]
 async fn without_any_descendant_the_old_content_stays_closed_and_unlearned() {
     let said = both(&[
@@ -639,7 +685,6 @@ async fn without_any_descendant_the_old_content_stays_closed_and_unlearned() {
         prepare(&[0]),
     ])
     .await;
-    // GAP4-pending: Some(true) once the causal checkpoint is built
     assert_eq!(said[4], Said::Opened(vec![None]));
     assert_eq!(said[5], Said::Prepared(false));
 }

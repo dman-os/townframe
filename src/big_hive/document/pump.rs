@@ -70,10 +70,10 @@ impl<O> Document<O> {
             return false;
         }
         match &self.phase {
-            Phase::Cold => self.known_rev > self.frontier_rev,
+            Phase::Cold => self.publishes && self.known_rev > self.frontier_rev,
             Phase::Live(live) => match live.remote {
                 Remote::Behind | Remote::Applying { .. } => true,
-                Remote::UpToDate => matches!(self.frontier, Frontier::Stale),
+                Remote::UpToDate => self.publishes && matches!(self.frontier, Frontier::Stale),
                 Remote::Blocked { .. } => false,
             },
             Phase::Hydrating { .. } => true,
@@ -127,7 +127,7 @@ impl<O> Document<O> {
                 || self.interest > 0
                 || !self.queue.is_empty()
                 || !self.reads.is_empty()
-                || self.known_rev > self.frontier_rev)
+                || (self.publishes && self.known_rev > self.frontier_rev))
     }
 
     fn pump(&mut self) {
@@ -313,7 +313,7 @@ impl<O> Document<O> {
             return self.start_write();
         }
         let idle = (!writing && self.queue.is_empty()) || publish_while_writing;
-        if idle && up_to_date && stale && !publishing && !self.backing_off() {
+        if idle && up_to_date && stale && self.publishes && !publishing && !self.backing_off() {
             self.start_publish();
         }
         false
@@ -581,11 +581,13 @@ impl<O> Document<O> {
                 (drafts, None)
             }
         };
-        // A document that is behind or blocked has heads that are not the heads at a revision.
-        let frontier = matches!(live.remote, Remote::UpToDate).then(|| FrontierRow {
-            heads: live.doc.get_heads(),
-            if_prior_rev: live.applied_rev,
-        });
+        // A document that is behind or blocked has heads that are not the heads at a revision,
+        // and one out of the heads scope publishes none, in its commits as anywhere.
+        let frontier =
+            (self.publishes && matches!(live.remote, Remote::UpToDate)).then(|| FrontierRow {
+                heads: live.doc.get_heads(),
+                if_prior_rev: live.applied_rev,
+            });
         Ok(Drafted {
             drafts,
             frontier,

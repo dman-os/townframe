@@ -31,6 +31,7 @@ use super::world::introduction;
 use super::world::kek;
 use super::world::peer;
 use super::world::quick;
+use super::world::sync;
 use crate::cipher::Cipher;
 use crate::cipher::Kind;
 use crate::cipher::Opened;
@@ -45,7 +46,9 @@ use crate::executor::Verdict;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Ref;
+use crate::keyhive_driver::hive::ops::uncovered_heads;
 use crate::sedimentree::SedimentreeStore;
+use sedimentree_core::loose_commit::id::CommitId;
 
 const SOURCE: u64 = 7;
 
@@ -294,6 +297,154 @@ async fn concurrent_epoch_pair(world: &World<Database>) -> (Scene, Plain, Plain,
         ..scene
     };
     (scene, a, b, sealed_a, sealed_b)
+}
+
+/// GAP4 on real keyhive: a head nothing descends from, under an epoch we cannot derive. An editor
+/// rotates and writes while the founder grants us, neither having seen the other: the editor's
+/// update is concurrent with our add, which wraps only what the founder could derive. We cannot
+/// open the head, and the operation graph says a checkpoint is due ([`uncovered_heads`]). The
+/// editor, who holds both, writes one: its write rotates under an update after both, which wraps
+/// the earlier secret for every member of the tree, us included, and its envelope names the head
+/// as a predecessor and carries its key. After it the graph says nothing is due, and the head
+/// opens, alone and with the checkpoint.
+#[tokio::test]
+async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_writes() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.unshared().await;
+    let editor = peer().await;
+    for event in introduction(&editor).await {
+        scene.founder.receive_static_event(event).await.unwrap();
+    }
+    scene
+        .founder
+        .add_member(editor.id(), scene.doc, Power::Edit)
+        .await
+        .expect("the founder adds the editor");
+    world.introduce_us_to(&editor).await;
+    sync(&scene.founder, &editor).await;
+    // concurrent: the grant of us, the editor's rotation and its write under it (a write rotates
+    // when its author cannot derive the current root secret; the editor, added with an
+    // invitation, can, so the rotation is forced)
+    world.grant(&scene, Power::Read).await;
+    editor
+        .force_pcs_update(scene.doc)
+        .await
+        .expect("the editor rotates its key");
+    let a = Author::new().change("a");
+    let (written, _) = editor
+        .try_encrypt_content_keyed(scene.doc, a.head.as_bytes(), &[], &a.bytes)
+        .await
+        .expect("the editor writes");
+    let origin: [u8; 32] = *written
+        .encrypted_content()
+        .group_secret_origin_hash
+        .raw
+        .as_bytes();
+    let sealed_a = Sealed {
+        kind: Kind::Commit,
+        head: a.head,
+        parents: a.parents.clone(),
+        blob: written.encrypted_content().encode().into_bytes(),
+    };
+    sync(&editor, &scene.founder).await;
+    sync(&scene.founder, &editor).await;
+    let ops = editor
+        .cgka_ops_for_doc(&scene.doc)
+        .await
+        .expect("the editor holds the document's operations");
+    assert_eq!(
+        uncovered_heads(&ops, &[(a.head, origin)]),
+        BTreeSet::from([a.head]),
+        "our add is concurrent with the head's update, and no update follows both"
+    );
+    let scene = Scene {
+        events: world.events_for_us(&scene).await,
+        ..scene
+    };
+    let (closed, due) = driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        let closed = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
+        (
+            closed,
+            handle
+                .checkpoint(DOC, vec![(a.head, sealed_a.blob.clone())])
+                .await,
+        )
+    })
+    .await
+    .0;
+    // the cipher answers the same from our own graph: a checkpoint covering the head, a commit
+    // whose id says so and whose parent is the head (we are a reader and cannot write it)
+    let due = due.unwrap().expect("a checkpoint is due");
+    assert_eq!(due.parents, BTreeSet::from([a.head]));
+    assert!(due.head.as_bytes().starts_with(b"ckpt"));
+    assert_eq!(due.bytes, crate::cipher::CHECKPOINT);
+    assert_eq!(
+        closed,
+        Ok(vec![Opened::NoKey]),
+        "closed: nothing descends from the head, and the group cannot derive its epoch"
+    );
+
+    // the editor's checkpoint, under the epoch that follows
+    let marker = CommitId::new([0xcc; 32]);
+    let sealed_marker = Sealed {
+        kind: Kind::Commit,
+        head: marker,
+        parents: BTreeSet::from([a.head]),
+        blob: editor
+            .try_encrypt_content(
+                scene.doc,
+                marker.as_bytes(),
+                &[*a.head.as_bytes()],
+                b"checkpoint",
+            )
+            .await
+            .expect("the editor holds the head's key and the epoch")
+            .encrypted_content()
+            .encode()
+            .into_bytes(),
+    };
+    sync(&editor, &scene.founder).await;
+    let ops = editor
+        .cgka_ops_for_doc(&scene.doc)
+        .await
+        .expect("the editor holds the document's operations");
+    assert_eq!(
+        uncovered_heads(&ops, &[(a.head, origin)]),
+        BTreeSet::new(),
+        "the checkpoint's rotation follows both: nothing is due any more"
+    );
+    let later = world.events_for_us(&scene).await;
+    let (alone, with_marker) = driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, scene.doc).await;
+        handle.ingest(SOURCE, &later).await.unwrap();
+        assert_eq!(
+            handle
+                .checkpoint(DOC, vec![(a.head, sealed_a.blob.clone())])
+                .await,
+            Ok(None),
+            "nothing is due once an update follows both"
+        );
+        let alone = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
+        let with_marker = handle
+            .decrypt(DOC, vec![sealed_a.clone(), sealed_marker.clone()])
+            .await;
+        (alone, with_marker)
+    })
+    .await
+    .0;
+    assert_eq!(
+        alone,
+        Ok(vec![Opened::Plain(a.bytes.clone())]),
+        "the update the checkpoint wrote wraps the head's secret for us"
+    );
+    assert_eq!(
+        with_marker,
+        Ok(vec![
+            Opened::Plain(a.bytes.clone()),
+            Opened::Plain(b"checkpoint".to_vec())
+        ])
+    );
 }
 
 /// The descendant is opened in a batch of its own, and the ancestor arrives in a later one: the

@@ -70,6 +70,10 @@ pub struct Generation {
 /// Minimized trees by id, each at the `rev` it was built at.
 pub(super) struct Cache {
     capacity: usize,
+    /// A cache shared by every clone of the store, which concurrent reads and the executor's
+    /// commits all consult: a plain LRU-by-insertion map and an epoch, touched for a few
+    /// non-await statements, so a `std` mutex. The old runtime's ciphertext cache was the same
+    /// kind of thing, a `std::sync::Mutex<HashMap>` (`big_repo/runtime2/native.rs:164`).
     state: Mutex<CacheState>,
 }
 

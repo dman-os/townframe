@@ -12,6 +12,7 @@ use automerge::transaction::Transactable;
 use keyline::power::Power;
 use subduction_core::connection::test_utils::ChannelTransport;
 
+use super::Cuttable;
 use super::Pair;
 use crate::SyncDocError;
 use crate::SyncDocReceipt;
@@ -196,6 +197,58 @@ async fn dial(pair: &Pair) -> (crate::Connection, crate::Connection) {
             .accept(theirs, Client::to(a.node(), b.local_peer_id()))
     );
     (dialed.expect("a dials b"), accepted.expect("b accepts"))
+}
+
+/// A connect whose caller drops it after the node's loop was asked to make the connection, and
+/// before the answer: the loop makes it whole (a connection is never half made, as it was when
+/// the registration was a lock the dropped future held) and, with nobody to hold it, closes it.
+/// The old runtime's hub loop made and ended connections the same way, one event at a time
+/// (`ConnEstablished` and `close_connection_async`, `big_repo/runtime2/hub.rs:1702`).
+#[tokio::test]
+async fn a_connect_dropped_while_the_node_makes_it_leaves_no_connection() {
+    let pair = Pair::open().await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = Cuttable::pair();
+    let mut connect = Some(Box::pin(a.node().connect(
+        ours.clone(),
+        Client::to(b.node(), a.local_peer_id()),
+        b.local_peer_id(),
+    )));
+    // Polled by hand and dropped in the very poll that asks the node's loop, which runs only
+    // when this task yields (the runtime is single-threaded), so the loop finds nobody waiting.
+    let dropped = std::future::poll_fn(|cx| {
+        let pending = connect.as_mut().expect("dropped once");
+        assert!(
+            pending.as_mut().poll(cx).is_pending(),
+            "the connect cannot answer before the loop runs"
+        );
+        if a.node().commands_queued() > 0 {
+            connect = None;
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    });
+    let ((), accepted) = tokio::join!(
+        dropped,
+        b.node()
+            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
+    );
+    accepted.expect("b accepts the peer that dialed");
+    // every command sent before this is applied, the connect's among them
+    a.node().settled().await;
+
+    assert!(
+        !a.node().has_session(b.local_peer_id()),
+        "nobody holds the connection, so the node ended it"
+    );
+    assert!(
+        ours.is_cut(),
+        "the node made the connection and then disconnected its transport"
+    );
+
+    drop(connect);
+    pair.close().await;
 }
 
 /// A peer's second connection that lands before the first one's end is reported **replaces** it

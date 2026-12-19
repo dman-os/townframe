@@ -261,6 +261,7 @@ impl Rig {
                 generation: 1,
                 actor: ActorId::from(vec![0xa0, 0]),
                 readable: true,
+                heads: true,
                 known_rev: 0,
                 frontier_rev: 0,
             },

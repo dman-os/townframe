@@ -215,6 +215,14 @@ impl<C: Cipher> Cipher for Watched<C> {
         self.opened.lock().unwrap().push((doc, sealed.len()));
         self.inner.decrypt(doc, sealed).await
     }
+
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
+    ) -> Result<Option<Plain>, Refused> {
+        self.inner.checkpoint(doc, heads).await
+    }
 }
 
 /// A change another node made on a document of its own, encrypted by `cipher` and committed to

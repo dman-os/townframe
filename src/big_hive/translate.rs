@@ -452,6 +452,47 @@ pub(crate) async fn encrypt<C: Cipher>(
     }
 }
 
+/// Encrypt a checkpoint ([`crate::cipher::checkpoint_of`]) as a batch of one, for a commit of its
+/// own: it is no change of the document, so it goes through no machine (see the
+/// [document driver](crate::document::driver)). [`Outcome::Denied`] if keyhive refuses the write
+/// (a reader cannot write one), [`Outcome::Failed`] if it covers more heads than a commit can
+/// name parents.
+pub(crate) async fn checkpoint<C: Cipher>(
+    cipher: &C,
+    doc: DocId,
+    plain: Plain,
+) -> Outcome<(EncryptedBatch, Box<Extras>)> {
+    let (head, parents) = (plain.head, plain.parents.clone());
+    if parents.len() > MAX_PARENTS {
+        tracing::warn!(
+            doc,
+            covered = parents.len(),
+            "a checkpoint covers too many heads"
+        );
+        return Outcome::Failed;
+    }
+    match cipher.prepare_encrypt(doc, vec![plain]).await {
+        Err(Refused) => Outcome::Denied,
+        Ok(prepared) => Outcome::Done((
+            EncryptedBatch {
+                token: prepared.token,
+                ciphertexts: prepared.ciphertexts,
+                fragments: prepared.fragments,
+                epoch: prepared.epoch,
+            },
+            Box::new(Extras {
+                items: vec![ItemExtras {
+                    head,
+                    parents,
+                    pcs_update_hash: prepared.pcs_update_hashes[0],
+                    fragment: None,
+                }],
+                rows: prepared.rows,
+            }),
+        )),
+    }
+}
+
 /// What a commit's verdict means to the machines: what each document's tree reported, or stale.
 pub(crate) fn landed(verdict: Result<Verdict, CommitFailed>) -> Outcome<Vec<(DocId, Landed)>> {
     match verdict {
@@ -503,6 +544,9 @@ pub(crate) fn materialize(
         };
         delivered.push(*id);
         match id.kind {
+            // a checkpoint is delivered (the driver does not read it again) and is no change:
+            // Automerge never sees it
+            Kind::Commit if bytes == crate::cipher::CHECKPOINT => {}
             Kind::Commit => match Change::from_bytes(bytes) {
                 Ok(change) => changes.push(change),
                 Err(_) => skipped.push(*id),

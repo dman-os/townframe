@@ -366,6 +366,14 @@ impl Backend for Faulty {
         self.inner.tree_rev(doc).await
     }
 
+    async fn align_heads(&self, docs: &[DocId]) {
+        self.inner.align_heads(docs).await;
+    }
+
+    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, Vec<u8>)> {
+        self.inner.tree_heads(doc).await
+    }
+
     async fn rejudge_covering(&self, docs: &[DocId]) {
         self.inner.rejudge_covering(docs).await;
     }
@@ -441,6 +449,8 @@ pub(crate) struct FakeCipher {
     /// Documents this instance holds no definition of (keyhive has never been sent a membership
     /// that makes the node a member): it refuses to open or write anything of them.
     pub unknown: Mutex<BTreeSet<DocId>>,
+    /// Documents due a checkpoint (the fake has no CGKA graph to ask).
+    pub due: Mutex<BTreeSet<DocId>>,
     /// Documents whose next preparation is followed by a membership change before it is
     /// returned, so the epoch it reports is stale by the time it commits.
     bump: Mutex<VecDeque<DocId>>,
@@ -524,6 +534,7 @@ impl FakeCipher {
             withheld_commits: Mutex::default(),
             revoked: Mutex::default(),
             unknown: Mutex::default(),
+            due: Mutex::default(),
             bump: Mutex::default(),
         }
     }
@@ -656,6 +667,15 @@ impl FakeCipher {
     /// The caller's side of the contract: `bytes` is one automerge change in chunk form, `head`
     /// is its hash and `parents` are its dependencies.
     fn check_plain(head: CommitId, parents: &BTreeSet<CommitId>, bytes: &[u8]) {
+        if bytes == crate::cipher::CHECKPOINT {
+            // a checkpoint is no change: its id is a hash of the group's epoch and what it
+            // covers, with the prefix that keeps it at depth zero
+            assert!(
+                head.as_bytes().starts_with(b"ckpt"),
+                "a checkpoint's id has its prefix"
+            );
+            return;
+        }
         let mut change = automerge::Change::from_bytes(bytes.to_vec())
             .expect("the bytes are exactly one automerge change");
         assert_eq!(
@@ -827,6 +847,21 @@ impl Cipher for FakeCipher {
                 });
             }
         }
+    }
+
+    /// Due when a test says so ([`FakeCipher::due`]): the fake has no CGKA graph for the rule to
+    /// read. It covers every head it is given.
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(CommitId, Vec<u8>)>,
+    ) -> Result<Option<Plain>, Refused> {
+        if !self.due.lock().unwrap().contains(&doc) {
+            return Ok(None);
+        }
+        let covered: BTreeSet<CommitId> = heads.into_iter().map(|(head, _)| head).collect();
+        let epoch = BTreeSet::from([[doc as u8; 32]]);
+        Ok(Some(crate::cipher::checkpoint_of(&epoch, covered)))
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
@@ -1108,6 +1143,7 @@ impl<C: Cipher + 'static> World<C> {
                 generation: self.generation,
                 actor: ActorId::random(),
                 readable: true,
+                heads: true,
                 known_rev,
                 frontier_rev,
             },
@@ -1274,10 +1310,13 @@ impl<C: Cipher + 'static> World<C> {
             .fragments()
             .map(|fragment| fragment.head())
             .collect();
+        // (a checkpoint is no change of the DAG: the driver commits one when a member cannot
+        // derive a head's epoch, which a generated membership change can bring about)
         let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
             .commits(doc)
             .await
             .iter()
+            .filter(|commit| !commit.payload().head().as_bytes().starts_with(b"ckpt"))
             .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
             .collect();
         assert_eq!(

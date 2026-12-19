@@ -1,6 +1,7 @@
 //! Law 4: the frontier row is written exactly when the tree's prior revision is the one it was
 //! computed against. Law 2: a plan is one revision, and `Landed` is what the change feed shows.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use big_automata::ObjKey;
@@ -18,6 +19,9 @@ use crate::document::Landed;
 use crate::executor::Frontier;
 use crate::executor::FrontierOutcome;
 use crate::executor::frontier_part;
+use crate::scope::GroupScope;
+use crate::scope::ScopeCell;
+use crate::scope::ScopeWatch;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 
@@ -244,5 +248,113 @@ fn a_multi_document_plan_is_one_revision_and_landed_is_what_the_feed_shows() {
         let none = rig.run(vec![Doc::new(2).commits(&[3])]).await;
         assert_eq!(none.tree_rev, None);
         assert_eq!(rig.trees_latest().await, 2);
+    });
+}
+
+/// Law 7. A frontier row of a document none of whose parts the heads scope admits is skipped, and
+/// the rest of the plan (the commit) is not. A document in an admitted part publishes as before,
+/// and only into the frontier scope of the parts that are admitted.
+#[test]
+fn a_frontier_row_is_written_only_for_a_document_in_an_admitted_part() {
+    block_on(async {
+        let elsewhere = ScopeWatch::fixed(GroupScope::Parts([super::extra_part()].into()));
+        let rig = Rig::on(fresh_db().await).await.scoped(elsewhere);
+        let out = rig
+            .run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+        assert_eq!(out.docs[0].frontier, FrontierOutcome::OutOfScope);
+        assert_eq!(out.docs[0].landed.rev, 1, "the commit landed");
+        assert_eq!(frontier_of(&rig, 0).await, None);
+
+        let admitted = ScopeWatch::fixed(GroupScope::Parts([super::group()].into()));
+        let rig = Rig::on(fresh_db().await).await.scoped(admitted);
+        let out = rig
+            .run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+        assert_eq!(out.docs[0].frontier, FrontierOutcome::Written);
+        assert_eq!(frontier_of(&rig, 0).await, written(&[1], 1));
+    });
+}
+
+/// A frontier follows only the admitted parts of its document: a document in two parts, one of
+/// them admitted, is listed by the frontier scope of that one.
+#[test]
+fn a_frontier_joins_only_the_admitted_parts_of_its_document() {
+    block_on(async {
+        let admitted = ScopeWatch::fixed(GroupScope::Parts([super::group()].into()));
+        let rig = Rig::on(fresh_db().await).await.scoped(admitted);
+        let mut plan = rig
+            .plan(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+        plan.parts
+            .add
+            .push((super::doc_obj(0), super::extra_part()));
+        rig.exec.execute(plan).await.unwrap();
+        let (_, parts) = rig.frontier(0).await.unwrap();
+        assert_eq!(parts, [frontier_part(&super::group())].into());
+    });
+}
+
+/// Law 3 at the store: a scope that narrows retracts what was published. The frontier of a
+/// document that left the scope entirely is dropped, one that keeps a part stays in that part
+/// only, and a publication that follows the change is refused (law 7), so it cannot undo it.
+#[test]
+fn narrowing_the_scope_retracts_the_heads_it_no_longer_admits() {
+    block_on(async {
+        let cell = ScopeCell::new(GroupScope::All);
+        let rig = Rig::on(fresh_db().await).await.scoped(cell.watch());
+        let mut plan = rig
+            .plan(vec![
+                Doc::new(0).commits(&[0]).frontier(&[1], 0),
+                Doc::new(1).commits(&[0]).frontier(&[1], 0),
+            ])
+            .await;
+        plan.parts
+            .add
+            .push((super::doc_obj(0), super::extra_part()));
+        rig.exec.execute(plan).await.unwrap();
+        let both: BTreeSet<_> = [
+            frontier_part(&super::group()),
+            frontier_part(&super::extra_part()),
+        ]
+        .into();
+        assert_eq!(rig.frontier(0).await.unwrap().1, both);
+
+        let docs: Vec<_> = (0..2)
+            .map(|doc| (super::doc_obj(doc), super::frontier_obj(doc)))
+            .collect();
+        // document 0 is in `extra` and `group`, document 1 only in `group`
+        cell.set(GroupScope::Parts([super::extra_part()].into()));
+        rig.exec.align_heads(&docs).await.unwrap();
+        assert_eq!(
+            rig.frontier(0).await.unwrap().1,
+            [frontier_part(&super::extra_part())].into(),
+            "document 0 keeps the admitted part only"
+        );
+        assert_eq!(
+            frontier_of(&rig, 1).await,
+            None,
+            "document 1 left the scope"
+        );
+
+        let refused = rig
+            .run(vec![Doc::new(1).commits(&[1]).frontier(&[2], 1)])
+            .await;
+        assert_eq!(refused.docs[0].frontier, FrontierOutcome::OutOfScope);
+        assert_eq!(frontier_of(&rig, 1).await, None);
+
+        // widening is the Hub's catch-up, not the store's: nothing is published by the change
+        cell.set(GroupScope::All);
+        rig.exec.align_heads(&docs).await.unwrap();
+        assert_eq!(frontier_of(&rig, 1).await, None);
+        assert_eq!(
+            rig.frontier(0).await.unwrap().1,
+            both,
+            "document 0 follows its parts again"
+        );
+        let again = rig
+            .run(vec![Doc::new(1).commits(&[2]).frontier(&[3], 2)])
+            .await;
+        assert_eq!(again.docs[0].frontier, FrontierOutcome::Written);
     });
 }

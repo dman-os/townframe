@@ -41,6 +41,11 @@ impl Cuttable {
     pub(super) fn cut(&self) {
         self.cut.send_replace(true);
     }
+
+    /// Whether it was cut, by [`cut`](Self::cut) or by the node disconnecting it.
+    pub(super) fn is_cut(&self) -> bool {
+        *self.cut.borrow()
+    }
 }
 
 impl PartialEq for Cuttable {
@@ -81,7 +86,11 @@ impl Transport<Sendable> for Cuttable {
     }
 
     fn disconnect(&self) -> BoxFuture<'_, Result<(), std::convert::Infallible>> {
-        async { Ok(()) }.boxed()
+        async {
+            self.cut();
+            Ok(())
+        }
+        .boxed()
     }
 }
 
