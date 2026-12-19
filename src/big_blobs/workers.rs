@@ -325,6 +325,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         .expect("projection starts before shutdown");
     let worker = WorkerParts {
         hive: Arc::clone(&config.hive),
+        reader: config.acting.identity(),
         sql: config.sql.clone(),
         service: Arc::clone(&config.service),
         docs: config.docs.clone(),
@@ -388,7 +389,7 @@ fn spawn_worker(
                 if cancel.is_cancelled() { return Ok::<_, utils_rs::prelude::eyre::Report>(()); }
                 for inventory in retention.flush().await? { queue.enqueue(&inventory).await?; }
                 if let Some((document, generation)) = queue.next().await? {
-                    tracing::info!(target: "instr", %document, generation, "INSTR blob worker next"); // INSTR
+                    tracing::info!(%document, generation, "INSTR blob worker next"); // INSTR
                     let context = RequestContext::root();
                      let inventory_doc = retention.is_inventory(&document).await?
                          || config.mirrors.admission.inventory(&inventory_part(&document)).await?.is_some();
@@ -424,7 +425,7 @@ fn spawn_worker(
                             } else {
                                 let report = adapter.reconcile(&context, &document).await?;
 
-                                if !report.deferred.is_empty() { tracing::info!(target: "instr", %document, deferred = ?report.deferred.iter().map(|deferred| format!("{:?}", deferred.reason)).collect::<Vec<_>>(), retained = report.retained.len(), "INSTR blob worker deferred"); } // INSTR
+                                if !report.deferred.is_empty() { tracing::info!(%document, deferred = ?report.deferred.iter().map(|deferred| format!("{:?}", deferred.reason)).collect::<Vec<_>>(), retained = report.retained.len(), "INSTR blob worker deferred"); } // INSTR
                                 let denied = report.deferred.iter().any(|deferred| matches!(deferred.reason, DeferralReason::Document { error: DocsError::Denied, .. }));
                                 // A doc we cannot currently read must not shrink
                                 // retention (ADR 026 §5): park it and keep every row
@@ -433,15 +434,25 @@ fn spawn_worker(
                                 else { (report.retained, pins, pending || !report.deferred.is_empty()) }
                             }
                         }
-                        Err(ClientError::Method(error @ (DocsError::Denied | DocsError::Access(_)))) => { tracing::info!(target: "instr", %document, ?error, inventory_doc, "INSTR blob worker read denied; parking"); /* INSTR */ (Vec::new(), BTreeMap::new(), true) }
+                        Err(ClientError::Method(error @ (DocsError::Denied | DocsError::Access(_)))) => {
+                            // INSTR: who was refused which doc, and what the graph and the mirror say about it
+                            let reader = config.reader;
+                            let standing = match Identifier::from_bytes(document.to_bytes32()?) {
+                                Ok(resource) => config.hive.agent_access_on(Identifier::from(reader), resource).await,
+                                Err(_) => None,
+                            };
+                            let drawers: Vec<String> = crate::drawers::drawers_listing(&config.sql, &document).await?;
+                            tracing::info!(%document, ?error, inventory_doc, reader = ?reader, ?standing, listed_in = ?drawers, content_capability = ?content_capability, "INSTR blob worker read denied; parking");
+                            (Vec::new(), BTreeMap::new(), true)
+                        }
                         Err(ClientError::Method(error @ (DocsError::DocNotFound { .. } | DocsError::Pending { .. } | DocsError::UnknownHeads { .. } | DocsError::AuthorityUnavailable(_)))) => {
-                            tracing::info!(target: "instr", %document, ?error, inventory_doc, "INSTR blob worker read not ready; parking"); // INSTR
+                            tracing::info!(%document, ?error, inventory_doc, "INSTR blob worker read not ready; parking"); // INSTR
                             queue.finish(&document, generation, true).await?;
                             continue;
                         }
                         Err(error) => return Err(error.into()),
                     };
-                    tracing::info!(target: "instr", %document, inventory_doc, waiting, pins = pins.len(), retained = pairs.len(), "INSTR blob worker processed"); // INSTR
+                    tracing::info!(%document, inventory_doc, waiting, pins = pins.len(), retained = pairs.len(), "INSTR blob worker processed"); // INSTR
                     retention.replace(&document, &pairs, pins.clone(), waiting).await?;
                     poll_writer_documents(&inventory_tasks, config, &queue, &mut polled, Some(&document)).await?;
                     for inventory in retention.flush().await? { queue.enqueue(&inventory).await?; }
@@ -479,7 +490,7 @@ fn spawn_worker(
                     }
                     changed = policy.changed() => {
                         changed.expect("drawer policy outlives blob workers");
-                        tracing::info!(target: "instr", "INSTR blob worker policy changed: rearm all"); // INSTR
+                        tracing::info!("INSTR blob worker policy changed: rearm all"); // INSTR
                          queue.rearm().await?;
                          projection.rearm();
                          config.mirrors.refresh_policy().await?;
@@ -495,6 +506,8 @@ fn spawn_worker(
 
 struct WorkerParts {
     hive: Arc<Hive>,
+    /// The individual the workers read as (INSTR).
+    reader: keyhive_core::principal::individual::id::IndividualId,
     sql: Database,
     service: Arc<BlobService>,
     docs: Client<DocsProtocol>,
@@ -581,7 +594,7 @@ pub(crate) async fn poll_content(
             }
             big_cabinet_core::doc::DatumEvent::Leave { .. } => false,
         });
-        tracing::info!(target: "instr", events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
+        tracing::info!(events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
         queue
             .ingest(CONTENT_SOURCE, page.through, documents, rearm)
             .await?;
@@ -641,7 +654,7 @@ async fn poll_document(
         } else {
             BTreeSet::from([document.clone()])
         };
-        tracing::info!(target: "instr", %document, events = page.events.len(), tags = ?page.events.iter().filter_map(|event| match event { big_cabinet_core::doc::DatumEvent::Datum { datum_key, .. } => Some(datum_key.tag().as_str().to_owned()), _ => None }).collect::<BTreeSet<_>>(), enqueued = documents.len(), polled_itself = documents.contains(&document), "INSTR blob poll_document page"); // INSTR
+        tracing::info!(%document, events = page.events.len(), tags = ?page.events.iter().filter_map(|event| match event { big_cabinet_core::doc::DatumEvent::Datum { datum_key, .. } => Some(datum_key.tag().as_str().to_owned()), _ => None }).collect::<BTreeSet<_>>(), enqueued = documents.len(), polled_itself = documents.contains(&document), "INSTR blob poll_document page"); // INSTR
         queue
             .ingest(&source, page.through, documents, false)
             .await?;

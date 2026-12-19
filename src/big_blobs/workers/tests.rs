@@ -601,6 +601,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         &tasks,
         WorkerParts {
             hive: Arc::clone(&hive.hive),
+            reader: hive.who,
             sql: sql.clone(),
             service: Arc::clone(&blobs.service),
             docs,

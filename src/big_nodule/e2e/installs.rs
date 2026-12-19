@@ -116,7 +116,7 @@ async fn the_core_cartridge_installs_only_at_its_build_version_and_its_install_c
         node.set_grant(
             operator,
             &core.to_string(),
-            GrantKey::Drawer(node.drawers.local().present_id.clone()),
+            GrantKey::Drawer(node.placement.drawer_doc()),
             None
         )
         .await,
@@ -258,7 +258,7 @@ async fn install_creates_the_cartridge_config_document_and_reinstall_reuses_it_w
 async fn an_upgrade_that_fails_admission_is_rejected_and_a_good_one_keeps_actor_and_grants() {
     let node = node().await;
     let operator = node.operator();
-    let present = node.drawers.local().present_id.clone();
+    let present = node.placement.drawer_doc();
     let installed = node
         .admit(
             operator,

@@ -576,7 +576,8 @@ mod library {
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&first, &second] {
             let seed = dir.settings().unwrap().seed(&secrets).await.unwrap();
-            assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 2);
+            let removed = dir.delete_secrets(&secrets).await.unwrap();
+            assert!(removed >= 2, "the identity seed and the authority's wrapping key go at least: {removed}");
             assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
         }
         secrets.stop().await.unwrap();
@@ -605,13 +606,7 @@ mod library {
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         server.stop().await;
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
-        big_node_core::delete_secrets(
-            &secrets,
-            &dir.settings().unwrap().seed(&secrets).await.unwrap(),
- None,
-        )
-        .await
-        .unwrap();
+        dir.delete_secrets(&secrets).await.unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -695,13 +690,7 @@ mod library {
         dialed.stop().await;
         let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&dialer_dir, &dialed_dir] {
-            big_node_core::delete_secrets(
-                &secrets,
-                &dir.settings().unwrap().seed(&secrets).await.unwrap(),
- None,
-            )
-            .await
-            .unwrap();
+            dir.delete_secrets(&secrets).await.unwrap();
         }
         secrets.stop().await.unwrap();
     }
@@ -857,7 +846,7 @@ mod blackbox {
                 .unwrap()
                 .block_on(async {
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    big_node_core::delete_secrets(&secrets, &settings.seed(&secrets).await?, None).await?;
+                    crate::context::NodeDir::new(self.node()).delete_secrets(&secrets).await?;
                     secrets.stop().await
                 });
             match cleaned {
