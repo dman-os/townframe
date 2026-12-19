@@ -9,7 +9,7 @@
 //!
 //!   BIG_HIVE_COSTS_PART_DOCS=200,2000   D
 //!   BIG_HIVE_COSTS_PART_COUNT=1,10      k
-//!   BIG_HIVE_COSTS_CHUNKS=1000          the worker's chunk, `b`
+//!   BIG_HIVE_COSTS_CHUNKS=250           the worker's chunk, `b`
 
 use ed25519_dalek::SigningKey;
 use keyhive_crypto::verified::Verified;
@@ -95,7 +95,7 @@ async fn rows<D: SqliteDb>(world: &World<D>, principals: &[Identifier]) -> usize
 
 #[tokio::test]
 async fn census_a_part_declared_over_documents_then_revoked_then_undeclared() {
-    for chunk in sizes("BIG_HIVE_COSTS_CHUNKS", &[1_000]) {
+    for chunk in sizes("BIG_HIVE_COSTS_CHUNKS", &[250]) {
         for docs in sizes("BIG_HIVE_COSTS_PART_DOCS", &[100, 400]) {
             for parts in sizes("BIG_HIVE_COSTS_PART_COUNT", &[1, 4]) {
                 let dir = tempfile::tempdir().unwrap();

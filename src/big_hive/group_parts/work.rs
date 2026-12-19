@@ -74,6 +74,9 @@ impl Intent {
 #[derive(Debug, Clone, Copy)]
 pub struct Tuning {
     /// Candidate documents a job judges per run; a job with more owes more and runs again.
+    /// Each run is one write transaction, which holds SQLite's single writer for its whole length, so
+    /// the chunk sets how long every other writer waits. 250 holds it about 100 ms where 1000 held it
+    /// about 300 ms (the costs census); a shorter hold is worth a slower backfill.
     pub chunk: usize,
     /// A Keyline range that may move more documents than this puts the part in `Rescanning`.
     pub rescan_over: usize,
@@ -84,7 +87,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            chunk: 1_000,
+            chunk: 250,
             rescan_over: 2_000,
             page: NonZeroUsize::new(256).expect("nonzero"),
         }

@@ -252,3 +252,6 @@ pub(crate) async fn write<D: SqliteDb>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod plans;

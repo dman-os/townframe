@@ -320,7 +320,6 @@ where
                                 Err(error) => {
                                     tracing::warn!(
                                         ?error,
-                                        obj = %job.obj,
                                         "an outbox fetch failed; the machine retries it"
                                     );
                                     Ended::Failed

@@ -314,10 +314,10 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
         .collect();
     sql::execute_values(
         x,
-        Sql::new("INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, generation) "),
+        Sql::new("INSERT INTO big_automata_parts (part_key, latest_cursor, generation) "),
         rows,
         3,
-        "",
+        " ON CONFLICT DO NOTHING",
     )
     .await
 }
@@ -464,10 +464,10 @@ pub async fn add_members(
         .collect();
     sql::execute_values(
         x,
-        Sql::new("INSERT OR IGNORE INTO big_automata_pending (obj_key, part_key) "),
+        Sql::new("INSERT INTO big_automata_pending (obj_key, part_key) "),
         pending,
         2,
-        "",
+        " ON CONFLICT DO NOTHING",
     )
     .await?;
     let stamped = flush.stamped();

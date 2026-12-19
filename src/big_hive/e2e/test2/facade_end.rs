@@ -135,9 +135,11 @@ async fn facade_end_a_simultaneous_dial_leaves_both_sides_a_session() {
     let rpc_ba = || Client::to(a.node(), b.local_peer_id());
     let (a_dialed, b_accepted, b_dialed, a_accepted) = tokio::join!(
         a.node().connect(a_out.clone(), rpc_ab(), b.local_peer_id()),
-        b.node().accept(b_in.clone(), rpc_ba()),
+        b.node()
+            .accept(b.node().admit().unwrap(), b_in.clone(), rpc_ba()),
         b.node().connect(b_out.clone(), rpc_ba(), a.local_peer_id()),
-        a.node().accept(a_in.clone(), rpc_ab()),
+        a.node()
+            .accept(a.node().admit().unwrap(), a_in.clone(), rpc_ab()),
     );
     let [a_dialed, b_accepted, b_dialed, a_accepted] =
         [a_dialed, b_accepted, b_dialed, a_accepted].map(|made| made.expect("a handshake holds"));

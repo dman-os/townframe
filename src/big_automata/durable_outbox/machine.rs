@@ -435,7 +435,7 @@ impl Outbox {
 
     /// A failed fetch from `provider`: the next provider at once, else a backoff (law 10).
     fn failed(&mut self, now: Instant, obj: &ObjKey, provider: PeerKey) {
-        tracing::warn!(%obj, %provider, "outbox fetch failed");
+        tracing::warn!("outbox fetch failed");
         let entry = self.index.get_mut(obj).expect(ERROR_IMPOSSIBLE);
         entry.tried.insert(provider);
         if Self::pick(&self.connected, entry).is_some() {

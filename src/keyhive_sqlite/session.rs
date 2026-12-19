@@ -171,6 +171,13 @@ fn cgka_op(digest: &[u8], signed: &[u8]) -> Result<Arc<Verified<CgkaOperation>>,
     Ok(Arc::new(op))
 }
 
+// A digest identifies its value, so keeping one that is already held either changes nothing or
+// carries different bytes, which is a bug that `004_append_only.sql` turns into an abort. The upsert
+// rewrites only a row whose bytes differ, so the common re-keep of identical bytes writes nothing.
+pub(crate) const UPSERT_PREKEY_OP: &str = "\nON CONFLICT (individual_id, digest) DO UPDATE\n   SET signed = excluded.signed\n WHERE signed IS NOT excluded.signed";
+pub(crate) const UPSERT_CGKA_OP: &str = "\nON CONFLICT (doc_id, digest) DO UPDATE\n   SET signed = excluded.signed\n WHERE signed IS NOT excluded.signed";
+pub(crate) const UPSERT_PENDING_EVENT: &str = "\nON CONFLICT (individual_id, digest) DO UPDATE\n   SET event = excluded.event\n WHERE event IS NOT excluded.event";
+
 /// Run `INSERT ... VALUES` for `rows` in statements that stay under SQLite's variable limit.
 /// `head` is a builder holding the statement up to and including `VALUES `.
 async fn insert_rows<R: sqlite_rs::BindTuple>(
@@ -536,6 +543,15 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         if pairs.is_empty() {
             return Ok(());
         }
+        // A public key is a function of its secret, so a pair that is kept again carries the secret
+        // that is held, however its sealed bytes differ (a fresh nonce each time). That is what
+        // makes ignoring the conflict safe, and a pair that breaks it is a bug in the caller.
+        assert!(
+            pairs
+                .iter()
+                .all(|(public, secret)| secret.share_key() == *public),
+            "kh_key_pair: a public key was given with a secret that does not derive it",
+        );
         let dek = self.dek_for_write(KEY_PAIR, Kind::KeyPair).await?;
         let rows = pairs
             .iter()
@@ -552,10 +568,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new(
-            "INSERT OR IGNORE INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ",
-        );
-        insert_rows(self.tx, head, 6, rows, "").await
+        let head = Sql::new("INSERT INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ");
+        insert_rows(self.tx, head, 6, rows, " ON CONFLICT DO NOTHING").await
     }
 
     pub async fn append_prekey_ops(
@@ -574,10 +588,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new(
-            "INSERT OR IGNORE INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ",
-        );
-        insert_rows(self.tx, head, 3, rows, "").await
+        let head = Sql::new("INSERT INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ");
+        insert_rows(self.tx, head, 3, rows, UPSERT_PREKEY_OP).await
     }
 
     pub async fn append_cgka_ops(
@@ -596,10 +608,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new(
-            "INSERT OR IGNORE INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ",
-        );
-        insert_rows(self.tx, head, 3, rows, "").await?;
+        let head = Sql::new("INSERT INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ");
+        insert_rows(self.tx, head, 3, rows, UPSERT_CGKA_OP).await?;
         let edges = ops
             .iter()
             .flat_map(|op| {
@@ -610,10 +620,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 })
             })
             .collect();
-        let head = Sql::new(
-            "INSERT OR IGNORE INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ",
-        );
-        insert_rows(self.tx, head, 3, edges, "").await
+        let head = Sql::new("INSERT INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ");
+        insert_rows(self.tx, head, 3, edges, " ON CONFLICT DO NOTHING").await
     }
 
     pub async fn put_content_heads(&self, doc: DocumentId, heads: &[T]) -> Result<(), Error> {
@@ -632,21 +640,31 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         key: &SymmetricKey,
     ) -> Result<(), Error> {
         let dek = self.dek_for_write(CONTENT_KEY, Kind::ContentKey).await?;
-        let doc = document_bytes(doc);
-        let content_ref = encoded(content_ref);
-        let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc, &content_ref]);
+        let doc_bytes = document_bytes(doc);
+        let ref_bytes = encoded(content_ref);
+        let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc_bytes, &ref_bytes]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
-        queries::content_key_put(
+        let put = queries::content_key_put(
             self.tx,
             self.who(),
-            doc,
-            content_ref,
+            doc_bytes,
+            ref_bytes,
             sealed,
             nonce,
             dek.id,
             dek.version,
         )
         .await?;
+        // The row is ignored when this content already has a key, and a key is a function of the
+        // content: the held one must be this one. Sealing is randomised, so the stored bytes cannot
+        // say; the held key is opened and compared. A different key is a bug in the caller.
+        if put.rows_affected == 0 {
+            let held = self.get_cached_content_key(doc, content_ref).await?;
+            assert!(
+                held.as_ref() == Some(key),
+                "kh_content_key: a key was cached again for the same content with a different key",
+            );
+        }
         Ok(())
     }
 
@@ -660,21 +678,31 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         key: &SymmetricKey,
     ) -> Result<(), Error> {
         let dek = self.dek_for_write(LEARNED_KEY, Kind::ContentKey).await?;
-        let doc = document_bytes(doc);
-        let content_ref = encoded(content_ref);
-        let aad = row_aad(LEARNED_KEY, &[&self.individual, &doc, &content_ref]);
+        let doc_bytes = document_bytes(doc);
+        let ref_bytes = encoded(content_ref);
+        let aad = row_aad(LEARNED_KEY, &[&self.individual, &doc_bytes, &ref_bytes]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
-        queries::learned_key_put(
+        let put = queries::learned_key_put(
             self.tx,
             self.who(),
-            doc,
-            content_ref,
+            doc_bytes,
+            ref_bytes,
             sealed,
             nonce,
             dek.id,
             dek.version,
         )
         .await?;
+        // The row is ignored when this content already has a key, and a key is a function of the
+        // content: the held one must be this one. Sealing is randomised, so the stored bytes cannot
+        // say; the held key is opened and compared. A different key is a bug in the caller.
+        if put.rows_affected == 0 {
+            let held = self.get_learned_content_key(doc, content_ref).await?;
+            assert!(
+                held.as_ref() == Some(key),
+                "kh_learned_key: a key was cached again for the same content with a different key",
+            );
+        }
         Ok(())
     }
 
@@ -689,10 +717,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new(
-            "INSERT OR IGNORE INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ",
-        );
-        insert_rows(self.tx, head, 3, rows, "").await
+        let head = Sql::new("INSERT INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ");
+        insert_rows(self.tx, head, 3, rows, UPSERT_PENDING_EVENT).await
     }
 
     pub async fn drop_pending_events(

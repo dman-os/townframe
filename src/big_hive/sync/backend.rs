@@ -296,13 +296,7 @@ where
         let inner = &self.sync.inner;
         let reject = |reason: &str| {
             inner.rejected.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(
-                peer = ?self.peer,
-                obj = ?job.obj,
-                parts = ?job.add,
-                reason,
-                "rejected a peer's malformed tree notification"
-            );
+            tracing::warn!(reason, "rejected a peer's malformed tree notification");
         };
         let heads = match heads_of(job.payload.as_ref()) {
             Ok(heads) => heads,
@@ -422,7 +416,7 @@ where
                         let local_state =
                             inner.docs.local_state(&names, &self.peer, &inner.us).await;
                         tracing::warn!(
-                            %provider, %obj, %local_state,
+                            %local_state,
                             "our own policy denied a pull; retrying"
                         );
                         return Err(Refusal::LocalPolicy {

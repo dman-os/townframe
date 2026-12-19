@@ -32,6 +32,7 @@ use crate::Embedder as _;
 use crate::ServingNode;
 
 mod interest;
+mod stranger;
 
 /// One hive on a database of its own, which outlives the hive, with `seeds`' individuals
 /// registered and each served.
@@ -242,7 +243,11 @@ where
     b.take(j, a.nodes[i].contact_card()).await;
     let (dialed, accepted) = tokio::join!(
         a.nodes[i].connect(ours, Client::to(&b.nodes[j], a.id(i)), b.id(j)),
-        b.nodes[j].accept(theirs, Client::to(&a.nodes[i], b.id(j))),
+        b.nodes[j].accept(
+            b.nodes[j].admit().unwrap(),
+            theirs,
+            Client::to(&a.nodes[i], b.id(j))
+        ),
     );
     let (dialed, accepted) = (dialed.expect("dials"), accepted.expect("accepts"));
     assert_eq!(dialed.peer, b.id(j));
@@ -463,6 +468,59 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
     .await;
 
     peer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// A node's accept limits turn a peer away at accept and touch no connection that stands: the
+/// peer over its own limit is refused after the handshake names it (and the connection it holds
+/// keeps its session and its end), and a node at its total refuses at `admit`, before any byte of
+/// the arriving connection is read, until a connection ends and gives its place back.
+#[tokio::test]
+async fn a_peer_over_the_per_peer_limit_and_a_node_over_its_total_are_refused_and_standing_connections_stand()
+ {
+    let config = crate::Config {
+        accept: crate::AcceptLimits {
+            total: 2,
+            per_peer: 1,
+        },
+        ..Node::config()
+    };
+    let host = Site::open_with(&[1], config).await;
+    let peers = Site::open(&[2, 3, 4]).await;
+    let (_dialed, held) = link_undeclared(&peers, 0, &host, 0).await;
+
+    // the same peer again: the handshake names it, and it holds its one
+    let (ours, theirs) = subduction_core::connection::test_utils::ChannelTransport::pair();
+    let admission = host.nodes[0].admit().expect("room under the total");
+    let (dialed, refused) = tokio::join!(
+        peers.nodes[0].connect(ours, Client::to(&host.nodes[0], peers.id(0)), host.id(0)),
+        host.nodes[0].accept(admission, theirs, Client::to(&peers.nodes[0], host.id(0))),
+    );
+    assert!(
+        matches!(refused, Err(crate::NetError::AcceptLimit(_))),
+        "{refused:?}"
+    );
+    // the dialer's handshake finished before the acceptor named it a refusal: it is left with a
+    // transport the acceptor dropped, which its own node sees end
+    drop(dialed);
+    assert_eq!(host.nodes[0].connections(peers.id(0)).await.len(), 1);
+    assert!(host.nodes[0].has_session(peers.id(0)));
+    assert!(!held.is_closed(), "the standing connection is untouched");
+    // the refused attempt gave its place back: a peer that is not over its own limit still fits
+    let (_other, other_held) = link_undeclared(&peers, 1, &host, 0).await;
+
+    // two are held, which is the total: a third is refused before it is read
+    assert!(matches!(
+        host.nodes[0].admit(),
+        Err(crate::NetError::AcceptLimit(_))
+    ));
+    assert!(host.nodes[0].has_session(peers.id(0)) && host.nodes[0].has_session(peers.id(1)));
+
+    // a connection that ends gives its place back
+    host.nodes[0].close_connection(&other_held).await;
+    drop(host.nodes[0].admit().expect("a place is free again"));
+
+    peers.shutdown().await;
     host.shutdown().await;
 }
 

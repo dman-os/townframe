@@ -552,13 +552,11 @@ where
                 PeerCommand::Cancel { call } => conn.aborts.cancel(&call),
                 PeerCommand::PersistCursor { part, cursor } => persists.push((part, cursor)),
                 PeerCommand::Restarted {
-                    part,
                     held,
                     peer_generation,
                     peer_latest,
+                    ..
                 } => tracing::warn!(
-                    peer = %self.config.peer,
-                    %part,
                     stored_generation = %held.generation,
                     stored_cursor = held.rev,
                     peer_generation = %peer_generation,
