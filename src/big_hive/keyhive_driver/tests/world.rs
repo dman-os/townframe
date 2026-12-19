@@ -29,6 +29,8 @@ use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::keyhive_boundary::Config as BoundaryConfig;
 use crate::keyhive_driver::Exit;
+use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
@@ -272,4 +274,46 @@ impl Author {
             .expect("the change just made");
         super::conformance::plain_of(&change)
     }
+}
+
+/// Found a document on our hive through the handle, the way a create does, named [`DOC`]: what a
+/// peer founding one and our ingesting what it sends stood in for.
+pub(crate) async fn found(handle: &Handle) -> DocumentId {
+    match handle
+        .found_document(DOC, None, &Founding::default())
+        .await
+        .expect("the founding commits")
+    {
+        Founded::Document { id, created: true } => id,
+        other => panic!("a fresh founding makes a document: {other:?}"),
+    }
+}
+
+/// Start a driver over `world`'s database through the public [`Handle::start`] (which opens its
+/// own instance, as a node does), and run `body` beside it. The loop ends, with [`Exit::Closed`],
+/// when the body drops the handle.
+pub(crate) async fn started<D, T, Fut>(
+    world: &World<D>,
+    body: impl FnOnce(Handle, async_channel::Receiver<Notice>) -> Fut,
+) -> (T, Exit)
+where
+    D: SqliteDb,
+    Fut: Future<Output = T>,
+{
+    let (handle, notices, run) = Handle::start(
+        crate::keyhive_driver::Config {
+            boundary: quick(),
+            event_memory: 64,
+        },
+        Arc::new(web_time::Instant::now),
+        world.db.clone(),
+        world.parts.clone(),
+        kek(),
+        world.signer.clone(),
+        Arc::new(|| OsRng),
+        partitions(),
+    )
+    .await;
+    let (exit, out) = futures::join!(run, body(handle, notices));
+    (out, exit)
 }

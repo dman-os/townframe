@@ -24,9 +24,14 @@ impl KeyhiveBoundary {
         if !exclusive_pending || self.planted_encrypt_during_locked() {
             self.issue_shared();
         }
+        if !exclusive_pending || self.planted_serve_during_locked() {
+            self.issue_serving();
+        }
         if self.active.is_none()
             && !self.queue.is_empty()
-            && (self.shared() == 0 || self.planted_lock_with_encryption())
+            && (self.shared() == 0
+                || self.planted_lock_with_encryption()
+                || (self.planted_lock_with_serve() && self.shared() == self.serving.len()))
         {
             self.start_locked();
         }
@@ -46,6 +51,7 @@ impl KeyhiveBoundary {
             })
             .count()
             + self.decrypting.len()
+            + self.serving.len()
             + self
                 .docs
                 .values()
@@ -180,11 +186,21 @@ impl KeyhiveBoundary {
 
     pub(super) fn start_locked(&mut self) {
         let Queued { ticket, op } = self.queue.pop_front().expect("queued");
+        let card = match &op {
+            Some(LockedOp::ContactCard { from, .. }) => Some(*from),
+            _ => None,
+        };
+        let founds = match &op {
+            Some(LockedOp::Found { doc, .. }) => *doc,
+            _ => None,
+        };
         let call = self.fresh_call();
         self.active = Some(Active {
             ticket,
             op,
             refill: false,
+            card,
+            founds,
             phase: Phase::Locking(call),
         });
         self.pending.push(Command::AcquireLock { call });
@@ -205,6 +221,10 @@ impl KeyhiveBoundary {
 
     pub(super) fn finish_refused(&mut self) {
         let active = self.active.take().expect("active");
+        #[cfg(test)]
+        if let (Some(session), Some(Plant::CardRecordedOnRefusal)) = (active.card, self.plant) {
+            self.cards.insert(session);
+        }
         self.pending.push(Command::ReleaseLock);
         if let Some(ticket) = active.ticket {
             self.pending.push(Command::Reply {
@@ -371,6 +391,30 @@ impl KeyhiveBoundary {
     }
     #[cfg(not(test))]
     pub(super) fn planted_skip_refill(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub(super) fn planted_founded_not_loaded(&self) -> bool {
+        self.plant == Some(Plant::FoundedDocumentNotLoaded)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_founded_not_loaded(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub(super) fn planted_serve_during_locked(&self) -> bool {
+        self.plant == Some(Plant::ServeDuringLocked)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_serve_during_locked(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub(super) fn planted_lock_with_serve(&self) -> bool {
+        self.plant == Some(Plant::LockWithServeInFlight)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_lock_with_serve(&self) -> bool {
         false
     }
 }

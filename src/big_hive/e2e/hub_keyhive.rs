@@ -47,12 +47,12 @@ static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| 
 });
 
 /// A node's storage: one database that outlives the hives opened on it.
-struct TestEmbedder {
+pub(super) struct TestEmbedder {
     db: Database,
 }
 
 impl TestEmbedder {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
@@ -370,5 +370,62 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
             .await,
         Err(LockedError::Refused)
     );
+    hive.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_a_restart() {
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    assert!(hive.doc_ids().is_empty());
+
+    let doc = hive.create_doc().await.expect("the hive founds a document");
+    assert_eq!(hive.doc_ids(), [doc]);
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    held.with_document(|tx| tx.put(ROOT, "title", "hello"))
+        .await
+        .unwrap();
+    drop(held);
+    hive.shutdown().await;
+
+    let hive = open(&embedder).await;
+    assert_eq!(
+        hive.doc_ids(),
+        [doc],
+        "the founded document is registered for good"
+    );
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let title = held
+        .with_document_read(|doc| {
+            doc.get(ROOT, "title")
+                .expect("a read of a key")
+                .map(|(value, _)| value.into_string().expect("a string value"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("hello"));
+    drop(held);
+    hive.shutdown().await;
+}
+
+#[tokio::test]
+async fn documents_founded_at_once_get_distinct_names_and_all_survive_a_restart() {
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    let founded = futures::future::join_all((0..4).map(|_| hive.create_doc())).await;
+    let mut founded: Vec<_> = founded
+        .into_iter()
+        .map(|made| made.expect("the hive founds a document"))
+        .collect();
+    founded.sort();
+    let mut listed = hive.doc_ids();
+    listed.sort();
+    assert_eq!(listed, founded);
+    hive.shutdown().await;
+
+    let hive = open(&embedder).await;
+    let mut listed = hive.doc_ids();
+    listed.sort();
+    assert_eq!(listed, founded, "every founding's name was committed");
     hive.shutdown().await;
 }
