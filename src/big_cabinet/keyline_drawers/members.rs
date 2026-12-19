@@ -21,14 +21,12 @@
 //!   inclusion rides their standing. A drawer that wants its managers to cut inclusions, or
 //!   inclusions that outlive the includer, routes them through a Links role.
 //!
-//! # Why a descriptor edit follows a rotation or a new role, in a second plan
+//! # One plan per operation, including the descriptor
 //!
-//! The descriptor names role nodes by key, and the keys of the nodes a plan founds exist only
-//! after it ran (same limit as [`super::found`]). So a rotation or a new Links role is a plan for
-//! the nodes and a second one rewriting the descriptor. Between them the descriptor still names
-//! the retired generation; a rotation's old generation has been revoked from the Drawer node by
-//! then, so a stale reader fails closed (its grants reach nothing). When big_hive takes a
-//! caller-supplied group key the two become one plan.
+//! The descriptor names role nodes by key. A rotation, a new Links role and a first Shared or
+//! Delisted node found groups, so they found them under reserved identities
+//! ([`Hive::reserve_group`]): the new descriptor is known before the plan runs, and its rewrite is an
+//! entry of the same plan as the nodes and memberships, all or nothing.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -40,6 +38,7 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::views::MemberLevel as Level;
 use big_hive::MembershipBatch;
 use big_hive::OpenOptions;
 use big_hive::Plan;
@@ -47,7 +46,6 @@ use big_hive::Principal;
 use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
-use big_hive::document::OpError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -55,27 +53,18 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::descriptor_doc;
+use super::found::key;
 use crate::hive::Hive;
 
-/// What a member may do in the drawer's content: a membership carries one of these, never more
-/// (a drawer has one participant role, with the level per membership).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Level {
-    Read,
-    Edit,
-}
-
-impl Level {
-    fn power(self) -> Power {
-        match self {
-            Self::Read => Power::Read,
-            Self::Edit => Power::Edit,
-        }
+fn power_of(level: Level) -> Power {
+    match level {
+        Level::Read => Power::Read,
+        Level::Edit => Power::Edit,
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DrawerError {
+pub enum DrawerError {
     #[error("the hive does not hold the descriptor doc")]
     Absent,
     #[error("the descriptor is missing or does not name this drawer")]
@@ -101,7 +90,7 @@ impl From<PlanError<Infallible, Infallible>> for DrawerError {
 
 /// A drawer, opened by an individual of the hive: its descriptor, read and checked, and the
 /// operations that change who is in it.
-pub(crate) struct OpenDrawer {
+pub struct OpenDrawer {
     hive: Arc<Hive>,
     by: IndividualId,
     reference: DrawerRef,
@@ -116,15 +105,12 @@ fn group(node: GroupKey) -> GroupId {
     GroupId::from(identifier(node))
 }
 
-fn key(group: GroupId) -> GroupKey {
-    GroupKey(Identifier::from(group).to_bytes())
-}
 
 impl OpenDrawer {
     /// Open the drawer `reference` names as `by`: read its descriptor doc and accept it only if it
     /// names the drawer it was found for. A reference whose descriptor names another drawer is
     /// somebody else's.
-    pub(crate) async fn open(
+    pub async fn open(
         hive: &Arc<Hive>,
         by: IndividualId,
         reference: DrawerRef,
@@ -153,8 +139,12 @@ impl OpenDrawer {
         })
     }
 
-    pub(crate) fn descriptor(&self) -> &DrawerDescriptor {
+    pub fn descriptor(&self) -> &DrawerDescriptor {
         &self.descriptor
+    }
+
+    pub fn reference(&self) -> &DrawerRef {
+        &self.reference
     }
 
     fn role(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
@@ -183,10 +173,12 @@ impl OpenDrawer {
         Ok(self.hive.write_docs(plan).await?)
     }
 
-    /// Rewrite the descriptor with `change` applied, in its own write.
-    async fn rewrite(
+    /// Commit `batch` and, in the same plan, rewrite the descriptor to `next`: a change of roles
+    /// lands together with the nodes it names (founded under reserved identities), or not at all.
+    async fn commit_rewriting(
         &mut self,
-        change: impl FnOnce(&mut DrawerDescriptor) + Send + 'static,
+        batch: MembershipBatch,
+        next: DrawerDescriptor,
     ) -> Result<(), DrawerError> {
         let document: DocumentId = crate::hive::document_id(&self.reference.descriptor)
             .map_err(|_| DrawerError::NotADescriptor)?;
@@ -195,29 +187,32 @@ impl OpenDrawer {
             .get_doc(self.by, &document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
-        let mut next = self.descriptor.clone();
-        change(&mut next);
         let written = next.clone();
-        handle
-            .edit(big_hive::DocEdit::<(), String>::new(move |tx| {
-                descriptor_doc::write(tx, &written).map_err(OpError::Typed)
-            }))
-            .await
-            .map_err(|error| DrawerError::Descriptor(format!("{error:?}")))?;
+        let mut plan = Plan::<_, Infallible>::new(&self.hive);
+        plan.edit(
+            &handle,
+            big_hive::DocEdit::<(), Infallible>::new(move |tx| {
+                // the descriptor is this crate's own datum: failing to write it is a bug
+                descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
+                Ok(())
+            }),
+        );
+        plan.memberships(self.by, batch);
+        self.hive.write_docs(plan).await?;
         self.descriptor = next;
         Ok(())
     }
 
     /// Add `who` to Members at `level`. Needs Admin over Members: a member manager or an owner.
-    pub(crate) async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
+    pub async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
-        batch.add(who, group(members), level.power());
+        batch.add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
     /// Add `who` to Curators (an Edit membership of a transit role).
-    pub(crate) async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError> {
         let curators = self.administered(RoleKind::Curators).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(curators), Power::Edit);
@@ -225,7 +220,7 @@ impl OpenDrawer {
     }
 
     /// Add `who` to MemberManagers as an Admin member. Needs Admin over MemberManagers.
-    pub(crate) async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError> {
         let managers = self.administered(RoleKind::MemberManagers).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(managers), Power::Admin);
@@ -234,27 +229,35 @@ impl OpenDrawer {
 
     /// Remove `who` from Members. One certificate. `retain_others` keeps what `who` themselves
     /// admitted alive under the remover's signature (survivors are not collateral).
-    pub(crate) async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(members), true);
         self.commit(batch).await.map(drop)
     }
 
+    /// Remove `who` from Curators: they stop signing the listing, and what they signed lapses.
+    pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+        let curators = self.administered(RoleKind::Curators).await?;
+        let mut batch = MembershipBatch::new();
+        batch.revoke(who, group(curators), true);
+        self.commit(batch).await.map(drop)
+    }
+
     /// Change `who`'s level in Members: the old membership is revoked (keeping what they admitted)
     /// and the new one granted, in one batch.
-    pub(crate) async fn set_level(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
+    pub async fn set_level(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch
             .revoke(who, group(members), true)
-            .add(who, group(members), level.power());
+            .add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
     /// A plain member invites `who` at or below their own level, riding their own standing: Keyline
     /// accepts it, and it dies with the inviter. A level above the inviter's own is refused.
-    pub(crate) async fn invite_provisionally(
+    pub async fn invite_provisionally(
         &self,
         who: Identifier,
         level: Level,
@@ -264,13 +267,13 @@ impl OpenDrawer {
             .hive
             .agent_access_on(Identifier::from(self.by), identifier(members))
             .await;
-        if own < Some(level.power()) {
+        if own < Some(power_of(level)) {
             return Err(DrawerError::Denied {
                 needs: RoleKind::Members,
             });
         }
         let mut batch = MembershipBatch::new();
-        batch.add(who, group(members), level.power());
+        batch.add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
@@ -278,7 +281,7 @@ impl OpenDrawer {
     /// drawer (no admission step: Keyline refuses a level `by` does not hold). Parent members
     /// reach this drawer's docs at the lower of their level and `level`. With `through_links` the
     /// inclusion is a member of the Links role instead, which the drawer's managers can cut.
-    pub(crate) async fn include(
+    pub async fn include(
         &self,
         parent: DrawerId,
         level: Level,
@@ -290,12 +293,12 @@ impl OpenDrawer {
             self.reference.drawer.node()
         };
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(parent.node()), group(target), level.power());
+        batch.add(identifier(parent.node()), group(target), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
     /// Cut an inclusion `by` made, or, for one made through Links, any manager's.
-    pub(crate) async fn cut(&self, parent: DrawerId, through_links: bool) -> Result<(), DrawerError> {
+    pub async fn cut(&self, parent: DrawerId, through_links: bool) -> Result<(), DrawerError> {
         let target = if through_links {
             self.role(RoleKind::Links)?
         } else {
@@ -309,24 +312,61 @@ impl OpenDrawer {
     /// Mint the Links role: an Edit member of the Drawer node (transit, so rotating a parent's
     /// managers never rotates this drawer) administered by MemberManagers, who admit parents into
     /// it and cut them alone. Needs Admin over MemberManagers and over the Drawer node's owners.
-    pub(crate) async fn add_links_role(&mut self) -> Result<(), DrawerError> {
+    /// One plan: the role, its membership and the descriptor's rewrite.
+    pub async fn add_links_role(&mut self) -> Result<(), DrawerError> {
         let managers = self.administered(RoleKind::MemberManagers).await?;
+        let reserved = self.hive.reserve_group();
         let mut batch = MembershipBatch::new();
-        let links = batch.found_group(Roots::Explicit(vec![(
-            Principal::Id(identifier(managers)),
-            Power::Admin,
-        )]));
+        let links = batch.found_group(
+            Roots::Explicit(vec![(Principal::Id(identifier(managers)), Power::Admin)]),
+            Some(&reserved),
+        );
         batch.add(links, group(self.reference.drawer.node()), Power::Edit);
-        let outputs = self.commit(batch).await?;
-        let node = key(outputs.group(links));
-        self.rewrite(move |descriptor| {
-            descriptor.roles.push(RoleEntry {
-                role: RoleKind::Links,
-                node,
-                extra: Default::default(),
-            })
-        })
-        .await
+        let mut next = self.descriptor.clone();
+        next.roles.push(RoleEntry {
+            role: RoleKind::Links,
+            node: key(reserved.id()),
+            extra: Default::default(),
+        });
+        self.commit_rewriting(batch, next).await
+    }
+
+    /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
+    /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
+    /// counts while `by` stands in Curators.
+    pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
+        self.commit(batch).await.map(drop)
+    }
+
+    /// Supply `doc` into the Shared role, signed by `by` riding their own standing over the doc.
+    /// The doc stays rooted where it is and its owner can pull the supply. The role must exist
+    /// (founded with the drawer).
+    pub async fn supply(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let shared = self.role(RoleKind::Shared)?;
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(shared), doc, Power::Edit);
+        self.commit(batch).await.map(drop)
+    }
+
+    /// Whether `by` currently stands in Curators, the signature the listing counts.
+    pub async fn is_curator(&self) -> Result<bool, DrawerError> {
+        let curators = self.role(RoleKind::Curators)?;
+        Ok(self
+            .hive
+            .standing(identifier(curators), &[Identifier::from(self.by)])
+            .await[0]
+            .is_some())
+    }
+
+    /// A curator hides a doc from the listing: a delegation of it to the Delisted node. It does not
+    /// remove anyone's access.
+    pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let delisted = self.role(RoleKind::Delisted)?;
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(delisted), doc, Power::Read);
+        self.commit(batch).await.map(drop)
     }
 
     /// The direct memberships of `role`'s node, by member and level.
@@ -340,16 +380,16 @@ impl OpenDrawer {
     }
 
     /// Remove `removed`, an Admin member of MemberManagers, and rotate: a fresh generation of
-    /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one membership
-    /// batch signed by `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
+    /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one plan signed by
+    /// `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
     /// still revoke is live afterwards. Documents are untouched: they are rooted and supplied at
     /// Edit, so no doc's root edge or supply moves.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
-    /// generation is retired from the Drawer node and Meta in the same batch. The descriptor is
-    /// rewritten right after ([module docs](self)).
-    pub(crate) async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
+    /// generation is retired from the Drawer node and Meta in the same batch. The new nodes are
+    /// founded under reserved identities, so the descriptor's rewrite is an entry of the same plan.
+    pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
         let owners = self.administered(RoleKind::Owners).await?;
         let (old_managers, old_members, old_curators, meta) = (
             self.role(RoleKind::MemberManagers)?,
@@ -364,18 +404,21 @@ impl OpenDrawer {
             self.roster(old_curators)
         );
 
+        let [reserved_managers, reserved_members, reserved_curators] =
+            std::array::from_fn(|_| self.hive.reserve_group());
         let mut batch = MembershipBatch::new();
-        let new_managers = batch.found_group(Roots::Explicit(vec![(
-            Principal::Id(identifier(owners)),
-            Power::Admin,
-        )]));
+        let new_managers = batch.found_group(
+            Roots::Explicit(vec![(Principal::Id(identifier(owners)), Power::Admin)]),
+            Some(&reserved_managers),
+        );
         let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
-        let new_members = batch.found_group(admins(new_managers));
-        let new_curators = batch.found_group(admins(new_managers));
+        let new_members = batch.found_group(admins(new_managers), Some(&reserved_members));
+        let new_curators = batch.found_group(admins(new_managers), Some(&reserved_curators));
         batch
             .add(new_members, drawer, Power::Edit)
             .add(new_members, group(meta), Power::Read)
-            .add(new_curators, drawer, Power::Edit);
+            .add(new_curators, drawer, Power::Edit)
+            .add(new_curators, group(meta), Power::Read);
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted
         for (who, power) in &managers {
@@ -401,33 +444,27 @@ impl OpenDrawer {
         batch
             .revoke(identifier(old_members), drawer, false)
             .revoke(identifier(old_members), group(meta), false)
-            .revoke(identifier(old_curators), drawer, false);
-        let outputs = self.commit(batch).await?;
-        let (managers, members, curators) = (
-            key(outputs.group(new_managers)),
-            key(outputs.group(new_members)),
-            key(outputs.group(new_curators)),
-        );
-        self.rewrite(move |descriptor| {
-            for entry in &mut descriptor.roles {
-                match entry.role {
-                    RoleKind::MemberManagers => entry.node = managers,
-                    RoleKind::Members => entry.node = members,
-                    RoleKind::Curators => entry.node = curators,
-                    _ => {}
-                }
+            .revoke(identifier(old_curators), drawer, false)
+            .revoke(identifier(old_curators), group(meta), false);
+        let mut next = self.descriptor.clone();
+        for entry in &mut next.roles {
+            match entry.role {
+                RoleKind::MemberManagers => entry.node = key(reserved_managers.id()),
+                RoleKind::Members => entry.node = key(reserved_members.id()),
+                RoleKind::Curators => entry.node = key(reserved_curators.id()),
+                _ => {}
             }
-        })
-        .await
+        }
+        self.commit_rewriting(batch, next).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawer::found::NewDrawer;
-    use crate::drawer::found::found_drawer;
-    use crate::drawer::test_hive::hive;
+    use crate::keyline_drawers::found::NewDrawer;
+    use crate::keyline_drawers::found::found_drawer;
+    use crate::keyline_drawers::test_hive::hive;
     use big_cabinet_core::drawer::node::DocKind;
 
     async fn drawer(

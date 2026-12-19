@@ -63,8 +63,15 @@ impl Embedder for Storage {
     }
 }
 
-/// A hive with one individual per entry of `seeds`, each having received every other's card.
+/// [`hive_with_db`] for a test that needs no handle on the database.
 pub(super) async fn hive(seeds: &[u8]) -> (Arc<Hive>, Vec<IndividualId>) {
+    let (hive, _, who) = hive_with_db(seeds).await;
+    (hive, who)
+}
+
+/// A hive with one individual per entry of `seeds`, each having received every other's card, and
+/// the database it runs on (the node's one database, which cabinet's own tables share).
+pub(super) async fn hive_with_db(seeds: &[u8]) -> (Arc<Hive>, Database, Vec<IndividualId>) {
     let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
     for (table, migrations) in BigHive::<Database>::migrations() {
         db.apply_migrations(table, migrations).await.unwrap();
@@ -79,7 +86,7 @@ pub(super) async fn hive(seeds: &[u8]) -> (Arc<Hive>, Vec<IndividualId>) {
         })
         .collect();
     let storage = Storage {
-        db,
+        db: db.clone(),
         seeds: who.iter().copied().zip(seeds.iter().map(|seed| [*seed; 32])).collect(),
     };
     let hive = BigHive::open(Arc::new(storage), Config::default()).await;
@@ -95,5 +102,5 @@ pub(super) async fn hive(seeds: &[u8]) -> (Arc<Hive>, Vec<IndividualId>) {
                 .expect("an individual takes another's card");
         }
     }
-    (hive, who)
+    (hive, db, who)
 }

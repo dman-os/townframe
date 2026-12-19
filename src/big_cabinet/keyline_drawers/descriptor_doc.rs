@@ -28,7 +28,7 @@ fn key() -> String {
 }
 
 /// Write `descriptor` into the transaction's doc, replacing the one there.
-pub(crate) fn write(
+pub fn write(
     tx: &mut automerge::transaction::Transaction<'_>,
     descriptor: &DrawerDescriptor,
 ) -> Result<(), String> {
@@ -51,7 +51,7 @@ pub(crate) fn write(
 }
 
 /// A doc holding only `descriptor`: the first history of a drawer's descriptor doc.
-pub(crate) fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> {
+pub fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> {
     let mut doc = Automerge::new();
     let mut tx = doc.transaction();
     match write(&mut tx, descriptor) {
@@ -67,7 +67,7 @@ pub(crate) fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> 
 }
 
 /// The descriptor a doc holds, `None` if it holds none.
-pub(crate) fn read(doc: &Automerge) -> Result<Option<DrawerDescriptor>, String> {
+pub fn read(doc: &Automerge) -> Result<Option<DrawerDescriptor>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
         doc.get(ROOT, "datums").map_err(|error| error.to_string())?
     else {
