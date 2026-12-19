@@ -235,7 +235,7 @@ their frame bytes and re-verified on decode, as in Keyline; tables prefixed `kh_
 | `kh_pending_event` | `(digest)` | `bytes` | `load_pending_events`, `put_pending_events`, `drop_pending_events` | Unverified; re-verified on load. Ops deferred at load exist only here, so dropping the table loses them until redelivery. Keyline needs none of this (section 4). |
 
 **Key pairs and DEKs.** Secret columns use the scheme big_repo already has (`big_repo_deks`,
-`big_repo_secret_blobs`): AES-GCM-style AEAD under a DEK, the DEK wrapped by a `secrets_rs` KEK whose
+`big_repo_secret_blobs`): AES-GCM-style AEAD under a DEK, the DEK wrapped by a `secret_utils_rs` KEK whose
 source is outside the database (keyring, KMS). One `kh_dek(dek_id, dek_version, wrapped_dek, kek_version,
 algorithm)` table; the secret tables carry `(dek_id, dek_version)` so a KEK or DEK rotation is
 incremental. The AEAD associated data binds the row key (table, public key or `(doc, ref)`), so a

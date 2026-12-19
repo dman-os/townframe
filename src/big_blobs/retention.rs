@@ -19,7 +19,7 @@ use big_cabinet_core::doc::WriteMode;
 use crate::parts::Parts;
 use big_automata_rpc_core::ObjKey;
 use futures::future::BoxFuture;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;

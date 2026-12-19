@@ -1,0 +1,33 @@
+[package]
+name = "big_dispatch_router"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_dispatch_core.workspace = true
+method_core.workspace = true
+method_lexicon.workspace = true
+service_core_rs.workspace = true
+service_client_core_rs.workspace = true
+
+#
+# misc
+async-trait.workspace = true
+irpc.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+# Channels and locks only: the routing table builds for a browser.
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

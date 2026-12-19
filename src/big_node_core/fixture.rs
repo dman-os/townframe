@@ -2,12 +2,12 @@
 //! workspace (feature `test-support`): the way a publisher does, so installs resolve the version
 //! through the cartridges service as in production.
 
-use crate::BigNode;
+use crate::CoreNode;
 use big_cabinet_core::DatumPin;
 use big_cartridges_core::test_support::FixtureCartridge;
 use big_cartridges_core::test_support::sign_as_example;
 
-impl BigNode {
+impl CoreNode {
     /// Publishes `fixture` as the node operator, signed as the example namespace, and returns
     /// the pin of its version at the registry document's current heads, which is what an
     /// install takes. A version is published once, so a fixture whose version is already

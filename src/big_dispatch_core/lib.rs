@@ -198,6 +198,9 @@ pub enum Origin {
     UnixPeer { uid: u32 },
     /// A native client embedded in the node's own process, such as `day` running the node itself.
     Embedded,
+    /// A page (a tab of the node's own origin) on the browser message-port transport. Set only
+    /// by that listener; the page is a local actor of the node, not a remote peer.
+    Page,
 }
 
 impl Origin {

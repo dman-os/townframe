@@ -167,18 +167,30 @@ impl<F> PackageEngine for F where
 /// Where Wasmtime keeps compiled guests; see `clay_rt_wasmtime::set_component_cache_directory`.
 pub use clay_mdk::host::set_component_cache_directory;
 
-/// The Wasmtime [`PackageEngine`], what both native shells run packages on.
-pub fn wasmtime_engine(
-    resources: Resources,
-    id: clay_mdk::MicroId,
-    manifest: clay_mdk::MicroManifest,
-    bindings: CollectionBindings,
-    bytes: Vec<u8>,
-) -> Rc<dyn Factory<CapabilityPublication>> {
-    clay_mdk::host::wasm_factory(resources, id, manifest, bindings, move || {
-        let bytes = bytes.clone();
-        async move { clay_mdk::host::WasmPackage::from_bytes(bytes).await }
-    })
+/// The Wasmtime [`PackageEngine`], what both native shells run packages on, over the engine the
+/// composition root hands it: the node's one wasmtime engine, shared with nodules
+/// (`wasm_rt_wasmtime::WasmtimeRuntime::wasmtime_engine`, through [`clay_mdk::host::WasmEngine`]).
+pub fn wasmtime_engine(engine: clay_mdk::host::WasmEngine) -> impl PackageEngine {
+    move |resources: Resources,
+          id: clay_mdk::MicroId,
+          manifest: clay_mdk::MicroManifest,
+          bindings: CollectionBindings,
+          bytes: Vec<u8>| {
+        let engine = engine.clone();
+        clay_mdk::host::wasm_factory(resources, id, manifest, bindings, move || {
+            let (engine, bytes) = (engine.clone(), bytes.clone());
+            async move { clay_mdk::host::WasmPackage::from_bytes(&engine, bytes).await }
+        })
+    }
+}
+
+/// An engine for a shell that runs micros and no node: built from the same configuration as the
+/// node's (`wasm_rt_wasmtime::engine_config`), so the micros see identical limits. A shell that
+/// hosts a node passes that node's engine to [`wasmtime_engine`] instead, so the two share one.
+pub fn standalone_wasmtime() -> clay_mdk::host::WasmEngine {
+    let engine = wasm_rt_wasmtime::wasmtime::Engine::new(&wasm_rt_wasmtime::engine_config())
+        .expect("the node's engine config is valid");
+    clay_mdk::host::WasmEngine::new(engine).expect("the node's engine can host micros")
 }
 
 /// Parse each package and make it a catalog entry run by `engine`. An unparseable package is

@@ -7,7 +7,7 @@ use big_sync_core::keyed_frontier::FrontierRevision;
 use big_sync_core::keyed_frontier::KeyedFrontierError;
 use big_sync_core::keyed_frontier::KeyedFrontierReader;
 use big_sync_core::keyed_frontier::KeyedFrontierResult;
-use sqlite_rs::Database;
+use crate::db::Database;
 use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::Notify;

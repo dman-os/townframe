@@ -11,8 +11,8 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::store::virtual_blob::Provider as _;
-use service_client_native_rs::InlineRoute;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::InlineRoute;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 
 struct UnusedAuthority;

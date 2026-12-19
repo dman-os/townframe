@@ -10,7 +10,6 @@ allowed_dependencies = [
     "keyhive_sqlite",
     "method_core",
     "service_client_core_rs",
-    "service_client_native_rs",
     "service_client_iroh_rs",
     "service_utils_rs",
     "utils_rs",

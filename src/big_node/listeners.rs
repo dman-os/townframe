@@ -25,7 +25,7 @@ use service_utils_rs::descriptor;
 use big_dispatch::Anonymous;
 use big_dispatch::Edge;
 use big_dispatch_core::DispatchProtocol;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::xrpc::AcceptFuture;
 use service_utils_rs::xrpc::ConnectionAcceptor;
 use service_utils_rs::xrpc::PeerCredentials;

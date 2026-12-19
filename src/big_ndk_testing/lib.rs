@@ -50,7 +50,7 @@ use big_dispatch_core::Invoke;
 use big_node::BigNode;
 use big_node::Config;
 use big_node::StopToken;
-use big_nodule::executor::NoduleExecutor;
+use big_nodule_exec::executor::NoduleExecutor;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesProtocol;
@@ -166,7 +166,7 @@ impl TestNodeBuilder {
             _runtime: runtime,
         };
         for cartridge in cartridges {
-            let pin = node.node.publish_fixture(&cartridge).await;
+            let pin = node.node.core.publish_fixture(&cartridge).await;
             node.nodules(InstallCartridge { cartridge: pin }).await;
         }
         node
@@ -253,8 +253,8 @@ impl TestNode {
     pub fn caller(&self) -> NodeCaller {
         NodeCaller(
             big_dispatch::xrpc_router(
-                self.node.dispatch.client.clone(),
-                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.authority.root)),
+                self.node.core.dispatch.client.clone(),
+                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.core.authority.root)),
                 big_dispatch::Edge::Embedded,
             )
             .into_router(),
@@ -307,11 +307,11 @@ impl TestNode {
         request: RequestContext,
     ) -> Result<Value, DispatchError> {
         self.node
-            .dispatch
+            .core.dispatch
             .client
             .call_with(
                 request,
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 Invoke::json(operation, input, context),
             )
             .await
@@ -396,15 +396,15 @@ impl TestNode {
     where
         M: Unary,
         M::Error: std::fmt::Debug,
-        service_client_native_rs::Transport<NodulesProtocol>:
+        service_client_core_rs::transport::Transport<NodulesProtocol>:
             service_client_core_rs::UnaryTransport<M>,
     {
         self.node
-            .nodules
+            .core.nodules
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 method,
             )
             .await

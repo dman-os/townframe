@@ -25,7 +25,7 @@ keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e92
 keyed_frontier_sqlite.workspace = true
 big_sync_core.workspace = true
 method_core.workspace = true
-service_client_native_rs.workspace = true
+service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs = { workspace = true, features = ["hash"] }

@@ -32,8 +32,8 @@ use method_core::ByteSpan;
 use rustix::fs::FileType;
 #[cfg(unix)]
 use rustix::fs::fstat;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::Body;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;

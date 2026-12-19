@@ -42,7 +42,7 @@ A hive is one node's slice of the global graph, so there is exactly one per data
 | Sedimentree: `trees(rev)`, commits, fragments | Ciphertext. Covered history is pruned in the write transaction, so storage *is* the minimized tree (subduction discussion #284). | subduction `Storage` and `MinimizedTreeStore`, both straight from SQL |
 | Keyline: certificates plus evaluated state | Who holds what power over what; out-of-order certificates are stored and count once their target arrives | on-demand queries for serving and authorization |
 | Keyhive (`KeyhiveStore`) | Key pairs (encrypted), prekey ops per individual, CGKA ops per doc with a predecessor index, content heads, content keys, pending events | keyhive's lazy loads; serving ("which ops may this peer see") |
-| Secrets | Per-kind data keys, wrapped by a master key held by `secrets_rs` | the encrypted rows above |
+| Secrets | Per-kind data keys, wrapped by a master key held by `secret_utils_rs` | the encrypted rows above |
 | big_automata | Part store, outbox, cursors | sync |
 
 Each write that touches a tree bumps its `rev`, and those bumps are the **change feed** ("doc D
@@ -152,7 +152,7 @@ interested.
 |---|---|
 | One transaction across N documents, Keyline and CGKA | Yes, for both write paths |
 | Durable before visible | Yes: prepare/apply for content; lock plus transaction for membership and ingest |
-| No files; wasmCloud and browser | Yes; keys come from `secrets_rs` |
+| No files; wasmCloud and browser | Yes; keys come from `secret_utils_rs` |
 | Separate serving from local use | Yes: serving reads SQL rows and needs no keyhive memory |
 | Several processes (one writer, read-only others) | SQL reads work. A reader's hydrated document is checked against a per-document version row and evicted (`keyhive.evict(doc)`) when it moved |
 | A second store backend later (e.g. Postgres) | Everything sits behind `Storage`, `Keyline` and `KeyhiveStore` |

@@ -55,7 +55,6 @@ big_automata = { workspace = true, features = ["test-support"] }
 keyhive_sqlite = { workspace = true }
 utils_rs.workspace = true
 service_client_core_rs.workspace = true
-service_client_native_rs = { workspace = true, features = ["iroh"] }
 
 #
 # misc

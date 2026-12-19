@@ -13,7 +13,7 @@ use method_core::ByteBody;
 /// authoritative [`BlobInfo`].
 #[expect(dead_code, reason = "used by the parked blobs suites")]
 pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
-    node.blobs
+    node.core.blobs
         .put(
             RequestContext::root(),
             put_cap(node).await,
@@ -30,7 +30,7 @@ async fn blob_cap(
     scope: BlobsScope,
     subject: Option<big_cabinet_core::dmeta::Uuid7>,
 ) -> CapId {
-    node.blobs
+    node.core.blobs
         .client
         .call_with(
             RequestContext::root(),

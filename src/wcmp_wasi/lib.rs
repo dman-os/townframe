@@ -1,13 +1,15 @@
-//! The `wasi:*` imports a dayframe guest pulls in when rustc targets
-//! `wasm32-wasip3` (ADR 018 §Phase 1), defined on the polyfill
-//! [`Linker`].
+//! The `wasi:*` imports a guest pulls in when rustc targets `wasm32-wasip3` (ADR 018
+//! §Phase 1), defined on the polyfill [`Linker`].
 //!
-//! This is not a full WASI host. It supplies only the interfaces
-//! `clay_mdk` guests link against on the wasip3 target, at the versions
-//! rustc's wasi-libc emits (`0.3.0`). A function of an interface that
-//! our guests do not call answers with an error when it is called, so a
-//! change that starts calling one shows as a failure rather than a
-//! silent wrong answer.
+//! This is not a full WASI host. It supplies only the interfaces our guests (`clay_mdk`
+//! micros, `big_ndk` nodules) link against on the wasip3 target, at the versions rustc's
+//! wasi-libc emits (`0.3.0`). A function of an interface that our guests do not call answers
+//! with an error when it is called, so a change that starts calling one shows as a failure
+//! rather than a silent wrong answer.
+//!
+//! [`define`] is what every guest needs (`cli`, `clocks`, `random`). A guest that also imports
+//! `wasi:filesystem` or `wasi:http` links against [`http::HttpComponent`], which adds them from
+//! the importing component's own types.
 //!
 //! stdout/stderr write through the [`StreamConsumer`] /
 //! [`FutureProducer`] pattern from `wcmp-demo`: lines the guest writes
@@ -16,7 +18,11 @@
 
 mod cli;
 mod clocks;
+mod dynamic;
+mod filesystem;
+pub mod http;
 mod io;
+mod random;
 
 use wcmp::Error;
 use wcmp::InterfaceIdentifier;
@@ -41,6 +47,7 @@ pub fn define<T: 'static>(linker: &mut Linker<T>, label: &str) -> Result<(), Err
     clocks::define_monotonic_clock(linker)?;
     clocks::define_system_clock(linker)?;
     clocks::define_insecure_seed(linker)?;
+    random::define_random(linker)?;
     Ok(())
 }
 
@@ -73,7 +80,7 @@ mod tests {
     /// amendment, rather than silently enlarging the contract's exception list.
     #[test]
     fn async_linked_wasi_imports_are_enumerated_and_pinned() {
-        let wasi_directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wasi");
+        let wasi_directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
         let mut registrations = Vec::new();
         let mut entries: Vec<_> = std::fs::read_dir(&wasi_directory)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", wasi_directory.display()))

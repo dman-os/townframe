@@ -4,11 +4,12 @@ dependency_reason = "Dispatch is the node's one router: it verifies the caller's
 allowed_dependencies = [
     "big_cabinet",
     "big_cabinet_core",
+    "big_dispatch_router",
     "big_dispatch_core",
     "method_core",
     "method_lexicon",
     "secret_utils_rs",
-    "service_client_native_rs",
+    "service_client_core_rs",
     "service_utils_rs",
     "sqlite_rs",
 ]

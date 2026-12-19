@@ -267,6 +267,7 @@ fn disk(path: &std::path::Path) -> u64 {
 async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
+        .core
         .hive
         .get_doc(&document, big_hive::OpenOptions::default())
         .await
@@ -670,7 +671,7 @@ async fn dispatch_costs(table: &mut Table) {
         optimistic: false,
     })
     .unwrap();
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let write_capability = operator_capability(
         &node,
         DocScope {
@@ -691,7 +692,7 @@ async fn dispatch_costs(table: &mut Table) {
     .unwrap();
     for ordinal in 0..20 {
         let write = serde_json::to_value(WriteDatums {
-            drawer: node.default_drawer.drawer,
+            drawer: node.core.default_drawer.drawer,
             capability: write_capability,
             command: None,
             doc_id: note.doc_id.clone(),
@@ -705,7 +706,7 @@ async fn dispatch_costs(table: &mut Table) {
         .unwrap();
         table
             .run("dispatch writeDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),
@@ -722,7 +723,7 @@ async fn dispatch_costs(table: &mut Table) {
             .await;
         let read = table
             .run("dispatch readDatums in-process", async {
-                node.dispatch
+                node.core.dispatch
                     .client
                     .call_with(
                         RequestContext::root(),

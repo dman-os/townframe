@@ -411,7 +411,7 @@ grant must retract the authority derived from it, including cross-domain derivat
 Creating a drawer of either layout grants the originating actor Admin on it; a self-doc
 drawer needs Write on the doc instead of collection creation authority. Creation records the originating actor independently from the bound signer, and
 recovery preserves that provenance when applying creation grants. Actor signing keys
-remain sealed under a `secrets_rs` keyring key.
+remain sealed under a `secret_utils_rs` keyring key.
 
 Domain capabilities authorize Cabinet operations. BigRepo/Keyhive separately gate what
 the node can do. If the node lacks authority, no local capability bypasses it. Recovery

@@ -9,7 +9,7 @@
 
 mod collections;
 mod documents;
-mod wasi;
+
 
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
@@ -56,6 +56,7 @@ use wcmp::ResourceAny;
 use wcmp::ResourceTable;
 use wcmp::Stalled;
 use wcmp::Store;
+use wcmp_wasi as wasi;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivationError {
@@ -902,7 +903,7 @@ pub mod test_utils {
     pub use crate::convert_mutation;
     pub use crate::documents::receipt_to_wire;
     pub use crate::documents::wit;
-    pub use crate::wasi::define as define_wasi;
+    pub use wcmp_wasi::define as define_wasi;
     pub use crate::wit_presentation;
 
     /// [`crate::WcmpRuntime::close`], inspecting the store once the guest released its root

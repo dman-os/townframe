@@ -1,0 +1,30 @@
+version = 1
+role = "runtime"
+dependency_reason = "The runtime-generic nodule executor hosts handler components through the shared wasm runtime layer (wasmtime natively, the component-model polyfill in a browser): it takes handler bytes from a store, verifies them against the artifact digest in the nodule envelope, and answers the nodule service's executor seam and dispatch's provider contract."
+allowed_dependencies = [
+    "wasm_rt_wcmp",
+    "wasm_rt_wasmtime",
+    "big_blobs_core",
+    "big_cabinet_core",
+    "big_cartridges_core",
+    "big_dispatch_router",
+    "big_dispatch_core",
+    "big_nodule_exec",
+    "big_nodule_core",
+    "method_core",
+    "service_client_core_rs",
+    "service_core_rs",
+    "service_utils_rs",
+    "wasm_rt",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+# Native only for now: `big_nodule_exec` (the executor seam), `big_dispatch_router` (the provider contract)
+# and the native dispatch client are native crates, and `async_trait`'s `Send` futures do not
+# hold in a browser. The wasm32-unknown-unknown half of this executor is `wcmp_wasi`.
+[builds.native]

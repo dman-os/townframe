@@ -19,7 +19,6 @@ service_core_rs.workspace = true
 service_client_core_rs.workspace = true
 # The serving half (`serve`) sits on `service_utils_rs`'s portable core and the client's portable
 # transports, so a browser node serves too.
-service_client_native_rs.workspace = true
 service_utils_rs.workspace = true
 
 #

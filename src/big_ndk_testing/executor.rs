@@ -3,8 +3,8 @@
 //!
 //! It reports provider kind `"wasm"` because it stands in for the wasm nodule the author ships,
 //! so grants behave as in production. Everything else on the path is the production one: the
-//! delivery request is built by `big_nodule::wire` and served by `big_ndk::serve`, and the
-//! handler's outgoing calls go through `big_nodule::egress::call` signed with the nodule's own
+//! delivery request is built by `big_nodule_exec::wire` and served by `big_ndk::serve`, and the
+//! handler's outgoing calls go through `big_nodule_exec::egress::call` signed with the nodule's own
 //! actor capability, so they are authorized exactly like wasm egress.
 //!
 //! Handler futures are not `Send` and a [`Provider`] must be, so each hosted nodule owns an OS
@@ -16,23 +16,23 @@ use big_cabinet_core::authority::CapId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch::Caller;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::InvocationContext;
 use big_ndk::HttpHandle;
 use big_ndk::Nodule;
-use big_nodule::egress;
-use big_nodule::egress::WorkloadCaller;
-use big_nodule::executor::HandlerSpec;
-use big_nodule::executor::Hosted;
-use big_nodule::executor::NoduleExecutor;
-use big_nodule::executor::RoutineCapabilities;
-use big_nodule::wire::delivery_headers;
-use big_nodule::wire::gateway_error;
-use big_nodule::wire::provider_result;
+use big_nodule_exec::egress;
+use big_nodule_exec::egress::WorkloadCaller;
+use big_nodule_exec::executor::HandlerSpec;
+use big_nodule_exec::executor::Hosted;
+use big_nodule_exec::executor::NoduleExecutor;
+use big_nodule_exec::executor::RoutineCapabilities;
+use big_nodule_exec::wire::delivery_headers;
+use big_nodule_exec::wire::gateway_error;
+use big_nodule_exec::wire::provider_result;
 use big_nodule_wasm::WasmExecutor;
 use http::HeaderMap;
 use http::Method;
@@ -43,7 +43,7 @@ use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -209,7 +209,7 @@ impl Provider for NativeProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
         };
         let (reply, answer) = oneshot::channel();
         let routine_key = self

@@ -35,15 +35,15 @@ use method_core::MethodKind;
 use method_core::XrpcMethod;
 use serde_json::Value;
 use serde_json::json;
-use service_client_native_rs::Client;
-use service_utils_rs::ClientError;
-use service_utils_rs::Envelope;
-use service_utils_rs::HttpMetadata;
-use service_utils_rs::Protocol;
-use service_utils_rs::RequestContext;
-use service_utils_rs::UnaryVisitor;
-use service_utils_rs::xrpc::DOMAIN_ERROR_STATUS;
-use service_utils_rs::xrpc::domain_error_envelope;
+use service_client_core_rs::transport::Client;
+use service_core_rs::ClientError;
+use service_core_rs::Envelope;
+use service_core_rs::HttpMetadata;
+use service_core_rs::Protocol;
+use service_core_rs::RequestContext;
+use service_core_rs::UnaryVisitor;
+use service_core_rs::xrpc::DOMAIN_ERROR_STATUS;
+use service_core_rs::xrpc::domain_error_envelope;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -88,7 +88,7 @@ where
         Proto::Message: From<irpc::WithChannels<Envelope<P>, Proto>>,
         Envelope<P>: irpc::Channels<
                 Proto,
-                Tx = service_utils_rs::Reply<P>,
+                Tx = service_core_rs::Reply<P>,
                 Rx = irpc::channel::none::NoReceiver,
             >,
     {

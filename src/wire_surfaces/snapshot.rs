@@ -119,7 +119,7 @@ impl Snapshot {
             }
         };
         take(&repo, "big_cabinet", &mut entries);
-        for (owner, group) in big_node::schema_groups() {
+        for (owner, group) in big_node_core::schema_groups() {
             repo = repo.with_groups([group])?;
             take(&repo, owner, &mut entries);
         }
