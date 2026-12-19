@@ -268,7 +268,7 @@ async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
         .hive
-        .get_doc(node.acting.for_doc(doc), &document, big_hive::OpenOptions::default())
+        .get_doc(node.acting.for_doc(&node.hive, doc).await.unwrap(), &document, big_hive::OpenOptions::default())
         .await
         .unwrap();
     assert!(handle.is_held().await, "{doc} is not held");
@@ -694,6 +694,7 @@ async fn dispatch_costs(table: &mut Table) {
     .unwrap();
     for ordinal in 0..20 {
         let write = serde_json::to_value(WriteDatums {
+            drawer: node.default_drawer.drawer,
             capability: write_capability,
             command: None,
             doc_id: note.doc_id.clone(),

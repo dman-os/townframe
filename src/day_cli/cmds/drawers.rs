@@ -1,279 +1,107 @@
-use crate::client::CallError;
 use crate::interlude::*;
 use crate::out::out;
 
 use big_cabinet_core::DocId;
-use big_cabinet_core::authority::Rights;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::listing::KnownDrawers;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersError;
-use big_cabinet_core::drawer::protocol::ForgetDrawer;
-use big_cabinet_core::drawer::protocol::InvitePrincipal;
-use big_cabinet_core::drawer::protocol::ListKnownDrawers;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
-use big_cabinet_core::drawer::protocol::Principal;
-use big_cabinet_core::drawer::protocol::RememberDrawer;
-use big_cabinet_core::drawer::protocol::RevokePrincipal;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::drawer::node::DrawerDescriptor;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::reference::DatumKey;
+use std::collections::BTreeSet;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum DrawersCommands {
-    /// List the drawers this node knows
+    /// List the drawers this node holds a realm in
     ///
-    /// One drawer per line: its id, and `mirror` when the node mirrors it. The list is the
-    /// node's known-drawers list (`listKnownDrawers`), the drawers it was asked to remember.
+    /// One drawer per line: its id, how this node stands in it (`owner`, `member read`,
+    /// `member edit`, or `lapsed` once it lost standing), and `default` for the node's default
+    /// drawer. A drawer whose admission has not arrived yet is not listed.
     Ls {
         /// Print JSON instead of text
         #[arg(long)]
         json: bool,
     },
-    /// Remember a drawer, by default mirroring it
+    /// Show a drawer's roles
     ///
-    /// A node syncs only the drawers it mirrors: being made a member of a drawer on another node
-    /// lets this node read it, but nothing is fetched until this node mirrors it (a relay is the
-    /// exception: it mirrors every drawer it is made a member of). Remembering an already
-    /// remembered drawer updates its mirror setting.
-    Remember {
-        /// The drawer's id
-        drawer: String,
-        /// Keep it in the list without syncing its documents
-        #[arg(long)]
-        no_mirror: bool,
-    },
-    /// Forget a drawer: drop it from the known-drawers list and stop mirroring it
-    ///
-    /// The documents already held stay; this node just stops asking peers for the drawer.
-    Forget {
-        /// The drawer's id
+    /// One role per line, read from the drawer's descriptor: the role's name and the key of the
+    /// keyhive group that plays it. Who is in a role is the graph's to say; a member is admitted by
+    /// the group of their realm.
+    Members {
+        /// The drawer's id, as `day drawers ls` prints it
         drawer: String,
     },
-    /// Add another node as a member of a drawer, with keyhive access
-    ///
-    /// The peer must be known to this node, which it is once the two have connected (see
-    /// `day peers add`): its keyhive identity arrives with the connection.
-    AddMember {
-        /// The drawer's id
-        drawer: String,
-        /// The peer's node id, as `day node status` prints it
-        peer: String,
-        /// What the peer may do: relay stores and forwards ciphertext, read decrypts, write
-        /// also changes documents, admin also manages members
-        #[arg(long, value_enum)]
-        access: AccessArg,
-    },
-    /// Remove another node's membership of a drawer
-    RevokeMember {
-        /// The drawer's id
-        drawer: String,
-        /// The peer's node id, as `day node status` prints it
-        peer: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum AccessArg {
-    Relay,
-    Read,
-    Write,
-    Admin,
-}
-
-impl From<AccessArg> for DrawerAccess {
-    fn from(access: AccessArg) -> Self {
-        match access {
-            AccessArg::Relay => Self::Relay,
-            AccessArg::Read => Self::Read,
-            AccessArg::Write => Self::Write,
-            AccessArg::Admin => Self::Admin,
-        }
-    }
 }
 
 pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
     match command {
         DrawersCommands::Ls { json } => ls(json).await,
-        DrawersCommands::Remember { drawer, no_mirror } => remember(&drawer, !no_mirror).await,
-        DrawersCommands::Forget { drawer } => forget(&drawer).await,
-        DrawersCommands::AddMember {
-            drawer,
-            peer,
-            access,
-        } => add_member(&drawer, &peer, access.into()).await,
-        DrawersCommands::RevokeMember { drawer, peer } => revoke_member(&drawer, &peer).await,
+        DrawersCommands::Members { drawer } => members(&drawer).await,
     }
 }
 
-/// Lists the known-drawers list through an admin handle on just that drawer.
+fn standing_text(standing: &Standing) -> String {
+    match standing {
+        Standing::Owner => "owner".to_owned(),
+        Standing::Member { level } => format!("member {}", format!("{level:?}").to_lowercase()),
+        Standing::Lapsed { .. } => "lapsed".to_owned(),
+    }
+}
+
+/// The drawers the operator's node holds a realm in, with what each lists.
+async fn list(client: &crate::client::NodeClient) -> Res<Vec<DrawerView>> {
+    Ok(client
+        .call(ListDrawers { capability: None })
+        .await
+        .wrap_err("listing the drawers failed")?
+        .drawers)
+}
+
 async fn ls(as_json: bool) -> Res<ExitCode> {
     let mut out = out();
     let client = lazy::node().await?;
-    let capability = known_drawers_handle(&client).await?;
-
-    let known: KnownDrawers = client
-        .call(ListKnownDrawers { capability })
-        .await
-        .wrap_err("listing the known drawers failed")?;
+    let drawers = list(&client).await?;
     if as_json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&known)?)?;
+        writeln!(out, "{}", serde_json::to_string_pretty(&drawers)?)?;
         return Ok(ExitCode::SUCCESS);
     }
-    for drawer in known.drawers {
-        if drawer.mirror {
-            writeln!(out, "{}  mirror", drawer.drawer_id)?;
-        } else {
-            writeln!(out, "{}", drawer.drawer_id)?;
-        }
+    for view in drawers {
+        let id = DocId::new(view.drawer.drawer.node().0);
+        let default = if view.realm_default { "  default" } else { "" };
+        writeln!(out, "{id}  {}{default}", standing_text(&view.standing))?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Remembers `drawer` on this node's known-drawers list, mirrored or not.
-async fn remember(drawer: &str, mirror: bool) -> Res<ExitCode> {
+async fn members(drawer: &str) -> Res<ExitCode> {
     let mut out = out();
-    let client = lazy::node().await?;
-    let drawer_id = parse_drawer(drawer)?;
-    let capability = known_drawers_handle(&client).await?;
-    client
-        .call(RememberDrawer {
-            capability,
-            drawer_id,
-            mirror,
-        })
-        .await
-        .wrap_err("remembering the drawer failed")?;
-    if mirror {
-        writeln!(out, "remembered {drawer}, mirrored")?;
-    } else {
-        writeln!(out, "remembered {drawer}, not mirrored")?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-/// Drops `drawer` from this node's known-drawers list.
-async fn forget(drawer: &str) -> Res<ExitCode> {
-    let mut out = out();
-    let client = lazy::node().await?;
-    let drawer_id = parse_drawer(drawer)?;
-    let capability = known_drawers_handle(&client).await?;
-    client
-        .call(ForgetDrawer {
-            capability,
-            drawer_id,
-        })
-        .await
-        .wrap_err("forgetting the drawer failed")?;
-    writeln!(out, "forgot {drawer}")?;
-    Ok(ExitCode::SUCCESS)
-}
-
-/// Learns the known-drawers drawer's id from `getNodeInfo` and mints an admin handle on just that
-/// drawer, which is what listing, remembering and forgetting authorize against, for the one call
-/// that follows.
-pub(super) async fn known_drawers_handle(
-    _client: &crate::client::NodeClient,
-) -> Res<big_cabinet_core::authority::CapId> {
-    todo!("the drawer commands move onto the drawer host: the known-drawers list is the individual's listDrawers")
-}
-
-fn parse_drawer(drawer: &str) -> Res<DocId> {
-    drawer
+    let id: DocId = drawer
         .parse()
-        .map_err(|error| eyre::eyre!("`{drawer}` is not a drawer id: {error}"))
-}
-
-/// Parses the drawer and peer arguments, and mints an admin handle on the drawer for the one
-/// call that follows.
-async fn admin_handle(
-    client: &crate::client::NodeClient,
-    drawer: &str,
-    peer: &str,
-) -> Res<(DocId, GroupKey, big_cabinet_core::authority::CapId)> {
-    let drawer_id = parse_drawer(drawer)?;
-    let peer_bytes: [u8; 32] = data_encoding::HEXLOWER
-        .decode(peer.as_bytes())
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| {
-            eyre::eyre!(
-                "`{peer}` is not a node id (64 lowercase hex digits, as `day node status` prints)"
-            )
-        })?;
-    let minted = client
-        .call(MintDrawerCapability {
- capability: None,
-            scope: DrawerScope {
-                drawers: [(drawer_id.clone(), DrawerAccess::Admin)].into(),
-                create: false,
-            },
-            rights: Rights::USE,
-            subject: None,
-        })
-        .await
-        .wrap_err("minting a handle on the drawer failed")?;
-    Ok((drawer_id, GroupKey(peer_bytes), minted.capability_id))
-}
-
-/// Adds the peer as a member of the drawer. The node refuses a peer it has not met, which this
-/// says in the terms of the commands that fix it.
-async fn add_member(drawer: &str, peer: &str, access: DrawerAccess) -> Res<ExitCode> {
-    let mut out = out();
+        .map_err(|error| eyre::eyre!("`{drawer}` is not a drawer id: {error}"))?;
     let client = lazy::node().await?;
-    let (drawer_id, peer_id, capability) = admin_handle(&client, drawer, peer).await?;
-    let invited = client
-        .call(InvitePrincipal {
-            capability,
-            drawer_id,
-            principal: Principal::Peer { peer_id },
-            access,
-        })
-        .await;
-    match invited {
-        Ok(()) => {
-            writeln!(out, "added {peer} to {drawer} at {access:?}")?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(CallError::Transport(error)) => Err(error),
-        Err(CallError::Method {
-            error: DrawersError::UnknownPeer(_),
-            ..
-        }) => {
-            eyre::bail!(
-                "this node has not met {peer}: connect to it first (`day peers add <ticket>` and a server restart), then retry"
-            )
-        }
-        Err(refused) => {
-            eyre::bail!(
-                "the node refused the member: {refused} (status {status})",
-                status = refused.status().expect("a transport error returned above")
-            )
-        }
+    let view = list(&client)
+        .await?
+        .into_iter()
+        .find(|view| DocId::new(view.drawer.drawer.node().0) == id)
+        .ok_or_else(|| eyre::eyre!("this node holds no realm in {drawer}"))?;
+    let descriptor_doc = view.drawer.descriptor.clone();
+    let capability = super::dump::mint_read(&client, [descriptor_doc.clone()]).await?;
+    let key = DatumKey::from_text(DrawerDescriptor::ID, "main")?;
+    let read = super::dump::read_datums(
+        &client,
+        capability,
+        descriptor_doc,
+        Some(BTreeSet::from([key.clone()])),
+    )
+    .await?;
+    let read: big_cabinet_core::doc::DatumsRead = serde_json::from_value(read)?;
+    let Some(DatumRead::Accepted { value, .. }) = read.datums.get(&key) else {
+        eyre::bail!("the drawer's descriptor is not readable here yet");
+    };
+    let descriptor: DrawerDescriptor = serde_json::from_value(value.clone())?;
+    for entry in descriptor.roles {
+        writeln!(out, "{:?}  {}", entry.role, DocId::new(entry.node.0))?;
     }
-}
-
-/// Removes the peer's membership of the drawer.
-async fn revoke_member(drawer: &str, peer: &str) -> Res<ExitCode> {
-    let mut out = out();
-    let client = lazy::node().await?;
-    let (drawer_id, peer_id, capability) = admin_handle(&client, drawer, peer).await?;
-    let revoked = client
-        .call(RevokePrincipal {
-            capability,
-            drawer_id,
-            principal: Principal::Peer { peer_id },
-        })
-        .await;
-    match revoked {
-        Ok(()) => {
-            writeln!(out, "revoked {peer} from {drawer}")?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(CallError::Transport(error)) => Err(error),
-        Err(refused) => {
-            eyre::bail!(
-                "the node refused the revocation: {refused} (status {status})",
-                status = refused.status().expect("a transport error returned above")
-            )
-        }
-    }
+    Ok(ExitCode::SUCCESS)
 }

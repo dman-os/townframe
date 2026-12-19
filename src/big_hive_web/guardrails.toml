@@ -9,6 +9,7 @@ allowed_dependencies = [
     "big_hive_iroh",
     "keyhive_sqlite",
     "keyline_sqlite",
+    "secret_utils_rs",
     "sqlite_rs",
 ]
 allow_external_api_types = false

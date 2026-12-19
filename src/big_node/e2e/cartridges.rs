@@ -145,6 +145,7 @@ async fn write_version_datum(node: &BigNode, doc_id: &DocId, envelope: &Cartridg
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: capability(
                     node,
                     DocScope {
@@ -1709,6 +1710,7 @@ pub(super) async fn write_registry_doc(
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: node.default_drawer.drawer,
                     capability: write_capability,
                     command: None,
                     doc_id: doc.clone(),
@@ -1987,6 +1989,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: node.default_drawer.drawer,
                     capability: capability(
                         &node,
                         DocScope {
@@ -2200,6 +2203,7 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: capability(
                     &node,
                     DocScope {

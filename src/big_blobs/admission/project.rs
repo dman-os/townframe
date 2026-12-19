@@ -6,8 +6,6 @@ use crate::parts::Parts;
 use big_automata_rpc_core::ObjKey;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
 use iroh_blobs::BlobFormat;
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
@@ -25,12 +23,8 @@ pub(crate) struct Projection {
 
 impl Projection {
     pub async fn readable(&self, inventory: &DocId) -> Res<bool> {
-        let document = Identifier::from_bytes(inventory.to_bytes32()?)?;
-        Ok(self
-            .hive
-            .agent_access_on(Identifier::from(self.acting.for_node()), document)
-            .await
-            .is_some_and(|power| power >= Power::Read))
+        // readable by any local individual: a read carries no realm
+        Ok(big_cabinet::hive::senior_reader(&self.hive, inventory).await.is_some())
     }
 
     /// Publish the pair as decided at `generation`; see `Admission::publish`.

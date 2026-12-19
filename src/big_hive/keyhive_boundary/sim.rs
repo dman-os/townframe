@@ -298,6 +298,7 @@ impl Sim {
                 from,
                 peer: [0; 32],
                 events: payload,
+                welcome: false,
             },
             None => LockedOp::Membership(payload),
         };

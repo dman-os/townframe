@@ -170,6 +170,7 @@ async fn replace_slot(node: &BigNode, drawer: &DocId, document: &DocId) {
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: capability(
                     node,
                     DocScope {
@@ -305,6 +306,7 @@ async fn self_doc(node: &BigNode, parent: &DocId, inventory: &DocId) -> BlobId {
         .await
         .unwrap();
     node.docs.client.call(RequestContext::root(), WriteDatums {
+        drawer: node.default_drawer.drawer,
         capability: capability(node, DocScope { write: std::collections::BTreeMap::from([(document.clone(), big_cabinet_core::doc::DatumKinds::All)]), ..Default::default() }).await,
         command: None, doc_id: document.clone(), mode: WriteMode::AtCurrent,
         set: BTreeMap::from([(DatumKey::from_text(Blob::ID, "self").unwrap(), json!({

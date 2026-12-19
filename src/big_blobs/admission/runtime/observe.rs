@@ -87,11 +87,15 @@ impl InventoryMirrors {
         interests.retain(|document, _| desired.contains(document));
         for document in desired {
             if !interests.contains_key(&document) {
+                // an inventory no local individual reads yet is not held; the next pass holds it once admitted
+                let Some(reader) = self.projection.acting.for_doc(&self.projection.hive, &document).await else {
+                    continue;
+                };
                 let interest = self
                     .projection
                     .hive
                     .interest(
-                        self.projection.acting.for_node(),
+                        reader,
                         Subject::Document(big_cabinet::hive::document_id(&document)?),
                     )
                     .await?;

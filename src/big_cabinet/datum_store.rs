@@ -2,6 +2,7 @@ use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::DocId;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DatumEvent;
@@ -67,6 +68,8 @@ pub struct DatumStoreHandle<S> {
     docs: Client<DocsProtocol>,
     capability: CapId,
     doc_id: DocId,
+    /// The drawer every write of the document goes through.
+    drawer: DrawerId,
     sender: mpsc::Sender<StoreRequest<S>>,
 }
 
@@ -86,6 +89,7 @@ impl<S: DatumStore> DatumStoreHandle<S> {
         docs: Client<DocsProtocol>,
         capability: CapId,
         doc_id: DocId,
+        drawer: DrawerId,
     ) -> Result<(Self, StopToken), StoreError> {
         context.validate()?;
         let stream_context = RequestContext::root();
@@ -119,6 +123,7 @@ impl<S: DatumStore> DatumStoreHandle<S> {
             docs: docs.clone(),
             capability,
             doc_id: doc_id.clone(),
+            drawer,
             raw,
             current,
             seen_head_hashes,
@@ -166,6 +171,7 @@ impl<S: DatumStore> DatumStoreHandle<S> {
                 docs,
                 capability,
                 doc_id,
+                drawer,
                 sender,
             },
             stop_token,
@@ -258,6 +264,7 @@ struct StoreOwner<S> {
     docs: Client<DocsProtocol>,
     capability: CapId,
     doc_id: DocId,
+    drawer: DrawerId,
     raw: DatumsRead,
     current: StoreSnapshot<S>,
     seen_head_hashes: HashSet<ChangeHash>,
@@ -386,6 +393,7 @@ impl<S: DatumStore> StoreOwner<S> {
                 WriteDatums {
                     capability: self.capability,
                     command: command.clone(),
+                    drawer: self.drawer,
                     doc_id: self.doc_id.clone(),
                     mode: WriteMode::AtHeads {
                         heads: self.raw.heads.clone(),

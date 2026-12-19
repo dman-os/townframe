@@ -386,6 +386,8 @@ pub(super) enum Operation {
         from: SessionId,
         peer: [u8; 32],
         events: Vec<StaticEvent<Ref>>,
+        /// Handed in by the node's own user: not judged by the closure filter.
+        welcome: bool,
     },
     Card {
         from: SessionId,
@@ -411,10 +413,11 @@ impl Operation {
         match op {
             None => Self::None,
             Some(LockedOp::Membership(bytes)) => Self::Membership(Membership::decode(&bytes)),
-            Some(LockedOp::Ingest { from, peer, events }) => Self::Ingest {
+            Some(LockedOp::Ingest { from, peer, events, welcome }) => Self::Ingest {
                 from,
                 peer,
                 events: codec::decode_events(&events),
+                welcome,
             },
             Some(LockedOp::ContactCard { from, card }) => Self::Card {
                 from,

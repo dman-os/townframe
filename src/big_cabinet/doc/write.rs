@@ -19,7 +19,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: WriteDatums,
     ) -> Result<WriteReceipt, DocsError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let caller = self
             .invocation(context, metadata, params.capability)
             .await?;
@@ -27,6 +27,7 @@ impl DocsService {
         let kinds = self
             .authorize_write(context, &caller.authority, &params.doc_id)
             .await?;
+        self.authorize_drawer_write(&caller.authority, &params.doc_id, params.drawer).await?;
         if params
             .set
             .keys()
@@ -63,10 +64,12 @@ impl DocsService {
                 )
                 .await?;
         }
+        let individual = self.acting.for_drawer(params.drawer).await;
         let plan = Plan {
             document: params.doc_id.clone(),
             doc_uuid: Uuid7::new(),
-            actor: actor.clone(),
+            actor: self.attributed(actor, individual).await?,
+            individual,
             set,
             remove: params.remove,
             now: jiff::Timestamp::now(),
@@ -126,9 +129,9 @@ impl DocsService {
         mut plan: Plan,
         command: Option<&CommandId>,
     ) -> Result<Vec<ChangeHash>, Failure> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let doc_id = plan.document.clone();
-        let document = self.handle(&doc_id).await?;
+        let document = self.handle_as(&doc_id, plan.individual).await?;
         let instr_handle = instr_start.elapsed(); // INSTR
         let (base, predecessors) = {
             let (doc_id, mode, keys) = (

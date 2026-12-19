@@ -33,7 +33,7 @@ use crate::hive::test_support::TestHive;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use method_core::ContextError;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;
@@ -369,7 +369,7 @@ async fn config(
 ) -> DocsConfig {
     DocsConfig {
         hive: Arc::clone(&hive.hive),
-        acting: hive.acting,
+        acting: hive.acting.clone(),
         schema_repo: schemas,
         authority: authority.client.clone(),
         issuer,

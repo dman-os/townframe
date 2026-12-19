@@ -30,6 +30,7 @@ mod plan_memberships;
 mod plan_multi_found;
 mod restart;
 mod revocation;
+mod roster_census;
 mod stress;
 mod topologies;
 

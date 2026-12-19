@@ -52,7 +52,7 @@ impl Harness {
                 service: blobs.service,
                 parts: hive.parts(&runtime, runtime.ephemeral(&[])?).await,
                 hive: Arc::clone(&hive.hive),
-                acting: hive.acting,
+                acting: hive.acting.clone(),
             },
             admission,
             stop: admission_stop.then(blobs_stop),

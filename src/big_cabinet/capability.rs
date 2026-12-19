@@ -550,7 +550,7 @@ mod tests {
     use crate::authority::{self};
     use big_cabinet_core::authority::AttenuateCapability;
     use big_cabinet_core::authority::OpenActor;
-    use secrets_rs::SecretStore;
+    use secret_utils_rs::SecretStore;
     use std::sync::Arc;
 
     /// A domain recognizes the operator by the root capability alone: an actor under the operator

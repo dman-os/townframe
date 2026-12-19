@@ -566,13 +566,17 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
                             rows::digest_from_sql(&row.digest),
                             (
                                 rows::identifier_from_sql(&row.issuer),
-                                Delegation {
-                                    audience,
-                                    subject,
-                                    power: rows::power_from_sql(row.power),
-                                    citation: row
-                                        .citation
-                                        .map(|citation| rows::digest_from_sql(&citation)),
+                                // decoded from the stored certificate, the source of truth, so no
+                                // field of the delegation (a root edge's founder claim) is lost to
+                                // a rebuild from the columns the indexes need
+                                match rows::certificate_from_sql::<W>(&row.signed) {
+                                    Certificate::Delegation(signed) => signed
+                                        .encoded()
+                                        .decode()
+                                        .expect("a stored delegation decodes"),
+                                    Certificate::Revocation(_) => {
+                                        unreachable!("a row with an audience is a delegation")
+                                    }
                                 },
                             ),
                         )

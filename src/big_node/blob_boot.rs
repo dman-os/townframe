@@ -75,7 +75,7 @@ pub(super) struct BlobBoot<'a> {
     pub acting: Acting,
     pub blobs: &'a big_blobs::Blobs,
     pub docs: &'a DocsRepo,
-    pub drawers: &'a DrawerHost,
+    pub drawers: &'a Drawers,
     pub indexes: &'a Indexes,
     /// The capability of the actor the workers mint docs capabilities as.
     pub signer: CapId,

@@ -586,6 +586,7 @@ async fn run(
                 let request = Request::Write(
                     actor.clone(),
                     WriteDatums {
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                         capability: node.capability(actor, scope).await.unwrap(),
                         command: Some(format!("{case}/{step}").try_into().unwrap()),
                         doc_id: model.document.clone(),

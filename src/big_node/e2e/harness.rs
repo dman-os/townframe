@@ -23,7 +23,9 @@ use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
@@ -97,7 +99,7 @@ struct Member {
 #[derive(Debug, Clone)]
 pub(super) struct SharedDrawer {
     pub reference: DrawerRef,
-    /// The nodes that created it or [`know`](big_cabinet::keyline_drawers::host::KeylineDrawers::know)
+    /// The nodes that created it or prepared an admission to it ([`KeylineDrawers::prepare_admission`](big_cabinet::keyline_drawers::host::KeylineDrawers::prepare_admission))
     /// it: a node admitted to a drawer follows it in its listing once the descriptor has reached it.
     owner: usize,
 }
@@ -111,6 +113,45 @@ impl SharedDrawer {
     fn placement(&self) -> String {
         format!("drawer {}", self.reference.drawer)
     }
+}
+
+/// What a node is admitted as.
+#[derive(Debug, Clone, Copy)]
+enum AdmittedAs {
+    Member(MemberLevel),
+    Relay,
+}
+
+/// An admission of `member`'s realm group to `drawer`, signed by `owner`.
+struct Admission {
+    owner: usize,
+    member: usize,
+    drawer: SharedDrawer,
+    admitted_as: AdmittedAs,
+    /// The group the member's node prepared, once it has.
+    group: Option<GroupKey>,
+    /// The card of the member's realm device, which comes with the group.
+    card: Option<keyhive_core::contact_card::ContactCard>,
+}
+
+/// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
+/// node holds a realm in.
+async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
+    for drawer in node.drawers.drawers.listing().drawers_listing(doc).await.unwrap() {
+        if node.drawers.drawers.realm(drawer).await.is_ok() {
+            return drawer;
+        }
+    }
+    panic!("no drawer this node holds a realm in lists {doc}")
+}
+
+/// Two realms of one drawer that met through an admission: the inviter's and the invitee's.
+#[derive(Clone)]
+struct RealmMeet {
+    owner: usize,
+    member: usize,
+    drawer: DrawerId,
+    member_card: keyhive_core::contact_card::ContactCard,
 }
 
 /// A document as one node reads it.
@@ -160,10 +201,11 @@ pub(super) struct Cluster {
     /// The drawers each node was admitted to, which it follows once the descriptor has reached it:
     /// [`Cluster::until`] follows them as it waits, as a node that was invited would accept.
     invited: std::sync::Mutex<Vec<(usize, SharedDrawer)>>,
-    /// The interests nodes hold in the descriptors of drawers they are waiting to follow: the hive
-    /// holds no interest of its own, so a node that wants a descriptor it does not have asks for it.
-    /// Dropped with the node that holds them.
-    interests: std::sync::Mutex<Vec<(usize, big_hive::Interest<Database>)>>,
+    /// The admissions not committed yet: the owner admits the member's realm group once the group's
+    /// founding has reached it, which needs the nodes connected, so [`Cluster::until`] retries them.
+    admissions: std::sync::Mutex<Vec<Admission>>,
+    /// The realm pairs the admissions introduced, redialed whenever their nodes are linked.
+    realm_meets: std::sync::Mutex<Vec<RealmMeet>>,
     nicknames: Nicknames,
     commands: AtomicU64,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
@@ -183,7 +225,8 @@ impl Cluster {
             links: BTreeSet::new(),
             followed: Default::default(),
             invited: Default::default(),
-            interests: Default::default(),
+            admissions: Default::default(),
+            realm_meets: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
             wake: Arc::default(),
@@ -286,6 +329,7 @@ impl Cluster {
     async fn link(&mut self, from: usize, to: usize) {
         network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
+        self.dial_realms().await;
     }
 
     pub(super) fn is_running(&self, index: usize) -> bool {
@@ -312,10 +356,6 @@ impl Cluster {
             .lock()
             .unwrap()
             .retain(|(follower, _)| *follower != index);
-        self.interests
-            .lock()
-            .unwrap()
-            .retain(|(holder, _)| *holder != index);
         let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
         for pump in pumps {
             pump.abort();
@@ -398,9 +438,9 @@ impl Cluster {
         drawer
     }
 
-    /// `owner` admits `member` to `drawer` at `level`. The owner takes the member's contact card
-    /// first, which the connection would otherwise carry, so a drawer can be shared before the
-    /// nodes meet.
+    /// `owner` admits `member` to `drawer` at `level`: the member's node prepares its realm in the
+    /// drawer and the owner admits the realm's group, as soon as the group's founding has reached the
+    /// owner (it is retried by [`Cluster::until`]). The owner takes the member's contact card first.
     pub(super) async fn admit(
         &self,
         owner: usize,
@@ -408,47 +448,132 @@ impl Cluster {
         drawer: &SharedDrawer,
         level: MemberLevel,
     ) {
-        self.change_members(owner, member, drawer, |who| MemberChange::AddMember { who, level })
-            .await;
-        self.invited
-            .lock()
-            .unwrap()
-            .push((member, drawer.clone()));
+        self.invited.lock().unwrap().push((member, drawer.clone()));
+        self.admit_as(owner, member, drawer, AdmittedAs::Member(level)).await;
     }
 
     /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
     /// read it.
     pub(super) async fn admit_relay(&self, owner: usize, relay: usize, drawer: &SharedDrawer) {
-        self.change_members(owner, relay, drawer, |who| MemberChange::AddRelay { who })
-            .await;
+        self.admit_as(owner, relay, drawer, AdmittedAs::Relay).await;
     }
 
-    async fn change_members(
-        &self,
-        owner: usize,
-        member: usize,
-        drawer: &SharedDrawer,
-        change: impl FnOnce(GroupKey) -> MemberChange,
-    ) {
-        let node = self.node(owner);
-        let card = self.node(member).contact_card().await;
-        node.receive_contact_card(&card).await.unwrap();
-        let capability = self
-            .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
-            .await;
-        node.drawers
-            .client
-            .call_with(
-                RequestContext::root(),
-                operator(node).metadata(),
-                ChangeMembers {
-                    capability,
-                    drawer: drawer.reference.clone(),
-                    change: change(GroupKey(card.id().to_bytes())),
-                },
-            )
-            .await
-            .unwrap();
+    async fn admit_as(&self, owner: usize, member: usize, drawer: &SharedDrawer, admitted_as: AdmittedAs) {
+        self.admissions.lock().unwrap().push(Admission {
+            owner,
+            member,
+            drawer: drawer.clone(),
+            admitted_as,
+            group: None,
+            card: None,
+        });
+        self.settle_admissions().await;
+    }
+
+    /// Commits the admissions whose group has reached its owner. An owner that does not know the
+    /// group yet fails the plan, and the admission waits for the next wake.
+    async fn settle_admissions(&self) {
+        let pending = std::mem::take(&mut *self.admissions.lock().unwrap());
+        let mut waiting = Vec::new();
+        for mut admission in pending {
+            if !self.is_running(admission.owner) || !self.is_running(admission.member) {
+                waiting.push(admission);
+                continue;
+            }
+            let (owner, member) = (self.node(admission.owner), self.node(admission.member));
+            let group = match admission.group {
+                Some(group) => group,
+                None => {
+                    let prepared = member
+                        .drawers
+                        .client
+                        .call_with(
+                            RequestContext::root(),
+                            operator(member).metadata(),
+                            PrepareAdmission {
+                                capability: None,
+                                drawer: admission.drawer.reference.clone(),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    admission.group = Some(prepared.group);
+                    let proof: Vec<Vec<u8>> = prepared
+                        .proof
+                        .iter()
+                        .map(|event| data_encoding::BASE32_NOPAD.decode(event.to_uppercase().as_bytes()).unwrap())
+                        .collect();
+                    owner.welcome_group(&proof).await.unwrap();
+                    let card = data_encoding::BASE32_NOPAD
+                        .decode(prepared.card.to_uppercase().as_bytes())
+                        .unwrap();
+                    admission.card = Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    self.realm_meets.lock().unwrap().push(RealmMeet {
+                        owner: admission.owner,
+                        member: admission.member,
+                        drawer: admission.drawer.id(),
+                        member_card: admission.card.clone().unwrap(),
+                    });
+                    prepared.group
+                }
+            };
+            // the two realms meet: the inviter's realm learns the invitee's group (and takes its card), as
+            // the invitee's realm takes the inviter's; the inviter's device dials the invitee's
+            self.dial_realms().await;
+            let capability = self
+                .drawer_capability(admission.owner, admission.drawer.id(), DrawerAccess::Admin)
+                .await;
+            let change = match admission.admitted_as {
+                AdmittedAs::Member(level) => MemberChange::AddMember { who: group, level },
+                AdmittedAs::Relay => MemberChange::AddRelay { who: group },
+            };
+            match owner
+                .drawers
+                .client
+                .call_with(
+                    RequestContext::root(),
+                    operator(owner).metadata(),
+                    ChangeMembers {
+                        capability,
+                        drawer: admission.drawer.reference.clone(),
+                        change,
+                    },
+                )
+                .await
+            {
+                Ok(()) => {}
+                Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
+                Err(error) => panic!("admitting {}: {error:?}", self.members[admission.member].nickname),
+            }
+        }
+        self.admissions.lock().unwrap().extend(waiting);
+    }
+
+    /// Dials every realm pair the admissions have introduced, between nodes that are running and
+    /// linked: the inviter's realm device for the drawer to the invitee's. Idempotent.
+    async fn dial_realms(&self) {
+        let meets = self.realm_meets.lock().unwrap().clone();
+        for meet in meets {
+            if !self.is_running(meet.owner) || !self.is_running(meet.member) {
+                continue;
+            }
+            let (owner, member) = (self.node(meet.owner), self.node(meet.member));
+            let owner_card = owner.realm_card(meet.drawer).await.unwrap();
+            owner.peers.as_ref().unwrap().introduce_realm(meet.member_card.clone()).await.unwrap();
+            member.peers.as_ref().unwrap().introduce_realm(owner_card).await.unwrap();
+            let linked = self.links.contains(&(meet.owner, meet.member))
+                || self.links.contains(&(meet.member, meet.owner));
+            if linked {
+                let device = owner.drawers.drawers.realm(meet.drawer).await.unwrap().device;
+                owner
+                    .peers
+                    .as_ref()
+                    .unwrap()
+                    .connect_realm(member.peers.as_ref().unwrap().addr(), device, meet.member_card.clone())
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     fn command(&self, what: &str) -> CommandId {
@@ -456,28 +581,10 @@ impl Cluster {
         CommandId::try_from(format!("{what}-{ordinal}")).unwrap()
     }
 
-    /// Node `index` asks the hive for `drawer`'s descriptor, once, until the node stops.
-    async fn want_descriptor(&self, index: usize, drawer: &SharedDrawer) {
-        let node = self.node(index);
-        let document = big_cabinet::hive::document_id(&drawer.reference.descriptor).unwrap();
-        let mut interests = self.interests.lock().unwrap();
-        if interests.iter().any(|(holder, interest)| {
-            *holder == index && *interest.subject() == big_hive::Subject::Document(document)
-        }) {
-            return;
-        }
-        drop(interests);
-        let interest = node
-            .hive
-            .interest(node.acting.for_node(), big_hive::Subject::Document(document))
-            .await
-            .unwrap();
-        self.interests.lock().unwrap().push((index, interest));
-    }
-
     /// Every drawer a running node was admitted to and does not follow yet is followed if its
     /// descriptor has arrived.
     async fn follow_invited(&self) {
+        self.settle_admissions().await;
         let invited = self.invited.lock().unwrap().clone();
         for (index, drawer) in invited {
             if self.is_running(index) {
@@ -486,10 +593,10 @@ impl Cluster {
         }
     }
 
-    /// Whether node `index` follows `drawer` in its listing, following it now when its descriptor
-    /// has reached the node: only a followed drawer can be created in. `false` while the
-    /// descriptor has not arrived.
-    async fn follows(&self, index: usize, drawer: &SharedDrawer) -> bool {
+    /// Whether node `index` follows `drawer` in its listing: a node follows a drawer once its
+    /// admission and the descriptor have reached it, which its drawer service notices on its own
+    /// (it holds an interest in the descriptor from [`PrepareAdmission`]). `false` until then.
+    pub(super) async fn follows(&self, index: usize, drawer: &SharedDrawer) -> bool {
         if index == drawer.owner
             || self
                 .followed
@@ -499,32 +606,19 @@ impl Cluster {
         {
             return true;
         }
-        let node = self.node(index);
-        self.want_descriptor(index, drawer).await;
-        match node
+        let held = self
+            .node(index)
             .drawers
             .drawers
-            .know(node.drawers.node_individual(), drawer.reference.clone(), false)
+            .held_drawers()
             .await
-        {
-            Ok(()) => {
-                self.followed.lock().unwrap().insert((index, drawer.id()));
-                true
-            }
-            // The descriptor, or the standing that opens it, has not arrived yet.
-            Err(big_cabinet::keyline_drawers::host::HostError::Drawer(
-                big_cabinet::keyline_drawers::members::DrawerError::Absent
-                | big_cabinet::keyline_drawers::members::DrawerError::NotADescriptor
-                // The descriptor is held but its keys have not arrived: it reads as unreadable.
-                | big_cabinet::keyline_drawers::members::DrawerError::Descriptor(_)
-                | big_cabinet::keyline_drawers::members::DrawerError::Denied { .. },
-            )) => false,
-            Err(error) => panic!(
-                "{} following {}: {error:?}",
-                self.members[index].nickname,
-                drawer.id()
-            ),
+            .unwrap()
+            .iter()
+            .any(|held| held.drawer == drawer.id());
+        if held {
+            self.followed.lock().unwrap().insert((index, drawer.id()));
         }
+        held
     }
 
     /// A note in `drawer`, created by node `index`, with `text` in its `main` field.
@@ -680,6 +774,7 @@ impl Cluster {
                 WriteDatums {
                     capability,
                     command: Some(self.command("update-note")),
+                    drawer: written_drawer(node, doc).await,
                     doc_id: doc.clone(),
                     mode,
                     set: BTreeMap::from([(
@@ -758,6 +853,7 @@ impl Cluster {
                 MergeDoc {
                     capability,
                     command: Some(self.command("merge-note")),
+                    drawer: written_drawer(node, target).await,
                     source_id: source.clone(),
                     at: At::Current,
                     target_id: target.clone(),

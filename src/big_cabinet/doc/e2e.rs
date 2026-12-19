@@ -36,7 +36,7 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
 use crate::hive::test_support::TestHive;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
@@ -171,7 +171,7 @@ impl Node {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
@@ -219,7 +219,7 @@ impl Node {
     ) -> Result<(), DocsError> {
         let (docs, stop) = boot(DocsConfig {
             hive: Arc::clone(&self.hive().hive),
-            acting: self.hive().acting,
+            acting: self.hive().acting.clone(),
             schema_repo: schemas(),
             authority: self.authority.client.clone(),
             issuer: self.docs_actor.capability,
@@ -388,6 +388,7 @@ impl Node {
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability: self
                         .capability(
                             actor,

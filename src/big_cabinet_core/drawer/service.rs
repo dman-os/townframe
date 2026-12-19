@@ -60,7 +60,7 @@ impl HostScope {
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-pub enum DrawerHostError {
+pub enum DrawersError {
     #[error("request context failed: {0}")]
     Context(#[from] ContextError),
     /// The capability does not reach what the request names.
@@ -146,16 +146,31 @@ pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
 }
 
-/// Remember a drawer the acting individual was admitted to (from an invite or a link) and follow
-/// it in the listing.
+/// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
+/// 7) and answers the realm's group, the principal the inviter admits. The drawer is followed once
+/// the admission arrives.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct KnowDrawer {
-    pub capability: CapId,
+pub struct PrepareAdmission {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
     pub drawer: DrawerRef,
-    #[serde(default)]
-    pub realm_default: bool,
+}
+
+/// The realm group a node prepared for an admission.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedAdmission {
+    pub group: GroupKey,
+    /// The keyhive contact card of the realm's device, in lowercase base32: what the inviter takes to
+    /// run keyhive rounds with the realm and to dial it. A realm card names no identity of the node.
+    pub card: String,
+    /// The signed keyhive events that establish the group, each in lowercase base32: a proof the
+    /// inviter takes in before it admits the group (the group is a stranger to its keyhive until then).
+    pub proof: Vec<String>,
 }
 
 /// Stop showing a drawer the acting individual lost standing in.
@@ -294,12 +309,12 @@ pub struct AddedInventory {
 }
 
 method_core::methods! {
-    error = DrawerHostError, nsid_prefix = "org.example.daybook.drawerHost.";
+    error = DrawersError, nsid_prefix = "org.example.daybook.drawers.";
     MintHostCapability => Capability, procedure, "mintHostCapability";
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
-    KnowDrawer => (), procedure, "knowDrawer";
+    PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
     ChangeMembers => (), procedure, "changeMembers";
@@ -309,13 +324,13 @@ method_core::methods! {
 }
 
 declare_service_protocol! {
-    pub enum DrawerHostProtocol => DrawerHostMessage {
+    pub enum DrawersProtocol => DrawersMessage {
         unary {
             MintHostCapability(MintHostCapability),
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
-            KnowDrawer(KnowDrawer),
+            PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),

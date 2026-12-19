@@ -410,9 +410,14 @@ impl DocumentBlobs {
         let mut expected = heads.clone();
         expected.sort();
         let capability = *self.capability.borrow();
+        // no mirrored drawer lists the doc: it is not this node's to write
+        let Some(drawer) = crate::drawers::writing_drawer(self.roots.database(), doc_id).await? else {
+            return document_error(doc_id, ClientError::Method(DocsError::Denied));
+        };
         let mut request = WriteDatums {
             capability,
             command: None,
+            drawer,
             doc_id: doc_id.clone(),
             mode: WriteMode::IfDocUnchanged { heads: expected },
             set,

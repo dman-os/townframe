@@ -17,7 +17,7 @@ use crate::error::SecretFault;
 use crate::session::Session;
 use crate::sqlite::queries;
 
-/// The only algorithm: ChaCha20-Poly1305 with a random 12-byte nonce, as `secrets_rs`'s
+/// The only algorithm: ChaCha20-Poly1305 with a random 12-byte nonce, as `secret_utils_rs`'s
 /// `encrypt_blob`. Kept in `kh_dek.algorithm` so a second one is a migration, not a guess.
 const ALGORITHM: &str = "chacha20poly1305";
 

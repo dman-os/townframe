@@ -37,6 +37,7 @@ mod listeners;
 mod many_nodes;
 mod network;
 mod peers;
+mod realms;
 mod relay;
 mod stress;
 

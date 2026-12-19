@@ -695,7 +695,7 @@ async fn start_worker(
     let (stop, tasks) = service_utils_rs::StopToken::new();
     let (ready, started) = tokio::sync::oneshot::channel();
     let owner = tasks.clone();
-    let (store, hive, acting) = (store.clone(), Arc::clone(&hive.hive), hive.acting);
+    let (store, hive, acting) = (store.clone(), Arc::clone(&hive.hive), hive.acting.clone());
     tasks
         .spawn(async move {
             store
@@ -728,7 +728,7 @@ async fn projection_does_not_acquire_sync_demand() {
     let prepared = store
         .prepare(
             &hive.hive,
-            &hive.acting,
+            &hive.acting.clone(),
             Work {
                 doc_id: doc_id.clone(),
                 state: next,
@@ -768,7 +768,7 @@ async fn a_document_the_hive_does_not_hold_is_not_prepared_yet() {
         store
             .prepare(
                 &hive.hive,
-                &hive.acting,
+                &hive.acting.clone(),
                 Work {
                     doc_id: absent,
                     state: state(&document),
@@ -805,7 +805,7 @@ async fn live_projection_needs_no_docs_service_and_resumes_without_duplicate_out
     store
         .settle(
             store
-                .prepare(&hive.hive, &hive.acting, work)
+                .prepare(&hive.hive, &hive.acting.clone(), work)
                 .await
                 .unwrap()
                 .unwrap(),
@@ -966,7 +966,7 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
         .await
         .unwrap();
     store
-        .backfill_reference_tags(&hive.hive, hive.acting, NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     // The repo also always knows the core `BranchPath` and `DpathClaim` datums, whose `from` and
@@ -983,7 +983,7 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
     assert_eq!(seen, expected);
     // A second pass finds the tags seen and does no work.
     store
-        .backfill_reference_tags(&hive.hive, hive.acting, NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     let mut seen = queries::ref_tags(&sql).await.unwrap();
@@ -1004,7 +1004,7 @@ async fn backfill_leaves_a_tag_unseen_while_a_stored_document_is_not_local() {
     let (elsewhere, _, _, _) = fixture();
     let (hive, _doc_id) = hive_with(elsewhere).await;
     store
-        .backfill_reference_tags(&hive.hive, hive.acting, NonZeroUsize::new(2).unwrap())
+        .backfill_reference_tags(&hive.hive, hive.acting.clone(), NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     assert!(queries::ref_tags(&sql).await.unwrap().is_empty());

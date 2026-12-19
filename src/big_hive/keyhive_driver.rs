@@ -881,6 +881,29 @@ impl Handle {
                 from,
                 peer,
                 events: codec::encode_events(events),
+                welcome: false,
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Ingest keyhive events the node's own user handed in to be known (an invitation's proof of a
+    /// group, [`Self::ingest`]'s counterpart for events no peer offered), as `by`. The closure
+    /// filter does not judge them: they concern something `by` is about to be connected to, which only
+    /// the admission that follows makes true. Keyhive still verifies them.
+    pub async fn welcome(
+        &self,
+        by: IndividualId,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError> {
+        self.locked_plain(
+            by,
+            LockedOp::Ingest {
+                from: 0,
+                peer: [0; 32],
+                events: codec::encode_events(events),
+                welcome: true,
             },
         )
         .await

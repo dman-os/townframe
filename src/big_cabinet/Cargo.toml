@@ -23,10 +23,10 @@ big_automata.workspace = true
 big_automata_rpc_core.workspace = true
 # The keyhive fork `big_hive` runs on (see its manifest): `DocumentId`, `IndividualId` and
 # `Identifier` in cabinet's signatures are the fork's, which are not the `big_repo` pin's.
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
-secrets_rs.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+secret_utils_rs.workspace = true
 service_client_native_rs.workspace = true
 service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
@@ -44,6 +44,7 @@ automerge.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+data-encoding.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 atproto-dasl.workspace = true
 jiff.workspace = true
@@ -63,7 +64,8 @@ futures.workspace = true
 async-channel.workspace = true
 # errors and durable authority state
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
+n0-future.workspace = true
 
 [dev-dependencies]
 #

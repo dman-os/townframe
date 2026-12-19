@@ -394,6 +394,10 @@ pub enum LockedOp {
         from: SessionId,
         peer: [u8; 32],
         events: Vec<u8>,
+        /// The events were handed to the node by its own user to be known (an invitation's proof of
+        /// the group it admits), not offered by a peer: the closure filter does not judge them. They
+        /// are still verified by keyhive when they are ingested.
+        welcome: bool,
     },
     /// The contact card (a prekey operation in keyhive's `KH` frame) the peer on `from` sent, taken
     /// durably. Once it commits the machine holds the session's card ([`KeyhiveBoundary::has_card`]).
