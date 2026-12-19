@@ -23,7 +23,7 @@ use big_cabinet_core::datum::is_nsid;
 use big_cabinet_core::datum::is_nsid_authority;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::drawer::EntryAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;

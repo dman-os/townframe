@@ -8,10 +8,12 @@ mod fixture;
 mod info;
 mod listeners;
 pub mod peers;
+mod realm_serving;
 
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
 pub use info::NodeInfo;
+pub use info::RealmInfo;
 pub use info::NodeInfoError;
 #[cfg(unix)]
 pub use listeners::FdClients;
@@ -25,7 +27,7 @@ use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
 use big_cabinet::SchemaRepo;
-use big_cabinet::keyline_drawers::host_service::DrawerHost;
+use big_cabinet::keyline_drawers::host_service::Drawers;
 use big_cabinet::hive::Acting;
 use big_cabinet::index::Indexes;
 use big_cabinet::keyline_drawers::placement::Placement;
@@ -54,7 +56,7 @@ use big_nodule::Nodules;
 use big_nodule::executor::NoduleExecutor;
 use big_hive::ServingNode;
 use futures::FutureExt;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;
@@ -197,9 +199,21 @@ impl IdentityKeyring<'_> {
 /// Removes every keyring entry the node with `identity_seed` keeps in `secrets`, for tearing a
 /// node down for good: its actor keys can no longer be opened afterwards. The list of entries
 /// lives here, next to [`Config::secrets`], so a service that starts keeping one is added once.
-/// Returns how many entries existed and were removed.
-pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> Res<usize> {
+/// `sql` is the node's database when it has one: the realm proxies' keys (a seed and a
+/// key-encryption key per individual per drawer) are named by the realm index in it. A node that
+/// never booted has none (`None`). Returns how many entries existed and were removed.
+pub async fn delete_secrets(
+    secrets: &SecretStore,
+    identity_seed: &[u8; 32],
+    sql: Option<&Database>,
+) -> Res<usize> {
     let node_id = node_id(identity_seed);
+    let realms = match sql {
+        Some(sql) => {
+            big_cabinet::keyline_drawers::realm::Realms::delete_all(sql, secrets, &node_id).await?
+        }
+        None => 0,
+    };
     let removed = [
         secrets
             .delete_secret(IDENTITY_SERVICE, &identity_key_name(&node_id))
@@ -212,7 +226,7 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
             .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
             .await?,
     ];
-    Ok(removed.into_iter().filter(|removed| *removed).count())
+    Ok(realms + removed.into_iter().filter(|removed| *removed).count())
 }
 
 /// The storage bindings of "a node in a directory", for embedders that want exactly that. It is
@@ -275,7 +289,9 @@ pub struct BigNode {
     pub indexes: Arc<Indexes>,
     pub docs: DocsRepo,
     /// The drawer service on Keyline, with the acting individual's default drawer.
-    pub drawers: DrawerHost,
+    pub drawers: Drawers,
+    /// The default drawer of the node's own realm, which its own docs are written through.
+    pub default_drawer: DrawerRef,
     pub dispatch: Dispatch,
     /// Hosts the nodules' handlers: the wasm executor on a production node, or whatever
     /// [`BigNode::boot_with`] was given.
@@ -304,6 +320,8 @@ struct Attachments {
     endpoint_key: Option<[u8; 32]>,
     /// The node's serving node, which the peers service serves on its endpoint.
     serving: Arc<ServingNode<Database>>,
+    /// The node's realm devices, served on the same endpoint.
+    realm_servings: Arc<realm_serving::RealmServing>,
     /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
     blob_parts: Database,
 }
@@ -311,9 +329,29 @@ struct Attachments {
 impl BigNode {
     /// This node's keyhive contact card: what another node must receive before it can dial or
     /// grant this one. Out of band today.
+    /// The contact card of this node's realm device in `drawer`, which names the realm to a peer: what a
+    /// peer takes to run keyhive rounds with it and to dial it (it travels with the admission).
+    pub async fn realm_card(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> Res<keyhive_core::contact_card::ContactCard> {
+        Ok(self.drawers.drawers.realm_card(drawer).await?)
+    }
+
+    /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
+    /// that establish its group), for every individual of this node: the group is a stranger to their
+    /// keyhives until then, and an admission of it would be refused.
+    pub async fn welcome_group(&self, proof: &[Vec<u8>]) -> Res<()> {
+        for who in self.hive.individuals() {
+            self.hive.welcome_keyhive_events(who, proof).await?;
+        }
+        Ok(())
+    }
+
+    /// The node's identity individual's contact card (see [`big_cabinet::hive::Acting::identity`]).
     pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
         self.hive
-            .local_keyhive_contact_card(self.acting.for_node())
+            .local_keyhive_contact_card(self.acting.identity())
             .await
     }
 
@@ -322,9 +360,12 @@ impl BigNode {
         &self,
         card: &keyhive_core::contact_card::ContactCard,
     ) -> Res<()> {
-        self.hive
-            .receive_keyhive_contact_card(self.acting.for_node(), card)
-            .await?;
+        // every local individual takes the card: the node's individuals are perfectly connected, and
+        // any of them (a realm's steward or device, not only the identity individual) may be the one
+        // that admits or syncs with the card's owner
+        for who in self.hive.individuals() {
+            self.hive.receive_keyhive_contact_card(who, card).await?;
+        }
         Ok(())
     }
 
@@ -346,6 +387,7 @@ impl BigNode {
                         .endpoint_key
                         .expect("a node with peers config has an endpoint key"),
                     &attachments.serving,
+                    &attachments.realm_servings,
                     attachments.blob_parts,
                     stop,
                 )
@@ -407,7 +449,7 @@ impl BigNode {
             )
             .await?;
             let hive = Arc::clone(&node_hive.hive);
-            let acting = node_hive.acting;
+            let acting = node_hive.acting.clone();
             let attachments = Attachments {
                 listeners: config.listeners.clone(),
                 peers: config.peers.clone(),
@@ -416,6 +458,7 @@ impl BigNode {
                     None => None,
                 },
                 serving: Arc::clone(&node_hive.serving),
+                realm_servings: Arc::clone(&node_hive.realm_servings),
                 blob_parts: config.blob_parts.clone(),
             };
             stop.stages.push(Stage::Hive(node_hive));
@@ -430,7 +473,7 @@ impl BigNode {
             stop.stages.push(Stage::Service(blobs_stop));
             let (indexes, index_stop) = Indexes::boot(
                 Arc::clone(&hive),
-                acting,
+                acting.clone(),
                 Arc::clone(&schemas),
                 config.sql.clone(),
                 config.index_concurrency,
@@ -438,10 +481,11 @@ impl BigNode {
             .await?;
             stop.stages.push(Stage::Indexes(index_stop));
             let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
-                big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
+                big_cabinet::keyline_drawers::host_service::DrawersConfig {
                     hive: Arc::clone(&hive),
                     db: config.sql.clone(),
-                    acting,
+                    secrets: Arc::clone(&config.secrets),
+                    node: node_id.clone(),
                     authority: authority.client.clone(),
                     namespace: drawers_namespace,
                     index: Arc::clone(&indexes.datum_set),
@@ -449,16 +493,24 @@ impl BigNode {
             )
             .await?;
             stop.stages.push(Stage::Service(drawers_stop));
+            // From here on a document is acted on by the realm device of the drawer that lists it
+            // (or is being placed in), through the node's realms.
+            acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
+            // every realm this node holds, and every one it comes to hold, is served on the network
+            drawers
+                .drawers
+                .observe_realms(Arc::clone(&attachments.realm_servings) as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
+                .await?;
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
-                acting,
+                acting: acting.clone(),
                 schema_repo: Arc::clone(&schemas),
                 authority: authority.client.clone(),
                 issuer: docs_actor.capability,
                 namespace: docs_namespace,
                 access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
                     Arc::clone(&hive),
-                    acting,
+                    acting.clone(),
                     Arc::clone(&drawers.drawers),
                 )) as Arc<dyn DocAccess>,
                 sql: config.sql.clone(),
@@ -480,7 +532,6 @@ impl BigNode {
                     big_cabinet::keyline_drawers::follow::follow(
                         follow_drawers,
                         follow_hive,
-                        acting,
                         cancel.cancelled(),
                     )
                     .await
@@ -494,7 +545,7 @@ impl BigNode {
                     sql: config.sql.clone(),
                     parts: config.blob_parts.clone(),
                     hive: &hive,
-                    acting,
+                    acting: acting.clone(),
                     blobs: &blobs,
                     docs: &docs,
                     drawers: &drawers,
@@ -515,7 +566,6 @@ impl BigNode {
                 &authority,
                 &docs,
                 &drawers,
-                acting,
                 &blobs,
                 &dispatch,
                 dispatch_authorities,
@@ -528,10 +578,12 @@ impl BigNode {
                 &mut stop,
             )
             .await?;
+            let default_drawer = drawers.node_default_drawer().await?;
             let mut node = Self {
                 node_id,
                 hive,
                 acting,
+                default_drawer,
                 authority,
                 docs_actor,
                 docs_namespace,
@@ -597,6 +649,7 @@ impl BigNode {
             "builtin:node",
             self.node_id.clone(),
             default_drawer,
+            Arc::clone(&self.drawers.drawers),
             self.peers.clone(),
         );
         Stage::BuiltIns {
@@ -620,7 +673,7 @@ fn register_built_ins(
     dispatch: &Dispatch,
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &DrawerHost,
+    drawers: &Drawers,
     blobs: &big_blobs::Blobs,
     cartridges: &Cartridges,
 ) -> Stage {
@@ -695,8 +748,7 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
 async fn boot_consumers<Host, Hosting>(
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &DrawerHost,
-    acting: Acting,
+    drawers: &Drawers,
     blobs: &big_blobs::Blobs,
     dispatch: &Dispatch,
     (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),
@@ -714,7 +766,6 @@ where
 {
     let placement = Placement::new(
         Arc::clone(&drawers.drawers),
-        acting,
         drawers.node_default_drawer().await?,
     );
     let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {
@@ -939,6 +990,7 @@ async fn attach_peers(
     config: peers::PeersConfig,
     identity: [u8; 32],
     serving: &Arc<ServingNode<Database>>,
+    realms: &Arc<realm_serving::RealmServing>,
     blob_parts: Database,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
@@ -946,6 +998,7 @@ async fn attach_peers(
         peers::Node {
             hive: &node.hive,
             serving,
+            realms,
             blobs: &node.blobs,
             blob_workers: &node.blob_workers,
             blob_parts,
@@ -1174,9 +1227,9 @@ mod tests {
         identity.store(&seed).await.unwrap();
         assert_eq!(identity.load(&node_id(&seed)).await.unwrap(), seed);
 
-        assert_eq!(delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         assert!(identity.load(&node_id(&seed)).await.is_err());
-        assert_eq!(delete_secrets(&secrets, &seed).await.unwrap(), 0);
+        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
         secrets.stop().await.unwrap();
     }
 }

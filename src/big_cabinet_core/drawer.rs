@@ -6,11 +6,10 @@
 //! id of the thing they list (`docEntry/<docId>`, `childEntry/<drawerId>`), the same pattern the
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
-pub mod listing;
 pub mod node;
 pub mod service;
 pub mod views;
-pub mod protocol;
+
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -19,6 +18,9 @@ use std::str::FromStr;
 
 use crate::datum::DatumMember;
 use crate::dmeta::DocId;
+
+/// A drawer's id as a document id: the key of the drawer's own doc.
+pub type DrawerId = DocId;
 
 /// The descriptor: `org.example.daybook.drawer/main` on the doc whose id is the `DrawerId`.
 #[macros::datum(authority = "org.example.daybook")]

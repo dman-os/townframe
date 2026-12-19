@@ -1347,7 +1347,7 @@ dependencies = [
 [[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -1560,6 +1560,7 @@ dependencies = [
  "big_hive",
  "big_sync_core",
  "blake3",
+ "data-encoding",
  "ed25519-dalek 2.2.0",
  "futures",
  "insta",
@@ -1573,11 +1574,12 @@ dependencies = [
  "keyline",
  "keyring-core",
  "method_core",
+ "n0-future",
  "proptest",
  "rand 0.8.8",
  "rand 0.9.5",
  "schemars",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -1693,7 +1695,7 @@ dependencies = [
  "keyring-core",
  "method_core",
  "method_lexicon",
- "secrets_rs",
+ "secret_utils_rs",
  "serde_json",
  "serde_urlencoded",
  "service_client_native_rs",
@@ -1843,6 +1845,8 @@ dependencies = [
  "keyline",
  "keyline_sqlite",
  "rand 0.8.8",
+ "secret_utils_rs",
+ "send_wrapper",
  "serde",
  "serde_json",
  "sqlite_rs",
@@ -1852,6 +1856,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]
@@ -1891,7 +1896,7 @@ dependencies = [
  "http",
  "keyring-core",
  "method_core",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -1944,7 +1949,7 @@ dependencies = [
  "rand 0.8.8",
  "rand 0.9.5",
  "rustix",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_native_rs",
@@ -1982,7 +1987,7 @@ dependencies = [
  "keyring-core",
  "method_core",
  "method_lexicon",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -4223,7 +4228,7 @@ dependencies = [
  "method_core",
  "rand 0.9.5",
  "reqwest 0.12.28",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -8325,7 +8330,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -8334,7 +8339,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -8351,7 +8356,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -8380,7 +8385,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -8427,7 +8432,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -8444,7 +8449,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=054cb93b1743511867063ba6e295ab5cc8485174#054cb93b1743511867063ba6e295ab5cc8485174"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "async-lock",
  "future_form",
@@ -12882,21 +12887,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "secrets_rs"
+name = "secret_utils_rs"
 version = "0.1.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
  "chacha20poly1305",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "js-sys",
  "keyring-core",
  "linux-keyutils-keyring-store",
- "rand 0.9.5",
+ "send_wrapper",
+ "sqlite_rs",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "utils_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]

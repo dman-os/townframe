@@ -1,5 +1,5 @@
-//! The node's hive: one [`BigHive`] over the node's own SQLite database, serving the node's one
-//! individual.
+//! The node's hive: one [`BigHive`] over the node's own SQLite database, serving the node's
+//! identity individual and holding the individuals of its realm proxies.
 //!
 //! The hive keeps its tables in `Config::sql` beside the authority's, blobs' and cabinet's, so a
 //! node has one database. Its key-encryption key (the key that wraps the data-encryption keys of
@@ -8,15 +8,24 @@
 //!
 //! # Identity
 //!
-//! Today a node has exactly one individual, and its seed is the node identity seed: the node id,
-//! the keyhive individual, the subduction handshake signer and the authority's node key are the
-//! same 32 bytes; the iroh endpoint has a key of its own (`peers`). A change's Automerge actor names its author, and a verifier takes the expected issuer of a datum's attribution certificate from it, so the authority's node key is this seed too. [`Acting`] is the seam that later
-//! picks the individual per document (the drawer is the realm; ADR 073).
+//! The node identity seed is the node id, the keyhive individual the network serves (the
+//! subduction handshake signer and the contact card a peer is introduced to) and the authority's
+//! node key; the iroh endpoint has a key of its own (`peers`). A change's Automerge actor names its
+//! author, and a verifier takes the expected issuer of a datum's attribution certificate from it,
+//! so the authority's node key is this seed too. [`Acting`] still names that individual for the
+//! services that are not drawers (docs, indexes, blobs): it is the seam that later picks the
+//! individual per document.
+//!
+//! Drawers are different: the node acts in each drawer through the realm proxy it holds there
+//! (ADR 073 section 7, [`Realms`]), a steward and a device per drawer whose seeds live in the
+//! keyring, not derived from the identity seed. The embedder serves those seeds too, and boot
+//! registers every realm's individuals so a restarted node signs as before.
 
 use std::sync::Arc;
 
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
+use big_cabinet::keyline_drawers::realm::Realms;
 use big_hive::BigHive;
 use big_hive::Embedder;
 use big_hive::KeyUnavailable;
@@ -26,7 +35,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 
@@ -44,6 +53,8 @@ struct NodeEmbedder {
     individual: IndividualId,
     seed: [u8; 32],
     kek: Kek,
+    /// The realm individuals, whose seeds and key-encryption keys are the keyring's.
+    realms: Realms,
 }
 
 impl Embedder for NodeEmbedder {
@@ -68,13 +79,25 @@ impl Embedder for NodeEmbedder {
     }
 
     fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
-        assert_eq!(who, self.individual, "a node holds one individual's seed");
-        futures::future::ready(Ok(Seed::new(self.seed))).boxed()
+        async move {
+            if who == self.individual {
+                Ok(Seed::new(self.seed))
+            } else {
+                self.realms.seed(who).await
+            }
+        }
+        .boxed()
     }
 
     fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
-        assert_eq!(who, self.individual, "a node holds one individual's keys");
-        futures::future::ready(Ok(self.kek.clone())).boxed()
+        async move {
+            if who == self.individual {
+                Ok(self.kek.clone())
+            } else {
+                self.realms.kek(who).await
+            }
+        }
+        .boxed()
     }
 }
 
@@ -85,6 +108,8 @@ pub(crate) struct NodeHive {
     /// Shared with the network attachment, which holds its clone until it stops; `stop` takes
     /// the last one.
     pub serving: Arc<ServingNode<Database>>,
+    /// The node's realm devices, each served on the network from the moment its realm exists.
+    pub realm_servings: Arc<crate::realm_serving::RealmServing>,
 }
 
 impl NodeHive {
@@ -93,7 +118,7 @@ impl NodeHive {
         mut config: big_hive::Config,
         identity_seed: &[u8; 32],
         node_id: &str,
-        secrets: &SecretStore,
+        secrets: &Arc<SecretStore>,
         sql: Database,
     ) -> Res<Self> {
         for (table, migrations) in BigHive::<Database>::migrations() {
@@ -110,8 +135,10 @@ impl NodeHive {
             .try_into()
             .map_err(|_| utils_rs::prelude::eyre::eyre!("the hive's key-encryption key is not 32 bytes"))?;
         config.actor_base = Some(big_cabinet::doc::actor_base());
+        let realms = Realms::open(sql.clone(), Arc::clone(secrets), node_id).await?;
         let hive = BigHive::open(
             Arc::new(NodeEmbedder {
+                realms: Realms::open(sql.clone(), Arc::clone(secrets), node_id).await?,
                 db: sql,
                 individual,
                 seed: *identity_seed,
@@ -121,11 +148,14 @@ impl NodeHive {
         )
         .await;
         hive.register_individual(individual).await?;
+        realms.register_all(&hive).await?;
         let serving = Arc::new(hive.serve(individual).await?);
+        let realm_servings = crate::realm_serving::RealmServing::new(Arc::clone(&hive));
         Ok(Self {
             hive,
             acting: Acting::node(individual),
             serving,
+            realm_servings,
         })
     }
 
@@ -133,11 +163,14 @@ impl NodeHive {
     /// something still holds them: the network attachment stops before this, and everything else
     /// that holds the hive (the node's own handles) must have been dropped.
     pub(crate) async fn stop(self) {
-        let Self { hive, serving, .. } = self;
+        let Self { hive, serving, acting, realm_servings } = self;
+        // the realms bound to the acting individual hold the hive
+        acting.unbind();
         Arc::into_inner(serving)
             .expect("the network attachment stopped before the serving node")
             .shutdown()
             .await;
+        realm_servings.shutdown().await;
         hive.shutdown().await;
     }
 }

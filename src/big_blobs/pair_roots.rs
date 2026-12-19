@@ -67,6 +67,11 @@ pub struct UnresolvedPair {
 }
 
 impl PairRoots {
+    /// The database the record is kept in, which also holds the drawer mirror.
+    pub(crate) fn database(&self) -> &Database {
+        &self.sql
+    }
+
     /// Open the record over a booted local-state database.
     ///
     /// Idempotent, so every component that roots or resolves pairs may call it

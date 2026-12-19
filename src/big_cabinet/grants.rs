@@ -99,7 +99,7 @@ impl Grants {
             .await?;
         let (commands, mut inbox) = mpsc::channel::<Command>(64);
         // The task ends once the last `Grants` handle, and with it the last sender, drops.
-        tokio::spawn(async move {
+        n0_future::task::spawn(async move {
             let mut state = State::default();
             while let Some(command) = inbox.recv().await {
                 state.run(command).await;

@@ -538,6 +538,7 @@ async fn self_doc_child_uses_containing_drawer_inventories() {
         .call(
             RequestContext::root(),
             big_cabinet_core::doc::WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: capability(
                     &node,
                     DocScope {

@@ -291,7 +291,7 @@ enum StaticCommands {
         #[clap(subcommand)]
         command: cmds::peers::PeersCommands,
     },
-    /// Share drawers with other nodes
+    /// The drawers this node holds a realm in
     #[clap(visible_alias = "drawer")]
     Drawers {
         #[clap(subcommand)]

@@ -347,9 +347,12 @@ where
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
-    let Operation::Ingest { from, peer, events } = op else {
+    let Operation::Ingest { from, peer, events, welcome } = op else {
         return Ok(op);
     };
+    if welcome {
+        return Ok(Operation::Ingest { from, peer, events, welcome });
+    }
     let (kept, dropped) =
         within(hive, who, inst, events, Identifier::from_bytes(peer).ok()).await?;
     if dropped > 0 {
@@ -363,6 +366,7 @@ where
         from,
         peer,
         events: kept,
+        welcome,
     })
 }
 

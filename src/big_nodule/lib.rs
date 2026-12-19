@@ -60,7 +60,7 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::service::DrawerHostProtocol;
+use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;
@@ -154,7 +154,7 @@ pub struct NodulesConfig {
     pub authority: Client<AuthorityProtocol>,
     pub docs: Client<DocsProtocol>,
     /// The drawer host a routine's drawers handle is minted through.
-    pub drawers: Client<DrawerHostProtocol>,
+    pub drawers: Client<DrawersProtocol>,
     /// The acting individual's default drawer: the node's config document, the cartridge config
     /// documents and the registry's documents live in it.
     pub placement: Placement,
@@ -1057,6 +1057,7 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         config.docs.clone(),
         doc_cap.capability_id,
         config_doc,
+        config.placement.reference().drawer,
     )
     .await
     .map_err(store_error)?;

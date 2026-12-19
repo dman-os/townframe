@@ -559,7 +559,7 @@ pub async fn clone_repo_init_from_url(
     let lock_guard = crate::repo::RepoLockGuard::acquire(staging.join("repo.lock")).await?;
 
     let cloned = async {
-        let secret_store = secrets_rs::SecretStore::boot().await?;
+        let secret_store = secret_utils_rs::SecretStore::boot().await?;
 
         // Generate identity locally — secret keys never leave the device.
         let local_secret = iroh::SecretKey::generate();
@@ -586,7 +586,7 @@ pub async fn clone_repo_init_from_url(
             storage: big_repo::Storage::in_directory(
                 &sqlite_runtime,
                 &staging.join("big_repo"),
-                Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+                Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
             )?,
             scope_key: Arc::from("daybook-core"),
             hidden_parts: Default::default(),

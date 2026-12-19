@@ -44,14 +44,14 @@ impl Store {
     }
 
     fn probe(&self) -> Result<()> {
-        let service = "__secrets_rs_probe__";
+        let service = "__secret_utils_rs_probe__";
         let user = format!(
             "{}-{}",
             std::process::id(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         let credential = SystemdCredential::new(&self.root, service, &user)?;
-        let secret = b"secrets_rs systemd-creds probe";
+        let secret = b"secret_utils_rs systemd-creds probe";
         credential.set_secret(secret)?;
         let result = credential.get_secret();
         let deletion = credential.delete_credential();
@@ -76,7 +76,7 @@ pub(crate) fn default_root() -> Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .ok_or_else(|| platform_error("neither XDG_DATA_HOME nor HOME is set"))?;
-    Ok(data_home.join("secrets_rs/credentials"))
+    Ok(data_home.join("secret_utils_rs/credentials"))
 }
 
 impl fmt::Debug for Store {
@@ -90,7 +90,7 @@ impl fmt::Debug for Store {
 
 impl CredentialStoreApi for Store {
     fn vendor(&self) -> String {
-        "secrets_rs systemd credentials".to_string()
+        "secret_utils_rs systemd credentials".to_string()
     }
 
     fn id(&self) -> String {

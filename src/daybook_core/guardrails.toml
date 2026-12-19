@@ -11,7 +11,7 @@ allowed_dependencies = [
     "daybook_types",
     "mltools",
     "native_utils_rs",
-    "secrets_rs",
+    "secret_utils_rs",
     "sqlite_rs",
     "utils_rs",
     "wash_plugin_sqlite",

@@ -165,3 +165,33 @@ fn the_issuer_of_each_supply_is_read_by_subject_and_by_audience_and_a_lapsed_one
         "the audience read sees the lapse too"
     );
 }
+
+/// A delegation read back through `delegations_to` is the one that was signed, every field
+/// included: a root edge's founder claim survives a store reopened on the same database (it is
+/// decoded from the stored certificate, not rebuilt from the columns the indexes need). Lost, it
+/// would leave every document's first CGKA operation unauthorised after a restart.
+#[test]
+fn a_root_edge_read_back_after_a_reopen_keeps_its_founder_claim() {
+    let db = fresh_db();
+    let mut root = d(DOC, ALICE, DOC, Power::Edit);
+    root.payload.founder = Some(id(ALICE));
+    block_on(Keyline::<Local>::insert(
+        &SqliteKeyline::<(), _>::new(db.clone()),
+        vec![sign(root)],
+    ))
+    .unwrap();
+
+    let reopened = SqliteKeyline::<(), _>::new(db);
+    let found = block_on(Keyline::<Local>::delegations_to(
+        &reopened,
+        id(DOC),
+        id(ALICE),
+    ))
+    .unwrap()
+    .value;
+    assert_eq!(found.len(), 1);
+    let (issuer, delegation) = found.values().next().unwrap();
+    assert_eq!(*issuer, id(DOC));
+    assert_eq!(delegation, &root.payload, "the delegation as signed");
+    assert_eq!(delegation.founder, Some(id(ALICE)));
+}

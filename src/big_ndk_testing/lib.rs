@@ -60,7 +60,7 @@ use executor::Hosting;
 use executor::NativeExecutor;
 use executor::Registered;
 use method_core::Unary;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;

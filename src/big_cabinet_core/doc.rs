@@ -1,4 +1,5 @@
 use crate::DatumKey;
+use crate::drawer::node::DrawerId;
 use crate::DatumTag;
 use crate::authority::AuthorityServiceError;
 use crate::authority::CapId;
@@ -496,6 +497,10 @@ pub struct WriteDatums {
     pub capability: CapId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandId>,
+    /// The drawer the write is made through: the write is signed, attributed and sealed as this
+    /// node's realm device in that drawer (ADR 073 section 7), and is refused when the doc is not
+    /// listed in it or the realm does not stand there at write level. A write never infers it.
+    pub drawer: DrawerId,
     pub doc_id: DocId,
     pub mode: WriteMode,
     #[serde(default)]
@@ -523,6 +528,8 @@ pub struct MergeDoc {
     pub capability: CapId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandId>,
+    /// The drawer the target is written through, as for [`WriteDatums::drawer`].
+    pub drawer: DrawerId,
     pub source_id: DocId,
     pub at: At,
     pub target_id: DocId,

@@ -262,6 +262,7 @@ impl CartridgeDocs {
                 WriteDatums {
                     capability: self.capability,
                     command: None,
+                    drawer: self.placement.reference().drawer,
                     doc_id: doc.clone(),
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(
@@ -347,6 +348,7 @@ impl CartridgeDocs {
             self.docs.clone(),
             self.capability,
             doc.clone(),
+            self.placement.reference().drawer,
         )
         .await?;
         let mut watch = handle.watch().await?;

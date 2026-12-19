@@ -110,10 +110,14 @@ impl DocsService {
             "path": params.path,
             "from": origin,
         });
+        // the branch is listed nowhere yet: it is founded by the realm device of the drawer it is
+        // placed in
+        let individual = self.acting.for_placement(&params.placement).await;
         let mut plan = Plan {
             document: branch.clone(),
             doc_uuid: Uuid7::new(),
-            actor: self.system_actor.clone(),
+            actor: self.attributed(&self.system_actor, individual).await?,
+            individual,
             set: BTreeMap::from([(
                 branch_key(&branch),
                 (self.codec.branch.clone(), branch_value),
@@ -124,7 +128,7 @@ impl DocsService {
             aliases: BTreeMap::new(),
         };
         let initial = match self
-            .initial_content(context, self.issuer, &mut plan, fork)
+            .initial_content(context, self.issuer, individual, &mut plan, fork)
             .await
         {
             Ok(initial) => initial,
@@ -134,7 +138,7 @@ impl DocsService {
             }
         };
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, &branch).await?;
+        self.found(initial, reservation, &branch, individual).await?;
         self.commands
             .advance(&params.command, State::Committed, &heads)
             .await?;
@@ -209,10 +213,16 @@ impl DocsService {
                         .map_err(repository)
                     })
                     .await??;
+                let individual = self
+                    .acting
+                    .for_doc(&self.hive, &origin)
+                    .await
+                    .ok_or(DocsError::Denied)?;
                 let plan = Plan {
                     document: origin.clone(),
                     doc_uuid: Uuid7::new(),
-                    actor: self.system_actor.clone(),
+                    actor: self.attributed(&self.system_actor, individual).await?,
+                    individual,
                     set: BTreeMap::from([(branch_datum, (self.codec.branch.clone(), value))]),
                     remove: BTreeSet::new(),
                     now: jiff::Timestamp::now(),

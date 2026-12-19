@@ -28,13 +28,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::host::HostError;
 use super::host::KeylineDrawers;
-use crate::hive::Acting;
 use crate::hive::Hive;
 
 struct Following {
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
-    by: keyhive_core::principal::individual::id::IndividualId,
     /// The descriptor docs of the drawers the individual stands in.
     descriptors: BTreeMap<DrawerId, Interest<Database>>,
     /// The listed docs the node holds an interest in.
@@ -42,34 +40,40 @@ struct Following {
 }
 
 impl Following {
-    async fn want(&self, doc: &DocId) -> Interest<Database> {
+    /// The interest of this node's realm device in `drawer` in `doc`: the device is the individual
+    /// that holds the drawer's docs here.
+    async fn want(&self, drawer: DrawerId, doc: &DocId) -> Result<Interest<Database>, HostError> {
         let document = crate::hive::document_id(doc).expect("a listed doc id is a document id");
-        self.hive
-            .interest(self.by, Subject::Document(document))
+        let device = self.drawers.realm(drawer).await?.device;
+        Ok(self
+            .hive
+            .interest(device, Subject::Document(document))
             .await
-            .expect("the hive outlives the follower")
+            .expect("the hive outlives the follower"))
     }
 
     /// Reads every drawer and settles the interests on what they list now.
     async fn everything(&mut self) -> Result<(), HostError> {
-        let mut wanted = BTreeSet::new();
+        let mut wanted = BTreeMap::new();
         let mut descriptors = BTreeSet::new();
-        for view in self.drawers.list_drawers(self.by).await? {
+        for view in self.drawers.list_drawers().await? {
             if matches!(view.standing, Standing::Lapsed { .. }) {
                 continue;
             }
             descriptors.insert(view.drawer.drawer);
             if !self.descriptors.contains_key(&view.drawer.drawer) {
-                let interest = self.want(&view.drawer.descriptor).await;
+                let interest = self.want(view.drawer.drawer, &view.drawer.descriptor).await?;
                 self.descriptors.insert(view.drawer.drawer, interest);
             }
-            wanted.extend(view.docs.into_iter().map(|listed| listed.doc));
+            for listed in view.docs {
+                wanted.entry(listed.doc).or_insert(view.drawer.drawer);
+            }
         }
         self.descriptors.retain(|drawer, _| descriptors.contains(drawer));
-        self.docs.retain(|doc, _| wanted.contains(doc));
-        for doc in wanted {
+        self.docs.retain(|doc, _| wanted.contains_key(doc));
+        for (doc, drawer) in wanted {
             if !self.docs.contains_key(&doc) {
-                let interest = self.want(&doc).await;
+                let interest = self.want(drawer, &doc).await?;
                 self.docs.insert(doc, interest);
             }
         }
@@ -81,7 +85,7 @@ impl Following {
     async fn moved(&mut self, moved: &[DocId]) -> Result<(), HostError> {
         let held: BTreeSet<DrawerId> = self
             .drawers
-            .held_drawers(self.by)
+            .held_drawers()
             .await?
             .into_iter()
             .map(|reference| reference.drawer)
@@ -96,13 +100,13 @@ impl Following {
                 .drawers_listing(doc)
                 .await?
                 .into_iter()
-                .any(|drawer| held.contains(&drawer));
+                .find(|drawer| held.contains(drawer));
             match (listed, self.docs.contains_key(doc)) {
-                (true, false) => {
-                    let interest = self.want(doc).await;
+                (Some(drawer), false) => {
+                    let interest = self.want(drawer, doc).await?;
                     self.docs.insert(doc.clone(), interest);
                 }
-                (false, true) => {
+                (None, true) => {
                     self.docs.remove(doc);
                 }
                 _ => {}
@@ -112,20 +116,18 @@ impl Following {
     }
 }
 
-/// Follows the drawers `acting` stands in until `cancelled`: an interest in each document they list
+/// Follows the drawers this node's realms stand in until `cancelled`: an interest in each document they list
 /// and in each descriptor, dropped when the drawer stops listing it or the individual stops standing
 /// in it. An error is the drawer host's own failure: the caller's task unwraps it.
 pub async fn follow(
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
-    acting: Acting,
     cancelled: impl Future<Output = ()>,
 ) -> Result<(), HostError> {
     tokio::pin!(cancelled);
     let mut moves = drawers.listing().subscribe_moves();
     let mut hive_moves = hive.moves();
     let mut following = Following {
-        by: acting.for_node(),
         drawers: Arc::clone(&drawers),
         hive,
         descriptors: BTreeMap::new(),
