@@ -85,19 +85,31 @@
 //!    within a target.
 //! 10. *Drained.* `drained: true` means the target's read reached the newest revision of the
 //!     round's snapshot. It is a hint for pacing, never "the replay is over".
-//! 11. *Removals the client never saw.* The server may omit a removal for a membership that
-//!     first went live after the target's cursor, since the client cannot hold it. Omitting it
-//!     is allowed, never required. The omission is judged against the cursor the round was
-//!     asked from, so a client applies a round's answer for a target only while its cursor for
-//!     that target is still the round's cursor; an answer to an older round, overtaken by a
-//!     newer one, is dropped. Otherwise rows a newer round delivered could survive a removal
-//!     the older round's omission hid (found by the stack simulation).
+//! 11. *Every removal after the cursor.* The server delivers every removal of a membership
+//!     after the target's cursor, whatever rev the membership first went live at. The client's
+//!     applied state can be ahead of its cursor: the persisted cursor only passes settled work,
+//!     so a long fetch of one object holds it while a later membership is applied locally. If
+//!     that membership is removed and the client restarts (or unwants and wants the part
+//!     again) before applying the removal, a replay from the cursor would skip the add and the
+//!     removal together unless the removal is sent, and the member would stay locally for good
+//!     (found by the stack simulation). The price is removal rows for members the client may
+//!     never have held. A client applies a round's answer for a target only while its cursor
+//!     for that target is still the cursor the round was asked from; an answer to an older
+//!     round, overtaken by a newer one, is dropped, so rows of a stale answer never sit next
+//!     to a newer round's.
 //! 12. *Object targets carry content.* An object target delivers the object's changes in the
 //!     parts the client may read, not its membership removals; those travel on part targets.
 //!     An object target is refused while the object is live in no part the client may read.
 //! 13. *Hold.* A round whose targets have no rows may wait up to its `hold_ms` (capped by the
 //!     server) for one to appear. Cancelling the request ends the wait. Waiting never changes
 //!     what a round may carry.
+//!     The wait is a [long-poll](crate::long_poll) on the routes the round names, so a commit on
+//!     other routes neither wakes it nor costs it a read, and a server may linger a short while
+//!     after the first commit that concerns it (up to a full page) to answer a burst as one
+//!     page. The client hints how long with `linger_ms` (it knows whether it is latency
+//!     sensitive); the server lingers the lesser of the hint and its own cap, never past the
+//!     round's deadline, and a round with no hint does not linger. Lingering is timing only,
+//!     like the hold: it changes when a round answers, never what it may carry.
 //!
 //! **Limits**
 //!
@@ -106,6 +118,7 @@
 //!     [`wire::SessionError::Limit`]; `limit` and `hold_ms` are silently capped.
 
 pub mod client;
+pub(crate) mod lanes;
 pub mod responder;
 pub mod server;
 pub mod wire;
