@@ -205,7 +205,7 @@ impl Sim {
             Command::Serve { call, .. } => self.fly(call, Ask::Serve),
             Command::ApplyEncrypt { call, token } => self.fly(call, Ask::Apply(token)),
             Command::AcquireLock { call } => self.fly(call, Ask::Lock),
-            Command::Begin { call } => self.fly(call, Ask::Begin),
+            Command::Begin { call, .. } => self.fly(call, Ask::Begin),
             Command::Run { call, op, refill } => self.fly(call, Ask::Run { op, refill }),
             Command::Commit { call } => self.fly(call, Ask::Commit),
             Command::Rollback { call } => self.fly(call, Ask::Rollback),

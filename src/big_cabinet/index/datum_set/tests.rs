@@ -1405,7 +1405,7 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
     // tell a move out of a drawer from a move that concerns another one.
     assert_eq!(
         store
-            .listed_in(&[first.clone()], &candidates)
+            .listed_in(std::slice::from_ref(&first), &candidates)
             .await
             .unwrap(),
         BTreeSet::from([doc(1), doc(2), doc(3), doc(4)])

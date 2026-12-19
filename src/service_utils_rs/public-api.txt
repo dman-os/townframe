@@ -164,6 +164,7 @@ pub use service_utils_rs::sample::service :: Sample
 pub use service_utils_rs::sample::service :: SampleHandler
 pub use service_utils_rs::sample::service :: SampleService
 pub use service_utils_rs::sample::service :: boot
+pub use service_utils_rs::service_client_core_rs as __client_core
 pub use service_utils_rs::service_client_native_rs as __client_native
 pub use service_utils_rs::service_core_rs :: Protocol
 pub use service_utils_rs::service_core_rs :: ProtocolMethods

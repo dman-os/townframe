@@ -10,7 +10,7 @@ default_features = true
 features = ["manifest"]
 
 [builds.native]
-features = ["manifest"]
+features = ["manifest", "schemars"]
 
 [builds.wasm32-wasip3]
 features = ["manifest"]

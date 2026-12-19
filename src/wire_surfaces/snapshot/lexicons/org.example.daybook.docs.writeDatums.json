@@ -14,6 +14,9 @@
         "docId": {
           "type": "string"
         },
+        "drawer": {
+          "type": "string"
+        },
         "mode": {
           "ref": "#WriteMode",
           "type": "ref"
@@ -30,6 +33,7 @@
       },
       "required": [
         "capability",
+        "drawer",
         "docId",
         "mode"
       ],

@@ -1,5 +1,10 @@
 # big_blobs on big_hive: survey and map
 
+Status: Implemented on `stack/node-128-blobs-on-hive` (survey and port map; §Decisions records the design choices made for the port)
+Owner: blobs-on-hive port lane
+Updated: 2026-12-02
+Scope: Moving `big_blobs` and `big_blobs_core` off `big_repo`/`big_sync` onto `big_hive` and `big_automata` (`SqlitePartStore<Database, BlobPolicy>`, `BlobSyncBackend`); `big_node` boot and `big_repo` deletion stay in the cabinet/node port lane
+
 Branch `stack/node-128-blobs-on-hive`, off the cabinet port (`stack/node-115-cabinet-docs`). The port lane keeps
 big_node boot, the shared iroh endpoint, peers, and deleting big_repo; this lane moves `big_blobs`
 (and `big_blobs_core` if needed) off `big_repo`/`big_sync`.

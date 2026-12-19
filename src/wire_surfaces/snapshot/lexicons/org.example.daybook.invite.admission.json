@@ -1,0 +1,78 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "decidedAt",
+        "decidedBy",
+        "didClaim",
+        "displayName"
+      ],
+      "properties": {
+        "bidDoc": {
+          "type": "string"
+        },
+        "decidedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "decidedBy": {
+          "type": "string"
+        },
+        "deviceCard": {
+          "type": "string"
+        },
+        "didClaim": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "inviteDrawer": {
+          "type": "string"
+        },
+        "inviteRealm": {
+          "type": "string"
+        },
+        "inviteRealmDescriptor": {
+          "type": "string"
+        },
+        "inviteeAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "offeredGroup": {
+          "type": "string"
+        },
+        "proof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "admitted",
+            "rejected"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "inviteDrawer",
+        "inviteRealm",
+        "inviteRealmDescriptor",
+        "bidDoc",
+        "offeredGroup",
+        "deviceCard",
+        "proof",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.invite.admission",
+  "lexicon": 1
+}

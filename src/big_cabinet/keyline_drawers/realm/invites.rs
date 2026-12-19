@@ -1,0 +1,421 @@
+//! Keyring and SQLite index entries for unbound target realm proxies (`G''/S''/D''`) and
+//! standalone/throwaway invite individuals (ADR 077).
+
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_hive::KeyUnavailable;
+use big_hive::PrekeyBundle;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use rand08::RngCore;
+use secret_utils_rs::SecretStore;
+use sqlite_rs::Database;
+
+use super::Realm;
+use super::RealmError;
+use super::Realms;
+use super::SERVICE;
+use super::drawer_of;
+use super::hex;
+use super::individual_of;
+use crate::hive::Hive;
+use crate::keyline_drawers::listing::sqlite;
+
+/// An unbound target realm proxy (`G''/S''/D''`) minted for an invite bid before the target drawer
+/// id is learned and verified against `invite_commitment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnboundRealm {
+    pub group: GroupKey,
+    pub steward: IndividualId,
+    pub device: IndividualId,
+    pub invite_drawer: DrawerId,
+    pub invite_realm: DrawerId,
+    pub bid_doc: DocId,
+    pub nonce: [u8; 32],
+    pub invite_commitment: [u8; 32],
+}
+
+/// A standalone or throwaway individual held by the invite subsystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteIndividual {
+    pub individual: IndividualId,
+    pub frozen: bool,
+    pub served: bool,
+}
+
+pub(super) fn unbound_keyring_name(
+    node: &str,
+    kind: &str,
+    role: &str,
+    group: &[u8],
+) -> (&'static str, String) {
+    let prefix = if kind == "seed" {
+        format!("unbound.{role}")
+    } else {
+        format!("kek.unbound.{role}")
+    };
+    let mut named = blake3::Hasher::new();
+    named.update(node.as_bytes()).update(&[0]).update(group);
+    (
+        SERVICE,
+        format!("{prefix}.{}", hex(named.finalize().as_bytes())),
+    )
+}
+
+pub(super) fn invite_keyring_name(
+    node: &str,
+    kind: &str,
+    individual: &[u8],
+) -> (&'static str, String) {
+    let prefix = if kind == "seed" {
+        "invite"
+    } else {
+        "kek.invite"
+    };
+    let mut named = blake3::Hasher::new();
+    named
+        .update(node.as_bytes())
+        .update(&[0])
+        .update(individual);
+    (
+        SERVICE,
+        format!("{prefix}.{}", hex(named.finalize().as_bytes())),
+    )
+}
+
+fn unbound_of_row(row: sqlite::UnboundRealmRow) -> UnboundRealm {
+    UnboundRealm {
+        group: GroupKey(row.group_id.try_into().expect("a stored group is 32 bytes")),
+        steward: individual_of(&row.steward),
+        device: individual_of(&row.device),
+        invite_drawer: drawer_of(&row.invite_drawer),
+        invite_realm: drawer_of(&row.invite_realm),
+        bid_doc: DocId::new(
+            <[u8; 32]>::try_from(row.bid_doc).expect("a stored doc id is 32 bytes"),
+        ),
+        nonce: row.nonce.try_into().expect("a stored nonce is 32 bytes"),
+        invite_commitment: row
+            .invite_commitment
+            .try_into()
+            .expect("a stored commitment is 32 bytes"),
+    }
+}
+
+pub(super) async fn delete_all_invite_entries(
+    db: &Database,
+    secrets: &SecretStore,
+    node: &str,
+) -> Result<usize, RealmError> {
+    let mut removed = 0;
+    for row in sqlite::unbound_realms(db).await? {
+        for role in ["steward", "device"] {
+            for kind in ["seed", "kek"] {
+                let (service, name) = unbound_keyring_name(node, kind, role, &row.group_id);
+                removed += usize::from(secrets.delete_secret(service, &name).await?);
+            }
+        }
+        sqlite::delete_unbound_realm(db, row.group_id).await?;
+    }
+    for row in sqlite::invite_individuals(db).await? {
+        for kind in ["seed", "kek"] {
+            let (service, name) = invite_keyring_name(node, kind, &row.individual);
+            removed += usize::from(secrets.delete_secret(service, &name).await?);
+        }
+        sqlite::delete_invite_individual(db, row.individual).await?;
+    }
+    Ok(removed)
+}
+
+impl Realms {
+    fn unbound_entry(&self, kind: &str, role: &str, group: &[u8]) -> (&'static str, String) {
+        unbound_keyring_name(&self.node, kind, role, group)
+    }
+
+    fn invite_entry(&self, kind: &str, individual: &[u8]) -> (&'static str, String) {
+        invite_keyring_name(&self.node, kind, individual)
+    }
+
+    pub(super) async fn invite_entry_of(
+        &self,
+        id: Vec<u8>,
+        kind: &str,
+    ) -> Result<(&'static str, String), KeyUnavailable> {
+        if let Some(row) = sqlite::unbound_realm_of(&self.db, id.clone())
+            .await
+            .expect("the unbound realm index reads")
+        {
+            return Ok(self.unbound_entry(kind, &row.role, &row.group_id));
+        }
+        if sqlite::invite_individual(&self.db, id.clone())
+            .await
+            .expect("the invite individual index reads")
+            .is_some()
+        {
+            return Ok(self.invite_entry(kind, &id));
+        }
+        Err(KeyUnavailable)
+    }
+
+    pub(super) async fn register_all_invite_principals(
+        &self,
+        hive: &Hive,
+    ) -> Result<(), RealmError> {
+        for unbound in self.unbound_realms().await? {
+            for who in [unbound.steward, unbound.device] {
+                hive.register_individual(who)
+                    .await
+                    .map_err(|KeyUnavailable| RealmError::Unavailable)?;
+            }
+        }
+        for item in self.invite_individuals().await? {
+            hive.register_individual(item.individual)
+                .await
+                .map_err(|KeyUnavailable| RealmError::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    /// Mint a fresh unbound target realm proxy (`G''/S''/D''`) for an invite bid.
+    pub async fn mint_unbound(
+        &self,
+        group: GroupKey,
+        invite_drawer: DrawerId,
+        invite_realm: DrawerId,
+        bid_doc: &DocId,
+        nonce: [u8; 32],
+        invite_commitment: [u8; 32],
+    ) -> Result<UnboundRealm, RealmError> {
+        let mut ids = Vec::with_capacity(2);
+        for role in ["steward", "device"] {
+            let mut seed = [0u8; 32];
+            rand08::rngs::OsRng.fill_bytes(&mut seed);
+            let (service, name) = self.unbound_entry("seed", role, &group.0);
+            self.secrets.set_secret(service, &name, &seed).await?;
+            let (service, name) = self.unbound_entry("kek", role, &group.0);
+            self.secrets
+                .get_or_create_secret(service, &name, 32)
+                .await?;
+            ids.push(
+                IndividualId::try_from(
+                    ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key(),
+                )
+                .expect("an ed25519 key is a valid individual"),
+            );
+        }
+        let (steward, device) = (ids[0], ids[1]);
+        sqlite::put_unbound_realm(
+            &self.db,
+            group.0.to_vec(),
+            Identifier::from(steward).to_bytes().to_vec(),
+            Identifier::from(device).to_bytes().to_vec(),
+            invite_drawer.node().0.to_vec(),
+            invite_realm.node().0.to_vec(),
+            bid_doc.to_bytes32().expect("a doc id is 32 bytes").to_vec(),
+            nonce.to_vec(),
+            invite_commitment.to_vec(),
+        )
+        .await?;
+        Ok(UnboundRealm {
+            group,
+            steward,
+            device,
+            invite_drawer,
+            invite_realm,
+            bid_doc: bid_doc.clone(),
+            nonce,
+            invite_commitment,
+        })
+    }
+
+    /// Every unbound target realm proxy awaiting admission verification.
+    pub async fn unbound_realms(&self) -> Result<Vec<UnboundRealm>, RealmError> {
+        Ok(sqlite::unbound_realms(&self.db)
+            .await?
+            .into_iter()
+            .map(unbound_of_row)
+            .collect())
+    }
+
+    /// Look up one unbound target realm proxy by `group`.
+    pub async fn unbound_realm(&self, group: GroupKey) -> Result<Option<UnboundRealm>, RealmError> {
+        Ok(sqlite::unbound_realm(&self.db, group.0.to_vec())
+            .await?
+            .map(unbound_of_row))
+    }
+
+    /// Promote an unbound proxy into a bound drawer realm once commitment verification succeeds.
+    ///
+    /// Copies the four keyring entries under `drawer` BEFORE committing the SQLite row swap so the
+    /// hive embedder never observes a window where neither keyring slot holds the seed or KEK.
+    pub async fn bind_unbound(
+        &self,
+        group: GroupKey,
+        drawer: DrawerId,
+        descriptor: &DocId,
+    ) -> Result<Realm, RealmError> {
+        if self.get(drawer).await?.is_some() {
+            return Err(RealmError::Held);
+        }
+        let unbound = self
+            .unbound_realm(group)
+            .await?
+            .ok_or(RealmError::NotUnbound(group))?;
+        for role in ["steward", "device"] {
+            for kind in ["seed", "kek"] {
+                let (src_svc, src_name) = self.unbound_entry(kind, role, &group.0);
+                let bytes = self
+                    .secrets
+                    .get_secret(src_svc, &src_name)
+                    .await?
+                    .ok_or(RealmError::Unavailable)?;
+                let (dst_svc, dst_name) = self.keyring_entry(kind, role, &drawer.node().0);
+                self.secrets.set_secret(dst_svc, &dst_name, &bytes).await?;
+            }
+        }
+        let tx = self.db.begin_write().await?;
+        sqlite::put_realm(
+            &tx,
+            drawer.node().0.to_vec(),
+            group.0.to_vec(),
+            Identifier::from(unbound.steward).to_bytes().to_vec(),
+            Identifier::from(unbound.device).to_bytes().to_vec(),
+            descriptor
+                .to_bytes32()
+                .expect("a descriptor id is 32 bytes")
+                .to_vec(),
+            false,
+        )
+        .await?;
+        sqlite::delete_unbound_realm(&tx, group.0.to_vec()).await?;
+        tx.commit().await?;
+
+        for role in ["steward", "device"] {
+            for kind in ["seed", "kek"] {
+                let (src_svc, src_name) = self.unbound_entry(kind, role, &group.0);
+                self.secrets.delete_secret(src_svc, &src_name).await?;
+            }
+        }
+        Ok(Realm {
+            drawer,
+            group,
+            steward: unbound.steward,
+            device: unbound.device,
+        })
+    }
+
+    /// Discard an unbound proxy (for example on commitment mismatch or duplicate admission) and
+    /// wipe its keyring entries.
+    pub async fn discard_unbound(
+        &self,
+        group: GroupKey,
+    ) -> Result<Option<UnboundRealm>, RealmError> {
+        let existing = self.unbound_realm(group).await?;
+        sqlite::delete_unbound_realm(&self.db, group.0.to_vec()).await?;
+        for role in ["steward", "device"] {
+            for kind in ["seed", "kek"] {
+                let (service, name) = self.unbound_entry(kind, role, &group.0);
+                self.secrets.delete_secret(service, &name).await?;
+            }
+        }
+        Ok(existing)
+    }
+
+    /// Mint a fresh non-frozen invite individual (such as a per-invitee bid realm steward or
+    /// device) and register it with `hive`.
+    pub async fn mint_invite_individual(
+        &self,
+        hive: &Hive,
+        served: bool,
+    ) -> Result<IndividualId, RealmError> {
+        let mut seed = [0u8; 32];
+        rand08::rngs::OsRng.fill_bytes(&mut seed);
+        let who =
+            IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
+                .expect("an ed25519 key is a valid individual");
+        let id_bytes = Identifier::from(who).to_bytes().to_vec();
+        let (service, name) = self.invite_entry("seed", &id_bytes);
+        self.secrets.set_secret(service, &name, &seed).await?;
+        let (service, name) = self.invite_entry("kek", &id_bytes);
+        self.secrets
+            .get_or_create_secret(service, &name, 32)
+            .await?;
+        sqlite::put_invite_individual(&self.db, id_bytes, false, served).await?;
+        hive.register_individual(who)
+            .await
+            .map_err(|KeyUnavailable| RealmError::Unavailable)?;
+        Ok(who)
+    }
+
+    /// Import a [`PrekeyBundle`] as an invite individual (preserving its exact prekey pair and
+    /// signed [`KeyOp`](keyhive_core::principal::individual::op::KeyOp)s) and register it with
+    /// `hive`. Idempotent across repeated manager imports.
+    pub async fn import_invite_individual(
+        &self,
+        hive: &Hive,
+        bundle: &PrekeyBundle,
+        frozen: bool,
+        served: bool,
+    ) -> Result<IndividualId, RealmError> {
+        let who = bundle.individual_id();
+        let id_bytes = Identifier::from(who).to_bytes().to_vec();
+        let existing = sqlite::invite_individual(&self.db, id_bytes.clone()).await?;
+        let merged_frozen = frozen || existing.as_ref().is_some_and(|row| row.frozen);
+        let merged_served = served || existing.as_ref().is_some_and(|row| row.served);
+
+        let seed = bundle.seed_bytes();
+        let (service, name) = self.invite_entry("seed", &id_bytes);
+        self.secrets.set_secret(service, &name, &seed).await?;
+        let (service, name) = self.invite_entry("kek", &id_bytes);
+        self.secrets
+            .get_or_create_secret(service, &name, 32)
+            .await?;
+        sqlite::put_invite_individual(&self.db, id_bytes, merged_frozen, merged_served).await?;
+        hive.register_imported_individual(bundle, merged_frozen)
+            .await
+            .map_err(|KeyUnavailable| RealmError::Unavailable)?;
+        Ok(who)
+    }
+
+    /// Every invite individual held in this node's index.
+    pub async fn invite_individuals(&self) -> Result<Vec<InviteIndividual>, RealmError> {
+        Ok(sqlite::invite_individuals(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| InviteIndividual {
+                individual: individual_of(&row.individual),
+                frozen: row.frozen,
+                served: row.served,
+            })
+            .collect())
+    }
+
+    /// Update whether `individual` should be served on the node's endpoint across restarts.
+    pub async fn set_invite_individual_served(
+        &self,
+        individual: IndividualId,
+        served: bool,
+    ) -> Result<(), RealmError> {
+        sqlite::set_invite_individual_served(
+            &self.db,
+            served,
+            Identifier::from(individual).to_bytes().to_vec(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Remove an invite individual from the index and delete its keyring entries.
+    pub async fn forget_invite_individual(
+        &self,
+        individual: IndividualId,
+    ) -> Result<(), RealmError> {
+        let id_bytes = Identifier::from(individual).to_bytes().to_vec();
+        sqlite::delete_invite_individual(&self.db, id_bytes.clone()).await?;
+        for kind in ["seed", "kek"] {
+            let (service, name) = self.invite_entry(kind, &id_bytes);
+            self.secrets.delete_secret(service, &name).await?;
+        }
+        Ok(())
+    }
+}

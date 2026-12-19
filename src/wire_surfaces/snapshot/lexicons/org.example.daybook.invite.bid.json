@@ -1,0 +1,56 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "didClaim",
+        "didProof",
+        "displayName"
+      ],
+      "properties": {
+        "deviceCard": {
+          "type": "string"
+        },
+        "didClaim": {
+          "type": "string"
+        },
+        "didProof": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "inviteeAddresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
+          ],
+          "type": "string"
+        },
+        "offeredGroup": {
+          "type": "string"
+        },
+        "proof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "offeredGroup",
+        "deviceCard",
+        "proof"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.invite.bid",
+  "lexicon": 1
+}

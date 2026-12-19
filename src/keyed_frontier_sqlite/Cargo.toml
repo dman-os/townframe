@@ -26,5 +26,10 @@ thiserror.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+#
+# internal
 big_sync_core = { workspace = true, features = ["test-support"] }
+
+#
+# misc
 tokio = { workspace = true, features = ["sync", "macros", "rt", "rt-multi-thread", "time"] }

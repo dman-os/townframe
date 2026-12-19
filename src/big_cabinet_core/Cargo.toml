@@ -52,6 +52,8 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 coset = "0.4.2"
 ciborium = "0.2.2"
+postcard.workspace = true
+zeroize = "1"
 # The `datum` macro joins a member's const authority to its name in a const.
 
 [dev-dependencies]

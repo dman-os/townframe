@@ -150,9 +150,7 @@ fn an_error_envelope_names_a_variant_its_methods_lexicon_declares() {
     envelope_error_is_declared::<docs::ReadDatums>(docs::DocsError::Denied);
     envelope_error_is_declared::<docs::WriteDatums>(docs::DocsError::Access("no".to_owned()));
     envelope_error_is_declared::<drawers::ListDrawers>(drawers::DrawersError::Denied);
-    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed(
-        "disk".to_owned(),
-    ));
+    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed("disk".to_owned()));
     envelope_error_is_declared::<blobs::ReadBlob>(blobs::BlobsError::NotFound);
     envelope_error_is_declared::<nodules::ListNodules>(nodules::NodulesError::Denied);
 }
@@ -277,7 +275,6 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
     let doc = json!("z11111111111111111111111111111111");
     let cmd = json!("c1");
     let at = serde_json::to_value(big_cabinet_core::doc::At::Current).unwrap();
-    let access = json!("Read");
     vec![
         (
             "org.example.daybook.docs.getDocAvailability",
@@ -297,7 +294,7 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
         ),
         (
             "org.example.daybook.docs.mergeDoc",
-            json!({"capability": cap, "sourceId": doc, "targetId": doc, "at": at}),
+            json!({"capability": cap, "drawer": doc, "sourceId": doc, "targetId": doc, "at": at}),
         ),
         (
             "org.example.daybook.docs.branchDoc",
@@ -308,68 +305,40 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"capability": cap, "command": cmd, "placement": "x", "datums": {}}),
         ),
         (
-            "org.example.daybook.drawers.createDrawer",
-            json!({"capability": cap, "command": cmd, "layout": "singleGroup"}),
+            "org.example.daybook.drawers.mintHostCapability",
+            json!({"rights": ["use"], "scope": {"drawers": {}, "create": true}}),
         ),
         (
-            "org.example.daybook.drawers.addDoc",
-            json!({"capability": cap, "reach": cap, "command": cmd, "drawerId": doc, "docId": doc, "access": access}),
+            "org.example.daybook.drawers.prepareAdmission",
+            json!({"drawer": {"drawer": doc, "descriptor": doc}}),
         ),
         (
-            "org.example.daybook.drawers.removeDoc",
-            json!({"capability": cap, "command": cmd, "drawerId": doc, "docId": doc}),
+            "org.example.daybook.drawers.dismissDrawer",
+            json!({"capability": cap, "drawer": doc}),
         ),
         (
-            "org.example.daybook.drawers.addChild",
-            json!({"capability": cap, "command": cmd, "parentId": doc, "childId": doc, "access": access}),
+            "org.example.daybook.drawers.putDoc",
+            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}}),
         ),
         (
-            "org.example.daybook.drawers.removeChild",
-            json!({"capability": cap, "command": cmd, "parentId": doc, "childId": doc}),
+            "org.example.daybook.drawers.addInventory",
+            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "name": "main"}),
         ),
         (
-            "org.example.daybook.drawers.getDrawer",
-            json!({"capability": cap, "drawerId": doc}),
+            "org.example.daybook.drawers.issueInvite",
+            json!({"drawer": {"drawer": doc, "descriptor": doc}, "grantRole": "memberEdit", "notice": {"tier": "titled", "title": "Oak"}}),
         ),
         (
-            "org.example.daybook.drawers.listDocs",
-            json!({"capability": cap, "drawerId": doc, "offset": 0}),
+            "org.example.daybook.drawers.listInvites",
+            json!({"drawer": doc, "descriptor": doc}),
         ),
         (
-            "org.example.daybook.drawers.rememberDrawer",
-            json!({"capability": cap, "drawerId": doc}),
+            "org.example.daybook.drawers.openInvite",
+            json!({"inviteLink": "uAAA"}),
         ),
         (
-            "org.example.daybook.drawers.forgetDrawer",
-            json!({"capability": cap, "drawerId": doc}),
-        ),
-        (
-            "org.example.daybook.drawers.listKnownDrawers",
-            json!({"capability": cap}),
-        ),
-        (
-            "org.example.daybook.drawers.listDrawers",
-            json!({"capability": cap}),
-        ),
-        (
-            "org.example.daybook.drawers.listDocDrawers",
-            json!({"docId": doc}),
-        ),
-        (
-            "org.example.daybook.drawers.setDrawerSuccessor",
-            json!({"capability": cap, "drawerId": doc, "successor": doc}),
-        ),
-        (
-            "org.example.daybook.drawers.resolveDrawerSuccessor",
-            json!({"capability": cap, "drawerId": doc}),
-        ),
-        (
-            "org.example.daybook.drawers.invitePrincipal",
-            json!({"capability": cap, "drawerId": doc, "principal": {"kind": "peer", "peerId": doc}, "access": access}),
-        ),
-        (
-            "org.example.daybook.drawers.mintDrawerCapability",
-            json!({"scope": {"drawers": {}, "create": true}, "rights": ["use"]}),
+            "org.example.daybook.drawers.submitInviteBid",
+            json!({"inviteLink": "uAAA"}),
         ),
     ]
 }

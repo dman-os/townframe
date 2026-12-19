@@ -37,7 +37,10 @@ pub(crate) trait SqliteReadSource: Clone + Send + Sync + 'static {
     /// The returned revision is always the last complete revision selected. This is deliberately
     /// separate from [`fetch_rows`]: the generic frontier reader remains a faithful row reader,
     /// while SQLite can avoid materializing large JSON payloads beyond the replay read-ahead.
-    #[expect(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "object-safe boxed future return type for byte-budgeted SQLite page reads"
+    )]
     fn fetch_rows_with_byte_budget<'a>(
         &'a self,
         selector: &'a Self::Selector,
@@ -61,7 +64,10 @@ pub(crate) trait SqliteReadSource: Clone + Send + Sync + 'static {
         0
     }
 
-    #[expect(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "object-safe boxed future return type for SQLite row fetches"
+    )]
     fn fetch_rows<'a>(
         &'a self,
         selector: &'a Self::Selector,
@@ -73,7 +79,10 @@ pub(crate) trait SqliteReadSource: Clone + Send + Sync + 'static {
 
     fn row_revision(&self, row: &Self::Row) -> FrontierRevision;
 
-    #[expect(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "decoded optional frontier entry paired with boxed backend error"
+    )]
     fn decode_row(
         &self,
         row: Self::Row,

@@ -469,10 +469,7 @@ impl DocsService {
                     self.commands.discard(&row.command).await?;
                 }
                 (Kind::Create, State::Pending, Some(document)) => {
-                    let Some(handle) = self
-                        .target_handle(&row.command, &document)
-                        .await?
-                    else {
+                    let Some(handle) = self.target_handle(&row.command, &document).await? else {
                         continue;
                     };
                     let heads = Self::heads_of(&handle).await?;
@@ -508,7 +505,8 @@ impl DocsService {
                         continue;
                     };
                     let command = row.command.clone();
-                    let committed = Self::on_doc(&handle, move |doc| committed_change(doc, &command)).await?;
+                    let committed =
+                        Self::on_doc(&handle, move |doc| committed_change(doc, &command)).await?;
                     match committed {
                         Some(hash) => {
                             self.commands
@@ -522,10 +520,7 @@ impl DocsService {
                     self.commands.discard(&row.command).await?;
                 }
                 (Kind::Branch, State::Pending, Some(branch)) => {
-                    let Some(handle) = self
-                        .target_handle(&row.command, &branch)
-                        .await?
-                    else {
+                    let Some(handle) = self.target_handle(&row.command, &branch).await? else {
                         continue;
                     };
                     let heads = Self::heads_of(&handle).await?;

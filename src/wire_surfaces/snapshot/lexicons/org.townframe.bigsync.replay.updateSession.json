@@ -1,0 +1,174 @@
+{
+  "defs": {
+    "Namespace": {
+      "type": "string"
+    },
+    "Route": {
+      "properties": {
+        "Object": {
+          "properties": {
+            "obj_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "obj_key"
+          ],
+          "type": "object"
+        },
+        "Part": {
+          "properties": {
+            "part_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "part_key"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "SessionUpdated": {
+      "properties": {
+        "refused": {
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "refused"
+      ],
+      "type": "object"
+    },
+    "TargetAddition": {
+      "properties": {
+        "route": {
+          "ref": "#Route",
+          "type": "ref"
+        },
+        "target": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target",
+        "route"
+      ],
+      "type": "object"
+    },
+    "TargetGeneration": {
+      "properties": {
+        "generation": {
+          "type": "string"
+        },
+        "target": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "UpdateSession": {
+      "properties": {
+        "additions": {
+          "items": {
+            "ref": "#TargetAddition",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "generations": {
+          "items": {
+            "ref": "#TargetGeneration",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "removals": {
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace",
+        "session_id",
+        "seq",
+        "additions",
+        "generations",
+        "removals"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Open a session (seq 0, unknown id) or change its target set.",
+      "errors": [
+        {
+          "description": "the server does not hold this session",
+          "name": "UnknownSession"
+        },
+        {
+          "description": "the round named a target the session does not hold",
+          "name": "UnknownTarget"
+        },
+        {
+          "description": "the request is over a server limit",
+          "name": "Limit"
+        },
+        {
+          "description": "the request is malformed: {0}",
+          "name": "Invalid"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#UpdateSession",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#SessionUpdated",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.replay.updateSession",
+  "lexicon": 1
+}

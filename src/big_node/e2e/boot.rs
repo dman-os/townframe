@@ -21,14 +21,12 @@ async fn boot(runtime: &Arc<SqliteRuntime>) -> (BigNode, StopToken, Database) {
 
 /// The names the blob workers mirror for `drawer`, from the node's own database.
 async fn mirrored_inventories(sql: &Database, drawer: &DocId) -> Vec<String> {
-    sql.query(
-            "SELECT name FROM big_blobs_drawer_inventories WHERE drawer_id = ? ORDER BY name",
-            (drawer.to_string(),),
-        )
+    big_blobs::workers::mirrored_inventories(sql, drawer)
         .await
         .unwrap()
-        .all::<String>()
-        .unwrap()
+        .unwrap_or_default()
+        .into_keys()
+        .collect()
 }
 
 /// The first boot on the hive: the workers start over the default drawer, which is founded with its
@@ -50,7 +48,8 @@ async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot(
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, sql) = boot(&runtime).await;
     let reference = node
-        .core.drawers
+        .core
+        .drawers
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -59,7 +58,8 @@ async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot(
     while mirrored_inventories(&sql, &drawer).await != ["main"] {
         tokio::task::yield_now().await;
     }
-    node.core.drawers
+    node.core
+        .drawers
         .drawers
         .get(reference)
         .await
@@ -100,7 +100,8 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     let (node, stop, _sql) = boot(&runtime).await;
     let followed = node.core.drawers.node_default_drawer().await.unwrap();
     let other = node
-        .core.drawers
+        .core
+        .drawers
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -113,7 +114,8 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     let capability = |scope: DocScope| {
         let node = &node;
         async move {
-            node.core.docs
+            node.core
+                .docs
                 .client
                 .call_with(
                     RequestContext::root(),
@@ -166,10 +168,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
         hold_ms,
     };
     let docs = &node.core.docs.client;
-    let replay = docs
-        .call(RequestContext::root(), poll(0, 0))
-        .await
-        .unwrap();
+    let replay = docs.call(RequestContext::root(), poll(0, 0)).await.unwrap();
     assert!(replay.caught_up);
     let created = docs
         .call(
@@ -222,14 +221,13 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     through = quiet.through;
     assert!(quiet.events.is_empty(), "{:?}", quiet.events);
 
-    node.core.drawers
+    node.core
         .drawers
-        .add_doc(
-            AddDoc {
-                drawer: followed,
-                doc: Some(created.doc_id.clone()),
-            },
-        )
+        .drawers
+        .add_doc(AddDoc {
+            drawer: followed,
+            doc: Some(created.doc_id.clone()),
+        })
         .await
         .unwrap();
     let joined = loop {
@@ -253,4 +251,3 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     assert!(!joined.is_empty());
     stop_node(node, stop).await;
 }
-

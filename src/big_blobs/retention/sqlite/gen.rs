@@ -78,7 +78,6 @@ pub async fn effect_digests(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> 
 }
 
 pub const INSERT_CLAIM_SQL: &str = include_str!("queries/insert_claim.sql");
-#[allow(clippy::too_many_arguments)]
 pub async fn insert_claim(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, drawer_id: String, name: String, inventory_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_CLAIM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
@@ -93,14 +92,14 @@ pub async fn insert_retention_pin(db: &impl crate::sqlite_rs_alias::Executor, do
     db.execute(INSERT_RETENTION_PIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
 
-pub const INSERT_RETENTION_PLAINTEXT_SQL: &str = include_str!("queries/insert_retention_plaintext.sql");
-pub async fn insert_retention_plaintext(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(INSERT_RETENTION_PLAINTEXT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
-}
-
 pub const INSERT_RETENTION_PLAIN_SQL: &str = include_str!("queries/insert_retention_plain.sql");
 pub async fn insert_retention_plain(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, plaintext: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_RETENTION_PLAIN_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(plaintext), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
+}
+
+pub const INSERT_RETENTION_PLAINTEXT_SQL: &str = include_str!("queries/insert_retention_plaintext.sql");
+pub async fn insert_retention_plaintext(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, digest: String, length_octets: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(INSERT_RETENTION_PLAINTEXT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(length_octets)]).await
 }
 
 pub const INSERT_TARGET_SQL: &str = include_str!("queries/insert_target.sql");

@@ -88,7 +88,7 @@ pub struct big_nodule_core::config::ResolvedGrants  { drawers: BTreeMap < Drawer
 pub struct big_nodule_core::inventory::Artifact  { digest: big_cartridges_core :: Digest, size: Option < u64 >, media_type: Option < String > }
 pub struct big_nodule_core::inventory::FilledBy  { cartridge_id: CartridgeId, version: Version }
 pub struct big_nodule_core::inventory::InstalledNodule  { cartridge_id: CartridgeId, config_doc: DocId, version: Version, revision: Revision, resolved: ResolvedCartridge, nodule: Nodule, admitted: Admitted, artifacts: BTreeMap < String , (Artifact , ArtifactState) >, enabled: bool, filled_by: Option < FilledBy > }
-pub struct big_nodule_core::inventory::RoutineScopes  { dispatch: Option < DispatchScope >, docs: Option < DocScope >, drawers: Option < DrawerScope >, blobs: Option < big_blobs_core :: protocol :: BlobsScope > }
+pub struct big_nodule_core::inventory::RoutineScopes  { dispatch: Option < DispatchScope >, docs: Option < DocScope >, drawers: Option < HostScope >, blobs: Option < big_blobs_core :: protocol :: BlobsScope > }
 pub struct big_nodule_core::protocol::ConfirmNoduleResolution  { cartridge_id: CartridgeId, binding: String }
 pub struct big_nodule_core::protocol::GetNodule  { cartridge_id: CartridgeId }
 pub struct big_nodule_core::protocol::ListNodules  {  }

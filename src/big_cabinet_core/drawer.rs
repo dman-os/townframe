@@ -10,7 +10,6 @@ pub mod node;
 pub mod service;
 pub mod views;
 
-
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;

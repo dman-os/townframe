@@ -6,6 +6,7 @@ pub mod core_cartridge;
 mod fixture;
 mod hive;
 mod info;
+mod invite_net;
 pub mod peers;
 mod realm_serving;
 
@@ -283,6 +284,8 @@ struct Attachments {
     serving: Arc<ServingNode<Database>>,
     /// The node's realm devices, served on the same endpoint.
     realm_servings: Arc<realm_serving::RealmServing>,
+    /// Invite transport handle bound to `peers` once attached.
+    invite_net: Arc<invite_net::PeersInviteNetwork>,
 }
 
 impl CoreNode {
@@ -405,19 +408,19 @@ impl CoreNode {
         // go first (nothing is served from a node coming down), then the late built-ins are
         // unbound (so no call reaches the peers handle), then the peers service.
         if let Some(config) = attachments.peers {
-            self.peers = Some(
-                attach_peers(
-                    self,
-                    config,
-                    attachments
-                        .endpoint_key
-                        .expect("a node with peers config has an endpoint key"),
-                    &attachments.serving,
-                    &attachments.realm_servings,
-                    stop,
-                )
-                .await?,
-            );
+            let peers = attach_peers(
+                self,
+                config,
+                attachments
+                    .endpoint_key
+                    .expect("a node with peers config has an endpoint key"),
+                &attachments.serving,
+                &attachments.realm_servings,
+                stop,
+            )
+            .await?;
+            attachments.invite_net.attach(peers.clone());
+            self.peers = Some(peers);
         }
         let default_drawer = self.drawers.node_default_drawer().await?;
         stop.stages
@@ -448,180 +451,67 @@ impl CoreNode {
             tracing::debug!("boot: authority");
             let authority = boot_authority(&config, &node_id, &mut stop).await?;
             tracing::debug!("boot: actors");
-            let (docs_actor, docs_namespace) = open_actor(&authority, "documents").await?;
-            let (drawers_actor, drawers_namespace) = open_actor(&authority, "drawers").await?;
-            let (nodules_actor, nodules_namespace) = open_actor(&authority, "nodules").await?;
-            let (cartridges_actor, cartridges_namespace) =
-                open_actor(&authority, "cartridges").await?;
-            let (dispatch_actor, dispatch_namespace) = open_actor(&authority, "dispatch").await?;
-            let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
+            let actors = open_node_actors(&authority).await?;
             tracing::debug!("boot: blobs backend");
             let backend = composition.boot_blobs().await?;
-            tracing::debug!("boot: hive");
-            let node_hive = hive::NodeHive::boot(
-                config.hive,
-                &config.identity_seed,
+            let cabinet = boot_cabinet(
+                &config,
                 &node_id,
-                &config.secrets,
-                config.sql.clone(),
-            )
-            .await?;
-            let hive = Arc::clone(&node_hive.hive);
-            let acting = node_hive.acting.clone();
-            let attachments = Attachments {
-                peers: config.peers.clone(),
-                endpoint_key: match config.peers {
-                    Some(_) => Some(peers::endpoint_key(&config.secrets, &node_id).await?),
-                    None => None,
-                },
-                serving: Arc::clone(&node_hive.serving),
-                realm_servings: Arc::clone(&node_hive.realm_servings),
-            };
-            stop.stages.push(Stage::Hive(node_hive));
-            tracing::debug!("boot: blobs");
-            let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
-                upload_hold_grace: backend.upload_hold_grace,
-                storage: backend.storage,
-                sql: config.sql.clone(),
-                authority: authority.client.clone(),
-                namespace: blobs_namespace,
-            })
-            .await?;
-            stop.stages.push(Stage::Service(blobs_stop));
-            tracing::debug!("boot: indexes");
-            let (indexes, index_stop) = Indexes::boot(
-                Arc::clone(&hive),
-                Arc::clone(&schemas),
-                config.sql.clone(),
-                config.index_concurrency,
-            )
-            .await?;
-            stop.stages.push(Stage::Indexes(index_stop));
-            tracing::debug!("boot: drawers");
-            let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
-                big_cabinet::keyline_drawers::host_service::DrawersConfig {
-                    hive: Arc::clone(&hive),
-                    db: config.sql.clone(),
-                    secrets: Arc::clone(&config.secrets),
-                    node: node_id.clone(),
-                    authority: authority.client.clone(),
-                    namespace: drawers_namespace,
-                    index: Arc::clone(&indexes.datum_set),
-                },
-            )
-            .await?;
-            stop.stages.push(Stage::Service(drawers_stop));
-            // From here on a document is acted on by the realm device of the drawer that lists it
-            // (or is being placed in), through the node's realms.
-            acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
-            // every realm this node holds, and every one it comes to hold, is served on the network
-            drawers
-                .drawers
-                .observe_realms(Arc::clone(&attachments.realm_servings)
-                    as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
-                .await?;
-            tracing::debug!("boot: docs");
-            let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
-                hive: Arc::clone(&hive),
-                acting: acting.clone(),
-                schema_repo: Arc::clone(&schemas),
-                authority: authority.client.clone(),
-                issuer: docs_actor.capability,
-                namespace: docs_namespace,
-                access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
-                    Arc::clone(&hive),
-                    acting.clone(),
-                    Arc::clone(&drawers.drawers),
-                )) as Arc<dyn DocAccess>,
-                sql: config.sql.clone(),
-                datum_set: Some(Arc::clone(&indexes.datum_set)),
-                datum_ref: Some(Arc::clone(&indexes.datum_ref)),
-            })
-            .await?;
-            stop.stages.push(Stage::Service(docs_stop));
-            // Settles what a crash left in the command ledger before anything else uses the docs; a ledger it
-            // cannot read fails the boot, which unwinds the stages already running.
-            tracing::debug!("boot: recover");
-            docs.recover().await?;
-            // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
-            // interest of its own, so this follower asserts it for as long as the drawers list them.
-            let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
-            let cancel = follow_tasks.clone();
-            let (follow_drawers, follow_hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
-            follow_tasks
-                .spawn(async move {
-                    big_cabinet::keyline_drawers::follow::follow(
-                        follow_drawers,
-                        follow_hive,
-                        cancel.cancelled(),
-                    )
-                    .await
-                    .unwrap()
-                })
-                .expect("a fresh stop token accepts tasks");
-            stop.stages.push(Stage::Service(follow_stop));
-            // The blob workers follow every drawer the individual stands in (through the drawer host's listing), so they need no drawer named up front; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
-            tracing::debug!("boot: blob workers");
-            let blob_workers = blob_boot::boot(
-                blob_boot::BlobBoot {
-                    sql: config.sql.clone(),
-                    hive: &hive,
-                    acting: acting.clone(),
-                    blobs: &blobs,
-                    docs: &docs,
-                    drawers: &drawers,
-                    indexes: &indexes,
-                    signer: blobs_actor.capability,
-                },
+                &authority,
+                &schemas,
+                backend,
+                (&actors.docs, &actors.blobs),
+                (actors.docs_ns, actors.drawers_ns, actors.blobs_ns),
                 &mut stop,
             )
             .await?;
             tracing::debug!("boot: dispatch");
             let (dispatch, dispatch_authorities) = boot_dispatch(
                 &authority,
-                nodules_actor.actor.actor_id,
-                dispatch_namespace,
+                actors.nodules.actor.actor_id,
+                actors.dispatch_ns,
                 &mut stop,
             )
             .await?;
             tracing::debug!("boot: consumers");
             let (cartridges, executor, nodules) = boot_consumers(
                 &authority,
-                &docs,
-                &drawers,
-                &blobs,
+                &cabinet.docs,
+                &cabinet.drawers,
+                &cabinet.blobs,
                 &dispatch,
                 dispatch_authorities,
                 &mut composition,
-                (&nodules_actor, &cartridges_actor),
-                (nodules_namespace, cartridges_namespace),
+                (&actors.nodules, &actors.cartridges),
+                (actors.nodules_ns, actors.cartridges_ns),
                 schemas,
                 config.allow_slot_takeover,
                 config.sql,
                 &mut stop,
             )
             .await?;
-            let default_drawer = drawers.node_default_drawer().await?;
+            let default_drawer = cabinet.drawers.node_default_drawer().await?;
+            let attachments = cabinet.attachments;
             let mut node = Self {
                 node_id,
-                hive,
-                acting,
+                hive: cabinet.hive,
+                acting: cabinet.acting,
                 default_drawer,
                 authority,
-                docs_actor,
-                docs_namespace,
-                drawers_actor,
-                drawers_namespace,
-                blobs_actor,
-                blobs_namespace,
-                blobs,
-                blob_workers,
-                nodules_actor,
-                cartridges_actor,
-                dispatch_actor,
-                indexes,
-                docs,
-                drawers,
+                docs_actor: actors.docs,
+                docs_namespace: actors.docs_ns,
+                drawers_actor: actors.drawers,
+                drawers_namespace: actors.drawers_ns,
+                blobs_actor: actors.blobs,
+                blobs_namespace: actors.blobs_ns,
+                blobs: cabinet.blobs,
+                blob_workers: cabinet.blob_workers,
+                nodules_actor: actors.nodules,
+                cartridges_actor: actors.cartridges,
+                dispatch_actor: actors.dispatch,
+                indexes: cabinet.indexes,
+                docs: cabinet.docs,
+                drawers: cabinet.drawers,
                 dispatch,
                 executor,
                 nodules,
@@ -752,6 +642,203 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
     .await?;
     stop.stages.push(Stage::Service(authority_stop));
     Ok(authority)
+}
+
+struct NodeActors {
+    docs: OpenedActor,
+    docs_ns: Namespace,
+    drawers: OpenedActor,
+    drawers_ns: Namespace,
+    nodules: OpenedActor,
+    nodules_ns: Namespace,
+    cartridges: OpenedActor,
+    cartridges_ns: Namespace,
+    dispatch: OpenedActor,
+    dispatch_ns: Namespace,
+    blobs: OpenedActor,
+    blobs_ns: Namespace,
+}
+
+async fn open_node_actors(authority: &Authority) -> Res<NodeActors> {
+    let (docs, docs_ns) = open_actor(authority, "documents").await?;
+    let (drawers, drawers_ns) = open_actor(authority, "drawers").await?;
+    let (nodules, nodules_ns) = open_actor(authority, "nodules").await?;
+    let (cartridges, cartridges_ns) = open_actor(authority, "cartridges").await?;
+    let (dispatch, dispatch_ns) = open_actor(authority, "dispatch").await?;
+    let (blobs, blobs_ns) = open_actor(authority, "blobs").await?;
+    Ok(NodeActors {
+        docs,
+        docs_ns,
+        drawers,
+        drawers_ns,
+        nodules,
+        nodules_ns,
+        cartridges,
+        cartridges_ns,
+        dispatch,
+        dispatch_ns,
+        blobs,
+        blobs_ns,
+    })
+}
+
+struct CabinetBoot {
+    hive: Arc<big_cabinet::hive::Hive>,
+    acting: Acting,
+    attachments: Attachments,
+    blobs: big_blobs::Blobs,
+    indexes: Arc<Indexes>,
+    drawers: Drawers,
+    docs: DocsRepo,
+    blob_workers: big_blobs::workers::BlobWorkers,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boot wiring of hive, cabinet, and blob subsystems"
+)]
+async fn boot_cabinet(
+    config: &Config,
+    node_id: &str,
+    authority: &Authority,
+    schemas: &Arc<SchemaRepo>,
+    backend: BlobsBackend,
+    (docs_actor, blobs_actor): (&OpenedActor, &OpenedActor),
+    (docs_namespace, drawers_namespace, blobs_namespace): (Namespace, Namespace, Namespace),
+    stop: &mut StopToken,
+) -> Res<CabinetBoot> {
+    tracing::debug!("boot: hive");
+    let node_hive = hive::NodeHive::boot(
+        config.hive.clone(),
+        &config.identity_seed,
+        node_id,
+        &config.secrets,
+        config.sql.clone(),
+    )
+    .await?;
+    let hive = Arc::clone(&node_hive.hive);
+    let acting = node_hive.acting.clone();
+    let invite_net = invite_net::PeersInviteNetwork::new();
+    let attachments = Attachments {
+        peers: config.peers.clone(),
+        endpoint_key: match config.peers {
+            Some(_) => Some(peers::endpoint_key(&config.secrets, node_id).await?),
+            None => None,
+        },
+        serving: Arc::clone(&node_hive.serving),
+        realm_servings: Arc::clone(&node_hive.realm_servings),
+        invite_net: Arc::clone(&invite_net),
+    };
+    stop.stages.push(Stage::Hive(node_hive));
+    tracing::debug!("boot: blobs");
+    let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
+        upload_hold_grace: backend.upload_hold_grace,
+        storage: backend.storage,
+        sql: config.sql.clone(),
+        authority: authority.client.clone(),
+        namespace: blobs_namespace,
+    })
+    .await?;
+    stop.stages.push(Stage::Service(blobs_stop));
+    tracing::debug!("boot: indexes");
+    let (indexes, index_stop) = Indexes::boot(
+        Arc::clone(&hive),
+        Arc::clone(schemas),
+        config.sql.clone(),
+        config.index_concurrency,
+    )
+    .await?;
+    stop.stages.push(Stage::Indexes(index_stop));
+    tracing::debug!("boot: drawers");
+    let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
+        big_cabinet::keyline_drawers::host_service::DrawersConfig {
+            hive: Arc::clone(&hive),
+            db: config.sql.clone(),
+            secrets: Arc::clone(&config.secrets),
+            node: node_id.to_owned(),
+            authority: authority.client.clone(),
+            namespace: drawers_namespace,
+            index: Arc::clone(&indexes.datum_set),
+            invite_net,
+        },
+    )
+    .await?;
+    stop.stages.push(Stage::Service(drawers_stop));
+    acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
+    drawers
+        .drawers
+        .observe_realms(Arc::clone(&attachments.realm_servings)
+            as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
+        .await?;
+    tracing::debug!("boot: docs");
+    let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
+        hive: Arc::clone(&hive),
+        acting: acting.clone(),
+        schema_repo: Arc::clone(schemas),
+        authority: authority.client.clone(),
+        issuer: docs_actor.capability,
+        namespace: docs_namespace,
+        access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
+            Arc::clone(&hive),
+            acting.clone(),
+            Arc::clone(&drawers.drawers),
+        )) as Arc<dyn DocAccess>,
+        sql: config.sql.clone(),
+        datum_set: Some(Arc::clone(&indexes.datum_set)),
+        datum_ref: Some(Arc::clone(&indexes.datum_ref)),
+    })
+    .await?;
+    stop.stages.push(Stage::Service(docs_stop));
+    tracing::debug!("boot: recover");
+    docs.recover().await?;
+    spawn_drawer_follower(&drawers, &hive, stop);
+    tracing::debug!("boot: blob workers");
+    let blob_workers = blob_boot::boot(
+        blob_boot::BlobBoot {
+            sql: config.sql.clone(),
+            hive: &hive,
+            acting: acting.clone(),
+            blobs: &blobs,
+            docs: &docs,
+            drawers: &drawers,
+            indexes: &indexes,
+            signer: blobs_actor.capability,
+        },
+        stop,
+    )
+    .await?;
+    Ok(CabinetBoot {
+        hive,
+        acting,
+        attachments,
+        blobs,
+        indexes,
+        drawers,
+        docs,
+        blob_workers,
+    })
+}
+
+fn spawn_drawer_follower(
+    drawers: &Drawers,
+    hive: &Arc<big_cabinet::hive::Hive>,
+    stop: &mut StopToken,
+) {
+    let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
+    let cancel = follow_tasks.clone();
+    let (follow_drawers, follow_hive) = (Arc::clone(&drawers.drawers), Arc::clone(hive));
+    follow_tasks
+        .spawn(async move {
+            big_cabinet::keyline_drawers::follow::follow(
+                follow_drawers,
+                follow_hive,
+                cancel.cancelled(),
+            )
+            .await
+            .unwrap()
+        })
+        .expect("a fresh stop token accepts tasks");
+    stop.stages.push(Stage::Service(follow_stop));
 }
 
 /// Boots the cartridge registry and the nodule service, the two consumers of the acting

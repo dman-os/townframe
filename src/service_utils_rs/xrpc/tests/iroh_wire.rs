@@ -580,9 +580,10 @@ async fn native_transport_calls_a_hosted_protocol_over_iroh() {
         )
         .spawn();
     let client_endpoint = iroh_test_endpoint().await.expect("client endpoint");
-    let client = service_client_core_rs::transport::Client::new(Transport::<SampleProtocol>::remote(
-        IrohHttp::new(client_endpoint.clone(), server_endpoint.addr(), 1024 * 1024),
-    ));
+    let client =
+        service_client_core_rs::transport::Client::new(Transport::<SampleProtocol>::remote(
+            IrohHttp::new(client_endpoint.clone(), server_endpoint.addr(), 1024 * 1024),
+        ));
     let put = client
         .call(
             RequestContext::root(),

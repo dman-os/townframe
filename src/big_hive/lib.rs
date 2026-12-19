@@ -92,6 +92,8 @@ pub use facade::OpenOptions;
 pub use facade::PeerRpc;
 pub use facade::Plan;
 pub use facade::PlanOutputs;
+pub use facade::PrekeyBundle;
+pub use facade::PrekeyBundleError;
 pub use facade::Reach;
 pub use facade::ReadError;
 pub use facade::Seed;
@@ -102,6 +104,8 @@ pub use facade::SyncDocError;
 pub use facade::SyncDocReceipt;
 pub use facade::SyncKeyhiveError;
 pub use facade::certificates;
+#[cfg(any(test, feature = "test-support"))]
+pub use facade::connect_in_memory;
 pub use hub::Availability;
 pub use hub::Draining;
 pub use keyhive_driver::GroupRef;

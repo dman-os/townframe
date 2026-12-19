@@ -35,6 +35,7 @@ mod costs;
 mod dispatch;
 mod dispatch_nodules;
 mod harness;
+mod invites;
 mod ladder;
 mod listeners;
 mod listeners_nodules;

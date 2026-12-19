@@ -2,7 +2,6 @@ use super::*;
 use crate::parts::Parts;
 use crate::sync::DownloadPeers;
 use crate::work_queue::WorkQueue;
-use big_automata::part_store::PartStoreServe as _;
 use big_automata::part_store::PolicyChange;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;

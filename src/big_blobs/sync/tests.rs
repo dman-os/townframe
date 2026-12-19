@@ -1,7 +1,5 @@
 use super::*;
-use automerge::transaction::Transactable;
 use big_automata::driver::ObjJob;
-use big_automata::driver::SyncBackend as _;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;

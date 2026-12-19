@@ -15,9 +15,9 @@ pub use crate::native::factory;
 pub use crate::native::manifest_scope;
 pub use crate::native::runtime_scope;
 #[cfg(feature = "wasmtime")]
-pub use crate::wasm::WasmPackage;
-#[cfg(feature = "wasmtime")]
 pub use crate::wasm::WasmEngine;
+#[cfg(feature = "wasmtime")]
+pub use crate::wasm::WasmPackage;
 #[cfg(feature = "wasmtime")]
 pub use crate::wasm::factory as wasm_factory;
 #[cfg(feature = "wasmtime")]

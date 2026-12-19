@@ -16,13 +16,13 @@
 
 use bytes::Bytes;
 use futures::FutureExt;
-use futures::future::BoxFuture;
 use futures::Sink;
 use futures::SinkExt;
 use futures::Stream;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
@@ -62,9 +62,13 @@ pub enum Up {
         end: bool,
     },
     /// The page consumed a response chunk.
-    Ack { id: u64 },
+    Ack {
+        id: u64,
+    },
     /// The page no longer wants the answer: drop the request.
-    Cancel { id: u64 },
+    Cancel {
+        id: u64,
+    },
 }
 
 /// A message from the node to the page.
@@ -81,9 +85,14 @@ pub enum Down {
         end: bool,
     },
     /// The node consumed a request chunk.
-    Ack { id: u64 },
+    Ack {
+        id: u64,
+    },
     /// The request failed before or while it was answered.
-    Failed { id: u64, message: String },
+    Failed {
+        id: u64,
+        message: String,
+    },
 }
 
 pub fn fields_of(headers: &HeaderMap) -> Fields {
@@ -226,7 +235,10 @@ where
             drop(head.send(Err("the message channel closed".to_owned())));
         }
         for (_, call) in calls {
-            drop(call.chunks.unbounded_send(Err("the message channel closed".to_owned())));
+            drop(
+                call.chunks
+                    .unbounded_send(Err("the message channel closed".to_owned())),
+            );
         }
     };
     (transport, driver)
@@ -238,9 +250,60 @@ where
 /// itself, so nothing here needs a `SendWrapper`. The wire has no streamed text frames, so a
 /// subscription is refused (the trait default).
 impl RemoteXrpc for MessagePortTransport {
-    fn send(&self, request: XrpcRequest) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
+    fn send(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
         Box::pin(HttpTransport::send(self, request))
     }
+}
+
+/// Sends a request body one chunk at a time, waiting for the node's ack of the previous chunk
+/// before sending the next.
+async fn upload_request_body(
+    id: u64,
+    body: XrpcBody,
+    commands: &mpsc::UnboundedSender<Command>,
+    acks_rx: &mut mpsc::UnboundedReceiver<()>,
+) -> Result<(), HttpTransportError> {
+    let fail = |message: String| HttpTransportError { message };
+    let closed = || fail("the message channel closed".to_owned());
+    let mut pieces: futures::stream::BoxStream<'static, io::Result<Bytes>> = match body {
+        XrpcBody::Json(body) => futures::stream::once(async move { Ok(Bytes::from(body)) }).boxed(),
+        XrpcBody::Bytes(body) => body.boxed(),
+    };
+    let mut unacked = false;
+    while let Some(piece) = pieces.next().await {
+        let data = piece.map_err(|error| fail(format!("the request body failed: {error}")))?;
+        // The node acks a chunk when the handler takes it, and takes no empty one: an
+        // empty piece (the body of a query) would wait for an ack that never comes while
+        // the handler waits for the end of the body.
+        if data.is_empty() {
+            continue;
+        }
+        if unacked {
+            acks_rx.next().await.ok_or_else(closed)?;
+        }
+        commands
+            .unbounded_send(Command::Send(Up::Chunk {
+                id,
+                data,
+                end: false,
+            }))
+            .map_err(|_| closed())?;
+        unacked = true;
+    }
+    if unacked {
+        acks_rx.next().await.ok_or_else(closed)?;
+    }
+    commands
+        .unbounded_send(Command::Send(Up::Chunk {
+            id,
+            data: Bytes::new(),
+            end: true,
+        }))
+        .map_err(|_| closed())?;
+    Ok(())
 }
 
 impl HttpTransport for MessagePortTransport {
@@ -272,42 +335,7 @@ impl HttpTransport for MessagePortTransport {
 
         // The body goes up one chunk at a time, each waiting for the node's ack of the last. A
         // node that answers before it read the whole body ends the upload.
-        let upload = async {
-        let mut pieces: futures::stream::BoxStream<'static, io::Result<Bytes>> = match request.body
-        {
-            XrpcBody::Json(body) => futures::stream::once(async move { Ok(Bytes::from(body)) }).boxed(),
-            XrpcBody::Bytes(body) => body.boxed(),
-        };
-        let mut unacked = false;
-        while let Some(piece) = pieces.next().await {
-            let data = piece.map_err(|error| fail(format!("the request body failed: {error}")))?;
-            // The node acks a chunk when the handler takes it, and takes no empty one: an
-            // empty piece (the body of a query) would wait for an ack that never comes while
-            // the handler waits for the end of the body.
-            if data.is_empty() {
-                continue;
-            }
-            if unacked {
-                acks_rx.next().await.ok_or_else(closed)?;
-            }
-            self.commands
-                .unbounded_send(Command::Send(Up::Chunk { id, data, end: false }))
-                .map_err(|_| closed())?;
-            unacked = true;
-        }
-        if unacked {
-            acks_rx.next().await.ok_or_else(closed)?;
-        }
-        self.commands
-            .unbounded_send(Command::Send(Up::Chunk {
-                id,
-                data: Bytes::new(),
-                end: true,
-            }))
-            .map_err(|_| closed())?;
-
-            Ok::<(), HttpTransportError>(())
-        };
+        let upload = upload_request_body(id, request.body, &self.commands, &mut acks_rx);
         let mut head_rx = head_rx;
         let head = {
             let upload = std::pin::pin!(upload);
@@ -341,11 +369,7 @@ impl HttpTransport for MessagePortTransport {
         if is_json {
             let mut body = Vec::new();
             loop {
-                let (data, end) = chunks_rx
-                    .next()
-                    .await
-                    .ok_or_else(closed)?
-                    .map_err(fail)?;
+                let (data, end) = chunks_rx.next().await.ok_or_else(closed)?.map_err(fail)?;
                 body.extend_from_slice(&data);
                 if end {
                     guard.ended = true;
@@ -409,4 +433,3 @@ impl HttpTransport for MessagePortTransport {
         })
     }
 }
-

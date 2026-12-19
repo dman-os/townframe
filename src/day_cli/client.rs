@@ -212,7 +212,10 @@ impl NodeClient {
                 .pool_idle_timeout(None)
                 .build()?;
             match http
-                .get(format!("http://localhost/xrpc/{}", big_node_core::GET_NODE_INFO))
+                .get(format!(
+                    "http://localhost/xrpc/{}",
+                    big_node_core::GET_NODE_INFO
+                ))
                 .send()
                 .await
             {
@@ -513,7 +516,8 @@ impl NodeClient {
         let response = running
             .0
             .node
-            .core.dispatch
+            .core
+            .dispatch
             .client
             .call_with_metadata(envelope)
             .await?;

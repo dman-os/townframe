@@ -9,10 +9,6 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'test(/long_af_test/)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
-# The sim generator's hundred-seed sweep runs every seed of 0 to 99 in one process: tens of minutes.
-[[profile.default.overrides]]
-filter = 'test(/sweep_a_hundred_seeds_run/)'
-slow-timeout = { period = "60s", terminate-after = 90 }
 
 # The big_node blob_discovery e2e tests each boot two nodes with several drawers and take
 # 95-105 s alone; run beside a full parallel suite they are 4-10x slower and hit the default
@@ -32,8 +28,15 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = 'package(big_hive) and test(/e2e::test2::stress::/)'
+filter = 'package(big_hive) and test(/e2e::test2::stress::/) and not test(/::stress::sim::/)'
 test-group = 'big-hive-stress'
+
+[test-groups.big-hive-sim]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(big_hive) and test(/::stress::sim::/)'
+test-group = 'big-hive-sim'
 
 # The ignored heavy stress run (6 nodes, 3000 objects, 60 rounds) does one seed per run. Measured
 # on mothership-alpha in a debug build, with other agent lanes loading the machine: a seed
@@ -47,16 +50,12 @@ slow-timeout = { period = "60s", terminate-after = 45 }
 [profile.ci]
 fail-fast = false
 retries = { backoff = "exponential", count = 3, delay = "2s", max-delay = "10s", jitter = true }
-# Passing output stays out of the job log (its volume broke the GitHub pipelines), so
-# `success-output` keeps its default of never. A failing attempt prints its output the moment it
-# fails and again in the final summary: `never` hid the text of attempts that a retry later
-# turned green, so a flake (`a_sole_doc_poll_is_not_woken_by_writes_to_other_documents`, run
-# 45400013189, failed in 1.1 s then passed) left a log with no assertion to read. Only failures
-# print, so the volume stays bounded; the JUnit file keeps them too.
-failure-output = "immediate-final"
+# CI console shows test statuses only; nextest writes failed output to JUnit.
+success-output = "never"
+failure-output = "never"
  
 [profile.ci.junit]
-path = "target/nextest/ci/results.xml"
+path = "results.xml"
 store-failure-output = true
 store-success-output = false
 
@@ -68,7 +67,7 @@ inherits = "ci"
 flaky-result = "fail"
 
 [profile.nightly.junit]
-path = "target/nextest/ci/results.xml"
+path = "results.xml"
 store-failure-output = true
 store-success-output = false
 

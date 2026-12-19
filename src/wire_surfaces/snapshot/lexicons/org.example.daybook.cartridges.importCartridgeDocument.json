@@ -62,22 +62,18 @@
         "docId": {
           "type": "string"
         },
-        "reach": {
-          "type": "string"
-        },
         "read": {
           "type": "string"
         }
       },
       "required": [
         "docId",
-        "read",
-        "reach"
+        "read"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Installs a cartridge from an existing document, one an author wrote and signed elsewhere, by\nentering it in the registry drawer, so the registry follows it as the author publishes more.\nThe document can be in any drawer the caller can read, including one that synced in from a\npeer. The registry holds no standing access to anything but its own drawer: the caller lends\nit two handles for this one call.\n- `read` is a docs-domain handle that reads `doc_id`. The registry reads the cartridge identity\n  through it before anything is entered.\n- `reach` is a drawers-domain handle that reaches `doc_id` at Read or above. Entering the\n  document gives the registry drawer's members Read on it, which the caller must itself hold.\n\nThe document is entered at Read: the registry serves an author's document and never writes\nit, so publishing to or removing versions of a cartridge whose document was installed this way is\nrefused (`Denied`) rather than written into the author's document.\nThe document must carry a cartridge identity datum. Nothing is checked here beyond that: each\nversion in it is verified as it is folded in, exactly as for a document that synced into the\ndrawer, so an unsigned or badly signed version is listed as unverified and never served, and\nno downgrade rule applies (arrival order is not version order).",
+      "description": "Installs a cartridge from an existing document, one an author wrote and signed elsewhere, by\nentering it in the registry drawer, so the registry follows it as the author publishes more.\nThe document can be in any drawer the caller can read, including one that synced in from a\npeer. The registry holds no standing access to anything but its own drawer: the caller lends\nit two handles for this one call.\n- `read` is a docs-domain handle that reads `doc_id`. The registry reads the cartridge identity\n  through it before anything is entered.\n\nThe document is entered at Read: the registry serves an author's document and never writes\nit, so publishing to or removing versions of a cartridge whose document was installed this way is\nrefused (`Denied`) rather than written into the author's document.\nThe document must carry a cartridge identity datum. Nothing is checked here beyond that: each\nversion in it is verified as it is folded in, exactly as for a document that synced into the\ndrawer, so an unsigned or badly signed version is listed as unverified and never served, and\nno downgrade rule applies (arrival order is not version order).",
       "errors": [
         {
           "name": "Denied"

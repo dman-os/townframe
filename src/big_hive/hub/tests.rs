@@ -1655,6 +1655,25 @@ fn a_peer_connected_as_every_principal_of_a_hive_has_a_session_as_each() {
     );
 }
 
+#[test]
+fn a_card_received_before_the_missing_card_result_still_restarts_the_round() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.peer_connected(1, 1, 2);
+    h.keyhive_wanted(&1, &1, None);
+    let [call]: [_; 1] = rounds_started(&flush(&mut h, t0)).try_into().unwrap();
+
+    // The sibling read "unknown" before the card committed, but its result arrived later.
+    h.card_received(&1);
+    assert!(rounds_started(&flush(&mut h, t0)).is_empty());
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    let [resumed]: [_; 1] = rounds_started(&flush(&mut h, t0))
+        .try_into()
+        .expect("the already received card starts a new round for the sibling");
+    assert_ne!(resumed, call);
+}
+
 /// **Card fan-out** (audit 142, F6): the contact card of a peer is the hive's, so taking it as one
 /// individual starts the round of every principal the peer is connected as that failed for want
 /// of it, and no round of one that did not.

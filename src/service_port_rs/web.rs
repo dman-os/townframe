@@ -33,7 +33,10 @@ fn fields_value(fields: &Fields) -> Array {
     fields
         .iter()
         .map(|(name, value)| {
-            JsValue::from(Array::of2(&JsValue::from(name.as_str()), &JsValue::from(Uint8Array::from(value.as_slice()))))
+            JsValue::from(Array::of2(
+                &JsValue::from(name.as_str()),
+                &JsValue::from(Uint8Array::from(value.as_slice())),
+            ))
         })
         .collect::<Array>()
 }
@@ -71,7 +74,12 @@ fn encode_up(up: &Up) -> (Object, Array) {
     let object = Object::new();
     let transfer = Array::new();
     match up {
-        Up::Request { id, method, path, headers } => {
+        Up::Request {
+            id,
+            method,
+            path,
+            headers,
+        } => {
             set(&object, "t", "req");
             set(&object, "id", *id as f64);
             set(&object, "method", method.as_str());
@@ -121,7 +129,11 @@ fn encode_down(down: &Down) -> (Object, Array) {
     let object = Object::new();
     let transfer = Array::new();
     match down {
-        Down::Response { id, status, headers } => {
+        Down::Response {
+            id,
+            status,
+            headers,
+        } => {
             set(&object, "t", "res");
             set(&object, "id", *id as f64);
             set(&object, "status", *status);
@@ -205,11 +217,14 @@ fn send<M: 'static>(
     port: MessagePort,
     encode: fn(&M) -> (Object, Array),
 ) -> impl Sink<M, Error = JsValue> + Unpin {
-    Box::pin(futures::sink::unfold(port, move |port, message: M| async move {
-        let (object, transfer) = encode(&message);
-        port.post_message_with_transferable(&object, &transfer)?;
-        Ok(port)
-    }))
+    Box::pin(futures::sink::unfold(
+        port,
+        move |port, message: M| async move {
+            let (object, transfer) = encode(&message);
+            port.post_message_with_transferable(&object, &transfer)?;
+            Ok(port)
+        },
+    ))
 }
 
 /// The page's end of a port to the node: what [`crate::client`] takes.

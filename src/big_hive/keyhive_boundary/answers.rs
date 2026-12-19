@@ -162,8 +162,9 @@ impl KeyhiveBoundary {
             self.next_call += 1;
             self.next_call
         };
-        self.active.as_mut().expect("active").phase = Phase::Beginning(call);
-        self.pending.push(Command::Begin { call });
+        let batch = matches!(active.op, Some(LockedOp::Batch { .. }));
+        active.phase = Phase::Beginning(call);
+        self.pending.push(Command::Begin { call, batch });
     }
 
     /// A [`Command::Begin`] ended. It reports `Done` or `StoreFailed`.

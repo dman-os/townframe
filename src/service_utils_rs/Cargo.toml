@@ -40,7 +40,7 @@ tokio = { workspace = true, features = ["sync", "macros", "rt", "io-util"] }
 tokio-util = { workspace = true, features = ["rt"] }
 n0-future.workspace = true
 async-lock.workspace = true
-irpc.workspace = true
+irpc = { workspace = true, default-features = false, features = ["derive", "rpc"] }
 
 #
 # http

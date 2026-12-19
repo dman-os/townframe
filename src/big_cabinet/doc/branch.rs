@@ -191,6 +191,8 @@ impl DocsService {
         let writer = if *stealth {
             None
         } else {
+            // Do not mistake a lagging local listing for an origin that cannot be announced.
+            self.access.catch_up().await.map_err(access_error)?;
             self.acting.for_listed(origin).await
         };
         if let Some(individual) = writer {

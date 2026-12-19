@@ -10,3 +10,5 @@ default_features = true
 features = []
 
 [builds.native]
+
+[builds.wasm32-unknown-unknown]

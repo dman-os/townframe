@@ -8,11 +8,10 @@
 //! sibling's key is invisible: an individual could not open content only a sibling had opened,
 //! and keyhive refused its write on heads only a sibling had read (`NoKeyForPredecessor`).
 //!
-//! Authorized by the asking individual's own standing and nothing else: it must have `Read` or
-//! more over the document in the committed Keyline, revocations counted (`effective_power`), so
-//! a revoked or never-admitted individual gets nothing, and the answer is empty rather than an
-//! error (the caller treats the content as it would without siblings). What is used is kept
-//! under the asking individual's own scope. Nothing a remote can observe depends on this: the
+//! Authorized by the asking individual's own standing: it must have `Read` or more over the
+//! document, revocations counted. A membership plan checks the standing left by its batch, and
+//! keeps any adopted keys in the same transaction; other callers see committed standing. A revoked
+//! or never-admitted individual gets no keys. Nothing a remote can observe depends on this: the
 //! individual still signs, acts and is the session of its own writes.
 
 use std::collections::BTreeMap;
@@ -23,7 +22,7 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_crypto::symmetric_key::SymmetricKey;
-use keyhive_sqlite::SqliteKeyhiveStore;
+use keyhive_sqlite::KekSource;
 use keyline::contract::Keyline;
 use keyline::power::Power;
 use sqlite_rs::SqliteDb;
@@ -47,43 +46,49 @@ use std::sync::Arc;
 /// others may hold the key, and a locked sibling is a condition, not a fault.
 async fn held_by_siblings<D, S, R>(
     hive: &Hive<D, S, R>,
-    who: IndividualId,
+    inst: &Inst<D, S, R>,
     doc: DocumentId,
     refs: &[Ref],
     learned: bool,
+    keks: Option<&BTreeMap<IndividualId, Arc<dyn KekSource>>>,
 ) -> Result<BTreeMap<Ref, SymmetricKey>, Fail>
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
+    let who = inst.store.individual();
     let mut found = BTreeMap::new();
-    let siblings: Vec<IndividualId> =
-        SqliteKeyhiveStore::<Ref, D>::registered_individuals(&hive.db)
-            .await
-            .map_err(fault)?
-            .into_iter()
-            .filter(|sibling| *sibling != who)
-            .collect();
-    if siblings.is_empty() {
-        return Ok(found);
-    }
-    let power = Keyline::<Sendable>::effective_power(&hive.keyline, doc.into(), who.into())
+    let power = Keyline::<Sendable>::effective_power(&hive.routed_keyline, doc.into(), who.into())
         .await
         .map_err(fault)?
         .value;
     if !power.is_some_and(|power| power >= Power::Read) {
         return Ok(found);
     }
-    let reader = hive.db.begin_read().await.map_err(fault)?;
-    for sibling in siblings {
+    // A browser's single-connection database cannot open a snapshot inside a membership plan.
+    let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
+    let siblings = if let Some(keks) = keks {
+        keks.keys().copied().collect()
+    } else {
+        inst.store
+            .session(&reader)
+            .registered_individuals()
+            .await
+            .map_err(fault)?
+    };
+    for sibling in siblings.into_iter().filter(|sibling| *sibling != who) {
         if found.len() == refs.len() {
             break;
         }
-        let Ok(keks) = hive.individuals.keks(sibling).await else {
-            continue;
+        let kek = match keks {
+            Some(keks) => Arc::clone(&keks[&sibling]),
+            None => match hive.individuals.keks(sibling).await {
+                Ok(kek) => kek,
+                Err(_) => continue,
+            },
         };
-        let store = SqliteKeyhiveStore::<Ref, D>::new(hive.db.clone(), sibling, keks);
+        let store = inst.store.for_individual(sibling, kek);
         let missing: Vec<&Ref> = refs
             .iter()
             .filter(|content_ref| !found.contains_key(*content_ref))
@@ -101,7 +106,7 @@ where
             }
         }
     }
-    D::end_read(reader).await.map_err(fault)?;
+    reader.end().await.map_err(fault)?;
     Ok(found)
 }
 
@@ -112,9 +117,9 @@ where
 pub(super) async fn adopt_predecessors<D, S, R>(
     hive: &Hive<D, S, R>,
     inst: &Inst<D, S, R>,
-    who: IndividualId,
     doc: DocumentId,
     items: &[Plain],
+    keks: Option<&BTreeMap<IndividualId, Arc<dyn KekSource>>>,
 ) -> Result<(), Fail>
 where
     D: SqliteDb,
@@ -140,14 +145,25 @@ where
     if wanted.is_empty() {
         return Ok(());
     }
-    let adopted: Vec<(Ref, SymmetricKey)> = held_by_siblings(hive, who, doc, &wanted, false)
+    let adopted: Vec<(Ref, SymmetricKey)> = held_by_siblings(hive, inst, doc, &wanted, false, keks)
         .await?
         .into_iter()
         .collect();
     if adopted.is_empty() {
         return Ok(());
     }
-    hive.store_keys(inst, doc, &adopted, &[]).await
+    if let Some(tx) = hive.shared.current() {
+        let session = inst.store.session(tx.as_ref());
+        for (content_ref, key) in &adopted {
+            session
+                .cache_content_key(doc, content_ref, key)
+                .await
+                .map_err(fault)?;
+        }
+        Ok(())
+    } else {
+        hive.store_keys(inst, doc, &adopted, &[]).await
+    }
 }
 
 /// Open what is still closed in `plains` with the learned keys of `who`'s siblings, adding what
@@ -155,7 +171,7 @@ where
 /// caller keeps as learned keys of `who`.
 async fn open_closed<D, S, R>(
     hive: &Hive<D, S, R>,
-    who: IndividualId,
+    inst: &Inst<D, S, R>,
     doc: DocumentId,
     items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
     plains: &mut [Option<Vec<u8>>],
@@ -175,7 +191,7 @@ where
     if still.is_empty() {
         return Ok(Vec::new());
     }
-    let shared = held_by_siblings(hive, who, doc, &still, true).await?;
+    let shared = held_by_siblings(hive, inst, doc, &still, true, None).await?;
     Ok(open_with(doc, items, plains, listed, |content_ref| {
         shared.get(content_ref).cloned()
     }))
@@ -187,7 +203,6 @@ where
 pub(super) async fn open_kept<D, S, R>(
     hive: &Hive<D, S, R>,
     inst: &Inst<D, S, R>,
-    who: IndividualId,
     doc: DocumentId,
     items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
     plains: &mut [Option<Vec<u8>>],
@@ -210,5 +225,5 @@ where
             kept.get(content_ref).cloned()
         });
     }
-    open_closed(hive, who, doc, items, plains, listed).await
+    open_closed(hive, inst, doc, items, plains, listed).await
 }

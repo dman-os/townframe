@@ -6,10 +6,6 @@ allowed_dependencies = [
     "big_automata",
     "big_automata_rpc_core",
     "big_hive",
-    "keyhive_core",
-    "keyhive_sqlite",
-    "keyhive_crypto",
-    "keyline",
     "keyhive_sqlite",
     "big_sync_core",
     "keyed_frontier_sqlite",
@@ -44,6 +40,12 @@ default_features = true
 "src/big_cabinet/index/datum_ref/sqlite/migrations/001_init.sql" = "6f48d99e84520d17824e28824447e8919cf8c20a91df29f2002d8b4162001f37"
 "src/big_cabinet/index/datum_set/sqlite/migrations/001_init.sql" = "5ae10c8c2ce066a47e276b380556a693f72d12e108db9c1103dba4873df12845"
 "src/big_cabinet/index/datum_set/sqlite/migrations/002_ref_tags.sql" = "fa474961c7ffb38890e5978be8dea8995f5ed5b2183c6595ef5845c6a63f19c9"
+"src/big_cabinet/index/datum_set/sqlite/migrations/003_walk.sql" = "0489548b477d6b0f3cd706d7374b3e3824e61530c16fe99c0d2e9d58408d1286"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/003_entry_doc_id.sql" = "50c5cd02f4bbf1976193fd47790a9798b3cc90f700fa48e226efe09c796a4483"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/004_realms.sql" = "39dea8686731abc63f5a8f9b2125d5fb6220921893e809b9c43da62ea5b66c01"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/005_drop_known.sql" = "df549c1585005907e378f5375f21c82368298548d119d793644d63005923161b"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/006_inventories.sql" = "0dae0d695891179553785831fe6c59d759e54f2c24e7e613a82fe76eda591ea6"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/007_invites.sql" = "9949edcc613c917c3cfaef9ee3720bc4a89ec9ce264ebba6dbbb765ee2a9056b"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

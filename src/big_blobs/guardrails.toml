@@ -1,12 +1,17 @@
 version = 1
 role = "runtime"
-dependency_reason = "Blob storage, encryption and retention compose repository reads, Cabinet drawers and datum indexes, and the big_sync blob partitions they project into."
+dependency_reason = "Blob storage, encryption and retention use Cabinet drawers and BigHive access interests, and project into the shared sync driver, RPC object keys, and SQLite part stores."
 allowed_dependencies = [
+    "big_automata",
+    "big_automata_rpc_core",
+    "big_automata_sqlite",
     "big_blobs_core",
     "big_cabinet",
     "big_cabinet_core",
+    "big_hive",
     "big_sync_core",
     "keyed_frontier_sqlite",
+    "keyhive_sqlite", # Test hives supply a KEK for their fixture storage.
     "keyline_sqlite",
     "method_core",
     "service_client_core_rs",
@@ -51,6 +56,7 @@ default_features = true
 "src/big_blobs/admission/discovery/sqlite/migrations/001_drawer_inventory_discovery.sql" = "87e14dd14cd402d624601aa65e3ee0b22ccde7c297aa40082c97b7ac2e101a22"
 "src/big_blobs/admission/discovery/sqlite/migrations/002_reconciliation_scratch.sql" = "e066a57c57f8cfc2debe1cedc4a3e6408a7fe9506aeddc7a2ac5e92e875e3139"
 "src/big_blobs/admission/sqlite/migrations/001_inventory_pair_admission.sql" = "ac1c706af2b5e8849d7f4058d292cfc285d90c409ef70c54cb84501fd18aa438"
+"src/big_blobs/drawers/sqlite/migrations/001_drawer_mirror.sql" = "f04b300b6e13c303a36134222b7d47790aaad33456e7e24737fb135c91441fff"
 "src/big_blobs/ownership/sqlite/migrations/001_byte_owners_and_effects.sql" = "bf7b0f086613a73cfc4b7aa195950f7a029c5c33ea1be2fbd3aa0786bbb1b260"
 "src/big_blobs/ownership/sqlite/migrations/002_upload_receipts.sql" = "5dc01efec2eef4950d2b27d82879e142f4cf4af00fdabccac48851d7a55a6e0f"
 "src/big_blobs/ownership/sqlite/migrations/003_pair_root_triggers.sql" = "fe8120b73359d7b1d82ddd34b2708521286656ffed77bd184ffaef939d39a309"
@@ -61,6 +67,7 @@ default_features = true
 "src/big_blobs/projection/sqlite/migrations/001_blob_projection.sql" = "f79252412463d3774fdeea4c6a6b40a258a9c233501fdb46f6df1006669c04f8"
 "src/big_blobs/retention/sqlite/migrations/001_representation_retention.sql" = "815ef59fe4e4c4e7b20583221d28325d03a937e1d0a58bfe6a83e274f1ae7954"
 "src/big_blobs/retention/sqlite/migrations/002_root_aware_writer_targets.sql" = "9877bd324eceef5dbd6d80248f0d15d6b7fc4681f59b8b47cccc60c5c92b33cf"
+"src/big_blobs/retention/sqlite/migrations/003_drop_sensitive_root.sql" = "d90f224ff72b098a94a0096ca9918a322d6bc5f03500dab43d176d54d282a1af"
 "src/big_blobs/work_queue/sqlite/migrations/001_durable_blob_work.sql" = "f156f6b4f4b183b715d37f736e206e68a502c99963b5c41a945ba570a0083f0c"
 "src/big_blobs/workers/sqlite/migrations/001_document_pins.sql" = "88015835eb1d5c43089d496c666cced9de3ab0b032027390e8f0c387786a99b6"
 
@@ -221,7 +228,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_SQL"
 path = "src/big_blobs/retention/tests.rs"
 symbol = "module::Harness::drawer"
-ceiling = 4
+ceiling = 2
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"
@@ -240,15 +247,6 @@ code = "ERROR_INLINE_SQL"
 path = "src/big_blobs/retention/tests.rs"
 symbol = "module::all_direct_drawers_and_shared_source_claims_reconcile_independently"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/retention/tests.rs"
-symbol = "module::cross_root_inventory_sharing_combines_pins_without_combining_claims"
-ceiling = 2
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"
@@ -283,15 +281,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
 path = "src/big_blobs/retention/tests.rs"
-symbol = "module::missing_pending_denied_and_unadmitted_references_preserve_previous_claims"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/retention/tests.rs"
 symbol = "module::retention_releases_every_upload_hold_on_the_digests_it_retains"
 ceiling = 1
 class = "LEGACY_DEBT"
@@ -302,7 +291,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_SQL"
 path = "src/big_blobs/service/tests.rs"
 symbol = "module::a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin"
-ceiling = 2
+ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"

@@ -20,9 +20,9 @@ mod android {
     use dayframe_native::PackageFiles;
     use dayframe_native::Shell;
     use dioxus::prelude::*;
+    use jni::JNIEnv;
     use jni::objects::JObject;
     use jni::objects::JValue;
-    use jni::JNIEnv;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;

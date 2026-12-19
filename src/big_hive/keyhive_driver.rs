@@ -383,6 +383,7 @@ use std::collections::VecDeque;
 use sedimentree_core::loose_commit::id::CommitId;
 use std::error::Error;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use big_automata::kit::Clock;
@@ -753,6 +754,7 @@ impl Handle {
         parts: crate::HivePartStore<D>,
         embedding: Embedding<D, S, R>,
         partitions: Partitions,
+        frozen: Arc<Mutex<BTreeSet<IndividualId>>>,
     ) -> (
         Self,
         async_channel::Receiver<Notice>,
@@ -770,6 +772,7 @@ impl Handle {
             config.observer,
             clock,
             Arc::new(hive),
+            frozen,
         )
     }
 
@@ -780,6 +783,7 @@ impl Handle {
         observer: crate::Observer,
         clock: Clock,
         hive: Arc<Hive<D, S, R>>,
+        frozen: Arc<Mutex<BTreeSet<IndividualId>>>,
     ) -> (
         Self,
         async_channel::Receiver<Notice>,
@@ -794,6 +798,7 @@ impl Handle {
         let (notices, notified) = async_channel::unbounded();
         let driver = Driver {
             boundary,
+            frozen,
             idle,
             observer,
             lanes: BTreeMap::new(),
@@ -1539,7 +1544,10 @@ enum Call {
     },
     /// How many prekeys `who` has, which its machine is told when it starts.
     Prekeys(IndividualId),
-    Begin(IndividualId),
+    Begin {
+        who: IndividualId,
+        adopt_predecessors: bool,
+    },
     Run {
         who: IndividualId,
         /// Boxed: by far the largest call, which every other call would otherwise carry the size of.
@@ -1726,7 +1734,10 @@ where
         ),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Prekeys(who) => Answer::Prekeys(hive.prekeys(who).await),
-        Call::Begin(who) => Answer::Begin(hive.begin(who).await),
+        Call::Begin {
+            who,
+            adopt_predecessors,
+        } => Answer::Begin(hive.begin(who, adopt_predecessors).await),
         Call::Run { who, inputs } => Answer::Run(hive.run(who, *inputs).await),
         Call::Reach(ours) => Answer::Reach(hive::sibling::reach(&hive, &ours).await),
         Call::Commit => Answer::Commit(hive.commit().await),
@@ -1853,6 +1864,8 @@ impl EpochKeys {
 
 struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     boundary: crate::keyhive_boundary::Config,
+    /// Shared-custody individuals whose lanes suppress prekey refills (`prekey_floor = 0`).
+    frozen: Arc<Mutex<BTreeSet<IndividualId>>>,
     idle: Duration,
     observer: crate::Observer,
     /// One machine per individual that has asked for anything, made when first asked. Each
@@ -2157,14 +2170,23 @@ where
         let next = self.lanes.len() as u64 + 1;
         let now = (self.clock)();
         let boundary = &self.boundary;
+        let frozen = &self.frozen;
         let prekey_reads = &mut self.prekey_reads;
         let reach_wanted = &mut self.reach_wanted;
         self.lanes.entry(who).or_insert_with(|| {
+            let mut lane_boundary = boundary.clone();
+            if frozen
+                .lock()
+                .expect("never held across a panic")
+                .contains(&who)
+            {
+                lane_boundary.prekey_floor = 0;
+            }
             prekey_reads.push(who);
             *reach_wanted = true;
             Lane {
                 // a call id is below 2^40 of the machine's own, so no two machines share one
-                machine: KeyhiveBoundary::new(boundary.clone()).numbering_calls_from(next << 40),
+                machine: KeyhiveBoundary::new(lane_boundary).numbering_calls_from(next << 40),
                 last: now,
                 open: false,
             }
@@ -3019,6 +3041,21 @@ where
         }
     }
 
+    fn begin_call(&self, who: IndividualId, batch: bool) -> Call {
+        // Only a batch with unsealed parts may need to read sibling predecessor keys
+        // before opening the writer transaction.
+        let adopt_predecessors = batch
+            && self
+                .batches
+                .get(&who)
+                .and_then(VecDeque::front)
+                .is_some_and(|attached| !attached.unsealed.is_empty());
+        Call::Begin {
+            who,
+            adopt_predecessors,
+        }
+    }
+
     /// Carry out one command of `who`'s machine. `Some` is a trap.
     fn command(
         &mut self,
@@ -3084,7 +3121,7 @@ where
                 self.lock.waiting.push_back((who, call));
                 return None;
             }
-            Command::Begin { call } => (call, Call::Begin(who), false),
+            Command::Begin { call, batch } => (call, self.begin_call(who, batch), false),
             Command::Run { call, op, refill } => {
                 self.running = Some(who);
                 let attached = match &op {

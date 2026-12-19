@@ -266,7 +266,9 @@ test("the identity survives a reload while OPFS holds neither the seed nor the k
             continue;
           }
           const content = new Uint8Array(
-            await (await (entry as FileSystemFileHandle).getFile()).arrayBuffer(),
+            await (
+              await (entry as FileSystemFileHandle).getFile()
+            ).arrayBuffer(),
           );
           found.files += 1;
           found.bytes += content.length;
@@ -311,9 +313,17 @@ test("the identity survives a reload while OPFS holds neither the seed nor the k
         ),
       ),
     );
-    return { keys: keys.length, extractable: keys.map((key) => key.extractable), exported };
+    return {
+      keys: keys.length,
+      extractable: keys.map((key) => key.extractable),
+      exported,
+    };
   });
-  expect(exportable).toEqual({ keys: 1, extractable: [false], exported: [false] });
+  expect(exportable).toEqual({
+    keys: 1,
+    extractable: [false],
+    exported: [false],
+  });
 
   // a reload opens the same node: the same identity, from the unwrapped seed
   await page.reload();

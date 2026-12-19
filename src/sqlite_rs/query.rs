@@ -131,6 +131,7 @@ impl Sql {
 /// Implement [`QueryExecutor`] and [`Executor`] for types whose inherent `query` and `execute`
 /// do the work, so a trait bound and a method call run the same code. Native and browser
 /// handles both use it: `query: [..]` get the read trait, `execute: [..]` the write one.
+#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 macro_rules! delegate_executors {
     (query: [$($query:ty),+ $(,)?], execute: [$($execute:ty),+ $(,)?] $(,)?) => {
         $(
@@ -164,6 +165,7 @@ macro_rules! delegate_executors {
         )+
     };
 }
+#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub(crate) use delegate_executors;
 
 pub(crate) fn valid_identifier(name: &str) -> bool {

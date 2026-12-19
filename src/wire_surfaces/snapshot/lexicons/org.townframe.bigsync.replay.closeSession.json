@@ -1,0 +1,54 @@
+{
+  "defs": {
+    "CloseSession": {
+      "properties": {
+        "namespace": {
+          "ref": "#Namespace",
+          "type": "ref"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "Namespace": {
+      "type": "string"
+    },
+    "main": {
+      "description": "Drop a session.",
+      "errors": [
+        {
+          "description": "the server does not hold this session",
+          "name": "UnknownSession"
+        },
+        {
+          "description": "the round named a target the session does not hold",
+          "name": "UnknownTarget"
+        },
+        {
+          "description": "the request is over a server limit",
+          "name": "Limit"
+        },
+        {
+          "description": "the request is malformed: {0}",
+          "name": "Invalid"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#CloseSession",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bigsync.replay.closeSession",
+  "lexicon": 1
+}

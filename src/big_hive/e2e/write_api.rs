@@ -68,6 +68,7 @@ impl Real {
             crate::Observer::default(),
             Arc::new(web_time::Instant::now),
             Arc::clone(&keyhive.hive),
+            Arc::default(),
         );
         let handle = Mine {
             handle,
