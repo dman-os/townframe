@@ -408,7 +408,7 @@ fn actor_created_at<D: ReadDoc>(
                         }
                         for index in 0..doc.length(&list) {
                             for (value, _) in doc.get_all(&list, index)? {
-                                if let Some(ScalarValue::Timestamp(millis)) = value.to_scalar() {
+                                if let Some(ScalarValue::Timestamp(millis)) = value.as_scalar() {
                                     timestamps.insert(*millis);
                                 }
                             }
@@ -553,7 +553,7 @@ fn bind_string(
 ) -> Result<(), StorageError> {
     let bindings = ensure_object(tx, map, index.into(), ObjType::Map)?;
     let held = bound(tx, copies, &bindings, index, uuid, |value, _| {
-        Ok(value.to_str() == Some(wanted))
+        Ok(value.as_str() == Some(wanted))
     })?;
     if !held {
         tx.put(&bindings, uuid.to_string(), wanted)?;
@@ -597,7 +597,7 @@ fn actor_matches(
                 !held.is_empty()
                     && held
                         .iter()
-                        .all(|(value, _)| value.to_scalar() == Some(&expected))
+                        .all(|(value, _)| value.as_scalar() == Some(&expected))
             }
         };
         if !matched {

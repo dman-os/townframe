@@ -1046,7 +1046,7 @@ fn float_noop_preserves_bits_and_conflicts() {
             doc.get_all(ROOT, "datum")
                 .unwrap()
                 .into_iter()
-                .map(|(value, id)| (value.to_f64().unwrap().to_bits(), id))
+                .map(|(value, id)| (value.as_f64().unwrap().to_bits(), id))
                 .collect::<Vec<_>>()
         };
         let before = snapshot(&doc);
@@ -1056,7 +1056,7 @@ fn float_noop_preserves_bits_and_conflicts() {
                 .unwrap()
                 .unwrap()
                 .0
-                .to_f64()
+                .as_f64()
                 .unwrap()
                 .to_bits(),
             held.to_bits()

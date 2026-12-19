@@ -154,6 +154,7 @@ use crate::document::CallId;
 use crate::document::Rejected;
 use crate::document::Start;
 use crate::document::Work;
+use crate::document::Written;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input as DocumentInput;
 use crate::document::driver::Reports;
@@ -743,12 +744,21 @@ impl<O, P, L> HubHandle<O, P, L> {
             let document = held.document();
             let handle = document.open().await;
             let outcome = match work {
-                Work::Op(op) => document.write(handle, op).await.map(Some),
-                Work::Changes(changes) => document.ingest(changes).await.map(|()| None),
+                Work::Op(op) => document
+                    .write(handle, op)
+                    .await
+                    .map(|Written { out, heads }| Written {
+                        out: Some(out),
+                        heads,
+                    }),
+                Work::Changes(changes) => document
+                    .ingest(changes)
+                    .await
+                    .map(|heads| Written { out: None, heads }),
             };
             document.close(handle);
             return Ok(outcome
-                .map(|out| vec![(doc, out)])
+                .map(|written| vec![(doc, written)])
                 .map_err(|why| match why {
                     Rejected::Stale => PlanError::Stale { doc },
                     Rejected::Failed => PlanError::Failed,

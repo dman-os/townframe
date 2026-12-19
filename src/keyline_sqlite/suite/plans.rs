@@ -99,7 +99,8 @@ fn every_statement_is_served_by_an_index() {
         Keyline::<Local>::members_for_subset(&cold, [cert].into(), id(DOC))
             .await
             .unwrap();
-        cold.direct_members_of(&[id(DOC)]).await.unwrap();
+        cold.delegations_about(&[id(DOC)]).await.unwrap();
+        cold.delegations_into(id(BOB)).await.unwrap();
         cold.is_subject(id(DOC)).await.unwrap();
 
         let statements = log.lock().unwrap().clone();
@@ -186,8 +187,13 @@ fn every_statement_is_served_by_an_index() {
         );
         let edges = plan_of(queries::DELEGATIONS_TO_SQL);
         assert!(
-            edges.contains("keyline_delegations_by_subject_audience (subject=? AND audience=?"),
+            edges.contains("keyline_delegations_by_audience_subject (audience=? AND subject=?"),
             "{edges}"
+        );
+        let into = plan_of(queries::DELEGATIONS_INTO_SQL);
+        assert!(
+            into.contains("keyline_delegations_by_audience_subject (audience=?"),
+            "{into}"
         );
         let revocations = plan_of(queries::REVOCATIONS_OF_SQL);
         assert!(
@@ -240,7 +246,7 @@ fn every_statement_is_served_by_an_index() {
         }
         let subjects = plan_of(queries::SUBJECTS_SQL);
         assert!(
-            subjects.contains("COVERING INDEX keyline_delegations_by_subject_audience"),
+            subjects.contains("COVERING INDEX keyline_delegations_by_subject_issuer"),
             "{subjects}"
         );
         for (sql, lines) in &plans {

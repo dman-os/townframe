@@ -146,6 +146,7 @@ use crate::declared::PartitionState;
 use crate::document::Epoch;
 use crate::document::Rejected;
 use crate::document::Work;
+use crate::document::Written;
 use crate::document::driver::DocumentHandle;
 use crate::executor::Executor;
 use crate::executor::Fault;
@@ -176,6 +177,7 @@ use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod admission;
+pub mod certificates;
 mod connection;
 mod content;
 pub(crate) mod directory;
@@ -215,6 +217,7 @@ pub use sync::SyncKeyhiveError;
 mod edit;
 
 pub use edit::DocEdit;
+pub use edit::Edited;
 
 pub use crate::document::NotYet;
 pub use crate::document::driver::Notified;
@@ -603,6 +606,38 @@ impl std::fmt::Debug for DocReservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // the key is the document's signing authority: only its identity is shown
         f.debug_struct("DocReservation")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An identity to found a group under, known before the group exists ([`BigHive::reserve_group`]),
+/// for a plan whose own entries name the group it founds ([`MembershipBatch::found_group`]). It
+/// holds the group's signing key in memory only, under the rules of a [`DocReservation`]: only
+/// a commit spends it, a plan that fails before its commit leaves it for a retry under the same
+/// identity, and a restart forgets it. A retry whose earlier plan did commit re-signs the same
+/// root edges (Ed25519 is deterministic), which store nothing new. It is not `Clone`.
+pub struct GroupReservation {
+    id: GroupId,
+    key: Arc<crate::cipher::ReservedKey>,
+}
+
+impl GroupReservation {
+    /// The identity a group founded under this reservation has.
+    pub fn id(&self) -> GroupId {
+        self.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_spent(&self) -> bool {
+        self.key.is_spent()
+    }
+}
+
+impl std::fmt::Debug for GroupReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the key is the group's signing authority: only its identity is shown
+        f.debug_struct("GroupReservation")
             .field("id", &self.id)
             .finish_non_exhaustive()
     }
@@ -1149,25 +1184,12 @@ impl<D: SqliteDb> BigHive<D> {
     /// The part store a local consumer lists **automerge heads** from (`big_repo`'s
     /// `frontier_part_store`): a document's automerge-heads object (the heads of its materialized
     /// copy, with the tree revision they reflect) is a member of the
-    /// [`automerge_heads_part`](Self::automerge_heads_part) of every group part the document's object is in, so
+    /// [`heads::part`](crate::heads::part) of every group part the document's object is in, so
     /// the consumer knows which group parts a document comes from. The parts are local: nobody is
     /// ever granted them, so no peer is served or replays an automerge-heads object (executor law 6). Read it, do
     /// not write it.
     pub fn automerge_heads_part_store(&self) -> HivePartStore<D> {
         self.parts.clone()
-    }
-
-    /// The part that lists the automerge heads of the documents in the group part `group`, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_part(group: &PartKey) -> PartKey {
-        crate::executor::frontier_part(group)
-    }
-
-    /// The part that lists **every** automerge-heads object the scope admits, including those of
-    /// documents in no group part, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_all_part() -> PartKey {
-        crate::executor::frontier_all_part()
     }
 
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
@@ -1246,9 +1268,9 @@ impl<D: SqliteDb> BigHive<D> {
     /// nothing awaited, as a process that dies does. Only what committed is in the database, and
     /// a transaction that was open is rolled back when its task is dropped. The aborted tasks are
     /// dropped the next time the runtime schedules them, so the caller yields before it opens the
-    /// database again.
-    #[cfg(test)]
-    pub(crate) fn crash(&self) {
+    /// database again. For a consumer's tests that fail the hive under a live service.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn crash(&self) {
         self.loops.group_parts.abort();
         self.loops.pump.abort();
         self.loops.plans.abort();
@@ -1484,10 +1506,34 @@ impl<D: SqliteDb> BigHive<D> {
         reach: Reach,
     ) -> BTreeMap<Identifier, BTreeMap<Identifier, Power>> {
         let members = match reach {
-            Reach::Flattened => self.keyline.members_of(resources).await,
-            Reach::Direct => self.keyline.direct_members_of(resources).await,
-        }
-        .expect("Keyline answers its members");
+            Reach::Flattened => self
+                .keyline
+                .members_of(resources)
+                .await
+                .expect("Keyline answers its members"),
+            // the live delegations' audiences, at the most any of them conveys: a revoked one,
+            // or one whose issuer lost standing, conveys nothing and is left out
+            Reach::Direct => self
+                .keyline
+                .delegations_about(resources)
+                .await
+                .expect("Keyline answers its delegations")
+                .into_iter()
+                .map(|about| {
+                    let mut direct = BTreeMap::<Identifier, Power>::new();
+                    for delegated in about {
+                        let Some(power) = delegated.conveys else {
+                            continue;
+                        };
+                        direct
+                            .entry(delegated.audience)
+                            .and_modify(|held| *held = (*held).max(power))
+                            .or_insert(power);
+                    }
+                    direct
+                })
+                .collect(),
+        };
         resources.iter().copied().zip(members).collect()
     }
 
@@ -1529,11 +1575,31 @@ impl<D: SqliteDb> BigHive<D> {
     /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
     /// row: the key is drawn from the embedder's randomness and held by the caller.
     pub fn reserve_doc(&self) -> DocReservation {
-        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        let (id, key) = self.reserved_key();
         DocReservation {
-            id: DocumentId::from(Identifier::from(&key)),
-            key: Arc::new(crate::cipher::ReservedKey::new(key)),
+            id: DocumentId::from(id),
+            key,
         }
+    }
+
+    /// An identity to found a group under, known now: see [`GroupReservation`]. No IO and no
+    /// row, as [`reserve_doc`](Self::reserve_doc).
+    pub fn reserve_group(&self) -> GroupReservation {
+        let (id, key) = self.reserved_key();
+        GroupReservation {
+            id: GroupId::from(id),
+            key,
+        }
+    }
+
+    /// A fresh signing key from the embedder's randomness, in the cell a reservation holds it in,
+    /// and the identity it signs for.
+    fn reserved_key(&self) -> (Identifier, Arc<crate::cipher::ReservedKey>) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        (
+            Identifier::from(&key),
+            Arc::new(crate::cipher::ReservedKey::new(key)),
+        )
     }
 
     /// Found a document as `by`: a fresh keyhive document with `by` as its admin (and `new`'s
@@ -2070,8 +2136,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the whole call. This does not: the closure runs on the document's loop and sees one
     /// consistent document while it runs, but remote changes may be applied between it and its
     /// persist (see the [module docs](self)), and a refused or failed write is an error value. A
-    /// closure that needs the document unchanged since an earlier read has to check the heads
-    /// itself, or write at them ([`DocEdit::at`]).
+    /// write that needs the document unchanged since an earlier read says so
+    /// ([`DocEdit::if_heads`], judged by the document's machine), or is made at those heads
+    /// ([`DocEdit::at`]).
+    ///
+    /// Answers the closure's value with the document's heads after the commit ([`Edited`]).
+    /// For a document the hive does not hold the write waits for it, unless it was made with
+    /// [`DocEdit::refuse_absent`].
     ///
     /// This goes through the hive's one write path
     /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
@@ -2080,13 +2151,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
     /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
     /// [module docs](self) on what a write is now.
-    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E, Infallible>>
+    pub async fn edit<R, E>(
+        &self,
+        edit: DocEdit<R, E>,
+    ) -> Result<Edited<R>, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
     {
+        let wait = edit.waits();
         let work = Work::Op(edit.erase());
-        let bound = self.wait_bound().await;
+        let bound = if wait {
+            self.wait_bound().await
+        } else {
+            self.bound()
+                .await
+                .ok_or(PlanError::Absent(self.document_id))?
+        };
         let answered = self
             .hive
             .hub
@@ -2106,10 +2187,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
                 })
                 .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
-        let (doc, out) = answer.pop().expect("a plan answers each of its documents");
+        let (doc, Written { out, heads }) =
+            answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, bound.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
-        Ok(*out.downcast::<R>().expect("the write's own output"))
+        Ok(Edited {
+            value: *out.downcast::<R>().expect("the write's own output"),
+            heads,
+        })
     }
 
     /// Commit changes an external author built on a document of their own, as automerge changes
@@ -2118,10 +2203,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the document's tree, a sedimentree commit per change), and answered once that is durable.
     /// A burst is all or nothing: after an error none of it landed. Changes the document already
     /// holds are a no-op, so sending a burst again is safe.
+    ///
+    /// Answers the document's heads right after the burst was applied, which the commit made
+    /// durable: a receipt reads them here, not from the live document afterwards, where a
+    /// concurrent remote change could already have moved them.
     pub async fn ingest(
         &self,
         changes: Vec<automerge::Change>,
-    ) -> Result<(), PlanError<Output, Infallible>> {
+    ) -> Result<Edited<()>, PlanError<Output, Infallible>> {
         let bound = self.wait_bound().await;
         let answered = self
             .hive
@@ -2133,11 +2222,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
             "handle.ingest",
             &(self.individual, self.document_id, answered.is_ok()),
         );
-        let answer = answered.map_err(|error| {
+        let mut answer = answered.map_err(|error| {
             error.map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
         assert_eq!(answer.len(), 1, "a plan answers each of its documents");
-        Ok(())
+        let (doc, Written { heads, .. }) =
+            answer.pop().expect("a plan answers each of its documents");
+        assert_eq!(doc, bound.doc, "the plan was of this document");
+        Ok(Edited { value: (), heads })
     }
 
     /// Be told when the live document's heads move. Waits for the document if the handle is

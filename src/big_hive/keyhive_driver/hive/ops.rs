@@ -559,7 +559,17 @@ where
                 }
             }
         }
-        FoundKind::Group => match keyhive.generate_group_with_roots(roots).await {
+        FoundKind::Group { reserved } => match match reserved {
+            Some(seed) => {
+                keyhive
+                    .generate_group_with_reserved_signer(
+                        ed25519_dalek::SigningKey::from_bytes(&seed),
+                        roots,
+                    )
+                    .await
+            }
+            None => keyhive.generate_group_with_roots(roots).await,
+        } {
             Ok(id) => Founded::Group { id },
             Err(GenerateGroupError::KeylineStorage(error)) => return Err(fault(error)),
             Err(error) => {
@@ -822,7 +832,11 @@ where
     use keyhive_core::principal::group::RevokeMemberError;
     use keyhive_core::update::MembershipBatchError;
     use keyhive_core::update::MembershipChange;
-    let Batch { documents, steps } = batch;
+    let Batch {
+        documents,
+        steps,
+        reserved,
+    } = batch;
     let mut groups: BTreeMap<usize, GroupId> = BTreeMap::new();
     for (at, step) in steps.iter().enumerate() {
         let BatchStep::FoundGroup(roots) = step else {
@@ -832,7 +846,10 @@ where
             roots: roots.clone(),
             members: Vec::new(),
         };
-        match found(keyhive, FoundKind::Group, founding, &groups).await {
+        let kind = FoundKind::Group {
+            reserved: reserved.get(&at).copied(),
+        };
+        match found(keyhive, kind, founding, &groups).await {
             Ok(Founded::Group { id }) => groups.insert(at, id),
             Ok(Founded::Document { .. }) => unreachable!("a group founding makes a group"),
             Err(Fail::Refused) => return Err(Fail::Membership(at)),

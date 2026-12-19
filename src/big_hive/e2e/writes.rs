@@ -34,7 +34,7 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .write(handle, put("k", "v"))
             .await
             .expect("the write commits");
-        assert_eq!(out.as_deref(), Some("v"));
+        assert_eq!(out.out.as_deref(), Some("v"));
 
         // one commit, signed by the node, whose id is the change's hash (which its frontier
         // names)
@@ -553,9 +553,17 @@ fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let chain = author_chain(&["a", "b", "c"]);
-        doc.ingest(chain.clone())
+        let ingested = doc
+            .ingest(chain.clone())
             .await
             .expect("the author's changes commit");
+        // the document machine answers the heads the burst left, with the commit (what the
+        // facade's receipt carries: `hub_keyhive` pins that end)
+        assert_eq!(
+            ingested,
+            vec![chain.last().expect("a chain of three").hash()],
+            "ingest answers the heads the burst left"
+        );
 
         // the tree is the change DAG, less what a fragment of a boundary change covers
         world.assert_tree_is_the_minimized_dag(0, &chain).await;

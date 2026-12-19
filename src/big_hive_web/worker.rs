@@ -501,7 +501,9 @@ async fn answer_storage(
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
-            if held.availability().await == big_hive::Availability::Missing {
+            // held, not `availability`: a just-founded document has no content yet, so it is
+            // `Missing` there while the hive holds it.
+            if !held.is_held().await {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
@@ -521,7 +523,9 @@ async fn answer_storage(
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
-            if held.availability().await == big_hive::Availability::Missing {
+            // held, not `availability`: a just-founded document has no content yet, so it is
+            // `Missing` there while the hive holds it.
+            if !held.is_held().await {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),

@@ -3,7 +3,8 @@
 //! resources they name, and the byte form the Keyhive boundary machine carries them in without
 //! looking inside. A group a step founds is named by a [`GroupRef`], the position of its founding
 //! among the steps, which later steps name it by. The byte form is the count of documents and each
-//! one's founding, then the steps in order, each a tag and its operands.
+//! one's founding, then the steps in order, each a tag and its operands, then the count of groups
+//! founded under a reserved identity and, for each, its step's position and the key's 32 bytes.
 
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
@@ -120,6 +121,10 @@ pub(crate) struct Batch {
     /// founded as.
     pub documents: Vec<(FoundKind, Founding)>,
     pub steps: Vec<BatchStep>,
+    /// The signing key each group founding step reserved its identity with, by the step's
+    /// position: the group's id is the key's verifying key. A founding step not named here
+    /// founds under a fresh key.
+    pub reserved: std::collections::BTreeMap<usize, [u8; 32]>,
 }
 
 const STEP_FOUND: u8 = 1;
@@ -186,6 +191,11 @@ impl Batch {
                 }
             }
         }
+        index(&mut out, self.reserved.len());
+        for (at, key) in &self.reserved {
+            index(&mut out, *at);
+            out.extend_from_slice(key);
+        }
         out
     }
 
@@ -219,8 +229,19 @@ impl Batch {
                 }
             })
             .collect();
+        let reserved = (0..reader.count())
+            .map(|_| {
+                let at = reader.count();
+                let key: [u8; 32] = reader.take(32).try_into().expect("32 bytes");
+                (at, key)
+            })
+            .collect();
         reader.finish();
-        Self { documents, steps }
+        Self {
+            documents,
+            steps,
+            reserved,
+        }
     }
 }
 
@@ -279,6 +300,7 @@ mod tests {
                     retain_others: true,
                 },
             ],
+            reserved: std::collections::BTreeMap::from([(0, [5; 32])]),
         };
         assert_eq!(Batch::decode(&batch.encode()), batch);
         let empty = Batch::default();

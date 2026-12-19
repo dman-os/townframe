@@ -54,15 +54,22 @@ CREATE INDEX keyline_reach_by_epoch
 -- whereas it prefers the primary key's `kind` range whenever `kind = 0` is spelled out (it scans
 -- every delegation to keep a few). Delegations are the rows with a subject; revocations the rows
 -- with a target.
+-- `delegations_to` (one subject, one audience) is served by the `(audience, subject)` index below,
+-- and a subject alone by `(subject, issuer)`: a `(subject, audience)` index would be a third
+-- index every delegation pays for and no query needs.
 DROP INDEX keyline_delegations_by_subject_audience;
-CREATE INDEX keyline_delegations_by_subject_audience
-    ON keyline_certificates (subject, audience)
- WHERE subject IS NOT NULL;
 
 DROP INDEX keyline_revocations_by_target;
 CREATE INDEX keyline_revocations_by_target
     ON keyline_certificates (revoke, issuer)
  WHERE revoke IS NOT NULL;
+
+-- The delegations to one audience, with what each is about (`delegations_into`: what was supplied
+-- into a role, and by whom), and `delegations_to`, which equates both columns. Partial on
+-- `audience`, the column both queries equate, as the comment above says.
+CREATE INDEX keyline_delegations_by_audience_subject
+    ON keyline_certificates (audience, subject)
+ WHERE audience IS NOT NULL;
 
 -- The delegations a node issued about one subject: feed 2 of a round.
 CREATE INDEX keyline_delegations_by_subject_issuer

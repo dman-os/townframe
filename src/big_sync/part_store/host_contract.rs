@@ -170,6 +170,10 @@ impl TestEventStream {
         }
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "pending events and their revision are read together, so the queue guard spans the revision lock; the reader guard is the &mut the reader trait needs"
+    )]
     pub(crate) async fn next_read(&self) -> Res<RevisionRead<FrontierRevision, PartEvent>> {
         let mut pending = self.pending.lock().await;
         if !pending.is_empty() {
