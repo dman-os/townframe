@@ -70,9 +70,13 @@
 //! # Sessions and routes
 //!
 //! The Hub owns one `Interest` machine and one `Sessions` machine and nothing else about
-//! sessions. The caller states which `(peer, principal)` sessions may serve a document
-//! ([`Hub::standing`], computed from Keyline) and when a remote refuses a document on a session
-//! ([`Hub::refused`]). The Hub forwards interest leases, wires `NeedSession` and `ReleaseSession`
+//! sessions. What a caller can want is a [`Subject`]: a view of a document, a document the hive
+//! holds no view of yet, a group, or the part of a principal. The `Interest` machine takes the
+//! subject as its object key and knows nothing of what it names; the Hub's own bookkeeping
+//! (demand, the Document's interest count) is for [`Subject::Doc`] only. The caller states which
+//! `(peer, principal)` sessions may serve a subject ([`Hub::standing`], computed from Keyline) and
+//! when a remote refuses a subject on a session ([`Hub::refused`]). The Hub forwards interest
+//! leases, wires `NeedSession` and `ReleaseSession`
 //! into `Sessions`, `Sessions`'s losses and closes back into `Interest`, and emits what the layer
 //! above must do: [`Command::Dial`], [`Command::Close`], [`Command::AddRoute`] and
 //! [`Command::RemoveRoute`]. The Hub adds no policy of its own to the routes, so every route law
@@ -186,6 +190,11 @@
 //!     heads scope has no catch-up, whatever its tree and frontier revisions, and so no Document
 //!     is started for it by the feed or by an epoch move; a change of the scope that brings it in
 //!     queues it if it is stale, and one that takes it out ends its pursuit.
+//! 16. **A subject without a machine is only a route.** A lease on a [`Subject::Group`],
+//!     [`Subject::Part`] or [`Subject::Absent`] demands no Document and notifies none: the lease is
+//!     routed on the sessions the caller named eligible for that subject and no others, two
+//!     individuals' leases of one group are two subjects, and a draining Hub refuses it like any
+//!     interest.
 //! 14. **A stale connection's end changes nothing.** A peer that connects again as a principal it
 //!     is connected as, before the old connection's end is reported, **replaces** it: the
 //!     session and the round carry on, and the replaced connection's end (or an end reported
@@ -246,6 +255,34 @@ use crate::document::ContentRef;
 
 /// A caller waiting for a keyhive round, named by the caller.
 pub type Waiter = u64;
+
+/// What the Hub knows of the 32 bytes that name a keyhive principal. The Hub reads none of it:
+/// the caller that computes standing does.
+pub type Name = [u8; 32];
+
+/// What somebody can want from peers: the key `K` of the Hub's `Interest` machine. The machine
+/// knows nothing of documents, so a subject that is not a document is no special case of it; the
+/// Hub's own bookkeeping (demand, the Document's interest count) is for [`Subject::Doc`] only,
+/// the one subject a Document machine stands behind.
+///
+/// A subject is owned by the individual that wants it (`by`), because the sessions that may serve
+/// it are that individual's: two individuals of one hive that want one group are two interests,
+/// each routed over its own sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Subject {
+    /// A view of a document the hive holds, which a Document machine stands behind.
+    Doc(DocId),
+    /// A document the hive holds no view of (yet): named by its keyhive id, since it has no
+    /// [`DocId`] and the registry gives one only to a document that was founded or sent. It has
+    /// no machine, so its lease is only the route; when the document arrives, the Hub's view of
+    /// it answers for the subject (see `Catalog::views_of`).
+    Absent { by: Name, doc: Name },
+    /// A group's standing and what it governs: the documents its members reach.
+    Group { by: Name, group: Name },
+    /// The part of a principal: every document object in it, as one part route per session that
+    /// may serve it.
+    Part { by: Name, part: Name },
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -480,12 +517,12 @@ pub enum Command<P, L> {
         principal: L,
     },
     AddRoute {
-        doc: DocId,
+        subject: Subject,
         peer: P,
         principal: L,
     },
     RemoveRoute {
-        doc: DocId,
+        subject: Subject,
         peer: P,
         principal: L,
     },
@@ -715,7 +752,7 @@ pub struct Hub<P, L> {
     /// The cursor the driver was last told to save, and the one it may be told next.
     saved: Rev,
     cursor_due: Option<Rev>,
-    interest: Interest<DocId, (P, L)>,
+    interest: Interest<Subject, (P, L)>,
     sessions: Sessions<P, L>,
     /// The keyhive round of each connection `(peer, principal)`: a peer connected as two of our
     /// principals has two, independent of each other (P9).
@@ -802,21 +839,28 @@ where
         self.gc(doc);
     }
 
-    /// Somebody holds interest in the document: it stays alive, and routes to the sessions that
-    /// may serve it.
-    pub fn interest_acquired(&mut self, doc: DocId) -> Result<(), Draining> {
-        self.demand(doc)?;
-        self.interest.lease_acquired(doc);
-        self.docs_mut(doc).interest += 1;
-        self.notice(doc, |notice| notice.acquired += 1);
+    /// Somebody holds interest in `subject`: it routes to the sessions that may serve it, and for
+    /// a document it stays alive too (the Document is demanded and told of the lease). A group or
+    /// a part has no machine behind it, so its lease is only the route.
+    pub fn interest_acquired(&mut self, subject: Subject) -> Result<(), Draining> {
+        if let Subject::Doc(doc) = subject {
+            self.demand(doc)?;
+            self.docs_mut(doc).interest += 1;
+            self.notice(doc, |notice| notice.acquired += 1);
+        } else if self.life != Life::Open {
+            return Err(Draining);
+        }
+        self.interest.lease_acquired(subject);
         Ok(())
     }
 
-    pub fn interest_released(&mut self, doc: DocId) {
-        self.interest.lease_dropped(&doc);
-        self.docs_mut(doc).interest -= 1;
-        self.notice(doc, |notice| notice.released += 1);
-        self.undemand(doc);
+    pub fn interest_released(&mut self, subject: Subject) {
+        self.interest.lease_dropped(&subject);
+        if let Subject::Doc(doc) = subject {
+            self.docs_mut(doc).interest -= 1;
+            self.notice(doc, |notice| notice.released += 1);
+            self.undemand(doc);
+        }
     }
 
     // ── what a Document says ────────────────────────────────────────────────────────────────
@@ -1063,7 +1107,7 @@ where
         self.catch_up.counts().live
     }
 
-    pub fn interest(&self) -> &Interest<DocId, (P, L)> {
+    pub fn interest(&self) -> &Interest<Subject, (P, L)> {
         &self.interest
     }
 

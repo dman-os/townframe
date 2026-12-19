@@ -413,3 +413,22 @@ async fn a_connection_as_one_individual_sends_and_notifies_only_what_both_may_se
     })
     .await;
 }
+
+/// A keyhive document is one view of an individual. The machine tracks whether a view's document
+/// is loaded in the instance, and the instance holds one copy of the document, so two views of
+/// one document would be told by an eviction of the one, never of the other, and the other would
+/// meet keyhive's `NotLoaded` when it encrypted (what the generator found, as `Denied`, when its
+/// three test documents were one keyhive document). The driver refuses to name the second view.
+#[tokio::test]
+#[should_panic(expected = "an individual has one view of a keyhive document")]
+async fn a_second_view_of_one_keyhive_document_by_one_individual_is_refused() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let (_, exit) = driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &scene.events).await.unwrap();
+        handle.name_doc(DOC, scene.doc).await;
+        handle.name_doc(DOC + 1, scene.doc).await;
+    })
+    .await;
+    drop(exit);
+}

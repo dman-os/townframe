@@ -305,7 +305,9 @@ struct Live {
 
 /// What the keyhive side of the run is, and has been told, across instances of the hive.
 struct Keys {
-    scene: Scene,
+    /// One keyhive document, founded by its own peer, per test document: a view is a keyhive
+    /// document as one individual reads it, so no two test documents may be the same one.
+    scenes: Vec<Scene>,
     peers: Vec<Peer>,
     introduced: BTreeSet<usize>,
     members: BTreeSet<usize>,
@@ -616,27 +618,31 @@ impl Run<'_> {
                     self.handle.ingest(SOURCE, &intro).await.unwrap();
                 }
                 if keys.members.insert(*who) {
-                    self.handle
-                        .membership(Membership::Add {
-                            who: keys.peers[*who].id().into(),
-                            resource: MemberedId::DocumentId(keys.scene.doc),
-                            can: Power::Read,
-                        })
-                        .await
-                        .expect("the member is added");
+                    for scene in &keys.scenes {
+                        self.handle
+                            .membership(Membership::Add {
+                                who: keys.peers[*who].id().into(),
+                                resource: MemberedId::DocumentId(scene.doc),
+                                can: Power::Read,
+                            })
+                            .await
+                            .expect("the member is added");
+                    }
                 }
             }
             Op::Revoke(who) => {
                 let keys = &mut self.model.keys;
                 if keys.members.remove(who) {
-                    self.handle
-                        .membership(Membership::Revoke {
-                            who: keys.peers[*who].id().into(),
-                            resource: MemberedId::DocumentId(keys.scene.doc),
-                            retain_others: true,
-                        })
-                        .await
-                        .expect("the member is revoked");
+                    for scene in &keys.scenes {
+                        self.handle
+                            .membership(Membership::Revoke {
+                                who: keys.peers[*who].id().into(),
+                                resource: MemberedId::DocumentId(scene.doc),
+                                retain_others: true,
+                            })
+                            .await
+                            .expect("the member is revoked");
+                    }
                 }
             }
             Op::Remote(doc, val) => {
@@ -659,16 +665,13 @@ impl Run<'_> {
                 let rev = remote_commit(
                     &self.hive.backend,
                     hive_id(doc) as DocId,
-                    &self.model.keys.scene,
+                    &self.model.keys.scenes[doc],
                     &change,
                 )
                 .await;
                 // the founder's write left keyhive events we have not been sent; they arrive after
                 // the notice that the tree moved, so the document may be parked on them
-                let events: Vec<StaticEvent<_>> = self
-                    .model
-                    .keys
-                    .scene
+                let events: Vec<StaticEvent<_>> = self.model.keys.scenes[doc]
                     .founder
                     .events_for_agent(self.us)
                     .await
@@ -755,8 +758,15 @@ fn stored_len(chunk: usize, parents: usize) -> usize {
 /// Run `ops`: the hive restarts at each `Restart`, and a last run on a fresh instance reads
 /// everything back.
 async fn run(ops: Vec<Op>) {
+    // `RUST_LOG_TEST=warn` shows why keyhive refused an encryption (the `Denied` of a flake)
+    if std::env::var_os("RUST_LOG_TEST").is_some() {
+        utils_rs::testing::setup_tracing_once();
+    }
     let world = &mut World::on(fresh_db().await).await;
-    let scene = world.founded().await;
+    let mut scenes = Vec::new();
+    for _ in 0..DOCS {
+        scenes.push(world.founded().await);
+    }
     let mut model = Model {
         oracles: (0..DOCS)
             .map(|_| Oracle {
@@ -765,7 +775,7 @@ async fn run(ops: Vec<Op>) {
             })
             .collect(),
         keys: Keys {
-            scene,
+            scenes,
             peers: vec![],
             introduced: BTreeSet::new(),
             members: BTreeSet::new(),
@@ -791,19 +801,24 @@ async fn run(ops: Vec<Op>) {
         let model = &mut model;
         let db = db.clone();
         let (_, exit) = driven(world, quick(), async |handle, _| {
-            let scene = &model.keys.scene;
-            handle.ingest(SOURCE, &scene.events).await.unwrap();
-            for doc in 0..DOCS {
+            let scenes = &model.keys.scenes;
+            for (doc, scene) in scenes.iter().enumerate() {
+                handle.ingest(SOURCE, &scene.events).await.unwrap();
                 handle.name_doc(DOC + doc as DocId, scene.doc).await;
             }
             // the peers the previous instance was told of are known to the database, but the
             // membership of each document is as the keyhive has it
-            // every one of the test documents is the scene's keyhive document
+            // each of the test documents is its own scene's keyhive document
             let hive = Hive::with(
                 db.clone(),
                 Arc::new(Rig::on_as(db.clone(), individual).await),
                 Arc::new(handle.clone()),
-                TestDirectory::of((0..DOCS).map(|doc| (hive_id(doc), scene.doc))),
+                TestDirectory::of(
+                    scenes
+                        .iter()
+                        .enumerate()
+                        .map(|(doc, scene)| (hive_id(doc), scene.doc)),
+                ),
             )
             .await;
             let mut run = Run {
@@ -877,4 +892,39 @@ proptest! {
             Err(_) => panic!("a case blocked its thread for {CASE_DEADLINE:?}: {case}"),
         }
     }
+}
+
+/// The shrunk sequences of two failures the generator found, pinned as plain cases so that they
+/// are read and run without the generator. A peer is added, writes are made, and a remote commit
+/// arrives from the founder; a write was then refused (`Denied`), because keyhive said `NotLoaded`.
+/// The cause was the generator's own scene: its three test documents were ONE keyhive document, so
+/// the machine of one view believed the document loaded after the instance had evicted it for a
+/// sibling view (an individual has one view of a keyhive document, which the driver now enforces,
+/// see `individuals.rs`). Each test document is now its own keyhive document, and these cases pass.
+#[test]
+fn a_checkpoint_after_a_membership_change_and_a_remote_commit_finds_its_document_loaded() {
+    local(run(vec![
+        Op::Add(0),
+        Op::Write(0, Edit::Put(0, Val::Empty)),
+        Op::Remote(1, Val::Bytes(vec![164])),
+    ]));
+}
+
+#[test]
+fn a_checkpoint_after_a_remote_commit_and_a_membership_change_finds_its_document_loaded() {
+    local(run(vec![
+        Op::Write(1, Edit::Put(0, Val::Empty)),
+        Op::Add(0),
+        Op::Remote(2, Val::Bytes(vec![164])),
+        Op::Subscribe(2),
+        Op::Write(
+            1,
+            Edit::Splice {
+                at: 45,
+                del: 5,
+                ins: "rtf  vcluwzm i".into(),
+            },
+        ),
+        Op::Write(0, Edit::Put(2, Val::Short("w".into()))),
+    ]));
 }

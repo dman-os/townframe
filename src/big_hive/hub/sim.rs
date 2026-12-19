@@ -355,10 +355,13 @@ impl Sim {
                 self.refused.retain(|(_, s)| *s != (peer, principal));
             }
             Command::AddRoute {
-                doc,
+                subject,
                 peer,
                 principal,
             } => {
+                let Subject::Doc(doc) = subject else {
+                    panic!("the simulation leases documents only, not {subject:?}");
+                };
                 let session = (peer, principal);
                 assert!(
                     self.net_open.contains(&session),
@@ -371,10 +374,13 @@ impl Sim {
                 self.routes.insert((doc as usize, session));
             }
             Command::RemoveRoute {
-                doc,
+                subject,
                 peer,
                 principal,
             } => {
+                let Subject::Doc(doc) = subject else {
+                    panic!("the simulation leases documents only, not {subject:?}");
+                };
                 self.routes.remove(&(doc as usize, (peer, principal)));
             }
             Command::StartRound {

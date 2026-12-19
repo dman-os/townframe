@@ -117,6 +117,12 @@ impl Index {
             .insert(individual, doc);
         self.of.entry(individual).or_default().insert(doc);
     }
+
+    /// Whether the storage policy may tell `keyhive` as a document: it has a view (reserved or
+    /// not) or a pull is asking a peer for it.
+    fn known(&self, keyhive: DocumentId) -> bool {
+        self.docs.contains_key(&keyhive) || self.asking.contains_key(&keyhive)
+    }
 }
 
 /// A document on loan to the storage policy for one caller's pull ([`DocDirectory::lend`]).
@@ -234,16 +240,24 @@ impl<D: SqliteDb> DocDirectory<D> {
     /// now on, with no row written: the keyhive driver writes it in the founding's transaction.
     /// The caller must end the reservation with [`settle`](Self::settle) or
     /// [`release`](Self::release).
-    pub(crate) fn reserve(&self, keyhive: DocumentId, individual: IndividualId) -> DocId {
+    ///
+    /// `None` if the hive holds `keyhive` in a view already: the founding under this identity
+    /// committed (a restart loads its row, so this holds across one), which is what makes
+    /// founding under a reserved identity idempotent. A founding of the same identity still in
+    /// flight is a programming error and panics: a reservation founds one document at a time.
+    pub(crate) fn reserve(&self, keyhive: DocumentId, individual: IndividualId) -> Option<DocId> {
         let mut index = self.index.write().expect("never held across a panic");
-        assert!(
-            !index.docs.contains_key(&keyhive),
-            "a founding's document is new"
-        );
+        if let Some(views) = index.docs.get(&keyhive) {
+            assert!(
+                views.values().all(|doc| !index.reserved.contains(doc)),
+                "a reservation founds one document at a time"
+            );
+            return None;
+        }
         let doc = index.allocate();
         index.insert(doc, keyhive, individual);
         index.reserved.insert(doc);
-        doc
+        Some(doc)
     }
 
     /// Let the storage policy know `keyhive` while a caller's pull asks a peer for it, without
@@ -381,14 +395,14 @@ impl<D: SqliteDb> Directory for DocDirectory<D> {
     fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId> {
         // a tree id comes off the wire, so one that is not a key names no document
         let keyhive = DocumentId::from(Identifier::from_bytes(*tree.as_bytes()).ok()?);
-        (self.holds(keyhive)
-            || self
-                .index
-                .read()
-                .expect("never held across a panic")
-                .asking
-                .contains_key(&keyhive))
-        .then_some(keyhive)
+        // A founding in flight counts (unlike for `holds`): its transaction writes the document's
+        // first commits and fragments, and the tree's author check must find the document it
+        // judges the fragments' authors against, or they are stored as not covering.
+        self.index
+            .read()
+            .expect("never held across a panic")
+            .known(keyhive)
+            .then_some(keyhive)
     }
 
     fn views_of(&self, tree: SedimentreeId) -> Vec<DocId> {

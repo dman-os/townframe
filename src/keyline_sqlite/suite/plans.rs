@@ -33,7 +33,7 @@ use crate::SqliteKeyline;
 use crate::sqlite::queries;
 
 /// The plan of `sql`, one line per step.
-async fn plan(db: &Database, sql: &str, params: &[SqlValue]) -> Vec<String> {
+pub(super) async fn plan(db: &Database, sql: &str, params: &[SqlValue]) -> Vec<String> {
     db.execute(&format!("EXPLAIN QUERY PLAN {sql}"), params.to_vec())
         .await
         .unwrap()

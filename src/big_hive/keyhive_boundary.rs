@@ -111,6 +111,13 @@
 //! rolls back and reopens like any locked operation, which forgets everything loaded, so nothing is
 //! claimed for it. The machine does not look inside the spec.
 //!
+//! A founding may also carry the document's first history, which the driver's run encrypts and
+//! writes in the same transaction (see the keyhive driver's docs, "Founding with content"). That is
+//! inside `Run` and `Commit` as far as this machine sees: the run holds the exclusive lock, which
+//! is all the encryption needs, nothing of it is prepared outside the run (so no token, no
+//! settle and no law 10 wait), and the transaction commits or rolls back as one like any locked
+//! operation (law 2). The machine's model (`spec/boundary.qnt`) therefore needs no state for it.
+//!
 //! # Hydration and eviction
 //!
 //! A document is `NotLoaded`, `Loading` or `Loaded` (`Load`). Before any operation on a
@@ -208,7 +215,8 @@
 //! 13. **A founded document is held loaded once its founding commits.** After a
 //!     [`LockedOp::Found`] of a document commits, the machine holds the document `Loaded` (until
 //!     the hub moves it or the instance reopens), whether or not the run's report lists it, so no
-//!     [`Command::Hydrate`] is issued for it.
+//!     [`Command::Hydrate`] is issued for it. A founding that carries the document's first
+//!     history stores it in the same commit, so the document is also never held without it.
 //! 14. **What a landed commit needs to be opened is durable with it, and keyhive's memory is read
 //!     again from the rows whenever it may lack it.** A commit that lands carries, in its own
 //!     transaction, everything that opens its content: the content key, the rotation's CGKA

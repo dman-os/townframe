@@ -6,8 +6,14 @@
 //   deno run --allow-all x/big-hive-web.ts --build    build only
 //
 // The page opens in-memory SQLite databases (SQLite compiled from Rust, linked into the wasm
-// module) and runs the hive's stores on them; its worker runs a real BigHive on OPFS. It needs
-// nothing but static files.
+// module) and runs the hive's stores on them; its worker runs a real BigHive on OPFS and serves
+// it on a relay-only iroh endpoint.
+//
+// The relay is the one `big_automata_iroh`'s `web_fixture` example runs (the same fixture as
+// `x/big-automata-web.ts`): an in-process iroh relay in plain-HTTP dev mode, which a page
+// reaches over a WebSocket. Its first stdout line is served as `/fixture.json`, from which each
+// worker reads the relay's URL. The fixture runs until its stdin closes, so this script's death
+// (however it ends) takes it along.
 
 import { $ } from "./utils.ts";
 
@@ -25,9 +31,17 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`
   .env({
     CC_wasm32_unknown_unknown: "clang",
+    // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
+    // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
+    // stubs a 64-bit glibc lacks (ci-desktop). wasm32-unknown-unknown has no libc to include.
+    CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
+    // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
+    // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
+    // stubs a 64-bit glibc lacks. wasm32-unknown-unknown has no libc to include, so say so.
     // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
     NIX_HARDENING_ENABLE: "",
   });
+await $`cargo build --locked -p big_automata_iroh --example web_fixture`;
 const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
   .json<{ target_directory: string }>();
 const target = $.path(metadata.target_directory);
@@ -81,6 +95,7 @@ await site.join("index.html").writeText(`<!doctype html>
         <button type="button" id="read" disabled>Read</button>
       </form>
       <p>result: <output id="result"></output></p>
+      <ul id="heard" aria-label="Heard"></ul>
     </section>
     <script type="module">
       import init from "./big_hive_web.js";
@@ -98,9 +113,14 @@ await site.join("index.html").writeText(`<!doctype html>
       };
       let next = 0;
       const pending = new Map();
+      const heard = document.getElementById("heard");
       worker.onmessage = (event) => {
         const message = JSON.parse(event.data);
-        if (message.ready) {
+        if (message.heard !== undefined) {
+          const item = document.createElement("li");
+          item.textContent = message.heard;
+          heard.append(item);
+        } else if (message.ready) {
           workerStatus.textContent = "ready";
           for (const button of buttons) button.disabled = false;
           refresh();
@@ -115,6 +135,9 @@ await site.join("index.html").writeText(`<!doctype html>
           pending.set(id, resolve);
           worker.postMessage(JSON.stringify({ id, ...request }));
         });
+      // the network's requests (identity, dial, grant, sync, ephemeral) have no controls: a
+      // driver (the e2e) asks the worker directly
+      window.askHive = ask;
       const field = (id) => document.getElementById(id).value;
       const refresh = async () => {
         const reply = await ask({ op: "list" });
@@ -149,8 +172,27 @@ await site.join("index.html").writeText(`<!doctype html>
 `);
 
 if (!buildOnly) {
+  const relay = new Deno.Command(
+    target.join("debug/examples/web_fixture").toString(),
+    { stdin: "piped", stdout: "piped", stderr: "inherit" },
+  ).spawn();
+  // Held for the process's life: closing it is the fixture's cue to stop.
+  const relayStdin = relay.stdin.getWriter();
+  const lines = relay.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  let first = "";
+  while (!first.includes("\n")) {
+    const chunk = await lines.read();
+    if (chunk.done) throw new Error("the fixture exited before printing");
+    first += chunk.value;
+  }
+  const fixture = first.slice(0, first.indexOf("\n"));
+  JSON.parse(fixture); // a malformed line fails here, not in a page
+  console.log(`fixture ${fixture}`);
+  globalThis.addEventListener("unload", () => relayStdin.close());
+
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
+    ".json": "application/json",
     ".js": "text/javascript; charset=utf-8",
     ".wasm": "application/wasm",
   };
@@ -162,6 +204,11 @@ if (!buildOnly) {
     // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
     if (name === "favicon.ico") {
       return new Response(null, { status: 204 });
+    }
+    if (name === "fixture.json") {
+      return new Response(fixture, {
+        headers: { "content-type": types[".json"] },
+      });
     }
     const file = site.resolve(name);
     if (
@@ -176,4 +223,8 @@ if (!buildOnly) {
       },
     });
   });
+  // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
+  // nothing.
+  const status = await relay.status;
+  throw new Error(`the fixture exited (${status.code})`);
 }

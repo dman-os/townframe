@@ -670,3 +670,52 @@ where
         .collect();
     Ok(Some(crate::cipher::checkpoint_of(&epoch, due)))
 }
+
+/// The hive's name for the view of `who` of a document a run made, as a row of the run's
+/// transaction, so a founding that does not commit leaves no name behind. (A founding that
+/// found its document already made committed its row the first time, so it writes none.)
+pub(super) async fn write_name<D: SqliteDb>(
+    tx: &big_automata_sqlite::SqlitePartTx<D>,
+    who: IndividualId,
+    naming: Option<(DocId, DocumentId)>,
+    founded: Option<Founded>,
+) -> Result<(), Fail> {
+    let (Some((doc, keyhive_doc)), Some(Founded::Document { created: true, .. })) =
+        (naming, founded)
+    else {
+        return Ok(());
+    };
+    let id = i64::try_from(doc).expect("an id fits a rowid");
+    let row = crate::sqlite::queries::register_document(
+        tx.executor(),
+        id,
+        keyhive_doc.to_bytes().to_vec(),
+        Identifier::from(who).to_bytes().to_vec(),
+    )
+    .await
+    .map_err(fault)?;
+    assert_eq!(row, id, "a founding's name is new");
+    Ok(())
+}
+
+/// The key epoch of each of `docs` as `session`'s transaction sees it.
+pub(super) async fn epochs<D: SqliteDb>(
+    session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+    docs: &BTreeSet<DocumentId>,
+) -> Result<BTreeMap<DocumentId, u64>, Fail> {
+    let mut epochs = BTreeMap::new();
+    for doc in docs {
+        epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
+    }
+    Ok(epochs)
+}
+
+/// The readers `standing` lists, without their powers.
+pub(super) fn readers_of(
+    standing: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+) -> BTreeMap<DocumentId, BTreeSet<Identifier>> {
+    standing
+        .iter()
+        .map(|(doc, members)| (*doc, members.keys().copied().collect()))
+        .collect()
+}
