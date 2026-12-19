@@ -9,6 +9,7 @@
 //! the key's items), which is what the hint rule asks of a consumer, so the oracle is simply
 //! that function applied to the final source.
 
+mod conformance;
 mod fleet;
 
 use std::collections::BTreeMap;

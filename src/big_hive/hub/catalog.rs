@@ -54,8 +54,8 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead as _;
-use big_automata_sqlite::SqlitePartStore;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -80,7 +80,7 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     keyhive: Handle,
     /// The part store, whose group-part rows say which scope a document is in.
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     /// Which group parts' documents owe the node a frontier ([`crate::scope`]).
     heads: ScopeWatch,
     /// The documents already named. `readable` takes `&self` and the Hub driver issues its calls
@@ -102,7 +102,7 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
         docs: N,
         keyline: SqliteKeyline<ContentHeads<Ref>, D>,
         keyhive: Handle,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         heads: ScopeWatch,
     ) -> Self {
         Self {

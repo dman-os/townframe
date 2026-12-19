@@ -26,6 +26,7 @@ use subduction_crypto::signed::Signed;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
 use big_automata::ObjKey;
+use big_automata::PartKey;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite as _;
 use big_automata::rev::Rev;
@@ -156,6 +157,39 @@ pub struct Applied {
 
 pub(super) fn rev_from_sql(rev: i64) -> Rev {
     Rev::try_from(rev).expect("a stored rev is positive")
+}
+
+/// The local part of the trees this hive holds, equivalent to old `big_repo`'s `/seds`: one marker
+/// object ([`arrival_obj`]) per tree, written in the transaction that first writes the tree. A
+/// worker tails it to learn of arrivals and removals. **Nobody is ever granted it**, so no peer is
+/// served or replayed it (the `frontier_part` precedent: the part store has one namespace of
+/// parts, and a part nobody may read is local by construction).
+pub fn arrivals_part() -> PartKey {
+    PartKey::new(b"local-scope/trees")
+}
+
+/// The part every live tree's own object is a member of, so that an object route has rows to
+/// carry for a document that is in no declared part: the part store stamps a change of an
+/// object's payload on the object's member rows, and a part-less object has none. Like
+/// [`arrivals_part`] nobody is granted it, so no peer replays or summarises it; what a peer may
+/// read of an object through it is the object's own verdict (`GroupPartPolicy::object_verdict`:
+/// the peer's standing over the document), under which the object's rows in every part ride its
+/// object route.
+pub fn object_lane_part() -> PartKey {
+    PartKey::new(b"local-scope/objects")
+}
+
+/// The marker of `tree` in [`arrivals_part`].
+pub fn arrival_obj(tree: &SedimentreeId) -> ObjKey {
+    ObjKey::new(&[b"arrival/".as_slice(), tree.as_bytes()].concat())
+}
+
+/// The local arrivals rows of a batch ([`SedimentreeStore::arrival_rows`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Arrivals {
+    pub add: Vec<(ObjKey, PartKey)>,
+    pub payloads: Vec<(ObjKey, ObjPayload)>,
+    pub remove: Vec<(ObjKey, PartKey)>,
 }
 
 /// One changed tree of a batch, for the cache once the transaction commits.
@@ -857,6 +891,44 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         Ok(payloads)
     }
 
+    /// The local arrivals rows of each tree `batch` changed: a tree that lives is a member of
+    /// [`arrivals_part`] through its marker object ([`arrival_obj`]) with a constant payload, and
+    /// a retired tree's marker leaves it. Written by the caller in the transaction of the batch
+    /// (membership before payloads, so the member goes live in that transaction), at both sites
+    /// that write a tree: the executor's plan and [`apply_batch`](Self::apply_batch), so no
+    /// tree exists without its marker and no marker without its tree. Empty for a store that
+    /// publishes nothing ([`publishing`](Self::publishing)).
+    ///
+    /// **The marker is the arrival, not the tree's object.** The part store re-stamps an object's
+    /// member rows whenever its payload changes, so the tree's own object would be an arrival at
+    /// every write of a hot document. The marker's payload never changes: a held payload that is
+    /// written again and a live member that is added again stamp nothing, so the marker stamps
+    /// once, when the tree first exists, and again only when it was retired and exists again.
+    ///
+    /// Reads `tx`, which must be the transaction of the batch.
+    pub async fn arrival_rows(&self, tx: &impl Executor, batch: &Batch) -> Result<Arrivals, Error> {
+        let mut rows = Arrivals::default();
+        if self.shared.parts.is_none() {
+            return Ok(rows);
+        }
+        for staged in batch.staged.iter().filter(|staged| staged.rev.is_some()) {
+            let marker = arrival_obj(&staged.tree_id);
+            let live = queries::tree_state(tx, staged.tree_id.as_bytes().to_vec())
+                .await?
+                .is_some_and(|state| state.live);
+            let tree_obj = ObjKey::new(staged.tree_id.as_bytes());
+            if live {
+                rows.add.push((marker.clone(), arrivals_part()));
+                rows.add.push((tree_obj, object_lane_part()));
+                rows.payloads.push((marker, serde_json::json!({})));
+            } else {
+                rows.remove.push((marker, arrivals_part()));
+                rows.remove.push((tree_obj, object_lane_part()));
+            }
+        }
+        Ok(rows)
+    }
+
     /// Promote the fragments of `id` whose authors have become writers since they were stored,
     /// and minimize ([`Mutation::Rejudge`]), in one transaction of its own. Call it when the
     /// Keyline's standing over the tree's document moved. Whether anything was promoted.
@@ -897,10 +969,24 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             // An error drops `tx`, which rolls it back.
             let mut tx = parts.begin().await.map_err(Error::Parts)?;
             let applied = self.apply_in(tx.executor(), batch, id, mutation).await?;
-            let payloads = self.head_payloads(tx.executor(), batch).await?;
+            let mut payloads = self.head_payloads(tx.executor(), batch).await?;
+            let arrivals = self.arrival_rows(tx.executor(), batch).await?;
+            if !arrivals.add.is_empty() {
+                parts
+                    .add_members(&mut tx, &arrivals.add)
+                    .await
+                    .map_err(Error::Parts)?;
+            }
+            payloads.extend(arrivals.payloads);
             if !payloads.is_empty() {
                 parts
                     .set_payloads(&mut tx, payloads)
+                    .await
+                    .map_err(Error::Parts)?;
+            }
+            if !arrivals.remove.is_empty() {
+                parts
+                    .remove_members(&mut tx, &arrivals.remove)
                     .await
                     .map_err(Error::Parts)?;
             }

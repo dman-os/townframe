@@ -37,6 +37,9 @@ pub enum ServeRequest {
     PendingEventHashes,
     /// Whether the agent is us or an individual, document or group we know.
     IsKnownAgent(AgentId),
+    /// Whether the id is an individual this keyhive holds the prekeys of (a card was received, or
+    /// it is us), and not another kind of subject.
+    IsKnownIndividual(AgentId),
     /// The events the agent is sent, keeping only those in `within` if it is given.
     EventsForAgent {
         agent: AgentId,
@@ -67,6 +70,7 @@ pub enum Served {
     TotalOps(u64),
     PendingEventHashes(Vec<EventHash>),
     IsKnownAgent(bool),
+    IsKnownIndividual(bool),
     EventsForAgent(BTreeMap<EventHash, Vec<u8>>),
     EventHashesForAgent(BTreeSet<EventHash>),
     AllAgentEvents(AgentEvents),

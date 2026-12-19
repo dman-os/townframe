@@ -21,8 +21,14 @@
 //!   apart, and **its route keeps its cursor** (the reader's progress is the permitted routes'
 //!   only), so a subscription to a part that is not granted yet resumes from its backlog the
 //!   moment it is.
-//! - An object route is permitted iff the object is a live member of a part the policy grants,
-//!   and carries the object's member rows in the granted parts only.
+//! - An object route is permitted iff the policy grants the **object** itself
+//!   ([`AccessPolicy::object_verdict`]) or the object is a live member of a part the policy
+//!   grants. A route permitted by a granted part carries the object's member rows in the granted
+//!   parts only. A route permitted by the object's own grant carries its member rows in every
+//!   part, because an object route's events name no part on the wire (a row is a change of the
+//!   object's content and nothing more), so the grant of the object is the only thing a row of
+//!   the object is read under. An object the policy grants and no part holds is permitted and
+//!   carries no row: there is nothing to stamp a change of it with.
 //!
 //! # Changes
 //!
@@ -86,6 +92,18 @@ pub trait AccessPolicy<Tx: ?Sized>: Send + Sync {
         part: &PartKey,
         principal: &PeerKey,
     ) -> impl Future<Output = Res<Verdict>> + Send;
+
+    /// Whether `principal` may read `obj` through an object route whatever parts hold it:
+    /// `Granted` permits the route and carries the object's rows in every part (see the
+    /// [module docs](self)). Anything else leaves the route to the parts that hold the object,
+    /// as [`verdict`](Self::verdict) judges them. A policy that grants by part only answers
+    /// `Denied`.
+    fn object_verdict(
+        &self,
+        tx: &Tx,
+        obj: &ObjKey,
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Verdict>> + Send;
 }
 
 /// What a policy change may have moved, for the polls it can wake
@@ -122,6 +140,7 @@ pub struct Judge<'a, P: ?Sized, Tx: ?Sized> {
     tx: &'a Tx,
     principal: &'a PeerKey,
     memo: BTreeMap<PartKey, Verdict>,
+    object_memo: BTreeMap<ObjKey, Verdict>,
 }
 
 impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized> Judge<'a, P, Tx> {
@@ -131,7 +150,29 @@ impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized> Judge<'a, P, Tx> {
             tx,
             principal,
             memo: default(),
+            object_memo: default(),
         }
+    }
+
+    /// The policy's verdict on the object itself ([`AccessPolicy::object_verdict`]), asked once
+    /// per object per round.
+    pub async fn object_verdict(&mut self, obj: &ObjKey) -> Res<Verdict> {
+        if let Some(verdict) = self.object_memo.get(obj) {
+            return Ok(*verdict);
+        }
+        let verdict = self
+            .policy
+            .object_verdict(self.tx, obj, self.principal)
+            .await?;
+        self.object_memo.insert(obj.clone(), verdict);
+        Ok(verdict)
+    }
+
+    /// [`object_verdict`](Self::object_verdict) for a policy that answers without suspending,
+    /// as the memory store's must.
+    pub fn object_verdict_now(&mut self, obj: &ObjKey) -> Res<Verdict> {
+        futures::FutureExt::now_or_never(self.object_verdict(obj))
+            .expect("the memory store's policy answers without suspending")
     }
 
     pub async fn verdict(&mut self, part: &PartKey) -> Res<Verdict> {

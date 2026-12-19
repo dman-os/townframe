@@ -23,6 +23,7 @@
 //! | the responder's rev and watch follow commits like the log's | every commit and rollback |
 //! | the long-poll hub is told, per commit, the interests of the rows it stamped with their counts, and nothing for a commit that stamped none | every commit ([`feed`]) |
 //! | every serving path asks the policy, and only it; verdicts are per principal; an unknown part is not a denial | [`a_policy_decides_every_serving_path`] |
+//! | an object the policy grants on its own is served through its route whatever parts hold it, rows in every part, none for a part-less one | [`an_object_grant_serves_its_route_outside_every_granted_part`] |
 //! | a refused route keeps its cursor and reads the backlog once granted | [`a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted`], [`grant_returns_the_backlog`] |
 //! | `policy_changed` wakes exactly the polls it concerns, which re-judge | [`policy_changed_wakes_a_parked_session_that_rejudges`] |
 //! | a grant stamps no row and wakes its principal's polls once it commits, never before or on rollback | [`grants_stamp_no_row_and_wake_polls_when_they_commit`] |
@@ -104,6 +105,7 @@ pub use policy::MapPolicy;
 pub use policy::PolicyBackend;
 pub use policy::a_policy_decides_every_serving_path;
 pub use policy::a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted;
+pub use policy::an_object_grant_serves_its_route_outside_every_granted_part;
 pub use policy::grants_stamp_no_row_and_wake_polls_when_they_commit;
 pub use policy::policy_changed_wakes_a_parked_session_that_rejudges;
 

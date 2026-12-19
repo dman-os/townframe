@@ -25,7 +25,6 @@ use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
-use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use ed25519_dalek::SigningKey;
 use future_form::Sendable;
@@ -63,6 +62,7 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 use crate::sedimentree::suite::seal_commit;
 
+mod arrivals;
 mod atomic;
 mod differential;
 mod epoch;
@@ -118,7 +118,7 @@ pub(crate) struct Rig<D: SqliteDb> {
     pub exec: Exec<D>,
     pub trees: SedimentreeStore<D, CountLeadingZeroBytes>,
     pub keyhive: SqliteKeyhiveStore<Ref, D>,
-    pub parts: SqlitePartStore<D>,
+    pub parts: crate::HivePartStore<D>,
     /// The individual the rig's plans are of.
     pub who: IndividualId,
 }
@@ -169,7 +169,7 @@ impl<D: SqliteDb> Rig<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            SqliteAccessRows,
+            crate::GroupPartPolicy,
         )
         .await
         .unwrap();

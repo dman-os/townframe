@@ -749,6 +749,85 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     );
 }
 
+/// Law 17: an interest in a document is routed to the sessions that stand over it whether the
+/// Hub holds a view of the document or only names it by its keyhive id, and the route is the
+/// lease's: it is withdrawn once the lease has been dropped for the grace, and only that
+/// subject's. A session that is lost takes its routes with it silently, and the interest routes
+/// again once the session opens (the node asks its peer for the object again).
+#[test]
+fn law_17_a_document_interest_is_routed_withdrawn_with_its_lease_and_routed_again_after_a_lost_session()
+ {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    let absent = Subject::Absent {
+        by: [0; 32],
+        doc: [9; 32],
+    };
+    let held = Subject::Doc(7);
+    for subject in [absent, held] {
+        h.interest_acquired(subject).unwrap();
+        h.standing(subject, [((1, 0), Tier::Default)].into());
+    }
+    let dial = |out: &[Command<u8, u8>]| {
+        out.iter()
+            .find_map(|c| match c {
+                Command::Dial { call, .. } => Some(*call),
+                _ => None,
+            })
+            .expect("the default session is dialed")
+    };
+    let routes = |out: &[Command<u8, u8>], subject| {
+        (
+            out.contains(&Command::AddRoute {
+                subject,
+                peer: 1,
+                principal: 0,
+            }),
+            out.contains(&Command::RemoveRoute {
+                subject,
+                peer: 1,
+                principal: 0,
+            }),
+        )
+    };
+    let out = flush(&mut h, now);
+    h.dialed(now, dial(&out), true);
+    let out = flush(&mut h, now);
+    for subject in [absent, held] {
+        assert_eq!(routes(&out, subject), (true, false), "{subject:?}: {out:?}");
+        assert_eq!(h.routed(&subject), vec![(1, 0)]);
+    }
+
+    // the session is lost: its routes are gone, with no removal told, and both are added again
+    // when the session is
+    h.session_lost(now, 1, 0);
+    for subject in [absent, held] {
+        assert!(h.routed(&subject).is_empty());
+    }
+    // (the dial waits out its backoff)
+    let reopened = now + std::time::Duration::from_secs(3600);
+    let out = flush(&mut h, reopened);
+    h.dialed(reopened, dial(&out), true);
+    let out = flush(&mut h, reopened);
+    for subject in [absent, held] {
+        assert_eq!(routes(&out, subject), (true, false), "{subject:?}: {out:?}");
+    }
+
+    // dropping one lease withdraws that subject's route once the grace has passed, not before
+    h.interest_released(absent);
+    let grace = Config::default().interest_grace;
+    let out = flush(&mut h, reopened);
+    assert_eq!(routes(&out, absent), (false, false), "{out:?}");
+    let out = flush(
+        &mut h,
+        reopened + grace + std::time::Duration::from_millis(1),
+    );
+    assert_eq!(routes(&out, absent), (false, true), "{out:?}");
+    assert_eq!(routes(&out, held), (false, false), "{out:?}");
+    assert_eq!(h.routed(&held), vec![(1, 0)]);
+}
+
 /// Law 16: a lease on a subject that is not a document has no machine behind it. It is routed on
 /// the sessions its owner's standing names and only those (two owners of one group are two
 /// subjects), it starts no Document and notifies none, it is released like any lease, and a

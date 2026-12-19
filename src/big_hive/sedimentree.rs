@@ -80,8 +80,8 @@ pub(crate) mod suite;
 
 use std::sync::Arc;
 
+use crate::HivePartStore;
 use big_automata::rev::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::codec::error::DecodeError;
@@ -96,9 +96,13 @@ pub use storage::Skeleton;
 pub use storage::Unseen;
 pub use tree::Generation;
 pub use write::Applied;
+pub use write::Arrivals;
 pub use write::Batch;
 pub use write::Mutation;
 pub use write::Save;
+pub use write::arrival_obj;
+pub use write::arrivals_part;
+pub use write::object_lane_part;
 
 /// How many minimized trees the cache keeps. A tree is small by construction (it is minimal),
 /// and every entry is validated against the database before it is served.
@@ -169,7 +173,7 @@ struct Shared<D: SqliteDb, M> {
     unauthored: bool,
     /// The part store the tree's heads are published to, if this store publishes (see
     /// [`SedimentreeStore::publishing`]).
-    parts: Option<SqlitePartStore<D>>,
+    parts: Option<HivePartStore<D>>,
     cache: tree::Cache,
     /// The highest `rev` this process has committed, for wakeups. Not a source of truth: a
     /// reader always asks the database what changed.
@@ -210,7 +214,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     /// (`facade::directory::object_key`). A store that does not publish (the stores of tests that
     /// are not about replication) writes no payload.
     #[must_use]
-    pub fn publishing(mut self, parts: SqlitePartStore<D>) -> Self {
+    pub fn publishing(mut self, parts: HivePartStore<D>) -> Self {
         Arc::get_mut(&mut self.shared)
             .expect("a store is made publishing before it is cloned")
             .parts = Some(parts);

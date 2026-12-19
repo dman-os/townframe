@@ -15,7 +15,7 @@ mod individuals;
 pub(crate) mod keys;
 mod laws;
 mod locked;
-mod readers;
+mod policy;
 mod relay;
 mod remote_parents;
 mod serve;

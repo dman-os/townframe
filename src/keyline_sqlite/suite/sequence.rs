@@ -237,6 +237,7 @@ fn an_entry_says_what_its_certificate_touched() {
             entries[4].touched,
             Touched::Revocation {
                 revoked: CertificateId::Delegation(bob.digest()),
+                subject: Some(keyline::test_utils::id(DOC)),
             }
         );
     });

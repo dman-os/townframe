@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
+
+use crate::GroupPartPolicy;
+use crate::HivePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -63,13 +63,8 @@ pub(crate) fn kek() -> Kek {
 
 pub(crate) fn partitions() -> Partitions {
     Partitions {
-        object: |doc| ObjKey::new(&doc.to_bytes()),
-        frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
-        frontier_part: crate::executor::frontier_part,
-        part: |who| PartKey::new(&who.to_bytes()),
         access: crate::access_feed::access_key,
         access_part: crate::access_feed::access_part,
-        peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }
 }
 
@@ -160,7 +155,7 @@ pub(crate) struct World<D: SqliteDb> {
     /// The first individual, the one whose key the node signs with.
     pub us: IndividualId,
     pub keys: Arc<Keys>,
-    pub parts: SqlitePartStore<D>,
+    pub parts: HivePartStore<D>,
     pub hive: Arc<Hive<D, MemorySigner, OsRng>>,
 }
 
@@ -205,7 +200,7 @@ impl<D: SqliteDb> World<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            SqliteAccessRows,
+            GroupPartPolicy,
         )
         .await
         .unwrap();
@@ -241,7 +236,7 @@ impl<D: SqliteDb> World<D> {
 
     fn instance(
         db: &D,
-        parts: &SqlitePartStore<D>,
+        parts: &HivePartStore<D>,
         keys: &Arc<Keys>,
     ) -> Arc<Hive<D, MemorySigner, OsRng>> {
         Arc::new(Hive::open(
@@ -254,7 +249,6 @@ impl<D: SqliteDb> World<D> {
             },
             partitions(),
             64,
-            crate::scope::ScopeWatch::default(),
         ))
     }
 
@@ -363,7 +357,7 @@ impl Mine {
     pub(crate) async fn membership(
         &self,
         change: crate::keyhive_driver::Membership,
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.membership(self.us, change).await
     }
 
@@ -371,7 +365,7 @@ impl Mine {
         &self,
         from: crate::keyhive_boundary::SessionId,
         events: &[StaticEvent<Ref>],
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.ingest(self.us, from, events).await
     }
 
@@ -387,7 +381,7 @@ impl Mine {
         doc: DocId,
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
-    ) -> Result<Founded, crate::keyhive_driver::LockedError> {
+    ) -> Result<Founded, crate::keyhive_driver::MembershipError> {
         self.handle
             .found_document(self.us, doc, reserved, founding, None)
             .await
@@ -396,7 +390,7 @@ impl Mine {
     pub(crate) async fn found_group(
         &self,
         founding: &Founding,
-    ) -> Result<keyhive_core::principal::group::id::GroupId, crate::keyhive_driver::LockedError>
+    ) -> Result<keyhive_core::principal::group::id::GroupId, crate::keyhive_driver::MembershipError>
     {
         self.handle.found_group(self.us, founding).await
     }
@@ -405,7 +399,7 @@ impl Mine {
         &self,
         from: crate::keyhive_boundary::SessionId,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.receive_contact_card(self.us, from, card).await
     }
 
