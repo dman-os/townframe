@@ -19,6 +19,7 @@
 //! | [`WantsTable`] | the writer: `record`, `withdraw` and `land` inside the caller's okv transaction |
 //! | [`Outbox`] | the sans-IO machine: the index of every live want, what to fetch, from whom, when |
 //! | [`OutboxHandle::start`] | the loop that follows the table, runs the machine's commands and lands wants |
+//! | [`HeldTable`] | wants parked until the node is a member of the object's part (laws 16 to 20) |
 //!
 //! # The row
 //!
@@ -41,10 +42,14 @@
 //!    the `identity` does (every row is written with a fresh version, never reused, so a
 //!    landing cannot mistake a later want for the one it fetched); under an equal identity the
 //!    providers union and the newest record's priority wins; under a new identity the providers
-//!    are the new advertiser alone, since the others advertised the old one. A record that
-//!    changes nothing writes nothing (a rev wakes every follower).
+//!    are the new advertiser alone, since the others advertised the old one. The parts each
+//!    provider `named` (held wants only, laws 16 to 21) follow their provider: they union per
+//!    provider under an equal identity, and restart with the new advertiser alone under a new
+//!    one. A record that changes nothing writes nothing (a rev wakes every follower).
 //! 3. **Withdrawal is a tombstone**, written only if the row is live. A tombstone is also what
-//!    a landing leaves.
+//!    a landing leaves. Dropping one provider ([`WantsTable::drop_provider`]) rewrites the row
+//!    without it (the same version and identity, so a running fetch is untouched, law 6), and
+//!    is a withdrawal when it was the last.
 //!
 //! **The machine**
 //!
@@ -106,6 +111,10 @@
 //! 15. **Errors.** A fetch error is a network error and backs off (law 10). A store error, a
 //!     row that does not decode, or a call the driver never issued is a bug and crashes.
 //!
+//! **Held wants** (laws 16 to 20, in [`held`]): a notification of an object the node is not yet
+//! a member of waits in a table of its own, bounded per peer and by a TTL, until the node's own
+//! membership source adds the object.
+//!
 //! # Testing
 //!
 //! Each law above has a `law_N_...` test. `oracle` is a naive machine that
@@ -115,6 +124,7 @@
 //! between record, fetch and land, providers connecting and leaving, and withdrawals and
 //! supersessions racing fetches.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::interlude::*;
@@ -122,6 +132,7 @@ use crate::okv::Mutation;
 use crate::okv::OkvStore;
 
 pub mod driver;
+pub mod held;
 mod machine;
 #[cfg(test)]
 mod oracle;
@@ -131,6 +142,10 @@ mod tests;
 pub use driver::DriverConfig;
 pub use driver::OutboxBackend;
 pub use driver::OutboxHandle;
+pub use held::Dropped;
+pub use held::Held;
+pub use held::HeldConfig;
+pub use held::HeldTable;
 pub use machine::CallId;
 pub use machine::Command;
 pub use machine::Config;
@@ -158,6 +173,10 @@ pub struct Want {
     pub identity: ByteKey,
     /// The peers that advertised the object at this identity.
     pub providers: BTreeSet<PeerKey>,
+    /// Held wants only: the parts each provider's notifications named. The wants table's rows
+    /// leave it empty.
+    #[serde(default)]
+    pub named: BTreeMap<PeerKey, BTreeSet<PartKey>>,
 }
 
 impl Want {
@@ -175,6 +194,11 @@ impl Want {
             queued_at,
             priority: advert.priority,
             identity: advert.identity,
+            named: if advert.parts.is_empty() {
+                default()
+            } else {
+                [(advert.provider.clone(), advert.parts)].into()
+            },
             providers: [advert.provider].into(),
         };
         match old {
@@ -182,6 +206,12 @@ impl Want {
             Some(old) if old.identity == advert.identity => {
                 let mut want = old.clone();
                 want.priority = advert.priority;
+                if !advert.parts.is_empty() {
+                    want.named
+                        .entry(advert.provider.clone())
+                        .or_default()
+                        .extend(advert.parts);
+                }
                 want.providers.insert(advert.provider);
                 (want != *old).then_some((want, Recorded::Updated))
             }
@@ -206,6 +236,8 @@ pub struct Advert {
     pub identity: ByteKey,
     /// The version the want gets if this advert changes its identity (law 2).
     pub version: Version,
+    /// The parts the notification named, for a held want; empty for a want to fetch.
+    pub parts: BTreeSet<PartKey>,
 }
 
 impl Advert {
@@ -216,7 +248,14 @@ impl Advert {
             priority,
             identity,
             version: rand::random(),
+            parts: default(),
         }
+    }
+
+    /// The same advert, naming `parts` (a held want's gate, law 19).
+    pub fn naming(mut self, parts: impl IntoIterator<Item = PartKey>) -> Self {
+        self.parts = parts.into_iter().collect();
+        self
     }
 }
 
@@ -287,6 +326,30 @@ where
             return Ok(false);
         }
         self.store.apply(tx, vec![Mutation::Delete { key }]).await?;
+        Ok(true)
+    }
+
+    /// Law 3: take `peer` out of the row's providers, keeping its version and identity; the
+    /// last provider's removal is a withdrawal. Whether the row held the peer.
+    pub async fn drop_provider(&self, tx: &mut S::Tx, obj: &ObjKey, peer: &PeerKey) -> Res<bool> {
+        let key = obj.as_bytes().to_vec();
+        let Some(row) = self.store.get(tx, &key).await? else {
+            return Ok(false);
+        };
+        let mut want = Want::decode(&row);
+        if !want.providers.remove(peer) {
+            return Ok(false);
+        }
+        want.named.remove(peer);
+        let mutation = if want.providers.is_empty() {
+            Mutation::Delete { key }
+        } else {
+            Mutation::Put {
+                key,
+                value: want.encode(),
+            }
+        };
+        self.store.apply(tx, vec![mutation]).await?;
         Ok(true)
     }
 
