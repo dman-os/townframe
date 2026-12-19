@@ -1,6 +1,6 @@
 //! The replay session protocol: how a peer pulls a part store's log from another peer.
 //!
-//! This module owns the protocol's semantics. Everything that crosses the wire is in [`wire`];
+//! This module owns the protocol's semantics. Everything that crosses the wire is in `big_automata_rpc_core::replay`;
 //! the client and server are sans-IO state machines; the responder turns one page request into
 //! one authorized read of the part store. The store, the transport and the scheduling policy
 //! sit underneath or on top and may change. What is written here is the contract between two
@@ -9,21 +9,21 @@
 //! # Nouns
 //!
 //! * **Session**: one target set the server holds for one client, named by a client-chosen
-//!   [`wire::SessionId`]. A client keeps one session per peer. A server may forget a session at
+//!   [`big_automata_rpc_core::replay::SessionId`]. A client keeps one session per peer. A server may forget a session at
 //!   any time (TTL, restart); the client then opens a new one.
-//! * **Target**: a [`wire::Route`] (a part, or a single object) held in a session under a
-//!   client-chosen [`wire::TargetId`]. Ids are never reused within a session.
+//! * **Target**: a [`big_automata_rpc_core::replay::Route`] (a part, or a single object) held in a session under a
+//!   client-chosen [`big_automata_rpc_core::replay::TargetId`]. Ids are never reused within a session.
 //! * **UpdateSeq**: the number an update carries. Updates are deltas, so the seq is
 //!   what makes them idempotent and ordered.
 //! * **Round**: one page request over some of the session's targets, each with the cursor the
 //!   client resumes it from.
-//! * **Verdict**: the per-target answer of a round, [`wire::Verdict::Events`],
-//!   [`wire::Verdict::Refused`] or [`wire::Verdict::GenerationChanged`] (law 15).
+//! * **Verdict**: the per-target answer of a round, [`big_automata_rpc_core::replay::Verdict::Events`],
+//!   [`big_automata_rpc_core::replay::Verdict::Refused`] or [`big_automata_rpc_core::replay::Verdict::GenerationChanged`] (law 15).
 //!
 //! # Verbs
 //!
-//! [`wire::UpdateSession`] opens a session or changes its target set; [`wire::PageSession`]
-//! runs one round; [`wire::CloseSession`] drops the session. Cancelling a round is the
+//! [`big_automata_rpc_core::replay::UpdateSession`] opens a session or changes its target set; [`big_automata_rpc_core::replay::PageSession`]
+//! runs one round; [`big_automata_rpc_core::replay::CloseSession`] drops the session. Cancelling a round is the
 //! transport's request cancellation: the protocol has no message for it.
 //!
 //! # Laws
@@ -32,7 +32,7 @@
 //!
 //! 1. *Opening.* An update for a session the server does not hold applies only at seq
 //!    0, and opens the session with the update's additions as its whole target set. Any other
-//!    seq is answered with [`wire::SessionError::UnknownSession`].
+//!    seq is answered with [`big_automata_rpc_core::replay::SessionError::UnknownSession`].
 //! 2. *Idempotence.* The server applies an update only if its seq is greater than the
 //!    one it holds. Otherwise it applies nothing and answers with the seq it holds and
 //!    the refusals that seq produced, so a client retrying an update whose answer was
@@ -45,7 +45,7 @@
 //!    refusal does not say whether the route is unknown or unreadable: a refusal that looked
 //!    different would confirm that a part exists. The client keeps a refused route wanted and
 //!    re-adds it later under a fresh id; only the client ever drops a route.
-//! 5. *Forgetting.* [`wire::CloseSession`], a TTL sweep and a server restart all have the same
+//! 5. *Forgetting.* [`big_automata_rpc_core::replay::CloseSession`], a TTL sweep and a server restart all have the same
 //!    effect: the session is gone, and the next update or round naming it is answered with
 //!    `UnknownSession`. The client recovers by opening a new session (fresh id, seq 0)
 //!    with its whole wanted set. Nothing about a forgotten session can corrupt the new one,
@@ -67,12 +67,12 @@
 //! **Rounds**
 //!
 //! 6. *Ids.* A round names targets by id with a cursor each. A round naming an id the session
-//!    does not hold is answered with [`wire::SessionError::UnknownTarget`]. That is a client bug,
+//!    does not hold is answered with [`big_automata_rpc_core::replay::SessionError::UnknownTarget`]. That is a client bug,
 //!    except after a revival (law 5), when it is how the client learns its session is not the
 //!    one it believes, and it opens a new one.
 //! 7. *Current access, one snapshot.* Each target's verdict is decided from the client's access
 //!    at the time of the round, in the same snapshot as the rows the round reads. A target the
-//!    client may not read now is [`wire::Verdict::Refused`] and carries no rows, whatever the
+//!    client may not read now is [`big_automata_rpc_core::replay::Verdict::Refused`] and carries no rows, whatever the
 //!    revision of the rows it has not read yet: access granted in the past is never a grant
 //!    for rows the client did not take while it had it.
 //! 8. *No skip.* For a target answered `Events { resume, .. }`, the round carried every row of
@@ -114,12 +114,12 @@
 //! **Generations**
 //!
 //! 15. *A part target states its generation.* A part addition names, in
-//!     [`wire::UpdateSession::generations`], the [`Generation`](crate::part_store::Generation)
+//!     [`big_automata_rpc_core::replay::UpdateSession::generations`], the [`Generation`](big_automata_rpc_core::part::Generation)
 //!     of the part its cursor is a position in (the client's decision read it from the peer's
 //!     summary); the server keeps it with the target. At each round, in the same snapshot as the
 //!     rows ([`AuthorizedPage::generations`](crate::part_store::AuthorizedPage)), a permitted part
 //!     target whose stated generation is not the part's current one is answered
-//!     [`wire::Verdict::GenerationChanged`]: it carries no row whatever its cursor, because the
+//!     [`big_automata_rpc_core::replay::Verdict::GenerationChanged`]: it carries no row whatever its cursor, because the
 //!     part was dropped and made again and the rows above the cursor are of another life, and the
 //!     round does not hold for rows while any target is answered so. The client takes the answer
 //!     as the end of the cursor and decides the part again (`PeerSync` law 15), which restarts it
@@ -132,17 +132,16 @@
 //!
 //! 14. The server caps targets per session, sessions per client, the page `limit` and
 //!     `hold_ms`. A request over the cap on targets is refused whole with
-//!     [`wire::SessionError::Limit`]; `limit` and `hold_ms` are silently capped. An update
+//!     [`big_automata_rpc_core::replay::SessionError::Limit`]; `limit` and `hold_ms` are silently capped. An update
 //!     that opens a session at the cap on sessions evicts the client's least recently touched
 //!     one instead: the sessions a client abandons are the idlest, and a live one that is
-//!     evicted is [`wire::SessionError::UnknownSession`] at its next request, which its client
+//!     evicted is [`big_automata_rpc_core::replay::SessionError::UnknownSession`] at its next request, which its client
 //!     answers by opening a new session.
 
 pub mod client;
 pub(crate) mod lanes;
 pub mod responder;
 pub mod server;
-pub mod wire;
 
 #[cfg(test)]
 mod tests;

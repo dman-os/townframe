@@ -1,10 +1,11 @@
 use crate::interlude::*;
 
+use crate::Rev;
 use crate::fingerprint::Fingerprint;
 use crate::fingerprint::FingerprintSeed;
-use crate::part_store::PayloadDigest;
-use crate::rev::Rev;
+use crate::part::PayloadDigest;
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BucketSummary {
     pub id: BuckId,
@@ -20,6 +21,7 @@ pub struct BucketSummary {
 pub const BUCKET_LIVE_FP_SEED: FingerprintSeed = FingerprintSeed::new(0x6c697665, 0x6275636b);
 pub const BUCKET_DEAD_FP_SEED: FingerprintSeed = FingerprintSeed::new(0x64656164, 0x6275636b);
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BucketFingerprint(u64);

@@ -4,7 +4,7 @@
 //! `MAX_INFLIGHT_RPC_HANDLERS` bound.
 //!
 //! What bounds handler concurrency now is the router the embedder mounts the service on
-//! (`XrpcRouter::with_limits`), not this crate: [`serve`](crate::serve) hosts handlers and
+//! (`XrpcRouter::with_limits`), not `big_automata_rpc`: [`serve`](big_automata_rpc::serve) hosts handlers and
 //! mounts nothing. The tests mount their own router, as the embedder does.
 //!
 //! "The server is holding the round" is observed through the store: a round's responder
@@ -15,9 +15,6 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use big_automata::BuckId;
-use big_automata::BuckLevel;
-use big_automata::ObjKey;
 use big_automata::long_poll::LongPollHub;
 use big_automata::part_store::AuthorizedPage;
 use big_automata::part_store::LeafPage;
@@ -25,13 +22,16 @@ use big_automata::part_store::LogInterest;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::ObjState;
 use big_automata::part_store::PartStoreServe;
-use big_automata::part_store::PartSummary;
-use big_automata::part_store::bucket_summary::BucketSummary;
 use big_automata::replay::server::MAX_HOLD;
-use big_automata::replay::wire::SessionPage;
 use big_automata::rev::Limits;
-use big_automata::rev::Rev;
 use big_automata::rev::RevWatch;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::replay::SessionPage;
 use utils_rs::prelude::Res;
 
 use super::*;
@@ -269,7 +269,8 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
         &served.store.inner,
         vec![LwwPayload::set(&[(2, 20)]), add(&[(2, 1)])],
     )
-    .await;
+    .await
+    .expect("the writes change a row");
     let page = held.await.expect("the task").expect("the round");
     assert_eq!(page.events, [changed(rev, 2, 20)]);
     served.shut_down().await;

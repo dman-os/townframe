@@ -22,7 +22,6 @@ use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Generation;
 use crate::part_store::Judge;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -30,22 +29,23 @@ use crate::part_store::LogInterest;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::LogSelector;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
-use crate::part_store::PartSummary;
-use crate::part_store::PayloadDigest;
 use crate::part_store::PolicyChange;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::part_store::bucket_summary::BucketSummaryState;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
 
 mod access;
 mod buckets;
@@ -341,7 +341,7 @@ impl State {
 
     fn mint_generation(&self) -> Generation {
         match &self.mints {
-            None => Generation::mint(&crate::kit::Rng::os()),
+            None => Generation::from_random_bytes(crate::kit::Rng::os().bytes()),
             Some(mints) => Generation(Uuid::from_u128(u128::from(
                 mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             ))),

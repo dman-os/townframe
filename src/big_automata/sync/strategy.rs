@@ -4,11 +4,11 @@
 
 use crate::AllowedStrat;
 use crate::interlude::*;
-use crate::part_store::Generation;
-use crate::part_store::PartSummary;
-use crate::rev::Rev;
 use crate::sync::bucket::BucketMachine;
 use crate::sync::bucket::calc_working_level;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::PartSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerPartStrat {

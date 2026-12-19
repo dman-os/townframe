@@ -23,12 +23,12 @@ use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartWrite;
 use crate::replay::server::MAX_HOLD;
 use crate::replay::server::ReplayServer;
-use crate::replay::wire::PageEvent;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::SessionId;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::TargetId;
-use crate::replay::wire::Verdict;
+use big_automata_rpc_core::replay::PageEvent;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::SessionId;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::Verdict;
 
 mod herd;
 

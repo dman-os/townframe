@@ -117,6 +117,22 @@ impl<'de> serde::Deserialize<'de> for ByteKey {
     }
 }
 
+/// The human-readable wire form: base58btc under the multibase `z` prefix.
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for ByteKey {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ByteKey".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::ByteKey").into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string" })
+    }
+}
+
 #[cfg(feature = "automerge")]
 impl autosurgeon::Reconcile for ByteKey {
     type Key<'a> = autosurgeon::reconcile::NoKey;
@@ -168,6 +184,22 @@ macro_rules! alias_byte_key {
             }
         }
 
+        /// The human-readable wire form: base58btc under the multibase `z` prefix.
+        #[cfg(feature = "schemars")]
+        impl schemars::JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn schema_id() -> std::borrow::Cow<'static, str> {
+                concat!(module_path!(), "::", stringify!($name)).into()
+            }
+
+            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({ "type": "string" })
+            }
+        }
+
         #[cfg(feature = "automerge")]
         impl autosurgeon::Reconcile for $name {
             type Key<'a> = autosurgeon::reconcile::NoKey;
@@ -194,6 +226,7 @@ alias_byte_key!(ObjKey);
 alias_byte_key!(PeerKey);
 
 pub type BuckLevel = u8;
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(transparent)]
 #[serde(transparent)]

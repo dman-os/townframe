@@ -5,7 +5,7 @@
 //!
 //! The subduction connection ([`ServingNode::connect`]) carries keyhive rounds and the sedimentree
 //! pulls. The part store's sync (which objects changed, and their sedimentree heads) is `big_automata`'s
-//! service protocol, whose production transport is `big_automata_iroh` on a connection of its own,
+//! service protocol, whose production transport is `big_automata_rpc` on a connection of its own,
 //! as `big_repo` ran big_sync on its own ALPN. The embedder owns both, so it gives the hive the
 //! second one as a [`PeerRpc`] when it connects, and binds [`ServingNode::part_store`] to its server so
 //! the peer can pull ours.
@@ -67,30 +67,30 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::HivePartStore;
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
 use big_automata::driver::RouteUpdate;
 use big_automata::kit::Clock;
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::SessionPage;
-use big_automata::replay::wire::SessionUpdated;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsResponse;
-use big_automata::sync::rpc::summary::PartSummariesError;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
-use big_automata::sync::rpc::summary::PartSummariesResponse;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 use big_automata_sqlite::SqlitePeerCursors;
 use futures::future::BoxFuture;
 use n0_future::task::JoinSet;
@@ -135,7 +135,7 @@ impl Default for Backoff {
 }
 
 /// A peer's part-store service, as the hive calls it: [`BigSyncRpcClient`] with its futures boxed.
-/// The embedder implements it over its RPC transport (`big_automata_iroh`'s client, or
+/// The embedder implements it over its RPC transport (`big_automata_rpc`'s client, or
 /// `InProcessClient` in a test), where the types are concrete and the futures are known to be
 /// `Send`, which no bound on a generic client can say.
 pub trait PeerRpc: Send + Sync + 'static {

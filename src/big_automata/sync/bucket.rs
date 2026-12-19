@@ -44,16 +44,16 @@
 
 use crate::interlude::*;
 
-use crate::fingerprint::FingerprintSeed;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::rev::Rev;
-use crate::sync::rpc::MAX_LEAF_BUCKETS;
-use crate::sync::rpc::bucket::BucketObjPageEntry as RawLeafBucketEntry;
-use crate::sync::rpc::bucket::LeafBucketPage as RawLeafBucketPage;
-use crate::sync::rpc::bucket::LeafBucketRequest;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::sync_rpc::MAX_LEAF_BUCKETS;
+use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry as RawLeafBucketEntry;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketPage as RawLeafBucketPage;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
 use std::collections::VecDeque;
 
 structstruck::strike! {

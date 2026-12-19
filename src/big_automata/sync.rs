@@ -124,8 +124,8 @@
 //! `Synced`: whenever it is emitted, the local view matches the peer's view at that cursor).
 //! Lane latency and throughput as in [`crate::replay::lanes`].
 
-use crate::part_store::Generation;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
 
 /// How far a client has consumed a peer's part, and in which [generation](Generation) of the part
 /// that position is. A rev means nothing under another generation (the part was dropped and

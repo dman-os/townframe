@@ -16,18 +16,18 @@ use std::collections::BTreeSet;
 
 use crate::interlude::*;
 
-use crate::part_store::Generation;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::Route;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionId;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::TargetId;
-use crate::replay::wire::UpdateSeq;
-use crate::replay::wire::UpdateSession;
-use crate::replay::wire::Verdict;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionId;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::UpdateSeq;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::replay::Verdict;
 
 #[cfg(test)]
 mod differential;

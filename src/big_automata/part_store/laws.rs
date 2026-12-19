@@ -66,18 +66,14 @@ use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::LogSelector;
-use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
-use crate::part_store::PayloadDigest;
 use crate::part_store::ReadVerdict;
-use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevSource;
 use crate::rev::RevStream;
 use crate::rev::RevWatch;
@@ -85,6 +81,10 @@ use crate::rev::laws::StreamBackend;
 use crate::rev::laws::WakeCount;
 use crate::rev::laws::any_limits;
 use crate::rev::laws::limits;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
 
 mod budget;
 pub use budget::leaf_pages_are_the_longest_prefix_within_the_byte_budget;
@@ -1259,12 +1259,12 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
         }
     };
     let summary = |member_changes| {
-        Some(crate::part_store::PartSummary {
+        Some(big_automata_rpc_core::part::PartSummary {
             generation,
             latest_cursor: 2,
             member_count: 1,
             deepest_bucket_level: BuckId::MAX_LEVEL,
-            dirty: crate::part_store::PartDirtyCount { member_changes },
+            dirty: big_automata_rpc_core::part::PartDirtyCount { member_changes },
         })
     };
     assert_eq!(

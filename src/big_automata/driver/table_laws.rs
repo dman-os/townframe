@@ -18,8 +18,8 @@
 
 use super::PeerCursors;
 use crate::interlude::*;
-use crate::part_store::Generation;
 use crate::sync::PeerCursor;
+use big_automata_rpc_core::part::Generation;
 
 /// Run every law above against `table`, which must be empty.
 pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
@@ -28,7 +28,10 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
     let parts = [PartKey::new(&[1]), PartKey::new(&[2]), PartKey::new(&[3])];
     let (old, new) = {
         let rng = crate::kit::Rng::os();
-        (Generation::mint(&rng), Generation::mint(&rng))
+        (
+            Generation::from_random_bytes(rng.bytes()),
+            Generation::from_random_bytes(rng.bytes()),
+        )
     };
     let at = |generation, rev| PeerCursor { generation, rev };
     let read = |peer: &PeerKey, backend: &str| {

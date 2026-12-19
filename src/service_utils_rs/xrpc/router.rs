@@ -28,6 +28,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::any;
+use futures::StreamExt as _;
 use hyper::upgrade::OnUpgrade;
 use method_core::ByteBody;
 use method_core::HttpInput;
@@ -158,10 +159,6 @@ fn encode_output<O: Serialize>(
     }
 }
 
-/// A mounted subscription, carried over a WebSocket upgrade of the same `/xrpc/{nsid}` route
-/// rather than the unary HTTP exchange. Opening it runs the hosted handler; what it returns is the
-/// pump that [`dispatch_subscription`] starts once the upgrade response is on its way.
-
 /// The handler that serves every NSID no operation is registered for, for a router whose
 /// operations are not known when it is built (a reverse proxy in front of a routing table that
 /// changes at runtime). It sees the request with its body unread and answers JSON or a byte
@@ -194,6 +191,9 @@ impl XrpcFallbackHandler {
     }
 }
 
+/// A mounted subscription, carried over a WebSocket upgrade of the same `/xrpc/{nsid}` route
+/// rather than the unary HTTP exchange. Opening it runs the hosted handler; what it returns is the
+/// pump that [`dispatch_subscription`] starts once the upgrade response is on its way.
 #[derive(Clone)]
 struct XrpcSubscriptionHandler {
     operation: XrpcMethod,
@@ -775,16 +775,13 @@ async fn dispatch_fallback(
             );
         }
     };
-    let _admission = match admission.try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                request_id,
-                "Unavailable",
-                "XRPC handler admission is currently full",
-            );
-        }
+    let Some(_admission) = admission.try_acquire_arc() else {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            request_id,
+            "Unavailable",
+            "XRPC handler admission is currently full",
+        );
     };
     let body = match verb {
         HttpMethod::Get if !axum::body::HttpBody::is_end_stream(&body) => {
@@ -849,7 +846,11 @@ async fn dispatch_fallback(
     };
     match call {
         Ok(XrpcFallbackResponse::Json(output)) => {
-            let mut response = json_response(StatusCode::OK, request_id, output.output);
+            let mut response = json_response(
+                StatusCode::OK,
+                request_id,
+                serde_json::to_vec(&output.output).expect("a JSON value serializes"),
+            );
             output.metadata.write_headers(response.headers_mut());
             response
         }

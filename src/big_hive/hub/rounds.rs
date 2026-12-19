@@ -9,11 +9,29 @@
 //! waiter latches the same way). A round whose completion names an admission watermark ahead of
 //! the Hub's `admitted_head` is `Deferred` and finishes when the head catches up, so a waiter is
 //! never told "reconciled" before the admissions it covers are projected.
+//!
+//! A round that fails is run again by the Hub itself, on a backoff, for as long as the peer's
+//! connection stands: a notification that the failed round swallowed, or a round that no waiter
+//! asked for, would otherwise leave the peer's grants unpulled until somebody synced by hand (old
+//! runtime2 fixed the same hole after the fork by retrying its change subscription, `1eefadd49`).
+//! The retries are the tasks of a keyed `big_automata` scheduler (`Hub::retries`), one per
+//! `(peer, principal)`: a failure queues the key's task with `Config::sessions`'s `backoff` as
+//! the first delay, each failure of a round the task started doubles it up to `max_backoff`, and
+//! the Hub's flush, which reads the clock, ticks the scheduler and starts the round of each task
+//! that fell due. A round that reconciles drops the task. A waiter, or a notification, starts a
+//! round at once and leaves the pending task alone, so a round that fails again does not reset
+//! the backoff; if that round reconciles, the task is gone. A task that falls due while a round is
+//! in flight is delayed again.
+//!
+//! A round that failed for want of the peer's contact card ([`RoundFailure::NoContactCard`]) has no
+//! retry task: no backoff supplies a card. The embedder's receipt of it is a notification of the
+//! peer ([`Hub::keyhive_wanted`]), and starts the round that was waiting.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use big_automata::kit::Instant;
+use big_automata::kit::scheduler::TaskId;
 
 use super::Command;
 use super::Hub;
@@ -61,6 +79,16 @@ pub enum RoundEnd {
     PeerLost,
     /// The Hub is draining.
     Draining,
+}
+
+/// The retry task of a peer's key in [`Hub::retries`], if a round failed and none reconciled since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    None,
+    /// The task waits out its backoff.
+    Waiting(TaskId),
+    /// The task is due and the round in flight is the one it started (or the rerun of it).
+    Running(TaskId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +143,7 @@ pub struct PeerRound {
     /// stand ([`Hub::restart_round`]): the outcome that reports its stop starts a round in its
     /// place, with the demand it held.
     restart: bool,
+    retry: Retry,
 }
 
 impl PeerRound {
@@ -128,6 +157,7 @@ impl PeerRound {
             started: None,
             slow_reported: false,
             restart: false,
+            retry: Retry::None,
         }
     }
 }
@@ -249,7 +279,7 @@ where
     }
 
     /// A round ended: with the admission sequence number it covered, or not.
-    pub fn round_done(&mut self, call: CallId, result: RoundResult) {
+    pub fn round_done(&mut self, now: Instant, call: CallId, result: RoundResult) {
         if self.cancelled.remove(&call) {
             return;
         }
@@ -287,7 +317,16 @@ where
                     self.finish_round(&key, RoundEnd::Reconciled);
                 }
             }
-            RoundResult::Failed(why) => self.finish_round(&key, RoundEnd::Failed(why)),
+            RoundResult::Failed(why) => {
+                self.finish_round(&key, RoundEnd::Failed(why));
+                if why == RoundFailure::NoContactCard {
+                    // a backoff cannot supply the card: the embedder does, and its receipt is a
+                    // notification of the peer ([`Hub::keyhive_wanted`]), which starts a round
+                    self.drop_retry(&key);
+                } else {
+                    self.retry_round(&key, now);
+                }
+            }
             RoundResult::Cancelled => {
                 unreachable!("a round is aborted only by the Hub, which discards its outcome")
             }
@@ -325,6 +364,7 @@ where
     /// it is reported and waited on (old `KEYHIVE_SYNC_SLOW_ROUND_WARN`, `hub.rs:161-175`,
     /// `report_unresolved_keyhive_round`, `hub.rs:3480`).
     pub(super) fn tick_rounds(&mut self, now: Instant) {
+        self.start_retries(now);
         let slow = self.config.slow_round;
         let mut reports = Vec::new();
         for ((peer, principal), round) in &mut self.peers {
@@ -352,14 +392,105 @@ where
         self.pending.extend(reports);
     }
 
-    /// When the earliest round in flight that was not reported yet becomes slow.
+    /// When the earliest round in flight that was not reported yet becomes slow, or the earliest
+    /// retry of a failed round falls due.
     pub(super) fn rounds_next_due(&self) -> Option<Instant> {
         self.peers
             .values()
-            .filter(|round| !round.slow_reported)
+            .filter(|round| round.state != RoundState::Idle && !round.slow_reported)
             .filter_map(|round| round.started)
             .map(|started| started + self.config.slow_round)
+            .chain(self.retries.next_due())
             .min()
+    }
+
+    /// The Hub is the driver of its own retry tasks, so a task it cancelled while it was running
+    /// (its round was in flight) has ended as soon as the cancel is made: report it. Settled at
+    /// the next clock reading, which the scheduler asks for, and before any key is used again.
+    fn settle_retries(&mut self, now: Instant) {
+        let stopped: Vec<TaskId> = self.retries.drain_stop_queue().collect();
+        for task in stopped {
+            assert!(
+                self.retries.stopped(now, task).is_none(),
+                "nothing waits behind a cancelled retry"
+            );
+        }
+    }
+
+    /// The key's retry task is no longer wanted (a round that failed for want of a contact card
+    /// waits for the card instead): drop it, whether it waits out its backoff or its round just
+    /// failed.
+    fn drop_retry(&mut self, key: &(P, L)) {
+        let round = self.peers.get_mut(key).expect("a connected peer");
+        match std::mem::replace(&mut round.retry, Retry::None) {
+            Retry::None => {}
+            Retry::Waiting(_) => assert!(self.retries.cancel(key).is_some()),
+            Retry::Running(task) => {
+                self.retries.complete(task).expect("the key's current task");
+            }
+        }
+    }
+
+    /// A round failed: make sure the key has a retry task waiting out its backoff.
+    fn retry_round(&mut self, key: &(P, L), now: Instant) {
+        if self.life != super::Life::Open {
+            return;
+        }
+        self.settle_retries(now);
+        let backoff = self.config.sessions.backoff;
+        let round = self.peers.get_mut(key).expect("a connected peer");
+        round.retry = match round.retry {
+            Retry::Waiting(task) => Retry::Waiting(task),
+            // the round the task started failed: the next attempt waits twice as long
+            Retry::Running(task) => Retry::Waiting(
+                self.retries
+                    .fail(task, backoff, now)
+                    .expect("the task of the key's round is current"),
+            ),
+            Retry::None => {
+                let task = self
+                    .retries
+                    .replace(now, key.clone(), ())
+                    .expect("a key with no task starts one");
+                // queued, and handed to us as its driver at once, to fail it into its first wait
+                self.retries.drain_spawn_queue().for_each(drop);
+                Retry::Waiting(
+                    self.retries
+                        .fail(task, backoff, now)
+                        .expect("the task was just queued"),
+                )
+            }
+        };
+    }
+
+    /// Start the round of every retry that fell due. One that falls due while a round of the peer
+    /// is in flight (a waiter's, which may yet reconcile and drop the task) waits again.
+    fn start_retries(&mut self, now: Instant) {
+        self.settle_retries(now);
+        self.retries.tick(now);
+        let due: Vec<TaskId> = self
+            .retries
+            .drain_spawn_queue()
+            .map(|seed| seed.id)
+            .collect();
+        for task in due {
+            let key = self
+                .retries
+                .key_of(task)
+                .expect("a due task is current")
+                .clone();
+            let idle = self.peers[&key].state == RoundState::Idle;
+            if idle && self.life == super::Life::Open {
+                self.start_round(&key, BTreeSet::new());
+                self.peers.get_mut(&key).expect("checked").retry = Retry::Running(task);
+            } else {
+                let again = self
+                    .retries
+                    .fail(task, self.config.sessions.backoff, now)
+                    .expect("the task is current");
+                self.peers.get_mut(&key).expect("checked").retry = Retry::Waiting(again);
+            }
+        }
     }
 
     pub(super) fn rounds_quiet(&self) -> bool {
@@ -376,6 +507,7 @@ where
             return;
         };
         self.cancel(&round);
+        self.retries.cancel(&(peer.clone(), principal.clone()));
         self.resolve(
             round.admitted.into_iter().chain(round.waiting),
             RoundEnd::PeerLost,
@@ -394,6 +526,8 @@ where
                 .collect();
             round.restart = false;
             round.notify = false;
+            round.retry = Retry::None;
+            self.retries.cancel(&key);
             self.cancel_state(state);
             self.resolve(waiters.into_iter(), RoundEnd::Draining);
         }
@@ -430,18 +564,30 @@ where
             None
         };
         let reconciled = end == RoundEnd::Reconciled;
+        if reconciled {
+            match std::mem::replace(&mut round.retry, Retry::None) {
+                Retry::None => {}
+                Retry::Waiting(_) => {
+                    // it waits out its backoff: it runs nowhere, and the key is free at once
+                    assert!(self.retries.cancel(key).is_some());
+                }
+                Retry::Running(task) => {
+                    self.retries.complete(task).expect("the key's current task");
+                }
+            }
+        }
         self.resolve(admitted.into_iter(), end);
-        // a failed round does not start again on the notification alone: only a waiter asks for
-        // another
+        // a failed round is followed at once only by the waiters that asked meanwhile; a
+        // notification alone, or nobody, is answered by the retry task
         match follow_up {
             Some(next) if self.life == super::Life::Open && (reconciled || !next.is_empty()) => {
                 self.start_round(key, next);
             }
-            // (a failed round's follow-up of a notification alone has no waiter to resolve; a
-            // Hub that is draining resolves them all, which is the only way to get here with
-            // some)
-            Some(next) => self.resolve(next.into_iter(), RoundEnd::Draining),
-            None => {}
+            // (only a Hub that is draining gets here with waiters, and resolves them all)
+            Some(next) if self.life != super::Life::Open => {
+                self.resolve(next.into_iter(), RoundEnd::Draining);
+            }
+            Some(_) | None => {}
         }
     }
 

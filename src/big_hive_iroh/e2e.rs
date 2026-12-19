@@ -9,6 +9,11 @@
 //! - a redial replacing the first connection, the crate closing its transport, and a simultaneous
 //!   dial leaving both sites the same connection;
 //! - an identity that is not its endpoint's, refused on both sides of the binding.
+//!
+//! The part-store service itself (replay and the sync rpc, hosted by `big_automata_rpc`) is
+//! exercised over iroh in [`part_store`], with no hive behind it.
+
+mod part_store;
 
 use std::sync::Arc;
 use std::sync::Mutex;

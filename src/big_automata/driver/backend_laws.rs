@@ -52,10 +52,10 @@ use super::ObjJob;
 use super::Settle;
 use super::SyncBackend;
 use crate::interlude::*;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
+use big_automata_rpc_core::part::ObjPayload;
 
 /// What a backend under test is, for [`sync_backend_laws`].
 pub trait BackendRig {

@@ -45,13 +45,13 @@ use crate::okv::row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
 use crate::rev::laws::StreamBackend;
 use crate::rev::laws::WakeCount;
 use crate::rev::laws::any_limits;
 use crate::rev::laws::limits;
+use big_automata_rpc_core::Rev;
 
 pub type Bytes = Vec<u8>;
 type Batches = Vec<Vec<Mutation<Bytes, Bytes>>>;

@@ -10,8 +10,8 @@
 
 use std::sync::Arc;
 
-use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead;
+use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::SqlitePartStore;
 use big_hive::BigHive;
 use sqlite_rs::Executor;

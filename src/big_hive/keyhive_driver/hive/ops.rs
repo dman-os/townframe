@@ -129,7 +129,7 @@ where
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
-    let instr_start = std::time::Instant::now(); // INSTR
+    let instr_start = web_time::Instant::now(); // INSTR
     let instr_events = events.len(); // INSTR
     let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
     let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
@@ -242,7 +242,7 @@ where
     let agent = |id: [u8; 32]| {
         Identifier::from_bytes(id).expect("a served agent is an identifier the protocol decoded")
     };
-    let instr_start = std::time::Instant::now(); // INSTR
+    let instr_start = web_time::Instant::now(); // INSTR
     let instr_kind = match &request {
         // INSTR
         ServeRequest::TotalOps => "total_ops", // INSTR

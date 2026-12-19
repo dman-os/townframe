@@ -462,7 +462,7 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
         panic!("one round for the peer: {out:?}")
     };
     // the round completes ahead of the admitted head: it is deferred, nobody is told yet
-    h.round_done(call, RoundResult::Done(5));
+    h.round_done(Instant::now(), call, RoundResult::Done(5));
     assert!(matches!(
         h.round_of(&1, &0),
         Some(rounds::RoundState::Deferred { .. })
@@ -532,7 +532,7 @@ fn law_9b_a_cancelled_waiter_starts_no_round_and_is_never_resolved() {
     h.keyhive_wanted(&1, &0, Some(11));
     h.keyhive_cancelled(11);
     h.keyhive_cancelled(10);
-    h.round_done(first, RoundResult::Done(0));
+    h.round_done(Instant::now(), first, RoundResult::Done(0));
     let out = flush(&mut h, now);
     assert_eq!(resolutions(&out), vec![], "nobody waits: {out:?}");
     assert!(
@@ -550,13 +550,13 @@ fn law_9b_a_cancelled_waiter_starts_no_round_and_is_never_resolved() {
     h.keyhive_wanted(&1, &0, Some(22));
     h.keyhive_wanted(&1, &0, None);
     h.keyhive_cancelled(21);
-    h.round_done(second, RoundResult::Done(0));
+    h.round_done(Instant::now(), second, RoundResult::Done(0));
     let out = flush(&mut h, now);
     assert_eq!(resolutions(&out), vec![(20, RoundEnd::Reconciled)]);
     let [third] = rounds_started(&out)[..] else {
         panic!("one follow-up round for 22 and the notification: {out:?}");
     };
-    h.round_done(third, RoundResult::Done(0));
+    h.round_done(Instant::now(), third, RoundResult::Done(0));
     assert_eq!(
         resolutions(&flush(&mut h, now)),
         vec![(22, RoundEnd::Reconciled)],
@@ -615,7 +615,7 @@ fn a_round_that_outlives_the_slow_threshold_is_reported_once_and_runs_on() {
         "nobody is resolved by it"
     );
     // the round still completes and resolves its waiter
-    h.round_done(call, RoundResult::Done(0));
+    h.round_done(Instant::now(), call, RoundResult::Done(0));
     assert_eq!(
         resolutions(&flush(&mut h, t0 + slow * 6)),
         vec![(1, RoundEnd::Reconciled)]
@@ -645,7 +645,11 @@ fn a_wait_for_a_round_ends_typed() {
     let [call] = rounds_started(&flush(&mut h, now))[..] else {
         panic!("one round");
     };
-    h.round_done(call, RoundResult::Failed(RoundFailure::NoContactCard));
+    h.round_done(
+        Instant::now(),
+        call,
+        RoundResult::Failed(RoundFailure::NoContactCard),
+    );
     assert_eq!(
         resolutions(&flush(&mut h, now)),
         vec![(2, RoundEnd::Failed(RoundFailure::NoContactCard))]
@@ -702,7 +706,7 @@ fn law_10_draining_ends_when_nothing_is_in_flight_and_says_so_once() {
         !h.drained(),
         "the round, the dial and the machine are still out"
     );
-    h.round_done(call, RoundResult::Cancelled);
+    h.round_done(Instant::now(), call, RoundResult::Cancelled);
     h.dialed(now, dial, false);
     h.undemand(1);
     assert!(
@@ -1178,7 +1182,7 @@ fn law_14_a_round_in_flight_is_run_again_when_one_of_two_connections_ends() {
     );
 
     // the stop is reported: a round runs in its place for everyone who waited, nobody resolved
-    h.round_done(first, RoundResult::Cancelled);
+    h.round_done(Instant::now(), first, RoundResult::Cancelled);
     let out = flush(&mut h, now);
     let second = out
         .iter()
@@ -1192,7 +1196,7 @@ fn law_14_a_round_in_flight_is_run_again_when_one_of_two_connections_ends() {
             .any(|c| matches!(c, Command::RoundResolved { .. })),
         "{out:?}"
     );
-    h.round_done(second, RoundResult::Done(0));
+    h.round_done(Instant::now(), second, RoundResult::Done(0));
     let out = flush(&mut h, now);
     for waiter in [10, 11] {
         assert!(
@@ -1234,4 +1238,129 @@ fn law_14_a_round_is_not_run_again_for_a_connection_that_was_not_standing_or_was
         "{out:?}"
     );
     assert!(!out.iter().any(|c| matches!(c, Command::StartRound { .. })));
+}
+
+/// Law 9c. A round that failed is run again by the Hub on a backoff, with nobody waiting: the
+/// notification that the failed round swallowed is not lost. The delay is the session backoff,
+/// doubled by each failure in a row and capped, and a round that reconciles resets it. A
+/// notification that arrives meanwhile starts the round at once (it is fresh news), and a failure
+/// then counts toward the next delay all the same.
+#[test]
+fn law_9c_a_failed_round_is_retried_on_a_growing_backoff_without_a_waiter() {
+    let t0 = Instant::now();
+    let base = Config::default().sessions.backoff;
+    let max = Config::default().sessions.max_backoff;
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.keyhive_wanted(&1, &0, None);
+    let [mut call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    // a notification during the round, and then the round fails: only the retry answers it
+    h.keyhive_wanted(&1, &0, None);
+    let mut at = t0;
+    let mut delay = base;
+    for _ in 0..12 {
+        h.round_done(at, call, RoundResult::Failed(RoundFailure::PeerFailed));
+        // armed at the flush after the failure
+        assert!(rounds_started(&flush(&mut h, at)).is_empty());
+        assert_eq!(h.rounds_next_due(), Some(at + delay));
+        // not before it is due
+        assert!(rounds_started(&flush(&mut h, at + delay - Duration::from_millis(1))).is_empty());
+        at += delay;
+        let [next] = rounds_started(&flush(&mut h, at))[..] else {
+            panic!("the retry starts one round at {delay:?}");
+        };
+        call = next;
+        delay = (delay * 2).min(max);
+    }
+    assert_eq!(delay, max, "the delay reached its cap");
+    // a round that reconciles resets the backoff
+    h.round_done(at, call, RoundResult::Done(0));
+    assert!(rounds_started(&flush(&mut h, at)).is_empty());
+    assert_eq!(h.rounds_next_due(), None);
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, at))[..] else {
+        panic!("one round");
+    };
+    h.round_done(at, call, RoundResult::Failed(RoundFailure::PeerFailed));
+    flush(&mut h, at);
+    assert_eq!(h.rounds_next_due(), Some(at + base));
+    // a waiter does not wait out the backoff (nor does a notification)
+    h.keyhive_wanted(&1, &0, Some(7));
+    let [call] = rounds_started(&flush(&mut h, at))[..] else {
+        panic!("the waiter starts a round");
+    };
+    assert_eq!(h.rounds_next_due(), Some(at + base));
+    h.round_done(at, call, RoundResult::Failed(RoundFailure::PeerFailed));
+    assert_eq!(
+        resolutions(&flush(&mut h, at)),
+        vec![(7, RoundEnd::Failed(RoundFailure::PeerFailed))]
+    );
+    // the retry task stood meanwhile, so the failure of the waiter's round does not reset it
+    assert_eq!(h.rounds_next_due(), Some(at + base));
+    // and a round that reconciles drops it
+    h.keyhive_wanted(&1, &0, Some(8));
+    let [call] = rounds_started(&flush(&mut h, at))[..] else {
+        panic!("the waiter starts a round");
+    };
+    h.round_done(at, call, RoundResult::Done(0));
+    flush(&mut h, at);
+    assert_eq!(h.rounds_next_due(), None);
+}
+
+/// A retry pending when the peer's last connection ends, or the Hub drains, starts nothing.
+#[test]
+fn a_pending_retry_does_not_outlive_the_connection_or_the_hub() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    for peer in [1, 2] {
+        h.peer_connected(peer, 0, 1);
+        h.keyhive_wanted(&peer, &0, None);
+    }
+    let calls = rounds_started(&flush(&mut h, t0));
+    for call in calls {
+        h.round_done(t0, call, RoundResult::Failed(RoundFailure::PeerFailed));
+    }
+    flush(&mut h, t0);
+    assert!(h.rounds_next_due().is_some());
+    h.peer_disconnected(&1, &0, 1);
+    h.drain();
+    let later = t0 + Duration::from_secs(3600);
+    assert!(rounds_started(&flush(&mut h, later)).is_empty());
+    assert_eq!(h.rounds_next_due(), None);
+}
+
+/// A round that failed for want of the peer's contact card is not retried on a backoff, since no
+/// backoff supplies a card; the card's receipt (a notification of the peer) starts the round. A
+/// retry task that an earlier failure left is dropped with it.
+#[test]
+fn a_round_with_no_contact_card_waits_for_the_card_and_not_for_a_backoff() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    flush(&mut h, t0);
+    assert_eq!(h.retries.next_due(), None, "no retry is owed");
+    assert!(rounds_started(&flush(&mut h, t0 + Duration::from_secs(3600))).is_empty());
+
+    // the card arrives
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0 + Duration::from_secs(3600)))[..] else {
+        panic!("the card starts the round");
+    };
+
+    // a failure that left a retry task behind, and then a missing card: the task goes
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::PeerFailed));
+    assert!(h.retries.next_due().is_some());
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    assert_eq!(h.retries.next_due(), None);
 }

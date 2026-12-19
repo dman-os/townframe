@@ -2,7 +2,7 @@
 //! and drop laws in the [part store's docs](crate::part_store)).
 
 use super::*;
-use crate::part_store::Generation;
+use big_automata_rpc_core::part::Generation;
 
 /// Drop laws 1 and 2: a dropped part is gone, with its tombstones and pending memberships, and
 /// the drop stamps nothing; its objects stay, and the ones it held alone are part-less; other

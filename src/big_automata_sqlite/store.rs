@@ -1,7 +1,6 @@
 //! The store handle, its write transaction, and the trait impls that delegate to `write.rs`,
 //! `read.rs`, `serve.rs` and `log.rs`.
 
-use big_automata::BuckLevel;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::long_poll::LongPollHub;
@@ -14,20 +13,21 @@ use big_automata::part_store::LogInterest;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::ObjState;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
-use big_automata::part_store::PartSummary;
-use big_automata::part_store::PayloadDigest;
 use big_automata::part_store::PolicyChange;
-use big_automata::part_store::bucket_summary::BucketSummary;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevWatch;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
 use tokio::sync::watch;
 
 use crate::access::SqliteAccessRows;

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use big_automata::PeerKey;
+use big_automata_rpc_core::PeerKey;
 use future_form::Sendable;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::id::SedimentreeId;

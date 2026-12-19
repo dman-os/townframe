@@ -8,10 +8,10 @@ use crate::interlude::*;
 use crate::part_store::LeafEntry;
 use crate::part_store::LeafPage;
 use crate::part_store::LogKey;
-use crate::part_store::bucket_summary::BucketMemberKind;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::part_store::bucket_summary::BucketSummaryState;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
 
 /// The deepest bucket indices a bucket covers, as a half-open range (the last bucket's end is
 /// past `u16::MAX`).

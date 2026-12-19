@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// `x/big-automata-web.ts` builds the wasm32 host and the native peer (`big_automata_iroh`'s
+// `x/big-automata-web.ts` builds the wasm32 host and the native peer (`big_automata_rpc`'s
 // `web_fixture` example: an in-process relay and a node behind it), starts the peer, and serves
 // the page with the peer's address as `/fixture.json`. The first start includes a cold wasm32
 // build.

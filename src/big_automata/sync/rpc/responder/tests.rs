@@ -8,11 +8,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use super::*;
-use crate::fingerprint::FingerprintSeed;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::ObjState;
-use crate::part_store::PartSummary;
 use crate::part_store::laws::grant;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
@@ -22,8 +20,10 @@ use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::rev::Limits;
-use crate::rev::Rev;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::PartSummary;
 
 mod budget;
 mod differential;

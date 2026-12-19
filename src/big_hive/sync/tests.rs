@@ -3,7 +3,7 @@
 //! subduction pull.
 //!
 //! Hive A serves its part store through the real responders (called in process, as
-//! `big_automata_iroh` binds them) and its sedimentrees through a subduction node; hive B runs a
+//! `big_automata_rpc` binds them) and its sedimentrees through a subduction node; hive B runs a
 //! `PeerDriver` against A's responders and a subduction node
 //! whose `Storage` and `MinimizedTreeStore` are B's own `SedimentreeStore`. The two subduction
 //! nodes are connected by subduction's in-process `ChannelTransport`. Membership is B's own: the
@@ -17,8 +17,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use big_automata::ObjKey;
-use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::ObjJob;
@@ -28,15 +26,17 @@ use big_automata::driver::RouteUpdate;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata::long_poll::RuntimeTimer;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreServe as _;
 use big_automata::part_store::PartStoreWrite;
-use big_automata::part_store::PartSummary;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::PeerCursor;
 use big_automata::sync::rpc::in_process::InProcessClient;
 use big_automata::sync::rpc::in_process::InProcessServer;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartSummary;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
@@ -89,7 +89,7 @@ use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
 use crate::executor::suite::file_db;
 use crate::executor::suite::frontier_obj;
-use big_automata::PartKey;
+use big_automata_rpc_core::PartKey;
 
 use crate::HivePartStore;
 use crate::declared::PartitionState;

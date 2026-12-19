@@ -12,6 +12,7 @@ impl<O> Document<O> {
     pub fn flush(&mut self, now: Instant, out: &mut Vec<Command<O>>) {
         self.read_clock(now);
         self.pump();
+        self.refuse_unserved_tries();
         self.start_cover();
         self.start_audit();
         self.tick_idle(now);
@@ -174,8 +175,8 @@ impl<O> Document<O> {
 
     /// Unreadable: nothing waiting can ever be served, so it is refused.
     fn refuse_waiting(&mut self) {
-        for (ticket, _, _) in std::mem::take(&mut self.reads) {
-            self.reply(ticket, Err(Rejected::Unreadable));
+        for asked in std::mem::take(&mut self.reads) {
+            self.reply(asked.ticket, Err(Rejected::Unreadable));
         }
         for queued in std::mem::take(&mut self.queue) {
             match queued {
@@ -266,14 +267,48 @@ impl<O> Document<O> {
         if held && !matches!(self.writes, Writes::Idle) {
             return;
         }
-        let Phase::Live(live) = &self.phase else {
+        let Phase::Live(live) = &mut self.phase else {
             unreachable!("reads are served from a live document");
         };
-        for (ticket, _, op) in std::mem::take(&mut self.reads) {
-            self.pending.push(Command::Reply {
-                ticket,
-                result: Ok(op(&live.doc)),
-            });
+        for Asked { ticket, read, .. } in std::mem::take(&mut self.reads) {
+            let result = match read {
+                Read::Doc(op) => Ok(op(&live.doc)),
+                Read::At { heads, op } => {
+                    let unheld: Vec<ChangeHash> = heads
+                        .iter()
+                        .filter(|head| live.doc.get_change_meta_by_hash(head).is_none())
+                        .copied()
+                        .collect();
+                    if unheld.is_empty() {
+                        Ok(read_at(&mut live.doc, &heads, op))
+                    } else {
+                        Err(Rejected::UnknownHeads(unheld))
+                    }
+                }
+            };
+            self.pending.push(Command::Reply { ticket, result });
+        }
+    }
+
+    /// The reads that do not wait and were not served by this flush's pump: the document is not
+    /// readable now, so they are refused with the state it is in. (A read that waits is
+    /// served by a later flush; one that does not would have held the caller on a hydration or a
+    /// write, which is the point of asking without waiting.)
+    fn refuse_unserved_tries(&mut self) {
+        if self.reads.iter().all(|asked| asked.wait) {
+            return;
+        }
+        let why = match &self.phase {
+            Phase::Cold | Phase::Hydrating { .. } => NotYet::Hydrating,
+            Phase::Parked { .. } => NotYet::Parked,
+            Phase::Live(_) => NotYet::Writing,
+        };
+        let (waiting, tries): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.reads)
+            .into_iter()
+            .partition(|asked| asked.wait);
+        self.reads = waiting;
+        for asked in tries {
+            self.reply(asked.ticket, Err(Rejected::NotYet(why)));
         }
     }
 
@@ -763,4 +798,25 @@ pub(crate) fn drafts_of(history: &Automerge, depth: fn(CommitId) -> Depth) -> Ve
         drafts.push(fragmenting.draft(&replay, hash, bytes));
     }
     drafts
+}
+
+/// Run `op` over `doc` as of `heads` and roll the transaction back, whatever `op` did. See
+/// [`ReadAtOp`] on why the live document may be lent mutably for it.
+fn read_at<O>(doc: &mut Automerge, heads: &[ChangeHash], op: ReadAtOp<O>) -> O {
+    let mut wanted = heads.to_vec();
+    wanted.sort();
+    wanted.dedup();
+    let mut current = doc.get_heads();
+    current.sort();
+    // At the current heads a plain transaction reads the same, and automerge answers a
+    // transaction scoped to a clock with slower reads (as for a write at heads).
+    let mut tx = if wanted == current {
+        doc.transaction()
+    } else {
+        doc.transaction_at(PatchLog::null(), heads)
+            .expect("a null patch log matches any document")
+    };
+    let out = op(&mut tx);
+    tx.rollback();
+    out
 }

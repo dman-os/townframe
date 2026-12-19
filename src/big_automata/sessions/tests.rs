@@ -383,8 +383,8 @@ fn law_2_on_demand_only_after_our_own_session_is_refused_one_at_a_time() {
 /// public keys, which is the shape `big_blobs` has.
 #[test]
 fn instantiated_for_blob_hashes_and_public_keys() {
-    use crate::ByteKey;
-    use crate::PeerKey;
+    use big_automata_rpc_core::ByteKey;
+    use big_automata_rpc_core::PeerKey;
 
     let now = Instant::now();
     let hash = ByteKey::new(&[7u8; 32]);

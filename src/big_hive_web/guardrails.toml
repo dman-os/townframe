@@ -3,6 +3,7 @@ role = "application"
 dependency_reason = "The browser host of big_hive's storage: opens sqlite_rs's browser databases, migrates them to the schema of the hive's stores (big_hive, keyline_sqlite, keyhive_sqlite, big_automata_sqlite) and runs their reads and writes in a page, and (through big_hive_iroh) syncs a hive's documents and ephemeral messages with peers over a relay-only iroh endpoint."
 allowed_dependencies = [
     "big_automata",
+    "big_automata_rpc_core",
     "big_automata_sqlite",
     "big_hive",
     "big_hive_iroh",
@@ -14,3 +15,21 @@ allow_external_api_types = false
 
 # The page only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/big_hive_web/embedder.rs"
+symbol = "module::secrets"
+ceiling = 3
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/big_hive_web/host.rs"
+symbol = "module::run"
+ceiling = 7
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"

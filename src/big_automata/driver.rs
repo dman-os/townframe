@@ -88,8 +88,8 @@
 //! adds: law tests (`tests`) over an in-process transport and a scripted backend on a paused
 //! clock (outcomes reported once, cancel reports `Cancelled`, cursor writes ordered, reconnect
 //! re-adds routes with their cursors, a subscriber never misses an edge, waiters resolve or
-//! report removal), and an end-to-end run over `big_automata_iroh` natively. A browser run
-//! is not part of this crate's tests: see `big_automata_iroh`.
+//! report removal), and an end-to-end run over `big_hive_iroh` natively. A browser run
+//! is not part of this crate's tests: see `big_hive_iroh`.
 
 use crate::interlude::*;
 

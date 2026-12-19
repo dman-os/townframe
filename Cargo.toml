@@ -18,8 +18,9 @@ members = [
   "./src/big_ndk_testing/",
   "./src/big_blobs/",
   "./src/big_blobs_core/",
+  "./src/big_automata_rpc_core/",
   "./src/big_automata/",
-  "./src/big_automata_iroh/",
+  "./src/big_automata_rpc/",
   "./src/big_automata_sqlite/",
   "./src/big_automata_web/",
   "./src/big_hive_web/",
@@ -138,6 +139,14 @@ service_client_core_rs = { path = "./src/service_client_core_rs", default-featur
 service_client_native_rs = { path = "./src/service_client_native_rs", default-features = false }
 service_client_iroh_rs = { path = "./src/service_client_iroh_rs", default-features = false }
 service_utils_rs = { path = "./src/service_utils_rs", default-features = false }
+big_automata = { path = "./src/big_automata", default-features = false }
+big_automata_rpc = { path = "./src/big_automata_rpc", default-features = false }
+big_automata_rpc_core = { path = "./src/big_automata_rpc_core", default-features = false }
+big_automata_sqlite = { path = "./src/big_automata_sqlite", default-features = false }
+big_hive = { path = "./src/big_hive", default-features = false }
+big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
+keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
+keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
@@ -389,7 +398,7 @@ shadow-rs = { version = "2", default-features = false }
 # 
 # networks
 iroh = "1"
-# the in-process relay of the browser e2e fixture (`big_automata_iroh`'s `web_fixture` example)
+# the in-process relay of the browser e2e fixture (`big_hive_iroh`'s `web_fixture` example)
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
