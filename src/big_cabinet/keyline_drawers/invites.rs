@@ -620,9 +620,11 @@ pub(super) async fn invite_demands(drawers: &KeylineDrawers) -> Result<Vec<Deman
         if addresses.is_empty() {
             continue;
         }
-        if let Some(bid_device) = attempt.bid_device
+        if attempt.bid_device.is_some()
+            && !attempt.bid_node_card.is_empty()
             && let Ok(card) = decode_b64url(&attempt.bid_node_card)
         {
+            let bid_device = attempt.bid_device.expect("checked above");
             demands.push(Demand {
                 id: format!("invite-submit:{}", attempt.group),
                 local: GroupKey(Identifier::from(bid_device).to_bytes()),
@@ -633,7 +635,11 @@ pub(super) async fn invite_demands(drawers: &KeylineDrawers) -> Result<Vec<Deman
                 expires_at: attempt.expires_at,
             });
         }
-        if let Ok(card) = decode_b64url(&attempt.collect_card) {
+        // An invite issued before collection named no target-standing principal, and its
+        // attempts stored no card: nothing to collect with, so no demand.
+        if !attempt.collect_card.is_empty()
+            && let Ok(card) = decode_b64url(&attempt.collect_card)
+        {
             demands.push(Demand {
                 id: format!("invite-collect:{}", attempt.group),
                 local: GroupKey(Identifier::from(attempt.device).to_bytes()),

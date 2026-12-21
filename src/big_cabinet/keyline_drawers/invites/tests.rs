@@ -123,6 +123,18 @@ fn id_of(group: GroupKey) -> Identifier {
     Identifier::from_bytes(group.0).unwrap()
 }
 
+/// The reasons `drawers` currently owes a dial for, sorted, as the follow driver derives them.
+async fn owed_demand_ids(drawers: &KeylineDrawers) -> Vec<String> {
+    let mut ids: Vec<String> = super::invite_demands(drawers)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|demand| demand.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
 async fn assert_zero_target_invite_edges(
     alice: &Site,
     target: &DrawerRef,
@@ -1333,6 +1345,21 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let bob_unbound_device = attempt.device;
     bob.endpoint.unserve(bob_unbound_device).await;
 
+    // Before any admission the bidder owes exactly the two demands its persisted attempt
+    // justifies: resubmit the bid and collect a grant from the bid destination.
+    let owed = owed_demand_ids(&bob.drawers).await;
+    assert_eq!(
+        owed,
+        vec![
+            format!("invite-collect:{}", bob_bid.offered_group),
+            format!("invite-submit:{}", bob_bid.offered_group),
+        ]
+    );
+    assert!(
+        owed_demand_ids(&carol.drawers).await.is_empty(),
+        "a link holder without a bid owes no dial"
+    );
+
     alice
         .drawers
         .manage_invite(
@@ -1348,6 +1375,18 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     // The manager takes no further action: its follow driver and Dialer stop, while its endpoint
     // keeps serving the target realm device named as the collection contact.
     alice.stop_follow().await;
+
+    // The committed decision alone makes the manager owe delivery to the offered `D''`.
+    let owed = owed_demand_ids(&alice.drawers).await;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert!(
+        owed[0].starts_with(&format!(
+            "invite-deliver:{}:{}:",
+            target.drawer, issued.invite_drawer.drawer
+        )) && owed[0].ends_with(&bob_bid.invite_realm.drawer.to_string()),
+        "{}",
+        owed[0]
+    );
 
     assert_zero_target_invite_edges(&alice, &target, issued.invite_drawer.drawer).await;
     let listed = alice.drawers.list_invites(target.clone()).await.unwrap();
@@ -1389,6 +1428,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             })
     })
     .await;
+    // Binding retires the attempt, and with it every demand it justified.
+    assert!(
+        owed_demand_ids(&bob.drawers).await.is_empty(),
+        "a bound participant owes no further invite dial"
+    );
 
     let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
     until("bob receives and lists the placeholder profile", || async {

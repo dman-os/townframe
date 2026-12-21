@@ -48,6 +48,8 @@ pub(super) enum Topology {
     /// Node 0 dials node 1, which dials node 2: the ends reach each other only through the
     /// middle node.
     Line,
+    /// Node 0 dials every other node; the others meet each other only through it.
+    Star,
     /// Every pair, the lower index dialing.
     Mesh,
 }
@@ -63,6 +65,7 @@ impl Topology {
                 assert_eq!(nodes, 3, "a line is three nodes");
                 vec![(0, 1), (1, 2)]
             }
+            Self::Star => (1..nodes).map(|to| (0, to)).collect(),
             Self::Mesh => (0..nodes)
                 .flat_map(|from| (from + 1..nodes).map(move |to| (from, to)))
                 .collect(),
@@ -214,6 +217,9 @@ pub(super) struct Cluster {
     drawer_realms: std::sync::Mutex<BTreeMap<DrawerId, BTreeSet<usize>>>,
     nicknames: Nicknames,
     commands: AtomicU64,
+    /// The port the first node binds; node `i` binds `ports + i`, so a node keeps its address
+    /// across a restart and an invite issued before one still names its issuer.
+    ports: u16,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
     /// permit and the next wait returns at once: a change between a check and the wait is not lost.
     wake: Arc<tokio::sync::Notify>,
@@ -235,6 +241,7 @@ impl Cluster {
             drawer_realms: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
+            ports: network::free_port(),
             wake: Arc::default(),
             _directory: directory,
             runtime,
@@ -260,7 +267,7 @@ impl Cluster {
         let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
-        cfg.peers = network::peers();
+        cfg.peers = network::peers(self.ports.saturating_add(u16::try_from(index).unwrap()));
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
             &Identifier::from(node.core.contact_card().await.id()),
@@ -318,6 +325,11 @@ impl Cluster {
             .as_ref()
             .unwrap_or_else(|| panic!("{} is stopped", self.members[index].nickname))
             .node
+    }
+
+    /// Node `index`'s name, for a failure across interleaved logs.
+    pub(super) fn nickname(&self, index: usize) -> &'static str {
+        self.members[index].nickname
     }
 
     /// The directory node `index` keeps all of its durable state in.
@@ -408,7 +420,7 @@ impl Cluster {
 
     /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
     /// presented as the operator.
-    async fn drawer_capability(
+    pub(super) async fn drawer_capability(
         &self,
         index: usize,
         drawer: DrawerId,

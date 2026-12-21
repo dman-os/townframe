@@ -115,4 +115,13 @@ destination after the issuer's follower has stopped.
   during admission, the manager's follower stops while its endpoint keeps serving the collection
   contact, then the bidder re-serves, explicitly collects, binds the commitment, receives/edits the
   profile and appears listed. A second opened link holder sees no attempt, target drawer, profile or
-  target standing; the target/invite zero-edge invariant is asserted after admission.
+  target standing; the target/invite zero-edge invariant is asserted after admission. The same test
+  pins the derived demand set (bidder: `invite-submit` + `invite-collect`; manager after the
+  decision: one `invite-deliver`; bound participant or bare link holder: none).
+- Real Iroh, `big_node::e2e::invites`: `a_bid_made_while_the_issuer_is_offline_is_delivered_after_both_nodes_restart`
+  submits a bid from the already-held invite document with the issuer stopped, restarts both nodes
+  with no harness link, and lets the Dialer's `invite-submit` reach the issuer at the address the
+  invite named; admission, delivery, binding and two-way note sync follow. The arena binds a fixed
+  loopback port per node so a stored address survives a restart. `a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused`
+  runs issue/list/admit through the `Drawers` host API as a non-owner member manager, with the
+  editor and the Relay refused `Denied`.
