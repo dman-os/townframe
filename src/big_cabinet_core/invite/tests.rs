@@ -358,6 +358,7 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
 #[cfg(feature = "schemars")]
 mod declaration {
     use super::*;
+    use crate::anchoring::AnchorService;
     use crate::datum::Bundle;
     use crate::datum::CompiledSchema;
     use crate::datum::Declaration;
@@ -403,6 +404,7 @@ mod declaration {
             Declaration::of::<InviteRecord>().expect("invite record declaration"),
             Declaration::of::<InviteAdmission>().expect("invite admission declaration"),
             Declaration::of::<Profile>().expect("profile declaration"),
+            Declaration::of::<AnchorService>().expect("anchor service declaration"),
         ])
     }
 
@@ -461,6 +463,23 @@ mod declaration {
         let decoded: T = serde_json::from_value(map.into()).unwrap();
         assert_eq!(&decoded, value);
         decoded
+    }
+
+    #[test]
+    fn anchoring_service_lexicon_and_open_round_trip() {
+        let compiled = admit_all(&full_core_universe());
+        let service = AnchorService {
+            drawer: group(1),
+            proxy: group(2),
+            device_card: encode_b64url(b"device"),
+            routes: vec!["dnode:iroh:first".into()],
+            service: "ciphertext".into(),
+            expires_at_ms: 123,
+            extra: [("future".into(), json!({"v":1}))].into(),
+        };
+        let decoded =
+            round_trip_through_automerge(&compiled[AnchorService::ID], AnchorService::ID, &service);
+        assert_eq!(decoded.extra, service.extra);
     }
 
     #[test]
