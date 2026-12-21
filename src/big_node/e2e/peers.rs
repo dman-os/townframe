@@ -199,11 +199,31 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     }
 
     let dialed_peer = peers.connected().await.unwrap()[0];
+    let outgoing = peers.live_pairs();
+    let accepted = dialed_peers.live_pairs();
+    let ((local, remote), (direction, first)) = outgoing
+        .borrow()
+        .iter()
+        .next()
+        .map(|(pair, value)| (*pair, value.clone()))
+        .unwrap();
+    assert_eq!(remote, dialed_peer);
+    assert_eq!(direction, big_node_core::peers::Direction::Outgoing);
+    assert_eq!(
+        accepted.borrow()[&(remote, local)].0,
+        big_node_core::peers::Direction::Incoming
+    );
     shutdown(dialed, dialed_stop).await;
+    assert!(accepted.borrow().is_empty());
     peers.wait_disconnected(&dialed_peer).await;
+    assert!(outgoing.borrow().is_empty());
+    // The initial snapshot may have already contained the first dial, leaving its
+    // Connected broadcast unread. Only observe events after the acknowledged loss.
+    let mut events = peers.subscribe();
     let (again, again_stop) = node(166, dialed_secrets, &runtime, pinned()).await;
     let (peer, _) = connected(&mut events).await;
     assert_eq!(peer, dialed_peer);
+    assert_ne!(first, outgoing.borrow()[&(local, remote)].1);
     shutdown(again, again_stop).await;
     shutdown(dialer, dialer_stop).await;
 }

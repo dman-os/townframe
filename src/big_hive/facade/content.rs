@@ -305,6 +305,7 @@ type ObjectRoutes = BTreeMap<[u8; 32], BTreeMap<ObjKey, BTreeSet<Subject>>>;
 
 /// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
+    pub(super) selection: crate::sync::selection::Selection,
     sync: SyncOf<D>,
     parts: HivePartStore<D>,
     clock: Clock,
@@ -357,6 +358,7 @@ impl<D: SqliteDb> Content<D> {
         ours: PartKey,
         keyhive: Handle,
         hub: HubHandle<super::Output, PeerId, PeerId>,
+        selection: crate::sync::selection::Selection,
         backoff: Backoff,
     ) -> Self {
         let sessions: SessionOf = Box::new(move |peer: &PeerKey| {
@@ -377,6 +379,7 @@ impl<D: SqliteDb> Content<D> {
             PeerKey::new(us.as_bytes()),
         );
         Self {
+            selection,
             sync,
             parts,
             clock,
@@ -580,6 +583,37 @@ impl<D: SqliteDb> Drivers<D> {
             .await;
     }
 
+    /// Replace one restricted connection's exact document set. An old connection must not
+    /// release (or authorize) its replacement's work. Apply the storage gate before routing.
+    pub(super) async fn select(
+        &self,
+        peer: PeerId,
+        id: SessionId,
+        docs: BTreeSet<[u8; 32]>,
+    ) -> bool {
+        let Some((current, driver)) = self
+            .peers
+            .get(peer.as_bytes())
+            .and_then(|links| links.driver.as_ref())
+        else {
+            return false;
+        };
+        if *current != id || !self.content.selection.restricted() {
+            return false;
+        }
+        let old = self.content.selection.replace(peer, docs.clone());
+        if old != docs {
+            driver
+                .update_routes(RouteUpdate {
+                    added_objects: docs.difference(&old).map(|doc| ObjKey::new(doc)).collect(),
+                    removed_objects: old.difference(&docs).map(|doc| ObjKey::new(doc)).collect(),
+                    ..RouteUpdate::default()
+                })
+                .await;
+        }
+        true
+    }
+
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
     /// cursors are one row per part, and two drivers would race on it.
     async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
@@ -603,6 +637,11 @@ impl<D: SqliteDb> Drivers<D> {
         );
         self.loops.spawn(run);
         driver.connect(Rpc(rpc));
+        // Every new connection starts closed, including a surviving link promoted after loss.
+        if content.selection.restricted() {
+            content.selection.replace(peer, BTreeSet::new());
+            return driver;
+        }
         let mut added_parts = vec![content.ours.clone()];
         added_parts.extend(
             self.extra
@@ -700,6 +739,9 @@ impl<D: SqliteDb> Drivers<D> {
             self.peers.remove(peer.as_bytes());
         }
         if let Some((_, driver)) = ended {
+            if self.content.selection.restricted() {
+                self.content.selection.replace(peer, BTreeSet::new());
+            }
             driver.disconnect();
         }
         if let Some((held, rpc)) = survivor {

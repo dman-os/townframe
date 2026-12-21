@@ -273,6 +273,63 @@ pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
     dial(a, i, b, j, ours, theirs).await;
 }
 
+#[tokio::test]
+async fn controlled_realm_starts_with_no_content_routes() {
+    use subduction_core::connection::test_utils::ChannelTransport;
+    let (writer, mut host) = (Site::open(&[162]).await, Site::open(&[163]).await);
+    host.nodes[0].restrict_replication();
+    writer.hive.index_group_parts(&[host.id(0)]).await;
+    writer.take(0, host.nodes[0].contact_card()).await;
+    let descriptor = writer.create(0).await;
+    let note = writer.create(0).await;
+    for doc in [note, descriptor] {
+        writer.write(0, doc, "before").await;
+        writer.grant(0, doc, host.id(0), Power::Read).await;
+    }
+    let (a, b) = ChannelTransport::pair();
+    let (outgoing, incoming) = connect(&writer, 0, &host, 0, a, b).await;
+    assert!(!writer.nodes[0].select_replication(&outgoing, &[]).await);
+    assert!(host.nodes[0].select_replication(&incoming, &[]).await);
+    until("grant arrived", async || {
+        host.hive.agent_access_on(host.id(0), note.into()).await == Some(Power::Read)
+    })
+    .await;
+    let _lease = host
+        .hive
+        .interest(host.who[0], crate::Subject::Document(note))
+        .await
+        .unwrap();
+    assert!(
+        host.nodes[0]
+            .select_replication(&incoming, &[descriptor])
+            .await
+    );
+    until("bootstrap descriptor", async || {
+        host.reads(descriptor, "before").await
+    })
+    .await;
+    let routes = || host.hive.object_routes(host.who[0], writer.id(0));
+    assert_eq!(
+        routes(),
+        [big_automata_rpc_core::ObjKey::new(
+            &keyhive_crypto::identifier::Identifier::from(descriptor).to_bytes()
+        )]
+    );
+    assert!(!host.reads(note, "before").await);
+    assert!(host.nodes[0].select_replication(&incoming, &[note]).await);
+    until("note after activation", async || {
+        host.reads(note, "before").await
+    })
+    .await;
+    assert!(host.nodes[0].select_replication(&incoming, &[]).await);
+    assert!(routes().is_empty());
+    host.nodes[0].close_connection(&incoming).await;
+    assert!(!host.nodes[0].select_replication(&incoming, &[note]).await);
+    drop(_lease);
+    host.shutdown().await;
+    writer.shutdown().await;
+}
+
 /// Only the dialer has a card (as when opening a drawer invite). The acceptor must learn the
 /// dialer from the wire. Even if the acceptor's round delivers the grant, the dialer's first
 /// automatic round must not strand the next caller behind an answer that will never come.
