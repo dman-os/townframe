@@ -21,6 +21,8 @@ big_cabinet = { workspace = true }
 big_cartridges_core = { workspace = true }
 clay_node = { workspace = true }
 daytxt_core = { workspace = true }
+# The kinds of stored data the shell writes, registered on the node it boots.
+daytxt_views = { workspace = true, features = ["registration"] }
 dioxus = { workspace = true }
 dioxus-native = { workspace = true, optional = true }
 dioxus-desktop = { workspace = true, optional = true }
@@ -52,4 +54,11 @@ blitz = ["dep:dioxus-native"]
 wry = ["dep:dioxus-desktop"]
 
 [dev-dependencies]
+#
+# internal
+big_cabinet_core = { workspace = true }
+
+#
+# misc
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }

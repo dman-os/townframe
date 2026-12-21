@@ -1945,6 +1945,7 @@ dependencies = [
  "big_nodule_rt",
  "clay_node",
  "console_error_panic_hook",
+ "daytxt_views",
  "futures",
  "getrandom 0.4.3",
  "http",
@@ -4446,6 +4447,7 @@ name = "daytxt_native"
 version = "0.1.0"
 dependencies = [
  "big_cabinet",
+ "big_cabinet_core",
  "big_cartridges_core",
  "clay_dioxus_kit",
  "clay_docs",
@@ -4455,6 +4457,7 @@ dependencies = [
  "clay_node",
  "clay_store",
  "daytxt_core",
+ "daytxt_views",
  "dioxus",
  "dioxus-desktop",
  "dioxus-native",
@@ -4472,8 +4475,23 @@ dependencies = [
  "micro_toolbar_manifest",
  "serde_json",
  "sqlite_rs",
+ "tempfile",
  "tokio",
  "wasm_rt_wasmtime",
+]
+
+[[package]]
+name = "daytxt_views"
+version = "0.1.0"
+dependencies = [
+ "automerge",
+ "big_cabinet",
+ "big_cabinet_core",
+ "macros",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

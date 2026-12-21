@@ -227,7 +227,7 @@ async fn assemble(
             identity_seed,
             hive: Default::default(),
             sql: node_sql,
-            schemas: Arc::new(schemas()?),
+            schemas: Arc::new(SchemaRepo::open([daytxt_views::registration()])?),
             secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
             peers,
@@ -454,29 +454,4 @@ impl WebNode {
         });
         self.serving.push(abort);
     }
-}
-
-/// The datum type this test host registers so a page can write a document: a note with a string
-/// value. A real shell registers its own schemas.
-pub(crate) const NOTE: &str = "org.example.note";
-
-fn schemas() -> Res<SchemaRepo> {
-    Ok(SchemaRepo::open([
-        big_cabinet::SchemaRegistrationGroup::new(
-            None,
-            [big_cabinet::SchemaRegistration::new(
-                NOTE,
-                serde_json::json!({
-                    "lexicon": 1,
-                    "id": NOTE,
-                    "defs": {"main": {"type": "record", "key": "tid", "record": {
-                        "type": "object",
-                        "required": ["value"],
-                        "properties": {"value": {"type": "string"}}
-                    }}}
-                }),
-            )],
-            Vec::new(),
-        ),
-    ])?)
 }

@@ -406,7 +406,10 @@ async fn install_bundled(
                 }
                 big_cartridges_core::Permbind::Net(net) => {
                     let target = net.target().map_err(|error| {
-                        format!("{} declares an invalid network target: {}", files.origin, error.0)
+                        format!(
+                            "{} declares an invalid network target: {}",
+                            files.origin, error.0
+                        )
                     })?;
                     grants.push((GrantKey::Net(target), GrantBody::present()));
                 }
@@ -419,7 +422,12 @@ async fn install_bundled(
         grants.sort_by_key(|(grant, _)| *grant == GrantKey::UnstableDrawerSteward);
     }
     let cartridge = operator
-        .install_package(&files.manifest_json, files.component.clone(), permbinds, uses)
+        .install_package(
+            &files.manifest_json,
+            files.component.clone(),
+            permbinds,
+            uses,
+        )
         .await
         .map_err(|error| format!("installing {} on the node: {error:#}", files.origin))?;
     for (grant, value) in grants {
@@ -433,6 +441,15 @@ async fn install_bundled(
             .map_err(|error| format!("granting {} on the node: {error}", files.origin))?;
     }
     Ok(())
+}
+
+/// The datum kinds the hosted node boots with: the shell's own, which the browser host registers
+/// too. An installed cartridge brings its own kinds beside them.
+fn shell_schemas() -> Arc<big_cabinet::SchemaRepo> {
+    Arc::new(
+        big_cabinet::SchemaRepo::open([daytxt_views::registration()])
+            .expect("the shell's schemas compile"),
+    )
 }
 
 /// [`native_runtime`] on the node `host` describes: finds or becomes the holder of the node in
@@ -472,11 +489,7 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
             let mut node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
                 root: host.root.clone(),
                 bootstrap,
-                // Installed cartridges own their Lexicons; the shell registers none of its own.
-                schemas: Arc::new(
-                    big_cabinet::SchemaRepo::open(std::iter::empty())
-                        .expect("no registrations is a valid schema repo"),
-                ),
+                schemas: shell_schemas(),
                 installs: Vec::new(),
                 serve: host.serve,
             })
@@ -955,5 +968,147 @@ mod tests {
                 .micros()
                 .contains(&clay_mdk::MicroId::local("fixture"))
         );
+    }
+
+    /// The shell's query and both of its presentations, written together into one document on the
+    /// node this host boots, come back accepted and unchanged, and each presentation leads to the
+    /// query stored beside it.
+    #[tokio::test]
+    async fn the_node_stores_the_shells_query_and_presentations() {
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::DatumTag;
+        use big_cabinet_core::authority::Rights;
+        use big_cabinet_core::datum::DatumMember;
+        use big_cabinet_core::doc::At;
+        use big_cabinet_core::doc::DatumKinds;
+        use big_cabinet_core::doc::DatumRead;
+        use big_cabinet_core::doc::DocScope;
+        use big_cabinet_core::doc::MintDocCapability;
+        use big_cabinet_core::doc::ReadDatums;
+        use big_cabinet_core::doc::WriteDatums;
+        use big_cabinet_core::doc::WriteMode;
+        use big_cabinet_core::drawer::DrawerAccess;
+        use big_cabinet_core::drawer::service::CreateDrawer;
+        use big_cabinet_core::drawer::service::HostScope;
+        use big_cabinet_core::drawer::service::MintHostCapability;
+        use big_cabinet_core::drawer::service::PutDoc;
+        use big_cabinet_core::drawer::views::AddDoc;
+        use daytxt_views::Presentation;
+        use daytxt_views::Query;
+
+        let root = tempfile::tempdir().unwrap();
+        let node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
+            root: root.path().to_owned(),
+            bootstrap: Vec::new(),
+            schemas: shell_schemas(),
+            installs: Vec::new(),
+            serve: false,
+        })
+        .await
+        .unwrap();
+        let operator = node.operator();
+        let drawer = operator
+            .call(CreateDrawer {
+                capability: None,
+                accepts: None,
+            })
+            .await
+            .unwrap();
+        let writer = operator
+            .call(MintHostCapability {
+                capability: None,
+                subject: None,
+                rights: Rights::USE,
+                scope: HostScope {
+                    drawers: [(drawer.drawer, DrawerAccess::Write)].into(),
+                    ..HostScope::default()
+                },
+            })
+            .await
+            .unwrap();
+        let doc_id = operator
+            .call(PutDoc {
+                capability: writer.capability_id,
+                request: AddDoc {
+                    drawer: drawer.clone(),
+                    doc: None,
+                },
+            })
+            .await
+            .unwrap()
+            .doc;
+
+        let key = |text: &str| text.parse::<DatumKey>().unwrap();
+        let stored: std::collections::BTreeMap<DatumKey, serde_json::Value> = [
+            (key(Query::NOTES), serde_json::to_value(Query::notes())),
+            (
+                key(Presentation::LIST),
+                serde_json::to_value(Presentation::list()),
+            ),
+            (
+                key(Presentation::TILES),
+                serde_json::to_value(Presentation::tiles()),
+            ),
+        ]
+        .map(|(key, value)| (key, value.unwrap()))
+        .into();
+        let kinds = DatumKinds::Only(
+            [Query::ID, Presentation::ID]
+                .map(|id| DatumTag::new(id).unwrap())
+                .into(),
+        );
+        let docs = operator
+            .call(MintDocCapability {
+                capability: None,
+                subject: None,
+                rights: Rights::USE,
+                scope: DocScope {
+                    read: [(doc_id.clone(), kinds.clone())].into(),
+                    write: [(doc_id.clone(), kinds)].into(),
+                    ..DocScope::default()
+                },
+            })
+            .await
+            .unwrap();
+        operator
+            .call(WriteDatums {
+                capability: docs.capability_id,
+                command: None,
+                drawer: drawer.drawer,
+                doc_id: doc_id.clone(),
+                mode: WriteMode::AtCurrent,
+                set: stored.clone(),
+                remove: Default::default(),
+            })
+            .await
+            .unwrap();
+        let read = operator
+            .call(ReadDatums {
+                capability: docs.capability_id,
+                doc_id: doc_id.clone(),
+                at: At::Current,
+                datums: Some(stored.keys().cloned().collect()),
+                optimistic: false,
+            })
+            .await
+            .unwrap();
+        let accepted: std::collections::BTreeMap<_, _> = read
+            .datums
+            .into_iter()
+            .map(|(key, read)| match read {
+                DatumRead::Accepted { value, .. } => (key, value),
+                other => panic!("{key} is not accepted: {other:?}"),
+            })
+            .collect();
+        assert_eq!(accepted, stored);
+
+        for at in [Presentation::LIST, Presentation::TILES] {
+            let view: Presentation = serde_json::from_value(accepted[&key(at)].clone()).unwrap();
+            let query = view.resolve(&doc_id).unwrap().query;
+            assert_eq!(query.document().resolve(&doc_id), doc_id, "{at}");
+            let query: Query = serde_json::from_value(accepted[query.key()].clone()).unwrap();
+            query.lower(&drawer).unwrap();
+        }
+        node.stop().await.unwrap();
     }
 }

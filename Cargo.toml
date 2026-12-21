@@ -113,6 +113,7 @@ members = [
   "./src/clay_dioxus_kit",
   "./src/clay_dioxus_specimens",
   "./src/dioxus_storm",
+  "./src/daytxt_views",
   "./src/daytxt_core",
   "./src/daytxt_native",
   "./src/daytxt_web",
@@ -260,6 +261,7 @@ review_mock = { path = "./src/review_mock" }
 micro_sample = { path = "./src/micro_sample" }
 micro_counter = { path = "./src/micro_counter" }
 micro_counter_manifest = { path = "./src/micro_counter_manifest" }
+daytxt_views = { path = "./src/daytxt_views" }
 daytxt_core = { path = "./src/daytxt_core" }
 daytxt_native = { path = "./src/daytxt_native" }
 

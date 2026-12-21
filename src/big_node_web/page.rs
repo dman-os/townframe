@@ -23,6 +23,7 @@ use big_cabinet_core::DatumPin;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::At;
@@ -93,6 +94,7 @@ use big_node_core::GetNodeInfo;
 use big_node_core::NodeInfo;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NodulesProtocol;
+use daytxt_views::Note;
 use method_core::ByteBody;
 use method_core::Method;
 use serde_json::Value;
@@ -108,8 +110,6 @@ use service_core_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
-
-use crate::node::NOTE;
 
 const TEST_AUTHORITY: &str = "org.example.test";
 const TEST_ECHO: &str = "org.example.test.echo";
@@ -291,7 +291,7 @@ impl PortClients {
                 ..DocScope::default()
             })
             .await?;
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         let created = self
             .docs
             .call(
@@ -302,7 +302,7 @@ impl PortClients {
                     placement,
                     datums: BTreeMap::from([(
                         key.clone(),
-                        json!({"$type": NOTE, "value": "written by the page"}),
+                        json!({"$type": Note::ID, "value": "written by the page"}),
                     )]),
                 },
             )
@@ -1371,7 +1371,7 @@ impl PageClient {
             Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
             Err(error) => return Err(failure(error)),
         };
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         match self
             .0
             .docs
@@ -1381,7 +1381,7 @@ impl PageClient {
                     capability,
                     command: CommandId::try_from(command_id.to_owned()).map_err(failure)?,
                     placement,
-                    datums: BTreeMap::from([(key, json!({"$type": NOTE, "value": text}))]),
+                    datums: BTreeMap::from([(key, json!({"$type": Note::ID, "value": text}))]),
                 },
             )
             .await
@@ -1416,7 +1416,7 @@ impl PageClient {
             Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
             Err(error) => return Err(failure(error)),
         };
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         let read = match self
             .0
             .docs
