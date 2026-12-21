@@ -14,8 +14,12 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumKinds;
+use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::DocsError;
+use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::reference::DatumKey;
 use big_cabinet_core::reference::DatumPin;
@@ -44,11 +48,13 @@ use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_key;
 use big_cartridges_core::registry::version_pin;
+use futures::future::BoxFuture;
 use method_core::ByteBody;
 use method_core::Unary;
 use serde::Deserialize;
 use service_client_core_rs::Client;
 use service_client_core_rs::transport::RemoteXrpc;
+use service_client_core_rs::transport::Transport;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::Xrpc;
@@ -117,18 +123,43 @@ pub struct CartridgeAccess {
 /// The operator of the node a composition holds: [`crate::NodeComposition::operator`] or
 /// [`crate::RemoteComposition::operator`]. Cheap to clone; every clone is the same port.
 #[derive(Clone)]
-pub struct Operator(Client<Xrpc<Port>>);
+pub struct Operator {
+    /// The port as the generic XRPC client drives it: any method, and a future whose `Send` the
+    /// compiler cannot see.
+    calls: Client<Xrpc<Port>>,
+    /// The same port as the typed docs client drives it. It answers a `Send` future, which is
+    /// what a poll loop running beside the operator's own calls needs.
+    docs: Client<Transport<DocsProtocol>>,
+}
 
 impl Operator {
-    pub(crate) fn over(operator: Arc<dyn RemoteXrpc>) -> Self {
-        Self(Client::new(Xrpc(Port(operator))))
+    pub(crate) fn over(port: Arc<dyn RemoteXrpc>) -> Self {
+        Self {
+            calls: Client::new(Xrpc(Port(Arc::clone(&port)))),
+            docs: Client::new(Transport::Remote(port)),
+        }
     }
 
     /// One node method as the operator, with no handle to present: the port's own identity is
     /// what the node judges. This is how a host changes a grant (`SetCartridgeGrant`) or lists
     /// what the node holds for its consent surface.
     pub async fn call<M: Unary>(&self, request: M) -> Result<M::Output, ClientError<M::Error>> {
-        self.0.call(RequestContext::root(), request).await
+        self.calls.call(RequestContext::root(), request).await
+    }
+
+    /// One `pollDatums` over the same port as [`Operator::call], as a host that keeps a poll loop
+    /// running needs it: the future is `Send` and outlives the operator, so it can be driven by a
+    /// task the host spawns. The node judges the poll by the handle the request carries and by the
+    /// caller's reach, exactly as it judges every other call over this port.
+    ///
+    /// This is the one node method a host's own loop reaches directly. Every other one it makes
+    /// through `call`.
+    pub fn poll_datums(
+        &self,
+        request: PollDatums,
+    ) -> BoxFuture<'static, Result<DatumPage, ClientError<DocsError>>> {
+        let docs = self.docs.clone();
+        Box::pin(async move { docs.call(RequestContext::root(), request).await })
     }
 
     /// The version of the cartridge named `name` installed on this node, or `None` when it is
@@ -374,7 +405,7 @@ impl Operator {
             .wrap_err("minting the component's upload handle")?
             .capability_id;
         let uploaded = self
-            .0
+            .calls
             .call_with_metadata(
                 Envelope::new(RequestContext::root(), PutBlob { capability: put })
                     .with_body(Body::Bytes(ByteBody::from_bytes(component))),

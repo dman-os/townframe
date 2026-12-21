@@ -1,4 +1,5 @@
 use crate::Authority;
+use crate::BootstrapCeiling;
 use crate::DatumFeeds;
 use crate::DatumLease;
 use crate::DatumSelector;
@@ -65,6 +66,10 @@ impl Rig {
             Arc::new(move |task| spawned.lock().unwrap().push(tokio::spawn(task))),
             64,
             15_000,
+            BootstrapCeiling {
+                pages: 64,
+                rows: 4_096,
+            },
         );
         Self {
             cabinet: MemoryCabinet::default(),
@@ -231,4 +236,84 @@ async fn a_withdrawn_grant_revokes_held_leases() {
         Err(ReadError::Revoked)
     );
     rig.ended().await;
+}
+
+/// The node always answers a page the size it is asked for, so a small rig for the ceilings:
+/// three entries a page, so each note costs two pages.
+fn paged_rig(ceiling: BootstrapCeiling) -> Rig {
+    let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
+    let spawned = Arc::clone(&tasks);
+    let feeds = DatumFeeds::new(
+        Arc::new(move |task| spawned.lock().unwrap().push(tokio::spawn(task))),
+        3,
+        15_000,
+        ceiling,
+    );
+    Rig {
+        cabinet: MemoryCabinet::default(),
+        feeds,
+        tasks,
+    }
+}
+
+#[tokio::test]
+async fn a_feed_passing_its_ceiling_stops_instead_of_answering_with_a_part() {
+    for (ceiling, pages, rows) in [
+        // Each note is two facts (its datum and its roster entry) and a page carries three
+        // facts, so a five-note replay is four pages whose rows run 2, 3, 5, 5. Either ceiling
+        // stops the feed where it is passed: on the page that took the rows over, or on the last
+        // page allowed.
+        (BootstrapCeiling { pages: 2, rows: 99 }, 2, 3),
+        (BootstrapCeiling { pages: 99, rows: 1 }, 1, 2),
+        (BootstrapCeiling { pages: 99, rows: 4 }, 3, 5),
+    ] {
+        let rig = paged_rig(ceiling);
+        let micro = rig.micro("list", &[DRAWER]);
+        for byte in 1..=5 {
+            rig.note(byte);
+        }
+        assert!(
+            matches!(
+                rig.acquire(&micro).await,
+                Err(FeedError::TooLarge { pages: p, rows: r }) if (p, r) == (pages, rows)
+            ),
+            "{ceiling:?}"
+        );
+        assert_eq!(rig.feeds.live_feeds(), 0);
+        rig.ended().await;
+    }
+
+    // The same five notes, under a ceiling that holds them: one lease, five rows.
+    let rig = paged_rig(BootstrapCeiling { pages: 4, rows: 5 });
+    let micro = rig.micro("list", &[DRAWER]);
+    for byte in 1..=5 {
+        rig.note(byte);
+    }
+    let mut lease = rig.acquire(&micro).await.unwrap();
+    let mut rows = BTreeSet::new();
+    read(&mut lease, None, &mut rows).await.unwrap();
+    assert_eq!(rows, note_rows(&[1, 2, 3, 4, 5]));
+}
+
+#[tokio::test]
+async fn closing_the_registry_cuts_off_its_leases_and_starts_nothing_more() {
+    let mut rig = Rig::new();
+    let micro = rig.micro("list", &[DRAWER]);
+    rig.note(1);
+    let mut lease = rig.acquire(&micro).await.unwrap();
+    let mut rows = BTreeSet::new();
+    let (cursor, _) = read(&mut lease, None, &mut rows).await.unwrap();
+
+    rig.feeds.close();
+    assert_eq!(
+        read(&mut lease, Some(cursor), &mut rows).await,
+        Err(ReadError::SourceUnavailable)
+    );
+    assert!(matches!(rig.acquire(&micro).await, Err(FeedError::Closed)));
+    // The loop was parked in a held poll; closing ends it without waiting out the hold.
+    rig.ended().await;
+    let polls = rig.cabinet.polls(micro.capability);
+    rig.note(2);
+    tokio::task::yield_now().await;
+    assert_eq!(rig.cabinet.polls(micro.capability), polls);
 }

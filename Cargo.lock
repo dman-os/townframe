@@ -4356,18 +4356,24 @@ dependencies = [
 name = "daytxt_core"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet",
+ "big_cabinet_core",
  "ciborium",
+ "clay_cabinet",
  "clay_collection",
  "clay_dioxus",
  "clay_docs",
  "clay_guest_session",
  "clay_host",
  "clay_mdk",
+ "clay_node",
  "clay_store",
  "clay_surface",
+ "daytxt_views",
  "dioxus",
  "dioxus-core",
  "dioxus-html",
+ "futures",
  "getrandom 0.4.3",
  "micro_counter",
  "micro_counter_manifest",
@@ -4380,8 +4386,11 @@ dependencies = [
  "micro_toolbar_manifest",
  "serde",
  "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
  "sqlite_rs",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

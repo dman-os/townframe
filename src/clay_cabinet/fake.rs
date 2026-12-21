@@ -16,6 +16,7 @@
 //! authority. `InDrawer` ignores `transitive` and `at_least`: the fake has no child drawers.
 
 use crate::CabinetDocs;
+use crate::PollFailure;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -239,11 +240,14 @@ impl MemoryCabinet {
 }
 
 impl CabinetDocs for MemoryCabinet {
-    fn poll_datums(&self, request: PollDatums) -> BoxFuture<'static, Result<DatumPage, DocsError>> {
+    fn poll_datums(
+        &self,
+        request: PollDatums,
+    ) -> BoxFuture<'static, Result<DatumPage, PollFailure>> {
         let cabinet = self.clone();
         Box::pin(async move {
             let mut changed = cabinet.changed.subscribe();
-            let page = cabinet.page(&request)?;
+            let page = cabinet.page(&request).map_err(PollFailure::from)?;
             if !page.events.is_empty() || request.hold_ms == 0 {
                 return Ok(page);
             }
@@ -253,6 +257,7 @@ impl CabinetDocs for MemoryCabinet {
                 Ok(_) => cabinet.page(&request),
                 Err(_) => Ok(page),
             }
+            .map_err(PollFailure::from)
         })
     }
 }

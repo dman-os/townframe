@@ -4,7 +4,7 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-21 (shell and local query cut approved; implementation day scoped, not delivered)
+Updated: 2026-12-22 (shell and local query cut approved; implementation day scoped, not delivered)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
@@ -20,7 +20,7 @@ Ship a touchscreen-first website. The presenter runs Blitz locally; no native di
 
 ### Next proof — shell, drawers and portable definitions (2026-12-21)
 
-**Signed off, in progress (Tasks 1 and 2 done; Task 3 next).** [Tuesday implementation plan](../superpowers/plans/2026-12-21-daytxt-shell.md).
+**Signed off, in progress (Tasks 1, 2 and 3 done; Task 4 next).** [Tuesday implementation plan](../superpowers/plans/2026-12-21-daytxt-shell.md).
 Thursday proves the local profile, not selective cold admission. Nodules owns anchoring and node policy;
 network speculation remains open with contextual apps.
 
@@ -28,7 +28,7 @@ network speculation remains open with contextual apps.
 |---|---|---|---|---|
 | 1 | 0–1h | Cabinet predicate authorization | Raw scoped request cannot decide on an unreadable fact | Done (bug confirmed & fixed; `big_cabinet` + `clay_node` green) |
 | 2 | 1–2h15 | Portable vocabulary and boot (`daytxt_views`) | Both hosts accept Q, L and T with identical schema registration | Done (native node round trip green; both web crates compile; browser round trip is part of 8) |
-| 3 | 2h15–3h30 | Real scoped feed (`clay_cabinet`) | Headless replay, change, removal, denial; zero matching-time hydration | Pending |
+| 3 | 2h15–3h30 | Real scoped feed (`clay_cabinet`, `daytxt_core::browser`) | Headless replay, change, removal, denial; zero matching-time hydration | Done (`clay_cabinet` 7/7; `daytxt_core browser::` 6/6 against the real node) |
 | 4 | 3h30–4h40 | Default shell Drawers panel | Browse drawers, inspect exact docs, create notes, open source, list/tiles | Pending |
 | 5 | 4h40–5h45 | People and sharing outside Lab | Read/edit invites, admit, reject, close, remove on independent nodes | Pending |
 | 6 | 5h45–6h50 | Vary, save and reopen definitions | Reader saves into P, restarts and reopens; original V unchanged | Pending |
@@ -38,6 +38,8 @@ network speculation remains open with contextual apps.
 _Task 1 (2026-12-21): Confirmed that a scoped caller holding only `org.example.note` could run `And(IsDoc(doc), HasTag(org.example.textNote))` and receive the note row back, leaking the private datum's existence. Fixed via `authorize_predicate` in `src/big_cabinet/doc/observe.rs` before opening frontiers or interests. `cargo x guardrails overlap` requires `--base <dir>` or `TOWNFRAME_TRUNK_DIR`, unavailable inside this isolated worktree._
 
 _Task 2 (2026-12-21): `src/daytxt_views` declares the note, the query and the presentation. `registration()` is the one schema group both `big_node_web` and `daytxt_native` boot with, so notes are now writable on the native node too. `Query::lower` answers with one drawer-anchored `InDrawer AND note test` poll or a named refusal. Storing typed tags needed `DatumTag` in the `DatumShape` list of `src/big_cabinet_core/datum/value.rs`. A cartridge can no longer register its own `org.example.note` on the native node; none in the tree does. For Nodules review with Task 1: a scoped poll is refused if any grant in the scope lacks a kind the predicate decides on._
+
+_Task 3 (2026-12-22): `src/daytxt_core/browser` leases one indexed selection from the real node. `Session` runs `ListDrawers` and `MintDocCapability` over the operator's port; each `Visit` owns its own feed registry (authority `dayframe.browser/<generation>`, the opened drawer at `Read`, note kinds only) and closes it when it drops. The plan's interface says `notes(..) -> Result<DatumLease, _>`; it answers a `BoardRows` instead, because a bare lease has no generation to check and the board is the only reader of the feed its visit owns. `Operator::poll_datums` is the one typed method over that port (`Client<Transport<DocsProtocol>>`, a `Send` future); every other call still goes through the generic client. `CabinetDocs::poll_datums` answers `PollFailure { Denied, Unavailable }` so a method refusal stays apart from a transport failure, and a feed that passes its bootstrap ceiling (64 pages or 4,096 rows) stops as unavailable rather than publish a part. Measured on the two-drawer fixture: one answered page carrying six events for three rows in each drawer, and only `listDrawers`, `mintDocCapability` and `pollDatums` over the port, so nothing was read to decide a match. A page that lands after the session moved on changes nothing, and a board the session has left is not read again. The plan's `browser::tests::scoped_notes` and `late_page_after_rebind` are `the_matrix_of_adrs_rows_holds_in_both_drawers` and `a_page_delivered_after_the_session_moved_on_changes_nothing`. `src/clay_node/public-api.txt` needed no change; `src/clay_cabinet/guardrails.toml` now carries `wasm32-unknown-unknown`. Not exercised yet: a lapsed standing (`BrowseError::Lapsed`) and the web host's `Spawn`; a board never reads a note's value, which is deliberate and belongs to Task 4._
 
 _Early checks (2026-12-21): (3) `CabinetDocs::poll_datums` needs `Send`; `Operator` wraps `HttpTransport` without `Send`, whereas `Client<Transport<DocsProtocol>>` (`RemoteXrpc`) is `Send + Sync`; `src/clay_cabinet/guardrails.toml` lacks `wasm32-unknown-unknown`. (7) `NodeComposition` exposes only `egress`, `doc_capability`, and `handles_changed`, so the pre-handoff viewer check needs both operator grant inspection and a live guest-origin `ListDrawers`/read probe correlated with the handle generation._
 

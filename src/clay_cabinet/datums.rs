@@ -1,6 +1,7 @@
 //! `docs.datums`: one shared feed per distinct datum query.
 
 use crate::CabinetDocs;
+use crate::PollFailure;
 use crate::Spawn;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
@@ -8,7 +9,6 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumVersion;
-use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::query::DatumSelection;
@@ -54,6 +54,24 @@ pub enum FeedError {
     Node(String),
     #[error("the feed refused the lease: {0:?}")]
     Acquire(AcquireError),
+    /// The feed took in more than its ceiling allows before it caught up. It stopped rather than
+    /// let a part of the answer stand for all of it.
+    #[error("the feed passed its bootstrap ceiling of {pages} pages or {rows} rows")]
+    TooLarge { pages: u32, rows: usize },
+    /// The registry that owns the feed was closed.
+    #[error("the feed's registry was closed")]
+    Closed,
+}
+
+/// How much one feed may take in before it has caught up, in pages of the node's frontier and in
+/// rows held. A poll's page size bounds one page and nothing else: a feed pages until the frontier
+/// is replayed, which for a long history or a wide selection is unbounded work. The first limit
+/// passed ends the feed as unavailable, so that a truncated answer is never published as a
+/// complete one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapCeiling {
+    pub pages: u32,
+    pub rows: usize,
 }
 
 /// Who a feed polls as: one actor's view of the node, and the capability bound to that actor.
@@ -68,11 +86,21 @@ pub struct Authority {
 }
 
 /// The feeds of one host: one per `(authority, selector)`, shared by every lease on it.
+///
+/// Dropping it ends every feed it started, for good: nothing that still holds a lease of one is
+/// left waiting on a loop that will never publish again.
 pub struct DatumFeeds {
     spawn: Spawn,
     page_limit: u32,
     hold_ms: u32,
-    feeds: Mutex<Vec<(FeedKey, Weak<Feed>)>>,
+    ceiling: BootstrapCeiling,
+    feeds: Mutex<Registry>,
+}
+
+#[derive(Default)]
+struct Registry {
+    feeds: Vec<(FeedKey, Weak<Feed>)>,
+    closed: bool,
 }
 
 /// The actor a feed polls as, and its query.
@@ -89,10 +117,27 @@ pub struct DatumLease {
 }
 
 struct Feed {
-    projection: Projection<RowKey, DatumRow>,
-    state: watch::Receiver<FeedState>,
+    shared: Arc<Shared>,
     // Dropping the last lease drops this sender, which ends the feed's loop.
-    _stop: oneshot::Sender<()>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+/// What a feed's loop and its leases both hold: the projection rows are published to, and the
+/// state `acquire` waits on.
+struct Shared {
+    projection: Projection<RowKey, DatumRow>,
+    state: watch::Sender<FeedState>,
+}
+
+impl Feed {
+    /// Ends the loop at its next await, tells whoever waits or reads that nothing more is coming,
+    /// and leaves the projection published-to rather than revoked, so that a page the loop already
+    /// has in hand cannot panic it on the way out.
+    fn close(&self) {
+        drop(self.stop.lock().expect("feed stop poisoned").take());
+        self.shared.state.send_replace(FeedState::Closed);
+        self.shared.projection.mark_source_unavailable();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -101,17 +146,34 @@ enum FeedState {
     Live,
     Denied,
     Failed(String),
+    TooLarge { pages: u32, rows: usize },
+    Closed,
 }
 
 impl DatumFeeds {
     /// `hold_ms` is how long a caught-up feed lets the node hold an empty page; the node caps it.
-    pub fn new(spawn: Spawn, page_limit: u32, hold_ms: u32) -> Self {
+    /// `page_limit` is the most entries one page carries. `ceiling` bounds what a feed takes in
+    /// before it has caught up.
+    pub fn new(spawn: Spawn, page_limit: u32, hold_ms: u32, ceiling: BootstrapCeiling) -> Self {
         Self {
             spawn,
             page_limit,
             hold_ms,
-            feeds: Mutex::new(Vec::new()),
+            ceiling,
+            feeds: Mutex::new(Registry::default()),
         }
+    }
+
+    /// Ends every feed of this registry and refuses to start another. A lease that is still held
+    /// reads [`ReadError::SourceUnavailable`] from then on.
+    pub fn close(&mut self) {
+        let feeds = std::mem::take(&mut self.feeds.lock().expect("feed registry poisoned").feeds);
+        for (_, feed) in feeds {
+            if let Some(feed) = feed.upgrade() {
+                feed.close();
+            }
+        }
+        self.feeds.lock().expect("feed registry poisoned").closed = true;
     }
 
     /// Leases the feed for `selector` as `authority`, starting it when no lease holds it, and
@@ -122,8 +184,8 @@ impl DatumFeeds {
         authority: &Authority,
         selector: DatumSelector,
     ) -> Result<DatumLease, FeedError> {
-        let feed = self.feed(authority, selector);
-        let mut state = feed.state.clone();
+        let feed = self.feed(authority, selector)?;
+        let mut state = feed.shared.state.subscribe();
         let state = state
             .wait_for(|state| !matches!(state, FeedState::Bootstrapping))
             .await
@@ -133,47 +195,55 @@ impl DatumFeeds {
             FeedState::Bootstrapping => unreachable!(),
             FeedState::Denied => return Err(FeedError::Denied),
             FeedState::Failed(error) => return Err(FeedError::Node(error)),
+            FeedState::TooLarge { pages, rows } => return Err(FeedError::TooLarge { pages, rows }),
+            FeedState::Closed => return Err(FeedError::Closed),
             FeedState::Live => {}
         }
         let lease = feed
+            .shared
             .projection
             .acquire((), None)
             .map_err(FeedError::Acquire)?;
         Ok(DatumLease { lease, _feed: feed })
     }
 
-    fn feed(&self, authority: &Authority, selector: DatumSelector) -> Arc<Feed> {
+    fn feed(&self, authority: &Authority, selector: DatumSelector) -> Result<Arc<Feed>, FeedError> {
         let key = FeedKey {
             authority: authority.id.clone(),
             selector,
         };
-        let mut feeds = self.feeds.lock().expect("feed registry poisoned");
-        feeds.retain(|(_, feed)| feed.strong_count() > 0);
-        if let Some(feed) = feeds
+        let mut registry = self.feeds.lock().expect("feed registry poisoned");
+        if registry.closed {
+            return Err(FeedError::Closed);
+        }
+        registry.feeds.retain(|(_, feed)| feed.strong_count() > 0);
+        if let Some(feed) = registry
+            .feeds
             .iter()
             .find(|(existing, _)| *existing == key)
             .and_then(|(_, feed)| feed.upgrade())
             // An ended feed stays alive while its old leases drain; a new lease starts afresh.
             .filter(|feed| {
                 matches!(
-                    *feed.state.borrow(),
+                    *feed.shared.state.borrow(),
                     FeedState::Bootstrapping | FeedState::Live
                 )
             })
         {
-            return feed;
+            return Ok(feed);
         }
-        let projection = Projection::new([0, 0]);
-        let (state_tx, state) = watch::channel(FeedState::Bootstrapping);
+        let shared = Arc::new(Shared {
+            projection: Projection::new([0, 0]),
+            state: watch::channel(FeedState::Bootstrapping).0,
+        });
         let (stop_tx, stop) = oneshot::channel();
         let feed = Arc::new(Feed {
-            projection: projection.clone(),
-            state,
-            _stop: stop_tx,
+            shared: Arc::clone(&shared),
+            stop: Mutex::new(Some(stop_tx)),
         });
-        feeds.retain(|(existing, _)| *existing != key);
-        feeds.push((key.clone(), Arc::downgrade(&feed)));
-        drop(feeds);
+        registry.feeds.retain(|(existing, _)| *existing != key);
+        registry.feeds.push((key.clone(), Arc::downgrade(&feed)));
+        drop(registry);
         let FeedKey { selector, .. } = key;
         (self.spawn)(Box::pin(drive(
             Arc::clone(&authority.node),
@@ -186,20 +256,27 @@ impl DatumFeeds {
                 hold_ms: 0,
             },
             self.hold_ms,
-            projection,
-            state_tx,
+            self.ceiling,
+            shared,
             stop,
         )));
-        feed
+        Ok(feed)
     }
 
     #[cfg(test)]
     pub(crate) fn live_feeds(&self) -> usize {
         let feeds = self.feeds.lock().expect("feed registry poisoned");
         feeds
+            .feeds
             .iter()
             .filter(|(_, feed)| feed.strong_count() > 0)
             .count()
+    }
+}
+
+impl Drop for DatumFeeds {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -210,14 +287,15 @@ async fn drive(
     node: Arc<dyn CabinetDocs>,
     mut request: PollDatums,
     hold_ms: u32,
-    projection: Projection<RowKey, DatumRow>,
-    state: watch::Sender<FeedState>,
+    ceiling: BootstrapCeiling,
+    shared: Arc<Shared>,
     mut stop: oneshot::Receiver<()>,
 ) {
     // The datum keys each held document has, so a move-out can remove every one of its rows.
     let mut held: BTreeMap<DocId, BTreeSet<DatumKey>> = BTreeMap::new();
     let mut bootstrap: BTreeMap<RowKey, Change<RowKey, DatumRow>> = BTreeMap::new();
     let mut live = false;
+    let mut pages = 0;
     loop {
         let poll = node.poll_datums(request.clone());
         let page = match futures::future::select(poll, &mut stop).await {
@@ -227,18 +305,19 @@ async fn drive(
         let page = match page {
             Ok(page) => page,
             // The authority lost the reach this query needs: its leases stop for good.
-            Err(DocsError::Denied) => {
-                projection.revoke();
-                state.send_replace(FeedState::Denied);
+            Err(PollFailure::Denied) => {
+                shared.projection.revoke();
+                shared.state.send_replace(FeedState::Denied);
                 return;
             }
-            Err(error) => {
-                projection.mark_source_unavailable();
-                state.send_replace(FeedState::Failed(error.to_string()));
+            Err(PollFailure::Unavailable(error)) => {
+                shared.projection.mark_source_unavailable();
+                shared.state.send_replace(FeedState::Failed(error));
                 return;
             }
         };
         request.after = page.through;
+        pages += 1;
         let mut changes = BTreeMap::new();
         for event in page.events {
             for change in translate(event, &mut held) {
@@ -247,16 +326,26 @@ async fn drive(
         }
         if live {
             if !changes.is_empty() {
-                projection.publish(changes.into_values().collect());
+                shared.projection.publish(changes.into_values().collect());
             }
             continue;
         }
         bootstrap.extend(changes);
+        let rows = bootstrap.len();
+        if rows > ceiling.rows || (!page.caught_up && pages >= ceiling.pages) {
+            shared.projection.mark_source_unavailable();
+            shared
+                .state
+                .send_replace(FeedState::TooLarge { pages, rows });
+            return;
+        }
         if page.caught_up {
-            projection.publish(std::mem::take(&mut bootstrap).into_values().collect());
+            shared
+                .projection
+                .publish(std::mem::take(&mut bootstrap).into_values().collect());
             live = true;
             request.hold_ms = hold_ms;
-            state.send_replace(FeedState::Live);
+            shared.state.send_replace(FeedState::Live);
         }
     }
 }
