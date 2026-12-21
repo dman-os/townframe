@@ -4,7 +4,7 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-21 (final release archive, browser upgrade proof and relay mirroring test)
+Updated: 2026-12-21 (shell and local query cut approved; implementation day scoped, not delivered)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
@@ -17,6 +17,56 @@ and the persistent Relay node. Nodules owns native relay configuration and invit
 Intxt owns the product and forge experience; Automata owns the pinned QuickJS runtime. The audience
 is technical: let people use Intxt, then see and change the pieces of a working application in Lab.
 Ship a touchscreen-first website. The presenter runs Blitz locally; no native distribution required.
+
+### Next proof — shell, drawers and portable definitions (2026-12-21)
+
+**Signed off, in progress (Tasks 1 and 2 done; Task 3 next).** [Tuesday implementation plan](../superpowers/plans/2026-12-21-daytxt-shell.md).
+Thursday proves the local profile, not selective cold admission. Nodules owns anchoring and node policy;
+network speculation remains open with contextual apps.
+
+| # | Elapsed | Milestone | Gate | Status |
+|---|---|---|---|---|
+| 1 | 0–1h | Cabinet predicate authorization | Raw scoped request cannot decide on an unreadable fact | Done (bug confirmed & fixed; `big_cabinet` + `clay_node` green) |
+| 2 | 1–2h15 | Portable vocabulary and boot (`daytxt_views`) | Both hosts accept Q, L and T with identical schema registration | Done (native node round trip green; both web crates compile; browser round trip is part of 8) |
+| 3 | 2h15–3h30 | Real scoped feed (`clay_cabinet`) | Headless replay, change, removal, denial; zero matching-time hydration | Pending |
+| 4 | 3h30–4h40 | Default shell Drawers panel | Browse drawers, inspect exact docs, create notes, open source, list/tiles | Pending |
+| 5 | 4h40–5h45 | People and sharing outside Lab | Read/edit invites, admit, reject, close, remove on independent nodes | Pending |
+| 6 | 5h45–6h50 | Vary, save and reopen definitions | Reader saves into P, restarts and reopens; original V unchanged | Pending |
+| 7 | 6h50–8h30 | Targeted Slides handoff | Scoped installed viewer grant; generic source survives denial | Pending |
+| 8 | 8h30–10h | Routes, regression and release evidence | Web touch path, local Blitz proof, release inventory, ledger | Pending |
+
+_Task 1 (2026-12-21): Confirmed that a scoped caller holding only `org.example.note` could run `And(IsDoc(doc), HasTag(org.example.textNote))` and receive the note row back, leaking the private datum's existence. Fixed via `authorize_predicate` in `src/big_cabinet/doc/observe.rs` before opening frontiers or interests. `cargo x guardrails overlap` requires `--base <dir>` or `TOWNFRAME_TRUNK_DIR`, unavailable inside this isolated worktree._
+
+_Task 2 (2026-12-21): `src/daytxt_views` declares the note, the query and the presentation. `registration()` is the one schema group both `big_node_web` and `daytxt_native` boot with, so notes are now writable on the native node too. `Query::lower` answers with one drawer-anchored `InDrawer AND note test` poll or a named refusal. Storing typed tags needed `DatumTag` in the `DatumShape` list of `src/big_cabinet_core/datum/value.rs`. A cartridge can no longer register its own `org.example.note` on the native node; none in the tree does. For Nodules review with Task 1: a scoped poll is refused if any grant in the scope lacks a kind the predicate decides on._
+
+_Early checks (2026-12-21): (3) `CabinetDocs::poll_datums` needs `Send`; `Operator` wraps `HttpTransport` without `Send`, whereas `Client<Transport<DocsProtocol>>` (`RemoteXrpc`) is `Send + Sync`; `src/clay_cabinet/guardrails.toml` lacks `wasm32-unknown-unknown`. (7) `NodeComposition` exposes only `egress`, `doc_capability`, and `handles_changed`, so the pre-handoff viewer check needs both operator grant inspection and a live guest-origin `ListDrawers`/read probe correlated with the handle generation._
+
+Read in order:
+
+1. [FDR 010 — default shell](../fdrs/010-browsing-and-composing-in-daytxt.md): browse and inspect
+   drawers and documents outside Lab, contextual sidebar, links distinct from invitations, read/edit
+   sharing and admission. The built-in shell is trusted for operator actions, not a privileged guest API.
+2. [ADR 090 — portable queries and coverage](../adrs/090-portable-queries-and-coverage.md): bind a
+   real note query to one drawer, show partial answers and exclude a second drawer. For the later cold
+   visit distinguish a defining list from an optional index; trace typed paths into bounded interests.
+   Nodules/Clay need selective following, bounded discovery and cache reclamation before claiming cheap
+   transfer. The current follower independently takes interests in listed documents.
+3. [ADR 091 — content-driven composition](../adrs/091-content-driven-composition.md): same query,
+   independently referenced list and tile presentations, unsaved variation → save a copy → reopen.
+   Open a **specific** note in Slides and generically. Check schema registration on both hosts and
+   the actual Slides grant: web registers a note schema, native starts without shell registrations,
+   and a steward grant cannot demonstrate a drawer-scoped handoff. The existing bundled deck suffices;
+   don't make authoring another deck or shipping Pegboard a prerequisite. Keep release and rehearsal gates.
+
+**Deferred ADR C — portable implementations, contextual execution and installed extensions.** Separate
+what code provides and requires from acquisition, activation, consent, retention and persistent host
+integration. Can the same implementation be used temporarily inside a drawer, embedded as a preview and
+installed permanently, without committing document readers to Clay's lifecycle ABI? Decide which contracts
+must outlive the host, how to verify and scope a release, and which registrations or background behavior
+require installation. Pressure test two contexts with the same provider and different grants: no data,
+configuration or lifetime leakage. A mount is not an isolation boundary. Revisit [ADR 049](../adrs/049-one-permission-model-for-nodules-and-micros.md),
+[ADR 050](../adrs/050-cartridge-surfaces-and-the-micro-manifest.md) and [ADR 052](../adrs/052-the-node-manages-micros.md)
+with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge redesign this week.
 
 ### First deliverable: a link we can keep using as the demo improves
 
