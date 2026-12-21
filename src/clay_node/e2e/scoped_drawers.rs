@@ -1083,6 +1083,7 @@ async fn every_docs_operation_receives_the_live_handle_and_follows_grant_changes
         egress.as_ref(),
         &operator_header,
         &first_drawer,
+        &second_drawer,
         &first_doc,
         &second_doc,
         &heads,
@@ -1167,6 +1168,7 @@ async fn exercise_scoped_docs_queries(
     egress: &dyn DispatchEgress,
     operator_header: &str,
     first_drawer: &DrawerId,
+    second_drawer: &DrawerId,
     first_doc: &DocId,
     second_doc: &DocId,
     heads: &Value,
@@ -1183,6 +1185,26 @@ async fn exercise_scoped_docs_queries(
                     "clause": "inDrawer",
                     "drawerId": first_drawer,
                     "atLeast": "Read",
+                },
+                "datums": {"selection": "of", "tags": [NOTE]},
+            }),
+        ),
+        (
+            PollDatums::XRPC.nsid,
+            json!({
+                "predicate": {
+                    "clause": "and",
+                    "clauses": [
+                        {
+                            "clause": "inDrawer",
+                            "drawerId": first_drawer,
+                            "atLeast": "Read",
+                        },
+                        {
+                            "clause": "hasTag",
+                            "tag": NOTE,
+                        },
+                    ],
                 },
                 "datums": {"selection": "of", "tags": [NOTE]},
             }),
@@ -1257,6 +1279,74 @@ async fn exercise_scoped_docs_queries(
                 "sourceId": second_doc,
                 "at": {"at": "current"},
                 "targetId": first_doc,
+            }),
+        ),
+        (
+            PollDatums::XRPC.nsid,
+            json!({
+                "predicate": {
+                    "clause": "and",
+                    "clauses": [
+                        {
+                            "clause": "inDrawer",
+                            "drawerId": first_drawer,
+                            "atLeast": "Read",
+                        },
+                        {
+                            "clause": "hasTag",
+                            "tag": "org.example.private",
+                        },
+                    ],
+                },
+                "datums": {"selection": "of", "tags": [NOTE]},
+            }),
+        ),
+        (
+            PollDatums::XRPC.nsid,
+            json!({
+                "predicate": {
+                    "clause": "and",
+                    "clauses": [
+                        {
+                            "clause": "inDrawer",
+                            "drawerId": first_drawer,
+                            "atLeast": "Read",
+                        },
+                        {
+                            "clause": "or",
+                            "clauses": [
+                                {"clause": "hasTag", "tag": NOTE},
+                                {
+                                    "clause": "inDrawer",
+                                    "drawerId": second_drawer,
+                                    "atLeast": "Read",
+                                },
+                            ],
+                        },
+                    ],
+                },
+                "datums": {"selection": "of", "tags": [NOTE]},
+            }),
+        ),
+        (
+            PollDatums::XRPC.nsid,
+            json!({
+                "predicate": {
+                    "clause": "and",
+                    "clauses": [
+                        {
+                            "clause": "inDrawer",
+                            "drawerId": first_drawer,
+                            "atLeast": "Read",
+                        },
+                        {
+                            "clause": "hasReferenceTo",
+                            "targetTag": NOTE,
+                            "targetDoc": second_doc,
+                        },
+                    ],
+                },
+                "datums": {"selection": "of", "tags": [NOTE]},
             }),
         ),
     ] {

@@ -291,6 +291,11 @@ impl DatumSetStore {
         self.frontier.notify_changed();
     }
 
+    #[cfg(test)]
+    pub(crate) fn sql(&self) -> &Database {
+        &self.sql
+    }
+
     /// Open the frontier across every tag namespace, for consumers (such as
     /// doc-scoped observation) whose filter is not a single tag.
     pub async fn open_all(
