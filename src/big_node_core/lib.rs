@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod anchoring;
 mod blob_boot;
 pub mod core_cartridge;
 #[cfg(any(test, feature = "test-support"))]
@@ -1075,6 +1076,7 @@ async fn attach_peers(
     let (peers, peers_stop) = peers::boot(
         peers::Node {
             hive: &node.hive,
+            drawers: &node.drawers.drawers,
             serving,
             realms,
             blobs: &node.blobs,

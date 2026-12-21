@@ -56,6 +56,9 @@ use utils_rs::prelude::eyre::WrapErr;
 
 #[derive(Clone)]
 pub struct PeersConfig {
+    /// Mount the two hosting methods on the node principal. Requires explicit
+    /// private allowances and never enables enrollment on a drawer principal.
+    pub accept_anchoring: bool,
     /// Bind the endpoint to the loopback interface only, with relays off. For tests and for
     /// nodes that are only ever reached by an address handed to them.
     pub loopback_only: bool,
@@ -78,6 +81,7 @@ pub struct PeersConfig {
 impl Default for PeersConfig {
     fn default() -> Self {
         Self {
+            accept_anchoring: false,
             loopback_only: false,
             listen_port: None,
             relays: Vec::new(),
@@ -215,7 +219,7 @@ pub type LivePairs = HashMap<(Identifier, Identifier), (Direction, big_hive::Con
 /// The handle to a running peers service.
 #[derive(Clone)]
 pub struct Peers {
-    endpoint: iroh::Endpoint,
+    pub(crate) endpoint: iroh::Endpoint,
     card: ContactCard,
     pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
@@ -400,6 +404,7 @@ impl PeersStop {
 /// What the peers service serves and what it is built over.
 pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
+    pub drawers: &'a Arc<big_cabinet::keyline_drawers::host::KeylineDrawers>,
     pub serving: &'a Arc<ServingNode<Database>>,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
@@ -507,7 +512,12 @@ pub(crate) async fn boot(
     let initial_realms = node.realms.attach(peers.clone()).await;
     let local = Identifier::from(node.serving.individual());
     let mut served = HashSet::from([local]);
-    iroh.add(Arc::clone(node.serving));
+    let serving_stop = if config.accept_anchoring {
+        Some(crate::anchoring::mount(&iroh, &node, &peers))
+    } else {
+        iroh.add(Arc::clone(node.serving));
+        None
+    };
     for serving in initial_realms {
         if served.insert(Identifier::from(serving.individual())) {
             iroh.add(serving);
@@ -555,7 +565,10 @@ pub(crate) async fn boot(
     Ok((
         peers,
         PeersStop {
-            tasks: stop,
+            tasks: match serving_stop {
+                Some(hosting) => hosting.then(stop),
+                None => stop,
+            },
             router,
             iroh,
         },

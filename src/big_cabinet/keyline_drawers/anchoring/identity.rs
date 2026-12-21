@@ -47,7 +47,7 @@ fn failed(error: PlanError<Error, Error>) -> Error {
 impl Hosting {
     pub fn new(drawers: Arc<KeylineDrawers>) -> Self {
         Self {
-            store: Store::new(drawers.realms().db.clone()),
+            store: Store::for_drawers(&drawers),
             drawers,
         }
     }
@@ -127,7 +127,26 @@ impl Hosting {
             }
         };
         self.drawers.register_steward(realm.steward);
-        Ok(Admission::of(hive, &realm).await)
+        // Only export the founding graph once, while this realm is still
+        // unreachable. Later the same export would also follow drawer grants.
+        if let Some(proof) = slot.proof {
+            return Ok(Admission {
+                group: realm.group,
+                card: hive.local_keyhive_contact_card(realm.device).await,
+                proof: serde_json::from_str(&proof).unwrap(),
+            });
+        }
+        let admission = Admission::of(hive, &realm).await;
+        let saved = sqlite::keep_anchor_proof(
+            &self.store.db,
+            serde_json::to_string(&admission.proof).unwrap(),
+            row.realm.to_vec(),
+        )
+        .await?;
+        if saved.rows_affected == 0 {
+            return Err(Error::Conflict);
+        }
+        Ok(admission)
     }
 
     /// Called on grant delivery and recovery, not driven by the completion RPC.

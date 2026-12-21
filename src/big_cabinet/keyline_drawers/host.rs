@@ -142,6 +142,7 @@ pub struct KeylineDrawers {
         std::sync::Mutex<std::collections::BTreeMap<DrawerId, (RealmEntry, Interest<Database>)>>,
     /// Wakes the follow driver to reconcile newly-created or changed durable demands.
     pub(super) dialer_wake: Arc<tokio::sync::Notify>,
+    pub(super) hosting_changes: tokio::sync::watch::Sender<()>,
     realms: Realms,
 }
 
@@ -259,6 +260,7 @@ impl KeylineDrawers {
             stewards: Default::default(),
             pending: Default::default(),
             dialer_wake: Arc::new(tokio::sync::Notify::new()),
+            hosting_changes: tokio::sync::watch::channel(()).0,
             realms,
         };
         this.recover_drawers().await?;

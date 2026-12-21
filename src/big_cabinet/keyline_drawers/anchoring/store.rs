@@ -12,6 +12,7 @@ use sqlite_rs::QueryExecutor;
 #[derive(Clone)]
 pub struct Store {
     pub(super) db: Database,
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 impl From<sqlite::AnchorEnrollmentRow> for Enrollment {
@@ -75,9 +76,25 @@ async fn get(db: &impl QueryExecutor, id: Vec<u8>) -> Result<Enrollment, Error> 
 }
 
 impl Store {
+    pub fn for_drawers(drawers: &crate::keyline_drawers::host::KeylineDrawers) -> Self {
+        Self {
+            db: drawers.realms().db.clone(),
+            changes: drawers.hosting_changes.clone(),
+        }
+    }
+
+    /// Subscribe before reading the durable snapshot. The changes include local
+    /// withdrawal and activation, neither of which needs to move a Hive document.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
     /// The listing migrations must already be installed on the node database.
     pub fn new(db: Database) -> Self {
-        Self { db }
+        Self {
+            db,
+            changes: tokio::sync::watch::channel(()).0,
+        }
     }
 
     pub async fn remember(&self, intent: &Intent) -> Result<(), Error> {
@@ -124,6 +141,7 @@ impl Store {
         if result.rows_affected == 0 {
             return Err(Error::Conflict);
         }
+        self.changes.send_replace(());
         Ok(())
     }
 
@@ -151,6 +169,7 @@ impl Store {
         }
         let limits = req.limits;
         if req.expires_at_ms <= now
+            || jiff::Timestamp::from_millisecond(req.expires_at_ms).is_err()
             || req.expires_at_ms > policy.expires_at_ms
             || !valid(limits)
             || req.reference.descriptor.as_bytes().len() != 32
@@ -293,6 +312,7 @@ impl Store {
         );
         let row = get(&tx, current.id.to_vec()).await?;
         tx.commit().await?;
+        self.changes.send_replace(());
         Ok(row)
     }
 }

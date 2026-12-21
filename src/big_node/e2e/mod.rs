@@ -43,6 +43,7 @@ mod many_nodes;
 mod micros;
 mod network;
 mod nodule_wasm;
+mod anchoring;
 mod peers;
 mod realms;
 mod relay;

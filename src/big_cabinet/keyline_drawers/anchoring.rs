@@ -3,6 +3,9 @@ mod identity;
 pub use identity::Hosting;
 #[cfg(test)]
 pub(super) use identity::verify;
+mod requester;
+pub use requester::Sponsorship;
+pub(super) use requester::demands;
 mod store;
 pub use store::Store;
 #[cfg(test)]
