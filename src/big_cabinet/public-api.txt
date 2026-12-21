@@ -45,6 +45,8 @@ pub enum big_cabinet::grants::GrantError { # [error ("grant storage failed: {0}"
 pub enum big_cabinet::index::datum_ref::DatumRefQuery { # [doc = " Every edge out of one datum route."] Origin (DatumRoute), # [doc = " Every edge out of any datum in one document."] OriginDoc (DocId), # [doc = " Every edge pointing at one datum route."] Target (DatumRoute), # [doc = " Every edge pointing at any datum in one document."] TargetDoc (DocId) }
 pub enum big_cabinet::index::datum_set::DatumMembership { Present { doc_heads : Vec < ChangeHash > , datum_heads : Vec < ChangeHash > , # [doc = " Lamport clock of `datum_heads`: the greatest `max_op` among the"] # [doc = " introducing changes. See `DatumVersion` in the DocsRepo protocol."] clock : u64 , }, Removed { doc_heads : Option < Vec < ChangeHash > > , datum_heads : Vec < ChangeHash > , clock : u64 , } }
 pub enum big_cabinet::index::datum_set::DatumSetQuery { Doc (DocId), Tag (DatumTag), Route (DatumRoute), # [doc = " Every live route with exactly this datum key, across documents."] Key (DatumKey) }
+pub enum big_cabinet::keyline_drawers::anchoring::Error { # [error ("not authorized for this hosting allowance")] Denied, # [error ("hosting allowance exhausted")] Capacity, # [error ("conflicting enrollment or stale transition")] Conflict, # [error ("unsupported hosting terms")] Terms, # [error (transparent)] Storage (# [from] sqlite_rs :: SqlError) }
+pub enum big_cabinet::keyline_drawers::anchoring::Phase { Reserved, Preparing, Active, Expired, Withdrawn }
 pub enum big_cabinet::keyline_drawers::found::FoundError< E : std :: fmt :: Debug > { # [doc = " The plan did not commit; nothing of the drawer was stored."] # [error ("the hive did not commit the plan founding the drawer: {0:?}")] Plan (PlanError < Infallible , Infallible >), # [doc = " The caller could not build the descriptor's content."] # [error ("the descriptor's content could not be built: {0:?}")] Content (E), # [error ("the descriptor's content cannot be stored as commits")] Unstorable }
 pub enum big_cabinet::keyline_drawers::host::HostError { # [error (transparent)] Commands (# [from] big_cabinet_core :: doc :: DocsError), # [error (transparent)] Storage (# [from] sqlite_rs :: SqlError), # [error (transparent)] Listing (# [from] ListingError), # [error (transparent)] Drawer (# [from] DrawerError), # [error (transparent)] Realm (# [from] RealmError), # [error (transparent)] Found (# [from] FoundError < String >), # [error (transparent)] Invite (# [from] InviteHostError), # [error ("the hive could not found the doc: {0}")] Doc (# [from] big_hive :: CreateError), # [error ("the hive could not found the realm's group: {0:?}")] Proxy (big_hive :: coordinator :: PlanError < std :: convert :: Infallible , std :: convert :: Infallible >), # [error ("{0} is not a doc id")] NotADoc (DocId), # [error ("the drawer does not list {0}")] NotListed (DocId), # [error ("this node holds no realm in drawer {0:?}")] NoRealm (DrawerId) }
 pub enum big_cabinet::keyline_drawers::invites::InviteHostError { # [error ("invalid invite link: {0}")] InvalidLink (String), # [error ("invite {0:?} was not found")] NotFound (DrawerId), # [error ("the invite is closed")] Closed, # [error ("the invite has expired")] Expired, # [error ("the invite bid has already been decided")] DuplicateBid, # [error ("the bid realm {0:?} roots more than one document")] AmbiguousBid (DrawerId), # [error ("invite operation failed: {0}")] Failed (String) }
@@ -238,6 +240,7 @@ pub mod big_cabinet::index::datum_ref
 pub mod big_cabinet::index::datum_set
 pub mod big_cabinet::keyline_drawers
 pub mod big_cabinet::keyline_drawers::access
+pub mod big_cabinet::keyline_drawers::anchoring
 pub mod big_cabinet::keyline_drawers::descriptor_doc
 pub mod big_cabinet::keyline_drawers::follow
 pub mod big_cabinet::keyline_drawers::found
@@ -272,6 +275,9 @@ pub struct big_cabinet::index::datum_set::DatumRecord  { route: DatumRoute, doc_
 pub struct big_cabinet::index::datum_set::DatumRoute  { doc_id: DocId, datum_key: DatumKey }
 pub struct big_cabinet::index::datum_set::DatumSetStore  {  }
 pub struct big_cabinet::keyline_drawers::access::KeylineAccess  {  }
+pub struct big_cabinet::keyline_drawers::anchoring::Allowance  { id: [u8 ; 16], principal: [u8 ; 32], expires_at_ms: i64, reservation_ms: u32, slots: u32, capacity: Limits, enabled: bool }
+pub struct big_cabinet::keyline_drawers::anchoring::Enrollment  { id: [u8 ; 16], realm: [u8 ; 16], request: RequestAnchoring, deadline: i64, version: i64, phase: Phase }
+pub struct big_cabinet::keyline_drawers::anchoring::Intent  { host: [u8 ; 32], contact: String, request: RequestAnchoring }
 pub struct big_cabinet::keyline_drawers::found::FoundedDrawer  { reference: DrawerRef, roles: Vec < (RoleKind , GroupKey) > }
 pub struct big_cabinet::keyline_drawers::found::NewDrawer  { realm_default: bool, accepts: Vec < DocKind > }
 pub struct big_cabinet::keyline_drawers::found::Reserved  {  }
@@ -347,6 +353,7 @@ pub use big_cabinet::index::datum_set :: DatumRecord
 pub use big_cabinet::index::datum_set :: DatumRoute
 pub use big_cabinet::index::datum_set :: DatumSetQuery
 pub use big_cabinet::index::datum_set :: DatumSetStore
+pub use big_cabinet::keyline_drawers::anchoring::store :: Store
 pub use big_cabinet::keyline_drawers::realm::invites :: InviteIndividual
 pub use big_cabinet::keyline_drawers::realm::invites :: UnboundRealm
 pub use big_cabinet::schema :: SchemaHandle

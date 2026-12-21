@@ -50,6 +50,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/008_rejudge_inclusions.sql" = "2f4b5487308b7962bff42507d5c627a446f06f4ed8c129d4adfaf1f2836a1570"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/009_curator_supplies.sql" = "9321c96248c51c334cec11bafeb33f38e4d9490f97b131820cc822e00b1768db"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/010_unbound_destinations.sql" = "543168b65edd531b174e9fb9fa7acd9e6cb20767c054da7ab90f5e808c9c7056"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/011_anchoring.sql" = "bc39ac559fa3eb6271229ac81305cd744dfd9c3fedce6dcae066e3ad3965f167"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

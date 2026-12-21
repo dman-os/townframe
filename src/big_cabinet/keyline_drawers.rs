@@ -7,6 +7,7 @@
 //! capabilities it mints.
 
 pub mod access;
+pub mod anchoring;
 pub mod descriptor_doc;
 mod dialer;
 pub mod follow;
