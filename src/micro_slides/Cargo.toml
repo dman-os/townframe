@@ -1,0 +1,52 @@
+[package]
+name = "micro_slides"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+#
+# internal
+big_cabinet_core.workspace = true
+clay_dioxus_kit = { workspace = true }
+micro_lab_manifest = { workspace = true }
+micro_slides_manifest = { workspace = true }
+
+#
+# misc
+serde.workspace = true
+serde_json.workspace = true
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67", default-features = false, features = ["macro", "signals", "hooks", "html"] }
+html5ever.workspace = true
+markup5ever.workspace = true
+markup5ever_rcdom.workspace = true
+
+# One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
+# other target links the in-process backend.
+[target.'cfg(target_os = "wasi")'.dependencies]
+#
+# internal
+clay_mdk = { workspace = true, features = ["guest"] }
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+#
+# internal
+clay_mdk = { workspace = true, features = ["in_process", "view"] }
+clay_surface.workspace = true
+
+[dev-dependencies]
+#
+# internal
+dioxus_storm.workspace = true
+dioxus-ssr.workspace = true
+
+#
+# misc
+dioxus-core = { workspace = true }
+
+[lints]
+workspace = true

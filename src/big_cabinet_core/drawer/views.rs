@@ -28,6 +28,9 @@ pub enum Standing {
     Owner,
     /// A member (or curator) at this level.
     Member { level: MemberLevel },
+    /// A relay member of the drawer's Relays role: it mirrors ciphertext and metadata without a
+    /// key to read the content.
+    Relay,
     /// The individual stood in the drawer and no longer does, as of this certificate position. The
     /// drawer stays visible until dismissed, so the UI can say why its content disappeared.
     Lapsed { at: u64 },

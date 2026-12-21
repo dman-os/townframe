@@ -193,6 +193,88 @@ async fn a_read_member_receives_the_bytes_of_a_blob_a_drawer_document_references
     a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(MemberLevel::Read).await;
 }
 
+/// The ciphertext digest a document's blob representation pins, once the blob workers have
+/// derived and written it.
+async fn ciphertext_of(node: &BigNode, doc: &DocId) -> Option<BlobId> {
+    let data = super::all_datums(node, doc).await;
+    data.datums.iter().find_map(|(key, datum)| {
+        if key.tag().as_str() != big_blobs_core::CipherBlob::ID {
+            return None;
+        }
+        let DatumRead::Accepted { value, .. } = datum else {
+            return None;
+        };
+        let cipher: big_blobs_core::CipherBlob = serde_json::from_value(value.clone()).ok()?;
+        cipher.representation.digest.parse().ok()
+    })
+}
+
+/// A member in the drawer's Relays role mirrors the drawer's main blob inventory on its own:
+/// standing as a relay selects the main inventory once the drawer's descriptor names it, with no
+/// explicit `select_drawer` call. The relay holds the ciphertext bytes it cannot read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_mirrors_a_drawers_main_inventory_without_an_explicit_selection() {
+    let mut cluster = Cluster::boot(&["alice", "relay"]).await;
+    cluster.connect(Topology::Pair).await;
+    let (alice, relay) = (0, 1);
+    let drawer = cluster.share_drawer(alice, &[]).await;
+    cluster.admit_relay(alice, relay, &drawer).await;
+
+    let owner = cluster.node(alice);
+    let info = put_bytes(owner, b"ciphertext bytes a relay is expected to mirror").await;
+    let doc = file_blob_doc(owner, &drawer, "relay-mirrored-blob", &info).await;
+    cluster
+        .until(async |cluster| ciphertext_of(cluster.node(alice), &doc).await.is_some())
+        .await;
+    let ciphertext = ciphertext_of(owner, &doc)
+        .await
+        .expect("the blob workers wrote the cipherBlob datum");
+
+    let member = cluster.node(relay);
+    // A transfer that completes moves the relay's admission state after the ciphertext is whole in
+    // its store, so each move of that state is a moment to look again and nothing is slept on: a
+    // transfer that never happens runs into nextest's kill.
+    let mut changes = member.core.blob_workers.mirrors.subscribe_changes();
+    while member
+        .core
+        .blobs
+        .service
+        .stat(&ciphertext)
+        .await
+        .unwrap()
+        .is_none()
+    {
+        changes
+            .changed()
+            .await
+            .expect("the relay's blob workers outlive the wait");
+    }
+    // The relay holds the ciphertext whole, and none of the plaintext it cannot decrypt.
+    let hash = iroh_blobs::Hash::from(ciphertext.to_bytes32());
+    let bytes = member
+        .core
+        .blobs
+        .service
+        .store()
+        .blobs()
+        .get_bytes(hash)
+        .await
+        .unwrap();
+    assert_eq!(iroh_blobs::Hash::new(&bytes), hash);
+    assert!(
+        member
+            .core
+            .blobs
+            .service
+            .stat(&info.blob_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a relay stores ciphertext only, never the plaintext digest"
+    );
+    cluster.stop_all().await;
+}
+
 /// The drawer follower passes when the listing moves or a followed drawer's descriptor does. Writes to
 /// a doc a drawer already lists move neither, so a burst of them must not pass the follower again: a
 /// follower woken by every move of the hive's Hub passes for each write, and reads the descriptor in

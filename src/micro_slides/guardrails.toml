@@ -1,0 +1,17 @@
+version = 1
+role = "plugin"
+dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top; slides is one throwaway root application that renders an HTML deck kept as a note document"
+allowed_dependencies = [
+    "big_cabinet_core",
+    "clay_dioxus_kit",
+    "clay_mdk",
+    "clay_surface", # In-process backend only.
+    "dioxus_storm", # Tests only.
+    "micro_lab_manifest",
+    "micro_slides_manifest",
+]
+allow_external_api_types = false
+
+[builds.native]
+
+[builds.wasm32-wasip3]

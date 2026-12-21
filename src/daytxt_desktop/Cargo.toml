@@ -27,6 +27,7 @@ micro_toolbar = { workspace = true }
 micro_toolbar_manifest = { workspace = true }
 micro_sample = { workspace = true }
 micro_counter_manifest = { workspace = true }
+micro_layout_manifest = { workspace = true }
 
 #
 # misc
@@ -64,7 +65,6 @@ blitz = [
 [dev-dependencies]
 #
 # internal
-micro_layout_manifest = { workspace = true }
 micro_lab_manifest = { workspace = true }
 clay_guest_session = { workspace = true }
 clay_surface = { workspace = true }

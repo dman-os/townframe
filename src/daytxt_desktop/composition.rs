@@ -128,7 +128,7 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     std::fs::create_dir_all(&data_directory)
         .map_err(|error| format!("cannot create {}: {error}", data_directory.display()))?;
     let (packages, errors) = scan_packages();
-    daytxt_native::hosted_runtime(
+    let runtime = daytxt_native::hosted_runtime(
         store,
         packages,
         errors,
@@ -139,7 +139,34 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
             pairing_directories: vec![data_directory],
         },
     )
-    .await
+    .await?;
+    // The layout's arrangement is written by clicking its toggles, which an agent cannot do to a
+    // native window. `DAYTXT_LAYOUT_SHOW=layout,slides` seeds the arrangement it starts with; a
+    // name without a dot is shorthand for `dayframe.<name>`, as in `DAYTXT_SHELL_OPEN`.
+    if let Ok(visible) = std::env::var("DAYTXT_LAYOUT_SHOW") {
+        let visible: Vec<String> = visible
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                if id.contains('.') {
+                    id.to_owned()
+                } else {
+                    format!("dayframe.{id}")
+                }
+            })
+            .collect();
+        runtime.documents().mock_documents().seed(
+            clay_docs::FacetRoute {
+                document: format!("{}-config", micro_layout_manifest::CONFIG_NAME),
+                branch: "main".into(),
+                tag: micro_layout_manifest::CONFIG_TAG.into(),
+                key_id: micro_layout_manifest::CONFIG_KEY.into(),
+            },
+            serde_json::json!({ "visible": visible }),
+        );
+    }
+    Ok(runtime)
 }
 
 /// The composition of `packages` run by `engine`: the engine the packages run on is the

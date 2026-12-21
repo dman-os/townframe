@@ -889,6 +889,61 @@ mod library {
             "nothing was written"
         );
     }
+
+    /// The transport relay list records the upstream Iroh relay once, refuses an invalid URL
+    /// without writing a `peers` section, and its peers config carries the relay into the boot.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transport_relay_is_validated_deduplicated_and_reaches_the_peers_config() {
+        let (_tmp, dir) = new_node().await;
+        let error = dir
+            .update_settings(|settings| {
+                settings
+                    .peers
+                    .get_or_insert_with(default)
+                    .add_relay("not a relay URL")
+            })
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("is not a relay URL"));
+        assert!(
+            dir.settings().unwrap().peers.is_none(),
+            "nothing was written"
+        );
+
+        assert!(
+            dir.update_settings(|settings| {
+                settings
+                    .peers
+                    .get_or_insert_with(default)
+                    .add_relay("https://relay.example.org")
+            })
+            .await
+            .unwrap()
+        );
+        assert!(
+            !dir.update_settings(|settings| {
+                settings
+                    .peers
+                    .as_mut()
+                    .unwrap()
+                    .add_relay("https://relay.example.org")
+            })
+            .await
+            .unwrap(),
+            "adding the same relay again must not change the list"
+        );
+        let peers = dir.settings().unwrap().peers.unwrap();
+        assert_eq!(peers.relays, ["https://relay.example.org"]);
+        let config = peers.peers_config().unwrap();
+        assert_eq!(
+            config
+                .relays
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["https://relay.example.org/"]
+        );
+    }
 }
 
 mod blackbox {

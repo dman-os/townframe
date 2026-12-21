@@ -1,0 +1,219 @@
+<!doctype html>
+<style>
+  .slide {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.1rem;
+    min-height: 24rem;
+    padding: 2.75rem 3.25rem;
+    border-radius: 1rem;
+    border: 1px solid #2b3150;
+    background: #111524;
+    color: #e9ebf4;
+  }
+  .slide .kicker {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #8f9bff;
+  }
+  .slide h1 {
+    margin: 0;
+    font-size: 3.9rem;
+    font-weight: 700;
+    line-height: 1.02;
+    letter-spacing: -0.03em;
+    max-width: 19ch;
+  }
+  .slide h2 {
+    margin: 0;
+    font-size: 2.5rem;
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.02em;
+  }
+  .slide h3 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #f4f5fb;
+  }
+  .slide p,
+  .slide li {
+    margin: 0;
+    font-size: 1.25rem;
+    line-height: 1.55;
+    color: #c2c8db;
+  }
+  .slide strong {
+    color: #f4f5fb;
+  }
+  .slide .muted {
+    color: #8b92ab;
+  }
+  .slide .lead {
+    font-size: 1.4rem;
+    line-height: 1.5;
+    color: #aab1c8;
+    max-width: 46ch;
+  }
+  .slide .tag {
+    align-self: flex-start;
+    padding: 0.35rem 0.9rem;
+    border-radius: 999px;
+    border: 1px solid #3d4578;
+    background: #252b56;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #c7d2fe;
+  }
+  .slide .rule {
+    width: 4.5rem;
+    height: 0.3rem;
+    border-radius: 999px;
+    background: #818cf8;
+  }
+  .slide .meta {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    margin-top: 0.75rem;
+    font-size: 0.95rem;
+    color: #7c84a3;
+  }
+  .slide .meta .dot {
+    width: 0.35rem;
+    height: 0.35rem;
+    border-radius: 999px;
+    background: #4b5580;
+  }
+  .slide .row {
+    display: flex;
+    gap: 1.25rem;
+    margin-top: 0.5rem;
+  }
+  .slide .card {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 1.35rem 1.5rem;
+    border-radius: 0.9rem;
+    background: #171c30;
+    border: 1px solid #2b3150;
+  }
+  .slide .card .badge {
+    width: 2rem;
+    height: 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.6rem;
+    background: #252b56;
+    color: #c7d2fe;
+    font-size: 0.9rem;
+    font-weight: 700;
+  }
+  .slide .card p {
+    font-size: 1.08rem;
+    line-height: 1.5;
+    color: #9ea6bf;
+  }
+  .slide ol,
+  .slide ul {
+    list-style: none;
+    margin: 0.35rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+  .slide li {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.9rem;
+  }
+  .slide li .n {
+    flex: none;
+    width: 1.85rem;
+    height: 1.85rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: #242a4e;
+    color: #a5b4fc;
+    font-size: 0.9rem;
+    font-weight: 700;
+  }
+  .slide pre {
+    margin: 0.35rem 0 0;
+    padding: 1.4rem 1.6rem;
+    border-radius: 0.9rem;
+    border: 1px solid #2b3150;
+    background: #0a0d19;
+    font-family: ui-monospace, monospace;
+    font-size: 1.05rem;
+    line-height: 1.65;
+    color: #cbd5e1;
+  }
+  .slide pre .c {
+    color: #69718d;
+  }
+  .slide pre .t {
+    color: #7dd3fc;
+  }
+  .slide pre .a {
+    color: #c4b5fd;
+  }
+  .slide pre .s {
+    color: #86efac;
+  }
+</style>
+<section class="slide title">
+  <span class="tag">daytxt · claytxt</span>
+  <h1>This deck is an HTML document</h1>
+  <div class="rule"></div>
+  <p class="lead">Rendered as real DOM and CSS by the host. On the desktop that host is Blitz, not a browser.</p>
+  <p class="meta"><span>Thursday demo</span><span class="dot"></span><span>No scripts. One note datum.</span></p>
+</section>
+<section class="slide">
+  <p class="kicker">01 · two hosts</p>
+  <h2>One document, two hosts</h2>
+  <div class="row">
+    <div class="card">
+      <div class="badge">N</div>
+      <h3>Native</h3>
+      <p>The same Wasm guest runs on Wasmtime; Blitz lays out the DOM and CSS.</p>
+    </div>
+    <div class="card">
+      <div class="badge">W</div>
+      <h3>Browser</h3>
+      <p>The same guest runs on the web node's engine; the browser lays it out.</p>
+    </div>
+  </div>
+</section>
+<section class="slide">
+  <p class="kicker">02 · how it works</p>
+  <h2>The micro is the only code</h2>
+  <ul>
+    <li><span class="n">1</span><span>Slides, tap zones and the editor are the micro's Dioxus code.</span></li>
+    <li><span class="n">2</span><span>The deck is data: HTML and CSS, with no scripts.</span></li>
+    <li><span class="n">3</span><span>Press <strong>Edit</strong> to change it; <strong>Save</strong> writes it to a note document.</span></li>
+  </ul>
+</section>
+<section class="slide">
+  <p class="kicker">03 · the deck</p>
+  <h2>It lives in a drawer</h2>
+  <pre><span class="c">&lt;!-- one section is one slide --&gt;</span>
+<span class="t">&lt;section</span> <span class="a">class</span>=<span class="s">"slide"</span><span class="t">&gt;</span>
+  <span class="t">&lt;h2&gt;</span>A slide<span class="t">&lt;/h2&gt;</span>
+  <span class="t">&lt;p&gt;</span>...<span class="t">&lt;/p&gt;</span>
+<span class="t">&lt;/section&gt;</span></pre>
+  <p class="muted">Arrow keys, space, or tap the left and right edges to move.</p>
+</section>

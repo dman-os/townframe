@@ -12,8 +12,8 @@ pub enum DrawersCommands {
     /// List the drawers this node holds a realm in
     ///
     /// One drawer per line: its id, how this node stands in it (`owner`, `member read`,
-    /// `member edit`, or `lapsed` once it lost standing), and `default` for the node's default
-    /// drawer. A drawer whose admission has not arrived yet is not listed.
+    /// `member edit`, `relay`, or `lapsed` once it lost standing), and `default` for the node's
+    /// default drawer. A drawer whose admission has not arrived yet is not listed.
     Ls {
         /// Print JSON instead of text
         #[arg(long)]
@@ -41,6 +41,7 @@ fn standing_text(standing: &Standing) -> String {
     match standing {
         Standing::Owner => "owner".to_owned(),
         Standing::Member { level } => format!("member {}", format!("{level:?}").to_lowercase()),
+        Standing::Relay => "relay".to_owned(),
         Standing::Lapsed { .. } => "lapsed".to_owned(),
     }
 }

@@ -105,6 +105,8 @@ members = [
   "./src/micro_lab",
   "./src/micro_intxt_manifest",
   "./src/micro_intxt",
+  "./src/micro_slides_manifest",
+  "./src/micro_slides",
   "./src/micro_theme_lab_manifest",
   "./src/micro_theme_lab",
   "./src/review_mock",
@@ -252,6 +254,7 @@ micro_layout_manifest = { path = "./src/micro_layout_manifest" }
 micro_lab_manifest = { path = "./src/micro_lab_manifest" }
 micro_intxt_manifest = { path = "./src/micro_intxt_manifest" }
 micro_intxt = { path = "./src/micro_intxt" }
+micro_slides_manifest = { path = "./src/micro_slides_manifest" }
 micro_theme_lab_manifest = { path = "./src/micro_theme_lab_manifest" }
 review_mock = { path = "./src/review_mock" }
 micro_sample = { path = "./src/micro_sample" }
@@ -351,6 +354,9 @@ sha2 = "0.10"
 # http
 axum = { version = "0.8.9", default-features = false }
 axum-extra = { version = "0.12.6", default-features = false }
+html5ever = "0.40"
+markup5ever = "0.40"
+markup5ever_rcdom = "=0.40.1"
 http = "1"
 hyper = { version = "1", default-features = false }
 utoipa = { version = "5.4.0", features = ["debug", "uuid", "time", "smallvec",  "preserve_order"] }

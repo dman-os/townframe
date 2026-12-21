@@ -561,6 +561,82 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     mesh.shutdown().await;
 }
 
+/// Admitting a bid under a `relay` invite grants the Relays role: the admitted realm stands in
+/// the drawer as `Standing::Relay`, not as a member, so it mirrors without reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let target = alice
+        .drawers
+        .create(DocKind::everything(), false)
+        .await
+        .unwrap();
+    let issued = alice
+        .drawers
+        .issue_invite(IssueInvite {
+            capability: None,
+            drawer: target.clone(),
+            grant_role: KnownInviteGrantRole::Relay,
+            notice: InviteNotice {
+                tier: KnownInviteNoticeTier::Minimal.into(),
+                title: None,
+                summary: None,
+                extra: Default::default(),
+            },
+            expires_at: None,
+            base_url: None,
+        })
+        .await
+        .unwrap();
+    let bid = bob
+        .drawers
+        .submit_invite_bid(SubmitInviteBid {
+            capability: None,
+            invite_link: issued.invite_link.clone(),
+            display_name: Some("Relay".into()),
+            did_claim: None,
+            did_proof: None,
+        })
+        .await
+        .unwrap();
+    until("alice sees the relay bid", || async {
+        alice
+            .drawers
+            .list_invites(target.clone())
+            .await
+            .map(|res| res.invites.len() == 1 && res.invites[0].pending_bids.len() == 1)
+            .unwrap_or(false)
+    })
+    .await;
+    alice
+        .drawers
+        .manage_invite(
+            target.clone(),
+            InviteAction::AdmitBid {
+                invite_drawer: issued.invite_drawer.drawer,
+                invite_realm: bid.invite_realm.drawer,
+                grant_role: None,
+            },
+        )
+        .await
+        .unwrap();
+    until("bob binds the relay drawer", || async {
+        bob.drawers
+            .list_drawers()
+            .await
+            .unwrap()
+            .iter()
+            .any(|view| view.drawer.drawer == target.drawer && view.standing == Standing::Relay)
+    })
+    .await;
+
+    bob.shutdown().await;
+    alice.shutdown().await;
+    mesh.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor() {
     use super::doc_ops::edit_hydrated;

@@ -392,7 +392,8 @@ impl Listing {
                     level: MemberLevel::Edit,
                 })
             }
-            Some(keyline::power::Power::Relay) | None => None,
+            Some(keyline::power::Power::Relay) => Some(Standing::Relay),
+            None => None,
         })
     }
 

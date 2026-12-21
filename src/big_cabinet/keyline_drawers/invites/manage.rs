@@ -340,6 +340,9 @@ impl KeylineDrawers {
             KnownInviteGrantRole::MemberEdit => (RoleKind::Members, Power::Edit),
             KnownInviteGrantRole::Curator => (RoleKind::Curators, Power::Edit),
             KnownInviteGrantRole::MemberManager => (RoleKind::MemberManagers, Power::Admin),
+            // Relays join their role at Read: the role's own supply caps the content at Relay,
+            // and a Relay-level membership would cap metadata at Relay too (as `add_relay`).
+            KnownInviteGrantRole::Relay => (RoleKind::Relays, Power::Read),
         };
         let batch = open.prepare_grant(group_id, role, power).await?;
 

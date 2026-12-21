@@ -76,7 +76,7 @@ switch (command) {
       "-p",
       "daytxt_desktop",
       ...(flag("--native")
-        ? ["--renderer", "native", "--features", "blitz"]
+        ? ["--renderer", "native", "--features", "desktop,blitz"]
         : ["--renderer", "webview"]),
       "--hot-patch",
       "false",

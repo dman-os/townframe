@@ -4531,6 +4531,7 @@ name = "daytxt_native"
 version = "0.1.0"
 dependencies = [
  "big_cabinet",
+ "big_cartridges_core",
  "clay_dioxus_kit",
  "clay_docs",
  "clay_guest_session",
@@ -4543,11 +4544,14 @@ dependencies = [
  "dioxus-desktop",
  "dioxus-native",
  "micro_counter_manifest",
+ "micro_intxt_manifest",
+ "micro_lab_manifest",
  "micro_sample",
  "micro_settings",
  "micro_settings_manifest",
  "micro_shell",
  "micro_shell_manifest",
+ "micro_slides_manifest",
  "micro_theme_lab_manifest",
  "micro_toolbar",
  "micro_toolbar_manifest",
@@ -4584,6 +4588,7 @@ dependencies = [
  "micro_settings_manifest",
  "micro_shell",
  "micro_shell_manifest",
+ "micro_slides_manifest",
  "micro_toolbar",
  "micro_toolbar_manifest",
  "serde",
@@ -9215,6 +9220,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "markup5ever_rcdom"
+version = "0.40.1+unofficial"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64206f12eb431c03d9b6f293846f8b0517578905b6c0cac266aa52f09c11ad7c"
+dependencies = [
+ "html5ever 0.40.1",
+ "markup5ever 0.40.0",
+ "tendril",
+ "xml5ever",
+]
+
+[[package]]
 name = "match-lookup"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9511,6 +9528,41 @@ dependencies = [
  "clay_mdk",
  "insta",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_slides"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "clay_dioxus_kit",
+ "clay_mdk",
+ "clay_surface",
+ "dioxus",
+ "dioxus-core",
+ "dioxus-ssr",
+ "dioxus_storm",
+ "html5ever 0.40.1",
+ "markup5ever 0.40.0",
+ "markup5ever_rcdom",
+ "micro_lab_manifest",
+ "micro_slides_manifest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_slides_manifest"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_mdk",
+ "insta",
+ "method_core",
+ "micro_lab_manifest",
+ "micro_layout_manifest",
  "serde_json",
 ]
 

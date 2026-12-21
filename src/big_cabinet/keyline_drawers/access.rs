@@ -81,6 +81,7 @@ fn access_of(standing: Standing) -> Option<DrawerAccess> {
         Standing::Member {
             level: MemberLevel::Read,
         } => Some(DrawerAccess::Read),
+        Standing::Relay => Some(DrawerAccess::Relay),
         Standing::Lapsed { .. } => None,
     }
 }

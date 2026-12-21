@@ -1833,6 +1833,133 @@ async fn publishing_a_manifest_v2_link_succeeds_and_legacy_dollar_link_is_reject
     composition.stop().await.unwrap();
 }
 
+/// Installing the same bundled version again changes nothing; a bumped `package_version`
+/// upgrades the install while keeping its enablement and grants, and reports the new version.
+#[tokio::test]
+async fn an_operator_upgrade_keeps_enablement_and_grants() {
+    use big_cartridges_core::Version;
+    use big_cartridges_core::protocol::ListCartridgeInstalls;
+    use big_cartridges_core::protocol::SetCartridgeGrant;
+
+    let (_dir, composition) = boot_note_node().await;
+    let operator = composition.operator();
+    let sidecar = serde_json::to_value(micro_lab_manifest::sidecar()).unwrap();
+    let version = sidecar["package_version"].as_u64().unwrap() as u32;
+    let manifest = serde_json::to_vec(&sidecar).unwrap();
+    let declared = micro_lab_manifest::node_access();
+    let id = operator
+        .install_package(
+            &manifest,
+            MICRO_WASM.to_vec(),
+            declared.permbinds.clone(),
+            declared.uses.clone(),
+        )
+        .await
+        .unwrap();
+    let expected = |major: u32| -> Version { format!("{major}.0.0").parse().unwrap() };
+    assert_eq!(
+        operator
+            .installed_version(micro_lab_manifest::ID)
+            .await
+            .unwrap(),
+        Some(expected(version))
+    );
+    let installs = operator
+        .call(ListCartridgeInstalls {})
+        .await
+        .unwrap()
+        .installs;
+    let installed = |installs: &[big_cartridges_core::protocol::CartridgeInstallRecord]| {
+        installs
+            .iter()
+            .find(|record| record.cartridge_id == id)
+            .unwrap()
+            .install
+            .micro
+            .clone()
+            .unwrap()
+    };
+    assert!(installed(&installs).enabled, "a new install starts enabled");
+
+    let method = declared
+        .permbinds
+        .values()
+        .find_map(|permbind| match permbind {
+            Permbind::Method(method) => Some(GrantKey::Method(method.nsid.to_string())),
+            _ => None,
+        })
+        .unwrap();
+    operator
+        .call(SetCartridgeGrant {
+            cartridge_id: id.clone(),
+            grant: method,
+            value: Some(GrantBody::present()),
+        })
+        .await
+        .unwrap();
+    operator
+        .call(SetCartridgeEnabled {
+            cartridge_id: id.clone(),
+            component: CartridgeComponent::Micro,
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    let access = operator.access().await.unwrap();
+
+    let mut bumped = sidecar.clone();
+    bumped["package_version"] = json!(version + 1);
+    let bumped_manifest = serde_json::to_vec(&bumped).unwrap();
+    assert_eq!(
+        operator
+            .install_package(
+                &bumped_manifest,
+                MICRO_WASM.to_vec(),
+                declared.permbinds.clone(),
+                declared.uses.clone(),
+            )
+            .await
+            .unwrap(),
+        id
+    );
+    assert_eq!(
+        operator
+            .installed_version(micro_lab_manifest::ID)
+            .await
+            .unwrap(),
+        Some(expected(version + 1))
+    );
+    let installs = operator
+        .call(ListCartridgeInstalls {})
+        .await
+        .unwrap()
+        .installs;
+    assert!(
+        !installed(&installs).enabled,
+        "an upgrade keeps the stored disablement instead of re-enabling"
+    );
+    assert_eq!(
+        operator.access().await.unwrap(),
+        access,
+        "an upgrade keeps the cartridge's config document and grants"
+    );
+
+    // The same bumped version again is a no-op.
+    assert_eq!(
+        operator
+            .install_package(
+                &bumped_manifest,
+                MICRO_WASM.to_vec(),
+                declared.permbinds.clone(),
+                declared.uses.clone(),
+            )
+            .await
+            .unwrap(),
+        id
+    );
+    composition.stop().await.unwrap();
+}
+
 /// The Lab's own declaration (`micro_lab_manifest::node_access`), installed the way a host
 /// installs the Lab it bundles, reaches nothing until the operator grants it, and with the
 /// steward and its declared methods granted it carries the drawer experiment's owner path:

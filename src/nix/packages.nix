@@ -152,6 +152,7 @@
         "layout"
         "lab"
         "theme_lab"
+        "slides"
       ];
       # The package file name of a micro crate: `micro_theme_lab` ships as `theme-lab`.
       microFile = lib.replaceStrings [ "_" ] [ "-" ];
@@ -233,10 +234,11 @@
       # in the dev set used by the web site and tests.
       mkPackages =
         name: names:
-        pkgs.runCommand name { } ''
+        pkgs.runCommand name { nativeBuildInputs = [ pkgs.wasm-tools ]; } ''
           mkdir -p $out
           ${lib.concatMapStringsSep "\n" (n: ''
-            cp ${daytxt-micros}/${microFile n}.component.wasm ${daytxt-manifests}/${microFile n}.manifest.json $out/
+            wasm-tools strip --delete '^[.]debug_' ${daytxt-micros}/${microFile n}.component.wasm -o $out/${microFile n}.component.wasm
+            cp ${daytxt-manifests}/${microFile n}.manifest.json $out/
           '') names}
         '';
       daytxt-packages = mkPackages "daytxt-packages" [ "lab" ];
@@ -330,6 +332,7 @@
               # Must match the single wasm-bindgen crate in Cargo.lock; the site
               # script asserts it. Same pin as the dev shells.
               pkgs.wasm-bindgen-cli_0_2_128
+              pkgs.wasm-tools
               pkgs.b3sum
               pkgs.gzip
             ];

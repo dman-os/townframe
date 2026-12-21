@@ -131,17 +131,28 @@ impl Operator {
         self.0.call(RequestContext::root(), request).await
     }
 
+    /// The version of the cartridge named `name` installed on this node, or `None` when it is
+    /// not installed. A host compares the version of its bundled package or service recipe with
+    /// this before fetching the component bytes on every start.
+    pub async fn installed_version(&self, name: &str) -> Res<Option<Version>> {
+        let (_, installed) = self.bundled_cartridge(name).await?;
+        Ok(installed)
+    }
+
     /// Installs a package the host bundles as a cartridge under the node's own publisher DID,
-    /// with its micro enabled, and answers its id. `manifest_json` is the package's sidecar (as
-    /// `big_cartridges`' importer reads one: `id` is the cartridge name, `package_version` the
-    /// semver major, `authority` the envelope's, and the rest the micro's description), and
-    /// `permbinds` and `uses` are what the envelope declares and the micro takes. Nothing is
-    /// granted: the cartridge reaches only what the operator grants it afterwards.
+    /// with a new install's micro enabled, and answers its id. `manifest_json` is the package's
+    /// sidecar (as `big_cartridges`' importer reads one: `id` is the cartridge name,
+    /// `package_version` the semver major, `authority` the envelope's, and the rest the micro's
+    /// description), and `permbinds` and `uses` are what the envelope declares and the micro
+    /// takes. Nothing is granted: the cartridge reaches only what the operator grants it
+    /// afterwards.
     ///
-    /// A cartridge of that id that is already installed is left exactly as it is, version and
-    /// enablement included, so calling this on every start is safe. A version label is
+    /// A cartridge of that id already installed at the same version is left exactly as it is,
+    /// version and enablement included, so calling this on every start is safe. A bumped
+    /// `package_version` moves the install to the new version and keeps its enablement; the
+    /// cartridge's config document (settings and grants) is preserved. A version label is
     /// immutable, so one that is already published is installed as published rather than
-    /// republished: a host that changes its bundled package must change its version.
+    /// republished: a host that changes its bundled package must change its package version.
     pub async fn install_package(
         &self,
         manifest_json: &[u8],
@@ -167,13 +178,17 @@ impl Operator {
             Some(serde_json::Value::String(authority)) => Some(authority),
             Some(_) => return Err(ferr!("the package manifest's `authority` is not a string")),
         };
-        let (id, installed) = self.bundled_cartridge(&name).await?;
-        if installed {
-            return Ok(id);
-        }
         let version: Version = format!("{package_version}.0.0")
             .parse()
             .expect("an integer with two zeroes is a semver");
+        let (id, installed) = self.bundled_cartridge(&name).await?;
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &version)
+        {
+            return Ok(id);
+        }
+        let newly_installed = installed.is_none();
         let (digest, size) = self.upload_component(component).await?;
         let staged = self
             .call(StageCartridgeVersion {
@@ -208,19 +223,25 @@ impl Operator {
             Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
             Err(error) => return Err(error).wrap_err("staging the package"),
         }
-        self.install_published(&id, &version, big_cartridges_core::config::Component::Micro)
-            .await?;
+        self.install_published(
+            &id,
+            &version,
+            big_cartridges_core::config::Component::Micro,
+            newly_installed,
+        )
+        .await?;
         Ok(id)
     }
 
-    /// Installs a service cartridge the host bundles under the node's own publisher DID, with its
-    /// nodule enabled, and answers its id.
+    /// Installs a service cartridge the host bundles under the node's own publisher DID, with a
+    /// new install's nodule enabled, and answers its id.
     ///
     /// `recipe_json` is the recipe a service's build emits: `name`, `version`, `authority`,
     /// `lexicons`, `permbinds` and `nodule` (its `handler` artifact is recomputed from the
     /// uploaded component). Nothing is granted: the service reaches only what the operator grants
-    /// it afterwards. Reinstalling an already-installed id leaves it exactly as it is, like
-    /// [`Self::install_package`].
+    /// it afterwards. A recipe of the same version already installed is left as it is (version and
+    /// enablement included); a bumped version moves the install and keeps its enablement and
+    /// config document, like [`Self::install_package`].
     pub async fn install_service(
         &self,
         recipe_json: &[u8],
@@ -246,14 +267,18 @@ impl Operator {
         }
         let recipe: ServiceRecipe =
             serde_json::from_slice(recipe_json).wrap_err("the service recipe is not JSON")?;
+        let (id, installed) = self.bundled_cartridge(&recipe.name).await?;
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &recipe.version)
+        {
+            return Ok(id);
+        }
+        let newly_installed = installed.is_none();
         if recipe.handler.size != component.len() as u64
             || recipe.handler.digest != Digest::of(&component)
         {
             return Err(ferr!("the service handler does not match the recipe"));
-        }
-        let (id, installed) = self.bundled_cartridge(&recipe.name).await?;
-        if installed {
-            return Ok(id);
         }
         let lexicons = recipe
             .lexicons
@@ -297,13 +322,14 @@ impl Operator {
             &id,
             &recipe.version,
             big_cartridges_core::config::Component::Nodule,
+            newly_installed,
         )
         .await?;
         Ok(id)
     }
 
-    /// The node's publisher id for `name`, and whether that cartridge is already installed.
-    async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, bool)> {
+    /// The node's publisher id for `name` and the version of its install, when installed.
+    async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, Option<Version>)> {
         let publisher = self
             .call(GetPublisher {})
             .await
@@ -316,7 +342,18 @@ impl Operator {
             .await
             .wrap_err("listing the node's installs")?
             .installs;
-        let installed = installs.iter().any(|record| record.cartridge_id == id);
+        let installed = match installs.iter().find(|record| record.cartridge_id == id) {
+            Some(record) => {
+                let resolved = self
+                    .call(ResolveCartridgePin {
+                        pin: record.install.cartridge.clone(),
+                    })
+                    .await
+                    .wrap_err("resolving the installed cartridge's version")?;
+                Some(resolved.cartridge.version)
+            }
+            None => None,
+        };
         Ok((id, installed))
     }
 
@@ -351,13 +388,15 @@ impl Operator {
         ))
     }
 
-    /// Pins the published version at the registry document's heads, installs it and enables
-    /// `component`. The version must already be published (or staged/published by the caller).
+    /// Pins the published version at the registry document's heads, installs it, and enables
+    /// `component` when this is a new install. The version must already be published (or
+    /// staged/published by the caller). An upgrade keeps the component's stored enablement.
     async fn install_published(
         &self,
         id: &CartridgeId,
         version: &Version,
         component: big_cartridges_core::config::Component,
+        newly_installed: bool,
     ) -> Res<()> {
         let doc_id = self
             .call(GetCartridge { id: id.clone() })
@@ -395,13 +434,15 @@ impl Operator {
         })
         .await
         .wrap_err("installing the package")?;
-        self.call(SetCartridgeEnabled {
-            cartridge_id: id.clone(),
-            component,
-            enabled: true,
-        })
-        .await
-        .wrap_err("enabling the installed component")?;
+        if newly_installed {
+            self.call(SetCartridgeEnabled {
+                cartridge_id: id.clone(),
+                component,
+                enabled: true,
+            })
+            .await
+            .wrap_err("enabling the installed component")?;
+        }
         Ok(())
     }
 

@@ -51,8 +51,8 @@ pub struct NodeSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<PeerSettings>,
     /// Run the node as a relay (ADR 038 section 3): accept any peer and mirror every drawer the
-    /// node is a member of, which a user grants with `day drawers add-member`. A relay needs the
-    /// network attachment, so this requires a `peers` section.
+    /// node is admitted to in its Relays role (by invitation or owner admission). A relay needs
+    /// the network attachment, so this requires a `peers` section.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay: bool,
     /// Development hooks, all off unless set here by hand (a command can't turn one on, since
@@ -165,6 +165,12 @@ pub struct PeerSettings {
     /// node that others dial by its ticket sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    /// Upstream Iroh transport relay URLs this node reaches peers through (for example
+    /// `https://relay.example.org`). Empty leaves relay transport off. This is the transport
+    /// relay, not this node's Relay-role data service: a browser node always requires one, and
+    /// a native node behind NAT or on a different network than its peers needs one too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
 }
 
 impl PeerSettings {
@@ -189,9 +195,29 @@ impl PeerSettings {
         Ok(true)
     }
 
-    /// The peers config a node boots with: dial the bootstrap list. What a peer is served is
-    /// keyhive standing, so a relay differs from a user node by what it is delegated, not by how
-    /// it connects.
+    /// Adds `url` to the transport relay list, replacing an entry for the same relay URL (so a
+    /// relay whose address changed is re-added, not duplicated). Returns whether the list
+    /// changed. The URL is validated before anything is written.
+    pub fn add_relay(&mut self, url: &str) -> Res<bool> {
+        let parsed = big_node_core::peers::parse_relay_url(url)?;
+        let canonical = parsed.to_string();
+        let same = |existing: &String| {
+            big_node_core::peers::parse_relay_url(existing)
+                .map(|existing| existing.to_string() == canonical)
+                .unwrap_or(false)
+        };
+        if let Some(existing) = self.relays.iter_mut().find(|existing| same(existing)) {
+            let changed = existing != url;
+            url.clone_into(existing);
+            return Ok(changed);
+        }
+        self.relays.push(url.to_owned());
+        Ok(true)
+    }
+
+    /// The peers config a node boots with: dial the bootstrap list and reach peers through the
+    /// named transport relays. What a peer is served is keyhive standing, so a relay differs from
+    /// a user node by what it is delegated, not by how it connects.
     pub fn peers_config(&self) -> Res<big_node_core::peers::PeersConfig> {
         let dial = self
             .bootstrap
@@ -201,9 +227,15 @@ impl PeerSettings {
                     .map(big_node_core::peers::DialTarget::from)
             })
             .collect::<Res<Vec<_>>>()?;
+        let relays = self
+            .relays
+            .iter()
+            .map(|url| big_node_core::peers::parse_relay_url(url))
+            .collect::<Res<Vec<_>>>()?;
         Ok(big_node_core::peers::PeersConfig {
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
+            relays,
             dial,
             ..default()
         })
@@ -382,7 +414,7 @@ impl NodeSettings {
             // happens to boot it.
             peers
                 .peers_config()
-                .wrap_err_with(|| format!("{}: bootstrap list", path.display()))?;
+                .wrap_err_with(|| format!("{}: peers settings", path.display()))?;
         }
         Ok(settings)
     }

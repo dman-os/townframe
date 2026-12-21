@@ -7,8 +7,8 @@ pub enum NodeCommands {
     Init {
         /// The directory to create the node in (default: the --node directory)
         dir: Option<PathBuf>,
-        /// Run the node as a relay: it accepts any peer and mirrors the drawers it is made a
-        /// member of
+        /// Run the node as a relay: it accepts any peer and mirrors the drawers it is granted
+        /// Relay access to
         #[arg(long)]
         relay: bool,
         /// Print JSON instead of text

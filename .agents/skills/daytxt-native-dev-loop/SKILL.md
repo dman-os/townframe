@@ -155,6 +155,35 @@ Panel keys are plug ids (`dayframe.settings`, `dayframe.layout`); a Settings row
 contributing micro's id (`dayframe.counter`, `dayframe.sample`, `dayframe.lifecycle`). A step the
 shell refuses shows as an alert at the top of the frame.
 
+### Layout seed: `DAYTXT_LAYOUT_SHOW`
+
+The layout shows only the panels in its arrangement document, and its toggles are the only UI that
+writes it; a Blitz window takes no injected click (and `Enter` on a button synthesises no click),
+so an agent cannot reach that arrangement. The desktop composition seeds the arrangement document
+before the shell starts when `DAYTXT_LAYOUT_SHOW` is set: comma-separated registration ids, with a
+name without a dot shorthand for `dayframe.<name>`. An already-persisted arrangement wins over the
+seed.
+
+```sh
+DAYTXT_ENABLE_MICROS=all DAYTXT_LAYOUT_SHOW=slides DAYTXT_SHELL_OPEN=layout \
+  deno run --allow-all x/daytxt.ts desktop --native --fresh
+```
+
+### Native node access: `DAYTXT_GRANT_MICROS=all`
+
+Bundled packages that declare node access (Lab, Intxt, Slides) are installed as cartridges of the
+desktop's own node before the catalog loads, with the access their manifest crate declares and
+nothing granted. The native shell has no consent panel yet, so a micro cannot reach the node and
+shows a transport error (`ErrorCode::HttpRequestDenied`). `DAYTXT_GRANT_MICROS=all` grants each
+bundled cartridge what the web's "Grant everything" grants (drawer steward, methods, net targets;
+not drawers one by one or datum kinds). Add it to the command above for a fresh verification node
+that a bundled micro may read and write:
+
+```sh
+DAYTXT_ENABLE_MICROS=all DAYTXT_GRANT_MICROS=all DAYTXT_LAYOUT_SHOW=slides \
+  DAYTXT_SHELL_OPEN=layout deno run --allow-all x/daytxt.ts desktop --native --fresh
+```
+
 ## False signals
 
 These have each caused a wrong conclusion. Check them before reporting a build failure.

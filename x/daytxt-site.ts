@@ -4,8 +4,9 @@
 // `x/daytxt-web.ts` (the dev loop) and by the `daytxt-web` Nix package, so the site has one
 // implementation.
 //
-// It has no imports and shells out only to `wasm-bindgen` and `b3sum` (both on PATH), so it runs
-// inside the Nix sandbox, where `jsr:` imports cannot be fetched. Run it with `--no-config`.
+// It has no imports and shells out only to `wasm-bindgen`, `wasm-tools` and `b3sum` (all on
+// PATH), so it runs inside the Nix sandbox, where `jsr:` imports cannot be fetched. Run it with
+// `--no-config`.
 //
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
@@ -35,6 +36,50 @@ async function run(command: string, args: string[]): Promise<string> {
     throw new Error(`${command} ${args.join(" ")} exited with ${output.code}`);
   }
   return new TextDecoder().decode(output.stdout);
+}
+
+// Strip DWARF (`--delete '^[.]debug_'`) but keep `name` and the other non-debug custom sections:
+// guest panic frames use `name`, and `component-name`/`producers` are part of the component
+// contract. Bare `wasm-tools strip` deletes those too. Re-stripping is byte-identical, so callers
+// may pass an already-stripped input.
+async function stripDebug(input: string, output: string): Promise<void> {
+  await run("wasm-tools", [
+    "strip",
+    "--delete",
+    "^[.]debug_",
+    input,
+    "-o",
+    output,
+  ]);
+}
+
+// multiformats' base58btc.encode writes this multibase prefix before the base58 digits.
+function base58btc(hex: string): string {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  let leading = 0;
+  while (leading < bytes.length && bytes[leading] === 0) leading++;
+  const digits: number[] = [];
+  for (let i = leading; i < bytes.length; i++) {
+    let carry = bytes[i];
+    for (let j = 0; j < digits.length; j++) {
+      carry += digits[j] << 8;
+      digits[j] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let encoded = "1".repeat(leading);
+  for (let i = digits.length - 1; i >= 0; i--) {
+    encoded += alphabet[digits[i]];
+  }
+  return `z${encoded}`;
 }
 
 const wasmInput = arg("--wasm")!;
@@ -85,7 +130,7 @@ await run("wasm-bindgen", [
   "big_node_web",
   nodeWasmInput,
 ]);
-await Deno.copyFile(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
+await stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
 await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
 await Deno.writeTextFile(
   `${site}/node-worker.js`,
@@ -163,17 +208,18 @@ let guestBytes = 0;
 {
   const index = [];
   for (const name of packageNames) {
-    const component = `${packageDirectory}/${name}.component.wasm`;
-    const bytes = await Deno.readFile(component);
+    const source = `${packageDirectory}/${name}.component.wasm`;
+    const target = `${site}/packages/${name}.component.wasm`;
+    await stripDebug(source, target);
+    const bytes = await Deno.readFile(target);
     guestBytes += bytes.length;
     index.push({
       location: `packages/${name}.component.wasm`,
-      digest: (await run("b3sum", ["--no-names", component])).trim(),
+      digest: (await run("b3sum", ["--no-names", target])).trim(),
       sidecar: JSON.parse(
         await Deno.readTextFile(`${packageDirectory}/${name}.manifest.json`),
       ),
     });
-    await Deno.writeFile(`${site}/packages/${name}.component.wasm`, bytes);
   }
   await Deno.writeTextFile(
     `${site}/packages/index.json`,
@@ -190,8 +236,33 @@ const services = [];
 if (serviceManifest !== undefined && serviceWasm !== undefined) {
   const manifestName = serviceManifest.split("/").pop()!;
   const wasmName = serviceWasm.split("/").pop()!;
-  await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
-  await Deno.copyFile(serviceWasm, `${site}/services/${wasmName}`);
+  const target = `${site}/services/${wasmName}`;
+  await stripDebug(serviceWasm, target);
+  const before = await Deno.readFile(serviceWasm);
+  const after = await Deno.readFile(target);
+  const unchanged = before.length === after.length &&
+    before.every((byte, i) => byte === after[i]);
+  if (unchanged) {
+    await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
+  } else {
+    // The recipe pins the component digest and size; a node rejects a service whose bytes
+    // disagree with the recipe it was installed from. Rewrite the pins when stripping changed
+    // the component.
+    const recipe = JSON.parse(await Deno.readTextFile(serviceManifest));
+    if (!recipe.handler || typeof recipe.handler.digest !== "string") {
+      throw new Error(
+        `${serviceManifest}: stripped service bytes changed but the recipe has no handler pin`,
+      );
+    }
+    recipe.handler.digest = base58btc(
+      (await run("b3sum", ["--no-names", target])).trim(),
+    );
+    recipe.handler.size = after.length;
+    await Deno.writeTextFile(
+      `${site}/services/${manifestName}`,
+      `${JSON.stringify(recipe, null, 2)}\n`,
+    );
+  }
   services.push({
     manifest: `services/${manifestName}`,
     wasm: `services/${wasmName}`,

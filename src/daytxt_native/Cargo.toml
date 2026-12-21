@@ -18,12 +18,19 @@ clay_mdk = { workspace = true, features = ["in_process", "view", "wasmtime", "pa
 wasm_rt_wasmtime = { workspace = true }
 clay_store = { workspace = true }
 big_cabinet = { workspace = true }
+big_cartridges_core = { workspace = true }
 clay_node = { workspace = true }
 daytxt_core = { workspace = true }
 dioxus = { workspace = true }
 dioxus-native = { workspace = true, optional = true }
 dioxus-desktop = { workspace = true, optional = true }
 micro_counter_manifest = { workspace = true }
+# The node access the bundled Lab declares, for installing it on the node as a cartridge.
+micro_lab_manifest = { workspace = true, features = ["authoring"] }
+# The node access the bundled intxt declares, for installing it on the node as a cartridge.
+micro_intxt_manifest = { workspace = true, features = ["authoring"] }
+# The node access the bundled slides declares, for installing it on the node as a cartridge.
+micro_slides_manifest = { workspace = true, features = ["authoring"] }
 micro_sample = { workspace = true }
 micro_settings = { workspace = true }
 micro_settings_manifest = { workspace = true }

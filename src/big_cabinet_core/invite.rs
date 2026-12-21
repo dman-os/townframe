@@ -375,6 +375,10 @@ pub enum InviteGrantRole {
     Curator,
     #[serde(rename = "memberManager")]
     MemberManager,
+    /// Grants the drawer's Relays role: the admitted realm is served the drawer's ciphertext and
+    /// metadata so it can mirror them, without a key to read the content.
+    #[serde(rename = "relay")]
+    Relay,
     #[datum(other)]
     Unknown(String),
 }
@@ -388,14 +392,16 @@ pub enum KnownInviteGrantRole {
     MemberEdit,
     Curator,
     MemberManager,
+    Relay,
 }
 
 impl KnownInviteGrantRole {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::MemberRead,
         Self::MemberEdit,
         Self::Curator,
         Self::MemberManager,
+        Self::Relay,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -404,6 +410,7 @@ impl KnownInviteGrantRole {
             Self::MemberEdit => "memberEdit",
             Self::Curator => "curator",
             Self::MemberManager => "memberManager",
+            Self::Relay => "relay",
         }
     }
 }
@@ -415,6 +422,7 @@ impl InviteGrantRole {
             Self::MemberEdit => Some(KnownInviteGrantRole::MemberEdit),
             Self::Curator => Some(KnownInviteGrantRole::Curator),
             Self::MemberManager => Some(KnownInviteGrantRole::MemberManager),
+            Self::Relay => Some(KnownInviteGrantRole::Relay),
             Self::Unknown(_) => None,
         }
     }
@@ -425,6 +433,7 @@ impl InviteGrantRole {
             Self::MemberEdit => "memberEdit",
             Self::Curator => "curator",
             Self::MemberManager => "memberManager",
+            Self::Relay => "relay",
             Self::Unknown(value) => value.as_str(),
         }
     }
@@ -437,6 +446,7 @@ impl From<KnownInviteGrantRole> for InviteGrantRole {
             KnownInviteGrantRole::MemberEdit => Self::MemberEdit,
             KnownInviteGrantRole::Curator => Self::Curator,
             KnownInviteGrantRole::MemberManager => Self::MemberManager,
+            KnownInviteGrantRole::Relay => Self::Relay,
         }
     }
 }

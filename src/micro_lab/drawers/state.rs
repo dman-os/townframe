@@ -743,6 +743,7 @@ pub(super) fn standing_label(standing: Standing) -> &'static str {
         Standing::Member {
             level: MemberLevel::Read,
         } => "Member (Read)",
+        Standing::Relay => "Relay",
         Standing::Lapsed { .. } => "Lapsed",
     }
 }

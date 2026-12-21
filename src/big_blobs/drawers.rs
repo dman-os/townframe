@@ -28,7 +28,9 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::MetaRoot;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::MAIN_INVENTORY;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
@@ -174,6 +176,7 @@ fn reach_of(standing: Standing) -> Option<DrawerAccess> {
         Standing::Member {
             level: MemberLevel::Read,
         } => Some(DrawerAccess::Read),
+        Standing::Relay => Some(DrawerAccess::Relay),
         Standing::Lapsed { .. } => None,
     }
 }
@@ -213,6 +216,8 @@ pub(crate) struct Follower {
     pub content: watch::Sender<CapId>,
     reaches: BTreeMap<DocId, DrawerAccess>,
     followed: HashMap<DocId, Followed>,
+    /// Relay drawers whose main inventory has already been selected for mirroring.
+    relay_selected: BTreeSet<DocId>,
     passes: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -241,6 +246,7 @@ impl Follower {
             content,
             reaches: BTreeMap::new(),
             followed: HashMap::new(),
+            relay_selected: BTreeSet::new(),
             passes,
         };
         follower.pass().await?;
@@ -317,6 +323,8 @@ impl Follower {
             }
             self.mirrors.drawer_changed(&gone).await?;
         }
+        self.relay_selected
+            .retain(|drawer| held.contains_key(drawer));
         self.followed.retain(|drawer, _| held.contains_key(drawer));
         let reaches: BTreeMap<_, _> = held
             .iter()
@@ -334,7 +342,7 @@ impl Follower {
             self.content.send_replace(capability);
             self.reaches = reaches;
         }
-        for (drawer, (view, _)) in held {
+        for (drawer, (view, held_access)) in held {
             if !self.followed.contains_key(&drawer) {
                 let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
                 // the interest in the descriptor is the steward's, through the node's realm in the drawer (the read itself is of no individual)
@@ -398,6 +406,20 @@ impl Follower {
             }
             if changed.inventories {
                 self.mirrors.drawer_changed(&drawer).await?;
+            }
+            // A relay member mirrors every drawer it stands in: select the drawer's main
+            // inventory once its role makes it reachable (ADR 038 section 3).
+            if held_access == DrawerAccess::Relay && !self.relay_selected.contains(&drawer) {
+                self.mirrors
+                    .select_drawer(
+                        drawer.clone(),
+                        Some(crate::admission::InventorySelection {
+                            root: MetaRoot::Public,
+                            name: MAIN_INVENTORY.into(),
+                        }),
+                    )
+                    .await?;
+                self.relay_selected.insert(drawer);
             }
         }
         Ok(())

@@ -3,9 +3,10 @@
 //! [`Predicate`]. The in-memory evaluator runs it in this crate's tests, and the node's SQL
 //! runs it from `big_cabinet` behind the `test-support` feature, so the two cannot drift.
 //!
-//! The fixture is deliberately the common subset: single-group drawers whose entries and child
-//! links all confer `Write`, queried at `Read`. Access attenuation and self-doc drawers are
-//! facts only the node holds, so they are tested against the node alone.
+//! The fixture is deliberately the common subset: single-group drawers whose listed entries all
+//! confer `Write`, queried at `Read`. The node's listing is flat (ADR 073): a drawer has no child
+//! links in the index, so transitive and direct queries match the same roster. Access attenuation
+//! and self-doc drawers are facts only the node holds, so they are tested against the node alone.
 
 use super::IndexFacts;
 use super::Predicate;
@@ -37,7 +38,7 @@ pub struct Fixture {
     pub entries: Vec<(DocId, DatumKey)>,
     /// Single-group drawers and the documents each lists directly.
     pub rosters: BTreeMap<DocId, BTreeSet<DocId>>,
-    /// Single-group drawers and the child drawers each nests.
+    /// Single-group drawers and the child drawers each nests. Empty for the node's flat listing.
     pub children: BTreeMap<DocId, BTreeSet<DocId>>,
 }
 
@@ -47,8 +48,8 @@ impl Fixture {
     /// - 3 carries nothing and is listed only by drawers;
     /// - 9 is in no index at all.
     ///
-    /// Drawers: 20 lists 1 and 3 and nests 21; 21 lists 2 and nests 22; 22 lists 4; 23 lists 1
-    /// and nests nothing.
+    /// Drawers: 20 lists 1 and 3; 21 lists 2; 22 lists 4; 23 lists 1. The listing is flat: no
+    /// drawer nests another, so `children` stays empty.
     pub fn new() -> Self {
         let entry = |byte, tag: &str, name: &str| (doc(byte), key(tag, name));
         let set = |bytes: &[u8]| bytes.iter().copied().map(doc).collect::<BTreeSet<_>>();
@@ -65,7 +66,7 @@ impl Fixture {
                 (doc(22), set(&[4])),
                 (doc(23), set(&[1])),
             ]),
-            children: BTreeMap::from([(doc(20), set(&[21])), (doc(21), set(&[22]))]),
+            children: BTreeMap::new(),
         }
     }
 
@@ -167,17 +168,13 @@ pub fn cases() -> Vec<(&'static str, Predicate, BTreeSet<DocId>)> {
             docs(&[9]),
         ),
         ("in_drawer_own_roster", in_drawer(20, false), docs(&[1, 3])),
-        (
-            "in_drawer_transitive",
-            in_drawer(20, true),
-            docs(&[1, 2, 3, 4]),
-        ),
+        ("in_drawer_transitive", in_drawer(20, true), docs(&[1, 3])),
         ("in_drawer_leaf", in_drawer(23, true), docs(&[1])),
         ("in_drawer_middle_own", in_drawer(21, false), docs(&[2])),
         (
             "in_drawer_middle_transitive",
             in_drawer(21, true),
-            docs(&[2, 4]),
+            docs(&[2]),
         ),
         ("in_unknown_drawer", in_drawer(99, true), docs(&[])),
         (
@@ -214,14 +211,14 @@ pub fn cases() -> Vec<(&'static str, Predicate, BTreeSet<DocId>)> {
             Predicate::And {
                 clauses: vec![in_drawer(20, true), not(has_tag(NOTE))],
             },
-            docs(&[3, 4]),
+            docs(&[3]),
         ),
         (
             "not_over_drawer_scopes",
             Predicate::And {
                 clauses: vec![in_drawer(20, true), not(in_drawer(20, false))],
             },
-            docs(&[2, 4]),
+            docs(&[]),
         ),
         (
             "nested_or_and_not",

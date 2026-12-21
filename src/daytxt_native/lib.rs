@@ -348,12 +348,101 @@ pub struct NodeHost {
     pub pairing_directories: Vec<PathBuf>,
 }
 
+/// Installs a bundled package that declares node access as a cartridge of this node, with the
+/// access its manifest crate declares and nothing granted. Only a cartridge has an actor on the
+/// node, so this is what lets a bundled micro call it at all; a package with no declared node
+/// access stays a bundled package. A cartridge already installed at this version is left as it
+/// is, so calling this on every start is safe (see [`clay_node::Operator::install_package`]).
+///
+/// With `grant_all` (the `DAYTXT_GRANT_MICROS=all` development seed, which stands in for a
+/// consent panel the native shell does not render yet) it also grants each installed cartridge
+/// everything its declaration covers that a panel grants as a whole: the drawer steward, methods
+/// and network targets. Drawers are granted one by one on the web and datum kinds ride their
+/// drawers, so neither is granted here.
+async fn install_bundled(
+    operator: &clay_node::Operator,
+    files: &PackageFiles,
+    grant_all: bool,
+) -> Result<(), String> {
+    use big_cartridges_core::config::GrantBody;
+    use big_cartridges_core::config::GrantKey;
+    use big_cartridges_core::protocol::SetCartridgeGrant;
+
+    let sidecar: serde_json::Value = match serde_json::from_slice(&files.manifest_json) {
+        Ok(sidecar) => sidecar,
+        // The package loop reports an unparseable sidecar as this package's installation error.
+        Err(_) => return Ok(()),
+    };
+    let Some(id) = sidecar.get("id").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    let (permbinds, uses) = match id {
+        micro_lab_manifest::ID => {
+            let access = micro_lab_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        micro_intxt_manifest::ID => {
+            let access = micro_intxt_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        micro_slides_manifest::ID => {
+            let access = micro_slides_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        _ => return Ok(()),
+    };
+    let mut grants = Vec::new();
+    if grant_all {
+        for permbind in permbinds.values() {
+            match permbind {
+                big_cartridges_core::Permbind::UnstableDrawerSteward(_) => {
+                    grants.push((GrantKey::UnstableDrawerSteward, GrantBody::present()));
+                }
+                big_cartridges_core::Permbind::Method(method) => {
+                    grants.push((
+                        GrantKey::Method(method.nsid.to_string()),
+                        GrantBody::present(),
+                    ));
+                }
+                big_cartridges_core::Permbind::Net(net) => {
+                    let target = net.target().map_err(|error| {
+                        format!("{} declares an invalid network target: {}", files.origin, error.0)
+                    })?;
+                    grants.push((GrantKey::Net(target), GrantBody::present()));
+                }
+                big_cartridges_core::Permbind::Drawers(_)
+                | big_cartridges_core::Permbind::Datum(_)
+                | big_cartridges_core::Permbind::Unknown(_) => {}
+            }
+        }
+        // Steward last, matching the access panel's batch order.
+        grants.sort_by_key(|(grant, _)| *grant == GrantKey::UnstableDrawerSteward);
+    }
+    let cartridge = operator
+        .install_package(&files.manifest_json, files.component.clone(), permbinds, uses)
+        .await
+        .map_err(|error| format!("installing {} on the node: {error:#}", files.origin))?;
+    for (grant, value) in grants {
+        operator
+            .call(SetCartridgeGrant {
+                cartridge_id: cartridge.clone(),
+                grant,
+                value: Some(value),
+            })
+            .await
+            .map_err(|error| format!("granting {} on the node: {error}", files.origin))?;
+    }
+    Ok(())
+}
+
 /// [`native_runtime`] on the node `host` describes: finds or becomes the holder of the node in
 /// `host.root` (booted once for the process, and living as long as it does: there is no hook
-/// that could stop it in order, and the OS reclaims the process), and loads its enabled cartridge
-/// micros with the handles the node minted for them. Bundled files confer no node access.
-/// A node that cannot boot is an error the launcher shows, including one held by another process:
-/// attaching to a running node is not built.
+/// that could stop it in order, and the OS reclaims the process), installs the bundled packages
+/// that declare node access as cartridges of that node, and loads its enabled cartridge micros
+/// with the handles the node minted for them. `DAYTXT_GRANT_MICROS=all` grants those bundled
+/// cartridges everything they declare as a whole, a development seed in place of the consent
+/// panel; without it nothing is granted. A node that cannot boot is an error the launcher shows,
+/// including one held by another process: attaching to a running node is not built.
 pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
     packages: Vec<PackageFiles>,
@@ -393,6 +482,11 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
             })
             .await
             .map_err(|error| format!("cannot boot the node: {error:#}"))?;
+            let operator = node.operator();
+            let grant_all = std::env::var("DAYTXT_GRANT_MICROS").is_ok_and(|value| value == "all");
+            for files in &packages {
+                install_bundled(&operator, files, grant_all).await?;
+            }
             let mut cartridge_packages = Vec::new();
             let mut cartridge_errors = Vec::new();
             for loaded in node

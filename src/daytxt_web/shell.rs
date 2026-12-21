@@ -107,8 +107,9 @@ struct Declared {
 /// (see `web_runtime`). A bundled package that declares no node access is no cartridge and is
 /// left to the package index.
 ///
-/// The node keeps its installs, so a browser profile that already holds one is left as it is
-/// and its package is not fetched again.
+/// The node keeps its installs, so a profile that already holds the same bundled package version
+/// is left as it is and its package is not fetched again. A bumped version upgrades the install,
+/// preserving its enablement and config document.
 async fn install_bundled(
     operator: &clay_node::Operator,
     entry: &PackageIndexEntry,
@@ -128,16 +129,23 @@ async fn install_bundled(
                 uses: declared.uses,
             }
         }
+        micro_slides_manifest::ID => {
+            let declared = micro_slides_manifest::node_access();
+            Declared {
+                permbinds: declared.permbinds,
+                uses: declared.uses,
+            }
+        }
         _ => return Ok(()),
     };
+    let expected: big_cartridges_core::Version = format!("{}.0.0", entry.sidecar.package_version)
+        .parse()
+        .expect("a package version with two zeroes is a semver");
     let installed = operator
-        .access()
+        .installed_version(&entry.sidecar.id)
         .await
         .map_err(|error| format!("{error:#}"))?;
-    if installed
-        .iter()
-        .any(|access| access.cartridge_id.name == entry.sidecar.id)
-    {
+    if installed.as_ref() == Some(&expected) {
         return Ok(());
     }
     let manifest = serde_json::to_vec(&entry.sidecar).expect("a sidecar is JSON");
@@ -150,8 +158,9 @@ async fn install_bundled(
 }
 
 /// Installs one bundled service cartridge on the node through its recipe and component. A service
-/// already installed is left as it is, so a reload does not fetch its component again. Nothing is
-/// granted: the operator consents in the `access` Settings section.
+/// already installed at the recipe's version is left as it is, so a reload does not fetch its
+/// component again; a bumped version upgrades the install, preserving enablement and config.
+/// Nothing is granted: the operator consents in the `access` Settings section.
 async fn install_service(
     operator: &clay_node::Operator,
     entry: &ServiceIndexEntry,
@@ -162,14 +171,16 @@ async fn install_service(
     let name = recipe["name"]
         .as_str()
         .ok_or_else(|| format!("{} names no service", entry.manifest))?;
+    let version: big_cartridges_core::Version = recipe["version"]
+        .as_str()
+        .ok_or_else(|| format!("{} names no service version", entry.manifest))?
+        .parse()
+        .map_err(|error| format!("{} has an invalid service version: {error}", entry.manifest))?;
     let installed = operator
-        .access()
+        .installed_version(name)
         .await
         .map_err(|error| format!("{error:#}"))?;
-    if installed
-        .iter()
-        .any(|access| access.cartridge_id.name == name)
-    {
+    if installed.as_ref() == Some(&version) {
         return Ok(());
     }
     let component = fetch_bytes(&entry.wasm).await?;
