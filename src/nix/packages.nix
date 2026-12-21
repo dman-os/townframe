@@ -64,14 +64,14 @@
       # FIXME: consider extracting this from the cargo.toml file
       git = repo: rev: "git+https://github.com/dman-os/${repo}?rev=${rev}#${rev}";
       outputHashes = {
-        ${git "dioxus" "fc77795bf76f1fe036242fde91eb3beda73b4f67"} =
-          "sha256-u2xjaiH9GDCXt15hpV8fi2IRpAOaWw0vyHt73/3Q5lI=";
+        ${git "dioxus" "b3af70eea119d6e6182f222bcffd34103a5f6b16"} =
+          "sha256-/F1XnX5TKjRuzz5W7YuahQ3X0Yh3F4TjPqo7NotblPI=";
         ${git "iroh-blobs" "b3d641036c807b30d9fc62fd22a83801a38386d3"} =
           "sha256-9S3fDD2eMHVECWvnX32I+RnPUNd2lRp3S6+TPZRBYGw=";
         ${git "wasmtime" "a24366c874177c2beecd96c7dfae6754c847d361"} =
           "sha256-T8q2cJyQXhaci4vadjjpC+IaoVkoPFO7W7WV3o8/h3k=";
-        ${git "blitz" "ffaf2bd0518a2cf7571c43f08327bd580b1871ca"} =
-          "sha256-RK6XcHOCVl4qmlMnWl7q1bB27ynukmPxwx0j+5+MZhc=";
+        ${git "blitz" "1f0624c5aa1a071b59c96995062f76dab8122f2e"} =
+          "sha256-HDDMtvpwHmwLWKauR/DWZzdvnRMPPp+yYJSuGxoezm8=";
         ${git "wasmCloud" "f9c740425488ec045061c065636e4d4b8170d6eb"} =
           "sha256-fBUi2HRQwFoUksHIYk246A/fOTRE2NIW/7jjcpHEixY=";
       };

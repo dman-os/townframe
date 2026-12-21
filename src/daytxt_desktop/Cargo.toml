@@ -36,10 +36,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 dioxus-native = { workspace = true, features = ["scrollbars"], optional = true }
-anyrender = { version = "0.13.0", optional = true }
-anyrender_vello = { version = "0.14.0", optional = true }
-anyrender_vello_cpu = { version = "0.17.0", optional = true }
-anyrender_vello_hybrid = { version = "0.10.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Blitz disables xplat defaults; explicitly enable the Unix backend and its executor.
@@ -55,10 +51,6 @@ blitz = [
     "dioxus/native",
     "dep:dioxus-native",
     "daytxt_native/blitz",
-    "dep:anyrender",
-    "dep:anyrender_vello",
-    "dep:anyrender_vello_cpu",
-    "dep:anyrender_vello_hybrid",
     "dep:accesskit_xplat",
 ]
 
@@ -76,14 +68,13 @@ ciborium.workspace = true
 wcmp = { workspace = true }
 wcmp-wasm-core-wasmi = { workspace = true }
 blitz-dom.workspace = true
-blitz-html = "0.3.0-beta.4"
-blitz-paint = "0.3.0-beta.4"
-blitz-traits = "0.3.0-beta.4"
-# The anyrender the pinned blitz-paint draws into (the unrelated 0.13/0.17 pair above is what the
-# renderer features pull for the launchers; a scene painter of a different version does not
+blitz-html = "0.3.0-beta.8"
+blitz-paint = "0.3.0-beta.8"
+blitz-traits = "0.3.0-beta.8"
+# The anyrender the pinned blitz-paint draws into (a scene painter of a different version does not
 # implement blitz-paint's `PaintScene`).
-anyrender_blitz = { package = "anyrender", version = "0.14.0" }
-anyrender_vello_cpu_blitz = { package = "anyrender_vello_cpu", version = "0.18.0" }
+anyrender_blitz = { package = "anyrender", version = "0.16.0" }
+anyrender_vello_cpu_blitz = { package = "anyrender_vello_cpu", version = "0.20.0" }
 dioxus-core.workspace = true
 dioxus-html.workspace = true
 dioxus-native-dom.workspace = true
