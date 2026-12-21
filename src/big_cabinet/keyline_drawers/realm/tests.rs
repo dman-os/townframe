@@ -11,6 +11,7 @@ use big_hive::PrekeyBundle;
 use big_hive::Seed;
 use futures::FutureExt;
 use futures::future::BoxFuture;
+use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use secret_utils_rs::SecretStore;
@@ -233,6 +234,11 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
             drawer(40),
             drawer(41),
             &DocId::new([42; 32]),
+            vec!["dnode:iroh:ticket".into()],
+            "collector-card".into(),
+            None,
+            "usher-card".into(),
+            None,
             [43; 32],
             [44; 32],
         )
@@ -244,6 +250,39 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
         .await
         .unwrap();
     let bid_device = realms.mint_invite_individual(&hive, true).await.unwrap();
+    // A pending attempt written with a bid device, its usher card and expiry round-trips through
+    // the index (ADR 085 section 1).
+    let expiring = realms
+        .mint_unbound(
+            GroupKey([35; 32]),
+            drawer(45),
+            drawer(46),
+            &DocId::new([47; 32]),
+            vec!["dnode:iroh:other".into()],
+            "collector-card-2".into(),
+            Some(bid_device),
+            "usher-card-2".into(),
+            Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap()),
+            [48; 32],
+            [49; 32],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        realms.unbound_realm(unbound.group).await.unwrap().as_ref(),
+        Some(&unbound)
+    );
+    assert_eq!(
+        realms.unbound_realm(expiring.group).await.unwrap().as_ref(),
+        Some(&expiring)
+    );
+    assert_eq!(expiring.bid_device, Some(bid_device));
+    assert_eq!(expiring.bid_node_card, "usher-card-2");
+    assert_eq!(
+        expiring.expires_at,
+        Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap())
+    );
+    realms.discard_unbound(expiring.group).await.unwrap();
 
     assert!(realms.all().await.unwrap().is_empty());
     assert_eq!(

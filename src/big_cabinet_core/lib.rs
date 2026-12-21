@@ -10,6 +10,7 @@ pub mod doc;
 pub mod dpath;
 pub mod drawer;
 pub mod invite;
+pub mod profile;
 pub mod query;
 pub mod reference;
 pub mod schema_compat;

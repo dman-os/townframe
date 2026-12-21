@@ -93,7 +93,13 @@ impl Mesh {
                         done,
                     } => {
                         let result = Self::connect(&mut served, from, destinations).await;
-                        done.send(result).expect("connect awaits completion");
+                        // The follow driver aborts in-flight dial tasks on shutdown; a cancelled
+                        // dial's receiver may be gone, and that is not a mesh failure.
+                        if done.send(result).is_err() {
+                            tracing::trace!(
+                                "a cancelled invite dial dropped its completion receiver"
+                            );
+                        }
                     }
                 }
             }

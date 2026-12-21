@@ -8,6 +8,7 @@
 
 pub mod access;
 pub mod descriptor_doc;
+mod dialer;
 pub mod follow;
 pub mod found;
 pub mod host;

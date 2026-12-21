@@ -357,6 +357,7 @@ pub mod big_cabinet_core::drawer::service::invites
 pub mod big_cabinet_core::drawer::views
 pub mod big_cabinet_core::invite
 pub mod big_cabinet_core::invite::link
+pub mod big_cabinet_core::profile
 pub mod big_cabinet_core::query
 pub mod big_cabinet_core::reference
 pub mod big_cabinet_core::reference::head_list
@@ -457,7 +458,7 @@ pub struct big_cabinet_core::drawer::service::PrepareAdmission  { capability: Op
 pub struct big_cabinet_core::drawer::service::PreparedAdmission  { group: GroupKey, card: String, proof: Vec < String > }
 pub struct big_cabinet_core::drawer::service::PutDoc  { capability: CapId, request: AddDoc }
 pub struct big_cabinet_core::drawer::service::invites::DrawerInvites  { invites: Vec < InviteView > }
-pub struct big_cabinet_core::drawer::service::invites::InviteAdmissionView  { invite_realm: DrawerRef, bid_doc: DocId, offered_group: GroupKey, display_name: Option < String >, did_claim: Option < String >, status: InviteAdmissionStatus, decided_by: Option < GroupKey >, decided_at: Option < Timestamp > }
+pub struct big_cabinet_core::drawer::service::invites::InviteAdmissionView  { invite_realm: DrawerRef, bid_doc: DocId, offered_group: GroupKey, profile_doc: Option < DocId >, display_name: Option < String >, did_claim: Option < String >, status: InviteAdmissionStatus, decided_by: Option < GroupKey >, decided_at: Option < Timestamp > }
 pub struct big_cabinet_core::drawer::service::invites::InviteBidView  { invite_realm: DrawerRef, bid_doc: DocId, offered_group: GroupKey, display_name: Option < String >, did_claim: Option < String > }
 pub struct big_cabinet_core::drawer::service::invites::InviteView  { invite_drawer: DrawerRef, invite_doc: DocId, kind: InviteKind, grant_role: InviteGrantRole, status: InviteRecordStatus, created_by: GroupKey, created_at: Timestamp, expires_at: Option < Timestamp >, admitted_count: u64, pending_bids: Vec < InviteBidView >, admissions: Vec < InviteAdmissionView > }
 pub struct big_cabinet_core::drawer::service::invites::IssueInvite  { capability: Option < CapId >, drawer: DrawerRef, grant_role: KnownInviteGrantRole, notice: InviteNotice, expires_at: Option < Timestamp >, base_url: Option < String > }
@@ -472,13 +473,14 @@ pub struct big_cabinet_core::drawer::views::AddDoc  { drawer: DrawerRef, doc: Do
 pub struct big_cabinet_core::drawer::views::AddedDoc  { doc: DocId, kind: EntryKind }
 pub struct big_cabinet_core::drawer::views::DrawerView  { drawer: DrawerRef, standing: Standing, realm_default: bool, docs: Vec < ListedDoc > }
 pub struct big_cabinet_core::drawer::views::ListedDoc  { doc: DocId, kind: EntryKind, state: EntryState }
-pub struct big_cabinet_core::invite::Invite  { kind: InviteKind, status: InviteDocStatus, notice: InviteNotice, usher_card: String, inbox_group: Option < GroupKey >, bid_addresses: Vec < String >, bid_node_card: String, expires_at: Option < Timestamp >, nonce: String, invite_commitment: String, extra: crate :: datum :: Extra }
-pub struct big_cabinet_core::invite::InviteAdmission  { invite_drawer: GroupKey, invite_realm: GroupKey, invite_realm_descriptor: DocId, bid_doc: DocId, offered_group: GroupKey, device_card: String, proof: Vec < String >, invitee_addresses: Vec < String >, display_name: Option < String >, did_claim: Option < String >, status: InviteAdmissionStatus, decided_by: Option < GroupKey >, decided_at: Option < Timestamp >, extra: crate :: datum :: Extra }
+pub struct big_cabinet_core::invite::Invite  { kind: InviteKind, status: InviteDocStatus, notice: InviteNotice, usher_card: String, inbox_group: Option < GroupKey >, bid_addresses: Vec < String >, bid_node_card: String, collect_card: Option < String >, expires_at: Option < Timestamp >, nonce: String, invite_commitment: String, extra: crate :: datum :: Extra }
+pub struct big_cabinet_core::invite::InviteAdmission  { invite_drawer: GroupKey, invite_realm: GroupKey, invite_realm_descriptor: DocId, bid_doc: DocId, offered_group: GroupKey, profile_doc: Option < DocId >, device_card: String, proof: Vec < String >, invitee_addresses: Vec < String >, display_name: Option < String >, did_claim: Option < String >, status: InviteAdmissionStatus, decided_by: Option < GroupKey >, decided_at: Option < Timestamp >, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::invite::InviteBid  { kind: InviteKind, offered_group: GroupKey, device_card: String, proof: Vec < String >, invitee_addresses: Vec < String >, display_name: Option < String >, did_claim: Option < String >, did_proof: Option < String >, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::invite::InviteNotice  { tier: InviteNoticeTier, title: Option < String >, summary: Option < String >, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::invite::InviteRecord  { invite_drawer: GroupKey, invite_descriptor: DocId, invite_doc: DocId, kind: InviteKind, grant_role: InviteGrantRole, status: InviteRecordStatus, created_by: GroupKey, created_at: Timestamp, expires_at: Option < Timestamp >, nonce: String, invite_commitment: String, usher_bundle: String, owner_group: GroupKey, owner_steward_bundle: String, owner_device_bundle: String, reader_id: GroupKey, bid_addresses: Vec < String >, bid_node_card: String, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::invite::link::InviteLinkV1  { kind: String, invite_drawer: DrawerRef, invite_doc: DocId, reader_bundle: SecretBytes, addresses: Vec < DnodeAddress >, node_card: Vec < u8 >, expires_at_ms: Option < u64 > }
 pub struct big_cabinet_core::invite::link::SecretBytes  {  }
+pub struct big_cabinet_core::profile::Profile  { display_name: Option < String >, did_claim: Option < String >, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::reference::ActorUrl  {  }
 pub struct big_cabinet_core::reference::DatumKey  {  }
 pub struct big_cabinet_core::reference::DatumPin  {  }

@@ -1,11 +1,13 @@
 //! Keeping the node interested in what its drawers list (ADR 073) and in the manager metadata,
-//! invite drawers, and incoming usher bid documents of its managed invites (ADR 077).
+//! invite drawers, and incoming usher bid documents of its managed invites (ADR 077), and driving
+//! the local Dialer over the durable invite demands those facts justify (ADR 083, ADR 085).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -13,12 +15,17 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
 use big_hive::Subject;
+use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use sqlite_rs::Database;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinSet;
 
+use super::dialer::Dialer;
+use super::dialer::DialerPolicy;
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::invites::invite_demands;
 use crate::hive::Hive;
 
 #[cfg(test)]
@@ -153,7 +160,33 @@ impl Following {
     }
 }
 
-/// Follows the drawers this node's realms stand in until `cancelled`.
+/// Reconcile the durable invite demands into `dialer` and spawn the attempts now due. A demand
+/// stays active until the fact that justifies it is gone; a connection alone retires nothing.
+async fn pump_dialer(
+    drawers: &Arc<KeylineDrawers>,
+    dialer: &mut Dialer,
+    attempts: &mut JoinSet<(String, u64, Result<(), String>)>,
+) -> Result<(), HostError> {
+    let demands = invite_demands(drawers).await?;
+    let now = Timestamp::now();
+    dialer.reconcile(demands, now);
+    for attempt in dialer.flush(now) {
+        let net = Arc::clone(drawers.invite_net());
+        attempts.spawn(async move {
+            let result = net
+                .connect_individual(
+                    &attempt.contact.addresses,
+                    attempt.local,
+                    &attempt.contact.card,
+                )
+                .await;
+            (attempt.id, attempt.incarnation, result)
+        });
+    }
+    Ok(())
+}
+
+/// Follows the drawers this node's realms stand in and drives the local Dialer until `cancelled`.
 pub async fn follow(
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
@@ -163,11 +196,53 @@ pub async fn follow(
     let mut moves = drawers.listing().subscribe_moves();
     let mut hive_moves = hive.moves();
     let mut following = Following::new(Arc::clone(&drawers), hive);
+    let wake = Arc::clone(&drawers.dialer_wake);
+    let mut dialer = Dialer::new(DialerPolicy::default());
+    let mut attempts = JoinSet::new();
     following.everything().await?;
     loop {
+        pump_dialer(&drawers, &mut dialer, &mut attempts).await?;
+        // Wait for input or the next policy deadline; with no deadline only a fact change, dial
+        // outcome or owner wake can move the Dialer.
+        let deadline = dialer.next_deadline(Timestamp::now());
+        let sleep = async move {
+            match deadline {
+                Some(at) => {
+                    let remaining = at
+                        .as_millisecond()
+                        .saturating_sub(Timestamp::now().as_millisecond())
+                        .max(0);
+                    tokio::time::sleep(Duration::from_millis(
+                        u64::try_from(remaining).unwrap_or(u64::MAX),
+                    ))
+                    .await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(sleep);
         tokio::select! {
             biased;
-            () = &mut cancelled => return Ok(()),
+            () = &mut cancelled => {
+                attempts.abort_all();
+                while attempts.join_next().await.is_some() {}
+                return Ok(());
+            }
+            () = wake.notified() => {}
+            Some(outcome) = attempts.join_next(), if !attempts.is_empty() => match outcome {
+                Ok((id, incarnation, result)) => {
+                    if let Err(error) = &result {
+                        tracing::debug!(%id, %error, "invite dial failed; backing off");
+                    }
+                    if !dialer.complete(&id, incarnation, Timestamp::now(), result.is_ok()) {
+                        tracing::trace!(%id, "ignoring stale invite dial outcome");
+                    }
+                }
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => {
+                    unreachable!("dial tasks are not aborted while the follower runs: {error}")
+                }
+            },
             batch = moves.recv() => match batch {
                 Ok(moved) => following.moved(&moved).await?,
                 Err(RecvError::Lagged(_)) => following.everything().await?,
@@ -179,6 +254,7 @@ pub async fn follow(
                 drawers.follow_admitted().await?;
                 following.everything().await?;
             }
+            () = &mut sleep => {}
         }
     }
 }

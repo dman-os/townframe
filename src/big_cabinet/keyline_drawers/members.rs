@@ -93,6 +93,8 @@ pub enum DrawerError {
     Plan(PlanError<Infallible, Infallible>),
     #[error("the drawer already has an inventory named `{0}`")]
     InventoryExists(String),
+    #[error(transparent)]
+    Invite(#[from] super::invites::InviteHostError),
     #[error("the hive is draining")]
     Draining,
 }
@@ -318,12 +320,35 @@ impl OpenDrawer {
         self.commit(self.acting.steward, batch).await.map(drop)
     }
 
+    /// Direct profile documents minted for admissions of `who` that must be retired with a role
+    /// grant (ADR 086 §3, ADR 085 §7).
+    async fn admitted_profiles(&self, who: Identifier) -> Result<Vec<DocumentId>, DrawerError> {
+        let profiles =
+            super::invites::admitted_profile_docs(&self.hive, self.manager_meta_doc(), who).await?;
+        Ok(profiles
+            .into_iter()
+            .map(|profile| {
+                let identifier = Identifier::from_bytes(
+                    profile
+                        .to_bytes32()
+                        .expect("a stored profile doc id is 32 bytes"),
+                )
+                .expect("a stored profile doc id is a valid key");
+                DocumentId::from(identifier)
+            })
+            .collect())
+    }
+
     /// Remove `who` from Members. One certificate. `retain_others` keeps what `who` themselves
     /// admitted alive under the remover's signature (survivors are not collateral).
     pub async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
+        let profiles = self.admitted_profiles(who).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(members), true);
+        for profile in profiles {
+            batch.revoke(who, profile, false);
+        }
         self.commit(self.acting.steward, batch).await.map(drop)
     }
 
@@ -333,8 +358,12 @@ impl OpenDrawer {
         let version = self.hive.certificate_version().await;
         let curators = self.administered(RoleKind::Curators).await?;
         self.active_curators().await?;
+        let profiles = self.admitted_profiles(who).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(curators), true);
+        for profile in profiles {
+            batch.revoke(who, profile, false);
+        }
         self.carry_forward(&mut batch, version, curators).await?;
         self.commit(self.acting.steward, batch).await.map(drop)
     }

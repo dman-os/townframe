@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use automerge::ChangeHash;
-use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -18,6 +17,7 @@ use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteAdmissionStatus;
+use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
@@ -25,7 +25,10 @@ use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
+use big_cabinet_core::profile::Profile;
 use big_hive::MembershipBatch;
+use big_hive::NewDoc;
+use big_hive::Principal;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
@@ -37,12 +40,32 @@ use super::doc_ops::edit_hydrated;
 use super::doc_ops::read_all_datums;
 use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
+use super::doc_ops::stage_datum;
 use super::doc_ops::write_datum;
 use super::usher::DiscoveredBid;
+use crate::hive::Founding;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
+
+fn decode_admitted_bid(
+    bid: &InviteBid,
+) -> Result<(Identifier, ContactCard, Vec<Vec<u8>>), InviteHostError> {
+    let card_bytes = decode_b64url(&bid.device_card)
+        .map_err(|e| InviteHostError::Failed(format!("bid device_card: {e}")))?;
+    let device_card = ContactCard::from_bytes(&card_bytes)
+        .map_err(|e| InviteHostError::Failed(format!("bid contact card: {e}")))?;
+    let proof: Vec<Vec<u8>> = bid
+        .proof
+        .iter()
+        .map(|item| decode_b64url(item))
+        .collect::<Result<_, _>>()
+        .map_err(|e| InviteHostError::Failed(format!("bid proof: {e}")))?;
+    let group_id = Identifier::from_bytes(bid.offered_group.0)
+        .map_err(|_| InviteHostError::Failed("invalid offered_group key".into()))?;
+    Ok((group_id, device_card, proof))
+}
 
 fn admission_slot(invite_drawer: DrawerId, invite_realm: DrawerId) -> String {
     format!("{invite_drawer}:{invite_realm}")
@@ -51,6 +74,7 @@ fn admission_slot(invite_drawer: DrawerId, invite_realm: DrawerId) -> String {
 async fn commit_admission(
     open: &OpenDrawer,
     batch: MembershipBatch,
+    founding: Option<NewDoc<'_>>,
     heads: Vec<ChangeHash>,
     expires_at: Option<Timestamp>,
     mut admission: InviteAdmission,
@@ -64,6 +88,7 @@ async fn commit_admission(
         open.manager_meta_doc(),
         open.acting().steward,
         batch,
+        founding,
         heads,
         move |tx| {
             // Proof import and document preparation can take time after the snapshot read.
@@ -166,6 +191,7 @@ impl KeylineDrawers {
                     invite_realm: a.invite_realm_ref(),
                     bid_doc: a.bid_doc,
                     offered_group: a.offered_group,
+                    profile_doc: a.profile_doc,
                     display_name: a.display_name,
                     did_claim: a.did_claim,
                     status: a.status,
@@ -304,19 +330,7 @@ impl KeylineDrawers {
             return Err(InviteHostError::DuplicateBid.into());
         }
 
-        let card_bytes = decode_b64url(&bid.device_card)
-            .map_err(|e| InviteHostError::Failed(format!("bid device_card: {e}")))?;
-        let device_card = ContactCard::from_bytes(&card_bytes)
-            .map_err(|e| InviteHostError::Failed(format!("bid contact card: {e}")))?;
-        let proof: Vec<Vec<u8>> = bid
-            .proof
-            .iter()
-            .map(|item| decode_b64url(item))
-            .collect::<Result<_, _>>()
-            .map_err(|e| InviteHostError::Failed(format!("bid proof: {e}")))?;
-
-        let group_id = Identifier::from_bytes(bid.offered_group.0)
-            .map_err(|_| InviteHostError::Failed("invalid offered_group key".into()))?;
+        let (group_id, device_card, proof) = decode_admitted_bid(&bid)?;
         let device_id = Identifier::from(device_card.id());
         self.hive()
             .receive_keyhive_contact_card(open.acting().steward, &device_card)
@@ -341,7 +355,32 @@ impl KeylineDrawers {
             KnownInviteGrantRole::Curator => (RoleKind::Curators, Power::Edit),
             KnownInviteGrantRole::MemberManager => (RoleKind::MemberManagers, Power::Admin),
         };
-        let batch = open.prepare_grant(group_id, role, power).await?;
+        let mut batch = open.prepare_grant(group_id, role, power).await?;
+
+        // Provisional placeholder profile (ADR 086 §4, ADR 085 §7): an ordinary drawer-owned
+        // document rooted in the Drawer node, attested by this curator, with Edit for the offered
+        // realm proxy. Rooting it in the Drawer makes it reachable with the admission; granting
+        // the proxy Edit lets the participant maintain it while no manager is online.
+        let profile_reservation = self.hive().reserve_doc();
+        let profile_doc = crate::hive::doc_id(profile_reservation.id());
+        let profile_document = profile_reservation.id();
+        let profile = Profile {
+            display_name: bid.display_name.clone(),
+            did_claim: bid.did_claim.clone(),
+            extra: Default::default(),
+        };
+        let profile_history = stage_datum("main", &profile).map_err(InviteHostError::Failed)?;
+        let drawer_node = Identifier::from_bytes(open.reference().drawer.node().0)
+            .expect("a drawer key is a valid key");
+        batch.add(group_id, profile_document, Power::Edit).add(
+            drawer_node,
+            profile_document,
+            Power::Relay,
+        );
+        let founding = Founding::new()
+            .rooted(vec![(Principal::Id(drawer_node), Power::Edit)])
+            .with_history(profile_history)
+            .reserved(&profile_reservation);
 
         let admission = InviteAdmission {
             invite_drawer: invite_drawer.node(),
@@ -349,6 +388,7 @@ impl KeylineDrawers {
             invite_realm_descriptor: bid_realm_ref.descriptor,
             bid_doc,
             offered_group: bid.offered_group,
+            profile_doc: Some(profile_doc),
             device_card: bid.device_card,
             proof: bid.proof,
             invitee_addresses: bid.invitee_addresses.clone(),
@@ -359,24 +399,20 @@ impl KeylineDrawers {
             decided_at: None,
             extra: Default::default(),
         };
-        commit_admission(open, batch, heads, record.expires_at, admission).await?;
+        commit_admission(
+            open,
+            batch,
+            Some(founding.into_new_doc()),
+            heads,
+            record.expires_at,
+            admission,
+        )
+        .await?;
 
-        // Best-effort direct delivery to D'' when the invitee published reachable dnode addresses.
-        let addrs: Vec<DnodeAddress> = bid
-            .invitee_addresses
-            .iter()
-            .filter_map(|raw| raw.parse().ok())
-            .collect();
-        if !addrs.is_empty() {
-            let local = GroupKey(Identifier::from(open.acting().device).to_bytes());
-            if let Err(error) = self
-                .invite_net()
-                .connect_individual(&addrs, local, &card_bytes)
-                .await
-            {
-                tracing::warn!(%error, "admission committed but the invitee could not be reached");
-            }
-        }
+        // Delivery of the committed grant to the offered `D''` is an owed demand derived from the
+        // admission record and grant, retried by the follow Dialer while authorized and unexpired
+        // (ADR 085 §4(a)). The bidder may instead collect it later without this node returning.
+        self.dialer_wake.notify_one();
         Ok(())
     }
 
@@ -421,6 +457,7 @@ impl KeylineDrawers {
             invite_realm_descriptor: bid_realm_ref.descriptor,
             bid_doc,
             offered_group: bid.offered_group,
+            profile_doc: None,
             device_card: bid.device_card,
             proof: bid.proof,
             invitee_addresses: bid.invitee_addresses,
@@ -551,6 +588,7 @@ mod tests {
             invite_realm_descriptor: founded.reference.descriptor.clone(),
             bid_doc: founded.reference.descriptor.clone(),
             offered_group: bid.group,
+            profile_doc: None,
             device_card: String::new(),
             proof: Vec::new(),
             invitee_addresses: Vec::new(),
@@ -581,11 +619,18 @@ mod tests {
             .prepare_grant(second_group, RoleKind::Members, Power::Read)
             .await
             .unwrap();
-        commit_admission(&as_manager, first_batch, heads.clone(), None, first.clone())
-            .await
-            .unwrap();
+        commit_admission(
+            &as_manager,
+            first_batch,
+            None,
+            heads.clone(),
+            None,
+            first.clone(),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
-            commit_admission(&as_manager, second_batch, heads, None, second).await,
+            commit_admission(&as_manager, second_batch, None, heads, None, second).await,
             Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
         ));
         let mut recorded = read_hydrated(&hive, open.manager_meta_doc(), |doc| {

@@ -471,6 +471,10 @@ pub struct Invite {
     pub inbox_group: Option<GroupKey>,
     pub bid_addresses: Vec<String>,
     pub bid_node_card: String,
+    /// Optional contact card of a target-standing principal at the bid destination that the
+    /// bidder can address as `D''` to collect an admission by ordinary Keyhive sync (ADR 085 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collect_card: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     pub nonce: String,
@@ -563,6 +567,10 @@ pub struct InviteAdmission {
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
+    /// Provisional drawer-owned profile document minted with an admitted decision (ADR 086 §4).
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_doc: Option<DocId>,
     pub device_card: String,
     pub proof: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

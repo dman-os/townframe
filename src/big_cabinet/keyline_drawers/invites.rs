@@ -24,6 +24,7 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::invite::Invite;
+use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteKind;
@@ -31,7 +32,9 @@ use big_cabinet_core::invite::InviteLink;
 use big_cabinet_core::invite::InviteLinkV1;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
+use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteKind;
+use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::SecretBytes;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::invite::decode_b64url_32;
@@ -47,11 +50,14 @@ use keyline::power::Power;
 use rand08::RngCore;
 
 use self::doc_ops::edit_hydrated;
+use self::doc_ops::read_all_datums;
 use self::doc_ops::read_datum;
 use self::doc_ops::read_hydrated;
 use self::doc_ops::stage_datum;
 use self::doc_ops::write_datum;
 use super::descriptor_doc;
+use super::dialer::Contact;
+use super::dialer::Demand;
 use super::found::NewDrawer;
 use super::found::Reserved;
 use super::found::found_drawer;
@@ -59,6 +65,7 @@ use super::found::found_proxy_keys;
 use super::found::key;
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::Realm;
 use crate::hive::Founding;
@@ -118,6 +125,79 @@ pub enum InviteHostError {
     AmbiguousBid(DrawerId),
     #[error("invite operation failed: {0}")]
     Failed(String),
+}
+
+/// Provisional profile documents minted for admitted invites of `offered_group` in one drawer's
+/// `ManagerMeta`. Removing the participant retires these direct document grants with the role
+/// grant (ADR 086 §3, ADR 085 §7).
+pub(super) async fn admitted_profile_docs(
+    hive: &std::sync::Arc<crate::hive::Hive>,
+    manager_meta: &big_cabinet_core::DocId,
+    offered_group: Identifier,
+) -> Result<Vec<big_cabinet_core::DocId>, InviteHostError> {
+    let admissions = read_hydrated(hive, manager_meta, |doc| {
+        read_all_datums::<InviteAdmission>(doc)
+    })
+    .await
+    .map_err(|error| InviteHostError::Failed(format!("manager metadata read: {error}")))?
+    .unwrap_or_default();
+    let wanted = offered_group.to_bytes();
+    Ok(admissions
+        .into_iter()
+        .filter_map(|(_, admission)| {
+            (admission.status.known() == Some(KnownInviteAdmissionStatus::Admitted)
+                && admission.offered_group.0 == wanted)
+                .then_some(admission.profile_doc)
+                .flatten()
+        })
+        .collect())
+}
+
+/// Validated transport and verification inputs decoded from an opened invite for a bid attempt.
+struct SubmitTerms {
+    nonce: [u8; 32],
+    commitment: [u8; 32],
+    usher_card: ContactCard,
+    bid_node_card: Vec<u8>,
+    bid_addresses: Vec<DnodeAddress>,
+    collect_card: String,
+}
+
+fn decode_submit_terms(invite: &Invite) -> Result<SubmitTerms, InviteHostError> {
+    let nonce = decode_b64url_32(&invite.nonce)
+        .map_err(|e| InviteHostError::InvalidLink(format!("invite nonce: {e}")))?;
+    let commitment = decode_b64url_32(&invite.invite_commitment)
+        .map_err(|e| InviteHostError::InvalidLink(format!("invite commitment: {e}")))?;
+    let usher_card_bytes = decode_b64url(&invite.usher_card)
+        .map_err(|e| InviteHostError::InvalidLink(format!("usher card: {e}")))?;
+    let usher_card = ContactCard::from_bytes(&usher_card_bytes)
+        .map_err(|e| InviteHostError::InvalidLink(format!("usher card decode: {e}")))?;
+    let bid_node_card = decode_b64url(&invite.bid_node_card)
+        .map_err(|e| InviteHostError::InvalidLink(format!("bid node card: {e}")))?;
+    let bid_addresses: Vec<DnodeAddress> = invite
+        .bid_addresses
+        .iter()
+        .map(|raw| raw.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|e| InviteHostError::InvalidLink(format!("bid address: {e}")))?;
+    let collect_card = match invite.collect_card.as_deref() {
+        Some(encoded) => {
+            let bytes = decode_b64url(encoded)
+                .map_err(|e| InviteHostError::InvalidLink(format!("collect card: {e}")))?;
+            ContactCard::from_bytes(&bytes)
+                .map_err(|e| InviteHostError::InvalidLink(format!("collect card decode: {e}")))?;
+            encoded.to_owned()
+        }
+        None => String::new(),
+    };
+    Ok(SubmitTerms {
+        nonce,
+        commitment,
+        usher_card,
+        bid_node_card,
+        bid_addresses,
+        collect_card,
+    })
 }
 
 impl KeylineDrawers {
@@ -191,6 +271,16 @@ impl KeylineDrawers {
         let commitment = drawer_invite_commitment(params.drawer.drawer, &nonce);
         let usher_card_b64 = encode_b64url(&usher_bundle.contact_card().to_bytes());
         let bid_addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+        // Name the issuing manager's realm device as the target-standing principal the bidder
+        // can address as D'' at these addresses to collect an admission (ADR 085 §4). The usher
+        // remains read-only and holds no target drawer certificates.
+        let collect_card = encode_b64url(
+            &self
+                .hive()
+                .local_keyhive_contact_card(open.acting().device)
+                .await
+                .to_bytes(),
+        );
 
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
@@ -200,6 +290,7 @@ impl KeylineDrawers {
             inbox_group: None,
             bid_addresses: bid_addresses.clone(),
             bid_node_card: usher_card_b64.clone(),
+            collect_card: Some(collect_card),
             expires_at: params.expires_at,
             nonce: encode_b64url(&nonce),
             invite_commitment: encode_b64url(&commitment),
@@ -377,23 +468,7 @@ impl KeylineDrawers {
             ))
             .into());
         }
-        let nonce = decode_b64url_32(&opened.invite.nonce)
-            .map_err(|e| InviteHostError::InvalidLink(format!("invite nonce: {e}")))?;
-        let commitment = decode_b64url_32(&opened.invite.invite_commitment)
-            .map_err(|e| InviteHostError::InvalidLink(format!("invite commitment: {e}")))?;
-        let usher_card_bytes = decode_b64url(&opened.invite.usher_card)
-            .map_err(|e| InviteHostError::InvalidLink(format!("usher card: {e}")))?;
-        let usher_card = ContactCard::from_bytes(&usher_card_bytes)
-            .map_err(|e| InviteHostError::InvalidLink(format!("usher card decode: {e}")))?;
-        let bid_node_card_bytes = decode_b64url(&opened.invite.bid_node_card)
-            .map_err(|e| InviteHostError::InvalidLink(format!("bid node card: {e}")))?;
-        let bid_addresses: Vec<DnodeAddress> = opened
-            .invite
-            .bid_addresses
-            .iter()
-            .map(|raw| raw.parse())
-            .collect::<Result<_, _>>()
-            .map_err(|e| InviteHostError::InvalidLink(format!("bid address: {e}")))?;
+        let terms = decode_submit_terms(&opened.invite)?;
 
         let bid_steward = self
             .realms()
@@ -427,11 +502,11 @@ impl KeylineDrawers {
         let bid_open =
             OpenDrawer::open(self.hive(), bid_founder, founded_bid.reference.clone()).await?;
         self.hive()
-            .receive_keyhive_contact_card(bid_steward, &usher_card)
+            .receive_keyhive_contact_card(bid_steward, &terms.usher_card)
             .await
             .map_err(|e| InviteHostError::Failed(format!("usher card ingest: {e}")))?;
         bid_open
-            .add_member(Identifier::from(usher_card.id()), MemberLevel::Read)
+            .add_member(Identifier::from(terms.usher_card.id()), MemberLevel::Read)
             .await?;
 
         let proxy_reservation = self.hive().reserve_group();
@@ -446,8 +521,17 @@ impl KeylineDrawers {
                 opened.invite_drawer.drawer,
                 founded_bid.reference.drawer,
                 &bid_doc,
-                nonce,
-                commitment,
+                terms
+                    .bid_addresses
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                terms.collect_card,
+                Some(bid_device),
+                encode_b64url(&terms.bid_node_card),
+                opened.invite.expires_at,
+                terms.nonce,
+                terms.commitment,
             )
             .await?;
         for who in [unbound.steward, unbound.device] {
@@ -508,11 +592,10 @@ impl KeylineDrawers {
             .await?;
         bid_open.attest(bid_document).await?;
 
-        let local_bid_key = GroupKey(Identifier::from(bid_device).to_bytes());
-        self.invite_net()
-            .connect_individual(&bid_addresses, local_bid_key, &bid_node_card_bytes)
-            .await
-            .map_err(InviteHostError::Failed)?;
+        // Submission is an owed demand (ADR 083 §5, ADR 085 §3): the follow driver dials the
+        // invite usher under this bid realm device, retrying the same bid from the persisted
+        // attempt instead of minting another. Wake it now that the bid document is attested.
+        self.dialer_wake.notify_one();
 
         Ok(SubmittedInviteBid {
             invite_drawer: opened.invite_drawer,
@@ -520,5 +603,159 @@ impl KeylineDrawers {
             bid_doc,
             offered_group,
         })
+    }
+}
+
+/// Durable communication demands invites owe (ADR 083 §5, ADR 085 §1-2): resubmit each
+/// pending bid attempt, collect its admission from the bid destination, and deliver each
+/// committed admission to the offered `D''` until it expires or its grant is revoked.
+pub(super) async fn invite_demands(drawers: &KeylineDrawers) -> Result<Vec<Demand>, HostError> {
+    let mut demands = Vec::new();
+    for attempt in drawers.realms().unbound_realms().await? {
+        let addresses: Vec<DnodeAddress> = attempt
+            .bid_addresses
+            .iter()
+            .filter_map(|raw| raw.parse().ok())
+            .collect();
+        if addresses.is_empty() {
+            continue;
+        }
+        if let Some(bid_device) = attempt.bid_device
+            && let Ok(card) = decode_b64url(&attempt.bid_node_card)
+        {
+            demands.push(Demand {
+                id: format!("invite-submit:{}", attempt.group),
+                local: GroupKey(Identifier::from(bid_device).to_bytes()),
+                contact: Contact {
+                    addresses: addresses.clone(),
+                    card,
+                },
+                expires_at: attempt.expires_at,
+            });
+        }
+        if let Ok(card) = decode_b64url(&attempt.collect_card) {
+            demands.push(Demand {
+                id: format!("invite-collect:{}", attempt.group),
+                local: GroupKey(Identifier::from(attempt.device).to_bytes()),
+                contact: Contact { addresses, card },
+                expires_at: attempt.expires_at,
+            });
+        }
+    }
+
+    // Owed admissions are derived from committed ManagerMeta records, not from a separate
+    // queue that could diverge from the decision (ADR 085 §1).
+    let now = Timestamp::now();
+    for reference in drawers.held_drawers().await? {
+        let open = match drawers.get(reference.clone()).await {
+            Ok(open) => open,
+            Err(
+                HostError::NoRealm(_)
+                | HostError::Drawer(DrawerError::Absent | DrawerError::Unreadable),
+            ) => continue,
+            Err(err) => return Err(err),
+        };
+        match open.require_manager().await {
+            Ok(_) => {}
+            Err(DrawerError::Denied { .. }) => continue,
+            Err(err) => return Err(err.into()),
+        }
+        let manager_meta = open.manager_meta_doc().clone();
+        let records = read_hydrated(drawers.hive(), &manager_meta, |doc| {
+            read_all_datums::<InviteRecord>(doc)
+        })
+        .await?
+        .unwrap_or_default();
+        let admissions = read_hydrated(drawers.hive(), &manager_meta, |doc| {
+            read_all_datums::<InviteAdmission>(doc)
+        })
+        .await?
+        .unwrap_or_default();
+        let local = GroupKey(Identifier::from(open.acting().device).to_bytes());
+        let drawer_node = Identifier::from_bytes(reference.drawer.node().0)
+            .expect("a target drawer key is a valid key");
+        for (_, admission) in admissions {
+            if admission.status.known() != Some(KnownInviteAdmissionStatus::Admitted) {
+                continue;
+            }
+            let Some(record) = records
+                .iter()
+                .find(|(_, record)| record.invite_drawer == admission.invite_drawer)
+                .map(|(_, record)| record)
+            else {
+                continue;
+            };
+            if record.status.known() == Some(KnownInviteRecordStatus::Expired)
+                || record.expires_at.is_some_and(|exp| now >= exp)
+            {
+                continue;
+            }
+            // Revocation ends the delivery demand even though the decision record survives.
+            let group = Identifier::from_bytes(admission.offered_group.0)
+                .expect("an offered group is a key");
+            if drawers
+                .hive()
+                .agent_access_on(group, drawer_node)
+                .await
+                .is_none()
+            {
+                continue;
+            }
+            let addresses: Vec<DnodeAddress> = admission
+                .invitee_addresses
+                .iter()
+                .filter_map(|raw| raw.parse().ok())
+                .collect();
+            if addresses.is_empty() {
+                continue;
+            }
+            let Ok(card) = decode_b64url(&admission.device_card) else {
+                continue;
+            };
+            demands.push(Demand {
+                id: format!(
+                    "invite-deliver:{}:{}:{}",
+                    reference.drawer,
+                    DrawerId::new(admission.invite_drawer),
+                    DrawerId::new(admission.invite_realm)
+                ),
+                local,
+                contact: Contact { addresses, card },
+                expires_at: record.expires_at,
+            });
+        }
+    }
+    Ok(demands)
+}
+impl KeylineDrawers {
+    /// Collect pending admission grants from the bid destinations saved on unbound attempts
+    /// (ADR 085 §4(b)). Each attempt dials as its own `D''` to the target-standing principal the
+    /// invite named at that destination, so ordinary Keyhive sync can deliver the grant without
+    /// the manager returning or a reply document. Answers how many attempts had a destination to
+    /// dial; binding happens when the follower observes the commitment-verified grant.
+    pub async fn collect_pending_admissions(&self) -> Result<usize, HostError> {
+        let mut dialed = 0;
+        for attempt in self.realms().unbound_realms().await? {
+            if attempt.bid_addresses.is_empty() || attempt.collect_card.is_empty() {
+                continue;
+            }
+            let addresses: Vec<DnodeAddress> = attempt
+                .bid_addresses
+                .iter()
+                .map(|raw| raw.parse())
+                .collect::<Result<_, _>>()
+                .map_err(|e| InviteHostError::Failed(format!("pending bid address: {e}")))?;
+            let card_bytes = decode_b64url(&attempt.collect_card)
+                .map_err(|e| InviteHostError::Failed(format!("pending collect card: {e}")))?;
+            ContactCard::from_bytes(&card_bytes)
+                .map_err(|e| InviteHostError::Failed(format!("pending collect card: {e}")))?;
+            let local = GroupKey(Identifier::from(attempt.device).to_bytes());
+            self.invite_net()
+                .connect_individual(&addresses, local, &card_bytes)
+                .await
+                .map_err(InviteHostError::Failed)?;
+            dialed += 1;
+        }
+        Ok(dialed)
     }
 }

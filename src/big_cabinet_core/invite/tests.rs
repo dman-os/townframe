@@ -377,6 +377,7 @@ mod declaration {
     use crate::drawer::SelfDocLayout;
     use crate::drawer::SingleGroupLayout;
     use crate::drawer::node::DrawerDescriptor;
+    use crate::profile::Profile;
     use crate::reference::node_type_libraries;
     use automerge::Automerge;
     use automerge::ROOT;
@@ -401,6 +402,7 @@ mod declaration {
             Declaration::of::<InviteBid>().expect("invite bid declaration"),
             Declaration::of::<InviteRecord>().expect("invite record declaration"),
             Declaration::of::<InviteAdmission>().expect("invite admission declaration"),
+            Declaration::of::<Profile>().expect("profile declaration"),
         ])
     }
 
@@ -483,6 +485,7 @@ mod declaration {
             inbox_group: Some(group(1)),
             bid_addresses: vec!["dnode:iroh:ticketabc".into()],
             bid_node_card: encode_b64url(b"node"),
+            collect_card: Some(encode_b64url(b"collector")),
             expires_at: Some(timestamp("2026-12-06T00:00:00Z")),
             nonce: encode_b64url(&[0xaa; 32]),
             invite_commitment: encode_b64url(&[0xbb; 32]),
@@ -510,6 +513,7 @@ mod declaration {
             inbox_group: None,
             bid_addresses: vec!["dnode:future:addr".into()],
             bid_node_card: encode_b64url(b"node"),
+            collect_card: None,
             expires_at: None,
             nonce: encode_b64url(&[0xcc; 32]),
             invite_commitment: encode_b64url(&[0xdd; 32]),
@@ -572,6 +576,7 @@ mod declaration {
             invite_realm_descriptor: doc(10),
             bid_doc: doc(11),
             offered_group: group(12),
+            profile_doc: None,
             device_card: encode_b64url(b"invitee-device"),
             proof: vec![],
             invitee_addresses: vec!["dnode:iroh:inviteeticket2".into()],
@@ -588,5 +593,14 @@ mod declaration {
             &foreign_admission,
         );
         assert_eq!(rt_admission.status.known(), None);
+
+        let profile = Profile {
+            display_name: Some("Alice".into()),
+            did_claim: None,
+            extra: [("futureField".into(), json!({"badge": "host"}))].into(),
+        };
+        let rt_profile =
+            round_trip_through_automerge(&compiled[Profile::ID], Profile::ID, &profile);
+        assert_eq!(rt_profile, profile);
     }
 }
