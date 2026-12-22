@@ -132,16 +132,28 @@ impl Session {
     /// The drawer must be one the node lists for the operator, drawer and descriptor together,
     /// and one the operator still stands in. A stored query's naming of a drawer is not a say in
     /// this: the visit reaches the drawer that was opened and no other.
+    ///
+    /// Of two visits opened at once the later one stands, whichever the node answers first: the
+    /// earlier is refused as [`BrowseError::Superseded`].
     pub async fn visit(&self, drawer: &DrawerRef) -> Result<Visit, BrowseError> {
-        self.current.set(
-            self.current
-                .get()
-                .checked_add(1)
-                .expect("visit generation exhausted"),
-        );
-        let view = self
-            .drawers()
-            .await?
+        let generation = self
+            .current
+            .get()
+            .checked_add(1)
+            .expect("visit generation exhausted");
+        self.current.set(generation);
+        // This visit keeps the generation it opened with. Reading the count again once the node
+        // has answered would give a slow visit the generation of the one that replaced it.
+        let still_current = || {
+            if self.current.get() == generation {
+                Ok(())
+            } else {
+                Err(BrowseError::Superseded)
+            }
+        };
+        let drawers = self.drawers().await;
+        still_current()?;
+        let view = drawers?
             .into_iter()
             .find(|view| view.drawer == *drawer)
             .ok_or(BrowseError::UnknownDrawer)?;
@@ -169,11 +181,12 @@ impl Session {
                     ..DocScope::default()
                 },
             })
-            .await
-            .map_err(node)?;
+            .await;
+        still_current()?;
+        let handle = handle.map_err(node)?;
         Ok(Visit {
             session: self.clone(),
-            generation: self.current.get(),
+            generation,
             drawer: drawer.clone(),
             capability: handle.capability_id,
             feeds: DatumFeeds::new(

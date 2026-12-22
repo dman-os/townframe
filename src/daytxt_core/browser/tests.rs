@@ -46,12 +46,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// What the operator's port was asked, counted as the answers arrive.
 #[derive(Clone, Default)]
-struct Traffic {
+pub(super) struct Traffic {
     /// Every method that answered, in the order it was asked.
-    methods: Vec<String>,
+    pub(super) methods: Vec<String>,
     /// The `pollDatums` pages that answered.
     pages: usize,
     /// The events those pages carried. A page can carry more events than the board gains rows,
@@ -59,15 +60,32 @@ struct Traffic {
     events: usize,
 }
 
+/// What a test makes go wrong on the way to the node.
+#[derive(Default)]
+pub(super) struct Faults {
+    /// Calls of this method present a handle the node never minted, so the refusal is the node's
+    /// own.
+    pub(super) forget_handles_of: Option<&'static str>,
+    /// The drawers list as ones the operator no longer stands in.
+    pub(super) lapse_drawers: bool,
+    /// Holds the next listing's answer back until the test lets it through.
+    hold_listing: Option<oneshot::Receiver<()>>,
+}
+
 /// The node's operator port, recording every call.
 #[derive(Clone)]
-struct Wire {
+pub(super) struct Wire {
     inner: Arc<clay_node::OperatorTransport>,
     traffic: Arc<Mutex<Traffic>>,
+    faults: Arc<Mutex<Faults>>,
 }
 
 impl Wire {
-    fn read(&self) -> Traffic {
+    pub(super) fn fault(&self, edit: impl FnOnce(&mut Faults)) {
+        edit(&mut self.faults.lock().unwrap());
+    }
+
+    pub(super) fn read(&self) -> Traffic {
         self.traffic.lock().unwrap().clone()
     }
 }
@@ -75,7 +93,7 @@ impl Wire {
 impl RemoteXrpc for Wire {
     fn send(
         &self,
-        request: XrpcRequest,
+        mut request: XrpcRequest,
     ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
         let method = request
             .path
@@ -84,8 +102,41 @@ impl RemoteXrpc for Wire {
             .next()
             .unwrap_or_default()
             .to_owned();
+        let (lapse, held) = {
+            let mut faults = self.faults.lock().unwrap();
+            if faults
+                .forget_handles_of
+                .is_some_and(|forgotten| method.ends_with(forgotten))
+            {
+                let XrpcBody::Json(body) = &mut request.body else {
+                    panic!("{method} is a JSON request");
+                };
+                let mut call: Value = serde_json::from_slice(body).unwrap();
+                call["capability"] = serde_json::to_value(CapId::new_random()).unwrap();
+                *body = serde_json::to_vec(&call).unwrap().into();
+            }
+            let listing = method.ends_with("listDrawers");
+            (
+                listing && faults.lapse_drawers,
+                faults.hold_listing.take_if(|_| listing),
+            )
+        };
         Box::pin(async move {
-            let response = self.inner.send(request).await?;
+            let mut response = self.inner.send(request).await?;
+            if lapse {
+                let XrpcBody::Json(body) = &mut response.body else {
+                    panic!("a listing is a JSON answer");
+                };
+                let mut listed: Value = serde_json::from_slice(body).unwrap();
+                for drawer in listed["drawers"].as_array_mut().unwrap() {
+                    drawer["standing"] = json!("lapsed");
+                    drawer["at"] = json!(7);
+                }
+                *body = serde_json::to_vec(&listed).unwrap().into();
+            }
+            if let Some(held) = held {
+                held.await.expect("the test lets the listing through");
+            }
             let mut traffic = self.traffic.lock().unwrap();
             if method.ends_with("pollDatums") {
                 traffic.pages += 1;
@@ -101,17 +152,17 @@ impl RemoteXrpc for Wire {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     /// Kept, so that the node's directory outlives every test that uses it.
     _root: tempfile::TempDir,
     node: clay_node::NodeComposition,
     _composition: clay_node::RemoteComposition,
-    operator: Operator,
-    wire: Wire,
+    pub(super) operator: Operator,
+    pub(super) wire: Wire,
 }
 
 impl Rig {
-    async fn boot() -> Self {
+    pub(super) async fn boot() -> Self {
         let root = tempfile::tempdir().unwrap();
         let node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
             root: root.path().to_owned(),
@@ -127,6 +178,7 @@ impl Rig {
         let wire = Wire {
             inner: Arc::new(node.operator_transport()),
             traffic: Arc::default(),
+            faults: Arc::default(),
         };
         let composition = clay_node::RemoteComposition::open(wire.clone(), wire.clone());
         let operator = composition.operator();
@@ -194,7 +246,7 @@ impl Rig {
         added.doc
     }
 
-    async fn write(
+    pub(super) async fn write(
         &self,
         drawer: &DrawerRef,
         doc: &DocId,
@@ -242,28 +294,28 @@ impl Rig {
             .unwrap();
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         let Self { node, .. } = self;
         node.stop().await.unwrap();
     }
 }
 
-fn note(text: &str) -> Value {
+pub(super) fn note(text: &str) -> Value {
     json!({"$type": Note::ID, "value": text})
 }
 
-fn note_key(slot: &str) -> DatumKey {
+pub(super) fn note_key(slot: &str) -> DatumKey {
     DatumKey::from_text(Note::ID, slot).unwrap()
 }
 
 /// The notes of the fixture: X in both drawers with `main` and `draft`, Y in A with `draft` alone,
 /// Z in B with `main` alone.
-struct Fixture {
-    a: DrawerRef,
-    b: DrawerRef,
-    x: DocId,
-    y: DocId,
-    z: DocId,
+pub(super) struct Fixture {
+    pub(super) a: DrawerRef,
+    pub(super) b: DrawerRef,
+    pub(super) x: DocId,
+    pub(super) y: DocId,
+    pub(super) z: DocId,
 }
 
 impl Fixture {
@@ -285,7 +337,7 @@ impl Fixture {
     }
 }
 
-async fn fixture(rig: &Rig) -> Fixture {
+pub(super) async fn fixture(rig: &Rig) -> Fixture {
     let (a, b) = (rig.create_drawer().await, rig.create_drawer().await);
     let x = rig.put(&a, None).await;
     let y = rig.put(&a, None).await;
@@ -566,6 +618,68 @@ async fn a_page_delivered_after_the_session_moved_on_changes_nothing() {
     );
     assert_eq!(current.row(&(x, note_key("main"))).unwrap(), &edited);
     drop((a1, a2, b1));
+    rig.stop().await;
+}
+
+/// Two drawers opened in quick succession, the first of them answered last. Whichever order the
+/// node answers in, what the session is on is the drawer that was opened last.
+#[tokio::test]
+async fn a_slow_open_cannot_take_the_place_of_the_drawer_opened_after_it() {
+    let rig = Rig::boot().await;
+    let Fixture { a, b, x, z, .. } = fixture(&rig).await;
+    let session = rig.session();
+    let (release, held) = oneshot::channel();
+    rig.wire.fault(|faults| faults.hold_listing = Some(held));
+
+    let slow = session.visit(&a);
+    let quick = async {
+        let visit = session.visit(&b).await;
+        release.send(()).unwrap();
+        visit
+    };
+    let (slow, quick) = futures::future::join(slow, quick).await;
+    assert_eq!(refusal(slow), BrowseError::Superseded);
+    let quick = quick.unwrap();
+    assert!(quick.is_current());
+    let mut board = board_of(&quick, &Query::notes()).await;
+    follow_to(&mut board, &Fixture::in_b(&x, &z)).await;
+    rig.stop().await;
+}
+
+/// Reach that goes while a board is open ends the board as a refusal, not as an empty drawer, and
+/// a drawer the operator no longer stands in is not opened at all.
+#[tokio::test]
+async fn lost_access_is_a_refusal_and_never_an_empty_board() {
+    let rig = Rig::boot().await;
+    let Fixture { a, x, y, .. } = fixture(&rig).await;
+    let in_a = Fixture::in_a(&x, &y);
+    let session = rig.session();
+    let visit = session.visit(&a).await.unwrap();
+    let mut board = board_of(&visit, &Query::notes()).await;
+    follow_to(&mut board, &in_a).await;
+
+    // The feed's poll is already in flight. The write wakes it, and the poll after it is refused.
+    rig.wire
+        .fault(|faults| faults.forget_handles_of = Some("pollDatums"));
+    rig.write(&a, &y, [(note_key("draft"), note("y, edited"))], [])
+        .await;
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Err(error) = board.follow().await {
+                return error;
+            }
+        }
+    })
+    .await
+    .expect("the refusal reaches the board");
+    assert_eq!(ended, BrowseError::Denied);
+    assert_eq!(
+        refusal(visit.notes(&Query::notes()).await),
+        BrowseError::Denied
+    );
+
+    rig.wire.fault(|faults| faults.lapse_drawers = true);
+    assert_eq!(refusal(session.visit(&a).await), BrowseError::Lapsed);
     rig.stop().await;
 }
 
