@@ -195,7 +195,16 @@ host the invite names. Every invite and bid anchorship expires with the invite o
 data without knowing what it was.
 
 The first hosted proof concerns **already admitted participants**. Storing invitation documents alone
-does not establish asynchronous first admission.
+does not establish asynchronous first admission. [ADR 085 §4](085-invitations-across-disconnected-lifetimes.md)
+separately requires bid pickup and grant collection, with no participant overlap.
+
+An opted-in host also serves one read-only routing query, not a third enrollment step:
+`DiscoverHostedDevices {}` returns the cards of hosted devices the authenticated caller can already
+contact. No selector, claim of identity, grant, bid or receipt is accepted. The host rechecks Read or
+better for the session principal, Relay for the served device, active or held coverage and a still-live
+agreement. The current open-host concurrency budget bounds the result at 32 distinct devices. The node
+principal cannot serve a hosted device's closure: the caller connects to that device at the same endpoint
+and performs ordinary Keyhive sync. The host never dials.
 While hosts accept anybody, bidders need no authorization from the inviter. Once hosts stop doing so, see the
 bearer tokens in §7. R must not need the usher's keys or decide
 membership. This does not choose an inbox, a private intake drawer or a new admission return path.
