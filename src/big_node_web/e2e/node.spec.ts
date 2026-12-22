@@ -215,7 +215,27 @@ type PreparedAdmissionJson = {
   proof: string[];
 };
 
+type InviteDecision = {
+  inviteDrawer: DrawerRefJson;
+  pendingBids: Array<{ inviteRealm: DrawerRefJson; displayName?: string }>;
+};
+
+declare global {
+  interface Window {
+    peerNode: PeerBridge;
+  }
+}
+
 type PeerBridge = {
+  issueInvite: (drawer: DrawerRefJson) => Promise<string>;
+  openInvite: () => Promise<string>;
+  submitBid: (displayName: string) => Promise<void>;
+  listInvites: (drawer: DrawerRefJson) => Promise<InviteDecision[]>;
+  admitBid: (
+    drawer: DrawerRefJson,
+    invite: string,
+    realm: string,
+  ) => Promise<void>;
   nodeInfo: () => Promise<PeerNodeInfo>;
   introduceTicket: (ticket: string) => Promise<null>;
   connectTicket: (ticket: string) => Promise<null>;
@@ -249,6 +269,83 @@ const openPeerContext = async (browser: Browser) => {
   await waitForStatus(page, "ready");
   return { context, page, failures };
 };
+
+test("a fragment invitation admits a browser without exchanging tickets and survives reload", async ({
+  browser,
+}) => {
+  const alice = await openPeerContext(browser);
+  const drawer = await alice.page.evaluate(() =>
+    window.peerNode.createDrawer(),
+  );
+  const note = await alice.page.evaluate(
+    (id) => window.peerNode.createNote(id, "before-bid", "before admission"),
+    drawer.drawer,
+  );
+  if (!note) throw new Error("owner cannot create a note");
+  const link = await alice.page.evaluate(
+    (ref) => window.peerNode.issueInvite(ref),
+    drawer,
+  );
+  expect(new URL(link).hash.startsWith("#u")).toBe(true);
+  const context = await browser.newContext();
+  const bob = await context.newPage();
+  const failures = watchFailures(bob);
+  await bob.goto(link);
+  await waitForStatus(bob, "ready");
+  expect(await bob.evaluate(() => window.peerNode.openInvite())).toBe(
+    "Field Notes",
+  );
+  expect(
+    await bob.evaluate((id) => window.peerNode.holdsDrawer(id), drawer.drawer),
+  ).toBe(false);
+  await bob.evaluate(() => window.peerNode.submitBid("Bob"));
+  expect(new URL(bob.url()).hash).toBe("");
+
+  const review = () =>
+    alice.page.evaluate((ref) => window.peerNode.listInvites(ref), drawer);
+  await expect
+    .poll(
+      async () => (await review())[0].pendingBids.map((bid) => bid.displayName),
+      { timeout: 60_000 },
+    )
+    .toEqual(["Bob"]);
+  const [invite] = await review();
+  await alice.page.evaluate(
+    ({ drawer, invite }) =>
+      window.peerNode.admitBid(
+        drawer,
+        invite.inviteDrawer.drawer,
+        invite.pendingBids[0].inviteRealm.drawer,
+      ),
+    { drawer, invite },
+  );
+  const read = (page: Page, doc: string) =>
+    page.evaluate((id) => window.peerNode.readNote(id), doc);
+  await expect
+    .poll(() => read(bob, note), { timeout: 120_000 })
+    .toBe("before admission");
+  const reply = await bob.evaluate(
+    (id) => window.peerNode.createNote(id, "after-admission", "from Bob"),
+    drawer.drawer,
+  );
+  if (!reply) throw new Error("admitted editor cannot reply");
+  await expect
+    .poll(() => read(alice.page, reply), { timeout: 120_000 })
+    .toBe("from Bob");
+  await alice.page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(alice.page);
+  await alice.context.close();
+  await bob.evaluate(() => window.peerNode.stop());
+  await waitForStatus(bob);
+  await bob.reload();
+  await waitForStatus(bob, "ready");
+  expect(await read(bob, note)).toBe("before admission");
+  expect(await read(bob, reply)).toBe("from Bob");
+  await bob.evaluate(() => window.peerNode.stop());
+  await waitForStatus(bob);
+  await context.close();
+  expect([...alice.failures, ...failures]).toEqual([]);
+});
 
 test("two browser contexts connect through the relay, share a drawer through their realm proxies, and sync documents both ways", async ({
   browser,

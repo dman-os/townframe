@@ -270,6 +270,21 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
+                issueInvite: (drawer) => client.issue_invite(JSON.stringify({
+                  drawer,
+                  grantRole: "memberEdit",
+                  notice: { tier: "titled", title: "Field Notes" },
+                  baseUrl: location.origin + location.pathname + location.search,
+                })),
+                openInvite: () => client.open_invite(location.hash),
+                submitBid: async (name) => {
+                  await client.submit_bid(location.hash, name);
+                  history.replaceState(null, "", location.pathname + location.search);
+                },
+                listInvites: async (drawer) => JSON.parse(await client.list_invites(JSON.stringify(drawer))),
+                admitBid: (drawer, inviteDrawer, inviteRealm) => client.manage_invite(JSON.stringify({
+                  action: "admitBid", drawer, inviteDrawer, inviteRealm,
+                })),
                 realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
                 prepareAdmission: async (drawerRef) =>
                   JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),

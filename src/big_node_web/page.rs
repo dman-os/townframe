@@ -961,6 +961,75 @@ impl PageClient {
         serde_json::to_string(&reference).map_err(failure)
     }
 
+    // Exercise the actual drawer service over the page port. The page never
+    // receives a proxy proof or a manager's custody record to pass to a peer.
+    pub async fn issue_invite(&self, request: &str) -> Result<String, JsError> {
+        let request: big_cabinet_core::drawer::service::IssueInvite =
+            serde_json::from_str(request).map_err(failure)?;
+        self.0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?
+            .invite_url
+            .ok_or_else(|| JsError::new("missing invite base URL"))
+    }
+
+    pub async fn open_invite(&self, link: String) -> Result<Option<String>, JsError> {
+        let request = big_cabinet_core::drawer::service::OpenInvite {
+            capability: None,
+            invite_link: link,
+        };
+        Ok(self
+            .0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?
+            .invite
+            .notice
+            .title)
+    }
+
+    pub async fn submit_bid(&self, link: String, name: String) -> Result<(), JsError> {
+        let request = big_cabinet_core::drawer::service::SubmitInviteBid {
+            capability: None,
+            invite_link: link,
+            display_name: Some(name),
+            identity: None,
+        };
+        self.0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?;
+        Ok(())
+    }
+
+    pub async fn list_invites(&self, reference: &str) -> Result<String, JsError> {
+        let request = big_cabinet_core::drawer::service::ListInvites {
+            capability: None,
+            drawer: serde_json::from_str(reference).map_err(failure)?,
+        };
+        let listed = self
+            .0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&listed.invites).map_err(failure)
+    }
+
+    pub async fn manage_invite(&self, request: &str) -> Result<(), JsError> {
+        let request: big_cabinet_core::drawer::service::ManageInvite =
+            serde_json::from_str(request).map_err(failure)?;
+        self.0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)
+    }
+
     pub async fn prepare_drawer_admission(&self, drawer_ref_json: &str) -> Result<String, JsError> {
         let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
         let prepared = self
