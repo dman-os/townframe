@@ -283,6 +283,15 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
 - **Merge rehearsal with `5a30c5f06`:** 12 of 64 commits are already there. One merge with those folded into the base leaves 11 conflicted files. `CreateDrawer`, `AddDoc` and Lab "New note" call sites also break without a conflict. The intxt panel reads no drawer data, and no page opens an invite link. The Dialer's `tokio::time::sleep` in `follow.rs` needs a browser check.
 - **Unsettled:** whether anchored invites and open sponsorship come before the browser slice, and whether Thursday shares Lab notes or intxt reviews.
 
+**Operator's model (2026-12-22), replaces the Chunk 2 state design. ADRs 080, 085, 086 and 087 still need amending.**
+
+- **Both sides record an anchorship in datums:** which drawer, from which realm, under which Iroh endpoint. There may be several endpoints. Use the same general shape for asking and accepting, and don't assume that an anchor is an always-available relay. SQLite was the assistant's choice, never agreed.
+- **Nodes I may ask** are separate state: nodes I have a relationship with and that policy allows. Mothers will build on it. Probably shared across twins, like much of the rest.
+- **In a drawer, the anchor announces itself** in its own identity document. Every participant gets one through the invite flow. Other members don't learn who asked for an anchorship.
+- **A list of the drawer's users in datums**, doubling as a mod log. Dmeta or similar metadata says who added whom, relays included.
+- **Found while checking today's code:** `Profile` documents are named only by `InviteAdmission` in `ManagerMeta`, so ordinary members have no typed way to match a member to a profile. Founders get no profile. A sponsored relay gets no admission record, so only the grant's issuer shows who added it. `invites/doc_ops.rs::write_datum` writes no dmeta.
+- **To confirm:** each side keeps its own copy of an anchorship; the descriptor's `anchors` list goes away, so any participant with standing can announce itself without an owner's endorsement.
+
 ### Dialer review and enrollment draft (2026-12-21)
 
 - [ADR 083: the Dialer](../adrs/083-dialer-demand-contacts-and-scheduling-policy.md) accepted in direction after operator review. Supersedes the draft status below. Keep Rust interfaces, recovery records and traces in a short implementation design after the enrollment and progress contracts are in view.
