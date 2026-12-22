@@ -10,6 +10,7 @@ use big_cabinet_core::drawer::GroupKey;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::individual::id::IndividualId;
 
+use crate::peers::NodeTicket;
 use crate::peers::Peers;
 
 #[derive(Default)]
@@ -47,41 +48,69 @@ impl InviteNetwork for PeersInviteNetwork {
         local: GroupKey,
         peer_card: &'a [u8],
     ) -> InviteFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.connect(addresses, local, peer_card).await.map(|_| ()) })
+    }
+
+    fn review<'a>(
+        &'a self,
+        addresses: &'a [DnodeAddress],
+        local: GroupKey,
+        peer_card: &'a [u8],
+    ) -> InviteFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let Some(peers) = self.peers.get() else {
-                return Err("the node has no peers attachment".to_owned());
-            };
-            let verifying = ed25519_dalek::VerifyingKey::from_bytes(&local.0)
-                .map_err(|error| format!("invalid local individual key: {error}"))?;
-            let local = IndividualId::try_from(verifying)
-                .map_err(|error| format!("invalid local individual id: {error}"))?;
-            let card = ContactCard::from_bytes(peer_card)
-                .map_err(|error| format!("invalid peer contact card: {error}"))?;
-            let mut last_error: Option<String> = None;
-            for address in addresses {
-                match address {
-                    DnodeAddress::Iroh(ticket) => {
-                        let parsed = match ticket.parse::<iroh_tickets::endpoint::EndpointTicket>()
-                        {
-                            Ok(parsed) => parsed,
-                            Err(error) => {
-                                last_error = Some(format!("invalid iroh endpoint ticket: {error}"));
-                                continue;
-                            }
-                        };
-                        match peers
-                            .connect_realm(parsed.endpoint_addr().clone(), local, card.clone())
-                            .await
-                        {
-                            Ok(_) => return Ok(()),
-                            Err(error) => {
-                                last_error = Some(format!("iroh dial failed: {error:#}"));
-                            }
-                        }
-                    }
+            let routes = &addresses[..addresses.len().min(8)];
+            let (peers, local, host) = self.connect(routes, local, peer_card).await?;
+            let cards = peers
+                .discover_hosted_devices(&host, local)
+                .await
+                .map_err(|error| format!("hosted discovery failed: {error:#}"))?;
+            if cards.is_empty() {
+                return Err("no hosted device available".into());
+            }
+            // One dial at a time within this Dialer slot, only at the endpoint
+            // we just authenticated. A stale device must not starve later ones.
+            let mut result = Ok(());
+            for card in cards {
+                if let Err(error) = peers.connect_realm(host.addr.clone(), local, card).await {
+                    result = Err(format!("hosted device dial failed: {error:#}"));
                 }
             }
-            Err(last_error.unwrap_or_else(|| "invite carries no dialable dnode address".to_owned()))
+            result
         })
+    }
+}
+
+impl PeersInviteNetwork {
+    async fn connect(
+        &self,
+        addresses: &[DnodeAddress],
+        local: GroupKey,
+        peer_card: &[u8],
+    ) -> Result<(&Peers, IndividualId, NodeTicket), String> {
+        let Some(peers) = self.peers.get() else {
+            return Err("the node has no peers attachment".to_owned());
+        };
+        let verifying = ed25519_dalek::VerifyingKey::from_bytes(&local.0)
+            .map_err(|error| format!("invalid local individual key: {error}"))?;
+        let local = IndividualId::try_from(verifying)
+            .map_err(|error| format!("invalid local individual id: {error}"))?;
+        let card = ContactCard::from_bytes(peer_card)
+            .map_err(|error| format!("invalid peer contact card: {error}"))?;
+        let mut last_error = None;
+        for DnodeAddress::Iroh(ticket) in addresses {
+            let parsed = match ticket.parse::<iroh_tickets::endpoint::EndpointTicket>() {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    last_error = Some(format!("invalid iroh endpoint ticket: {error}"));
+                    continue;
+                }
+            };
+            let addr = parsed.endpoint_addr().clone();
+            match peers.connect_realm(addr.clone(), local, card.clone()).await {
+                Ok(_) => return Ok((peers, local, NodeTicket { addr, card })),
+                Err(error) => last_error = Some(format!("iroh dial failed: {error:#}")),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| "invite carries no dialable dnode address".to_owned()))
     }
 }

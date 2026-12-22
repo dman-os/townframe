@@ -1,0 +1,251 @@
+//! A bulletin and a bid each carry their referenced datums in the same document.
+//! Resolve against one snapshot: a link holder must not be able to turn a foreign
+//! reference into a read of unrelated local data.
+use super::*;
+use automerge::Automerge;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::anchoring::Accepts;
+use big_cabinet_core::anchoring::AnchorOffer;
+use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::profile::Profile;
+use serde::de::DeserializeOwned;
+
+pub(super) fn reference<T: DatumMember>(slot: &str) -> DatumReference {
+    DatumReference::new(
+        ReferenceDocId::SelfDoc,
+        DatumKey::from_text(T::ID, slot).unwrap(),
+    )
+}
+
+pub(super) fn resolve<T: DatumMember + DeserializeOwned>(
+    doc: &Automerge,
+    r: &DatumReference,
+) -> Result<T, String> {
+    if r.document() != &ReferenceDocId::SelfDoc
+        || !r.heads().is_empty()
+        || r.key().tag().as_str() != T::ID
+    {
+        return Err(format!("expected a local {} reference", T::ID));
+    }
+    let slot = std::str::from_utf8(r.key().slot_bytes()).map_err(|e| e.to_string())?;
+    read_datum(doc, slot)?.ok_or_else(|| format!("missing {}", r.key()))
+}
+
+pub(super) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeAddress {
+    NodeAddress {
+        contact_card: encode_b64url(card),
+        addresses: addresses.iter().map(ToString::to_string).collect(),
+        extra: Default::default(),
+    }
+}
+
+pub(super) fn contact(node: &NodeAddress) -> Result<Contact, String> {
+    if node.addresses.len() > 8
+        || node.addresses.iter().any(|s| s.len() > 8192)
+        || node.contact_card.len() > 65536
+    {
+        return Err("oversized invite contact".into());
+    }
+    let card = decode_b64url(&node.contact_card).map_err(|e| e.to_string())?;
+    ContactCard::from_bytes(&card).map_err(|e| e.to_string())?;
+    let addresses = node
+        .addresses
+        .iter()
+        .map(|s| s.parse::<DnodeAddress>().map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Contact { card, addresses })
+}
+
+pub(super) struct Routes {
+    pub usher: Contact,
+    pub hosts: Vec<Contact>,
+    pub collect: Vec<Contact>,
+}
+
+impl Routes {
+    pub fn read(doc: &Automerge, invite: &Invite) -> Result<Self, String> {
+        let resolve_node = |r: &DatumReference| contact(&resolve(doc, r)?);
+        let usher = resolve_node(&invite.usher)?;
+        let mut hosts = vec![];
+        if invite.bid_at.len() > 8 || invite.collect_at.len() > 32 {
+            return Err("too many destinations".into());
+        }
+        for r in &invite.bid_at {
+            let offer: AnchorOffer = resolve(doc, r)?;
+            if offer.contact.is_some()
+                || offer.accepts != Accepts::Anyone
+                || offer.nodes.is_empty()
+                || offer.nodes.len() > 8
+            {
+                return Err("not a public anchor offer".into());
+            }
+            for node in &offer.nodes {
+                hosts.push(resolve_node(node)?);
+            }
+        }
+        let collect = invite
+            .collect_at
+            .iter()
+            .map(resolve_node)
+            .collect::<Result<Vec<_>, _>>()?;
+        if hosts.is_empty() == usher.addresses.is_empty()
+            || collect.is_empty()
+            || hosts.iter().chain(&collect).any(|c| c.addresses.is_empty())
+            || (!hosts.is_empty() && invite.expires_at.is_none())
+        {
+            return Err("incomplete invite routes".into());
+        }
+        Ok(Self {
+            usher,
+            hosts,
+            collect,
+        })
+    }
+}
+
+pub(super) fn collection_refs(nodes: &[NodeAddress]) -> Vec<DatumReference> {
+    (0..nodes.len())
+        .map(|i| reference::<NodeAddress>(&format!("collect-{i}")))
+        .collect()
+}
+
+/// Only the creating manager refreshes these copies. A simultaneous close
+/// must win over this read-modify-write; on a head change the next wake
+/// re-reads both the record and the bulletin.
+pub(super) async fn refresh_collection(
+    drawers: &KeylineDrawers,
+    record: &InviteRecord,
+    selected: Vec<NodeAddress>,
+) -> Result<(), HostError> {
+    use big_hive::DocEdit;
+    use big_hive::OpenOptions;
+    use big_hive::Plan;
+    use big_hive::coordinator::PlanError;
+    use big_hive::document::Rejected;
+    let Some(Some((mut invite, heads))) =
+        read_hydrated(drawers.hive(), &record.invite_doc, |doc| {
+            Ok(read_datum::<Invite>(doc, "main")?.map(|invite| (invite, doc.get_heads())))
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    if invite.status != InviteDocStatus::Open
+        || invite.target_commitment != record.target_commitment
+    {
+        return Ok(());
+    }
+    let owner = usher::decode_bundle(&record.owner_device_bundle)?.individual_id();
+    let id = crate::hive::document_id(&record.invite_doc)
+        .map_err(|_| HostError::NotADoc(record.invite_doc.clone()))?;
+    let handle = drawers
+        .hive()
+        .get_doc(&id, OpenOptions::default())
+        .await
+        .map_err(|_| failed("hive draining"))?;
+    let mut plan = Plan::<_, InviteHostError>::new(drawers.hive());
+    plan.edit(
+        &handle,
+        owner,
+        DocEdit::new(move |tx| {
+            let references = collection_refs(&selected);
+            if references != invite.collect_at {
+                invite.collect_at = references;
+                write_datum(tx, "main", &invite).expect("the validated invite is writable");
+            }
+            for (i, node) in selected.iter().enumerate() {
+                write_datum(tx, &format!("collect-{i}"), node)
+                    .expect("the verified node is writable");
+            }
+            Ok(())
+        })
+        .if_heads(heads),
+    );
+    match drawers.hive().write_docs(plan).await {
+        Ok(_)
+        | Err(PlanError::Refused {
+            why: Rejected::HeadsMoved { .. },
+            ..
+        }) => Ok(()),
+        Err(e) => Err(failed(format!("invitation refresh: {e:?}")).into()),
+    }
+}
+
+pub(super) fn bulletin(
+    invite: &Invite,
+    usher: NodeAddress,
+    host: Option<&Contact>,
+    nodes: &[NodeAddress],
+) -> Result<Automerge, String> {
+    let mut doc = stage_datum("main", invite)?;
+    let mut tx = doc.transaction();
+    write_datum(&mut tx, "usher", &usher)?;
+    if let Some(host) = host {
+        write_datum(&mut tx, "host", &node(&host.card, &host.addresses))?;
+        write_datum(
+            &mut tx,
+            "bids",
+            &AnchorOffer {
+                contact: None,
+                nodes: vec![reference::<NodeAddress>("host")],
+                accepts: Accepts::Anyone,
+                limits: hosting::LIMITS,
+                extra: Default::default(),
+            },
+        )?;
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        write_datum(&mut tx, &format!("collect-{i}"), node)?;
+    }
+    tx.commit();
+    Ok(doc)
+}
+
+pub(super) fn bid(
+    params: SubmitInviteBid,
+    offered_group: GroupKey,
+    device: ContactCard,
+    proof: Vec<String>,
+    expires_at: Option<Timestamp>,
+    addresses: &[DnodeAddress],
+) -> Result<Automerge, String> {
+    let mut doc = stage_datum(
+        "main",
+        &InviteBid {
+            kind: InviteKind::DrawerInvite,
+            offered_group,
+            proof,
+            node: reference::<NodeAddress>("device"),
+            profile: params
+                .display_name
+                .as_ref()
+                .map(|_| reference::<Profile>("display")),
+            identity: params
+                .identity
+                .as_ref()
+                .map(|_| reference::<big_cabinet_core::anchoring::Identity>("claim")),
+            expires_at,
+            extra: Default::default(),
+        },
+    )?;
+    let mut tx = doc.transaction();
+    write_datum(&mut tx, "device", &node(&device.to_bytes(), addresses))?;
+    if let Some(name) = params.display_name {
+        write_datum(
+            &mut tx,
+            "display",
+            &Profile {
+                display_name: Some(name),
+                extra: Default::default(),
+            },
+        )?;
+    }
+    if let Some(identity) = params.identity {
+        write_datum(&mut tx, "claim", &identity)?;
+    }
+    tx.commit();
+    Ok(doc)
+}

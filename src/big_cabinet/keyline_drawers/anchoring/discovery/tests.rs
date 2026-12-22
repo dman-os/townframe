@@ -176,7 +176,7 @@ async fn reader_volunteers_without_meta_disclosure_and_loses_standing() {
         doc
     );
     let demands = scope.resolve(hive, &route, now).await.unwrap();
-    assert_eq!(demands[0].contact.addresses[0].target(), "b");
+    assert_eq!(demands[0].1.contact.addresses[0].target(), "b");
     owner
         .remove_member(Identifier::from_bytes(reader.acting().group.0).unwrap())
         .await

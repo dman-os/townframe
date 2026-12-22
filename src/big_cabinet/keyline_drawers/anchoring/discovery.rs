@@ -213,7 +213,7 @@ impl Scope {
         hive: &Arc<Hive>,
         route: &DatumRoute,
         now: Timestamp,
-    ) -> Result<Vec<Demand>, HostError> {
+    ) -> Result<Vec<(DatumReference, Demand)>, HostError> {
         if hive
             .agent_access_on(self.realm.device.into(), self.drawer)
             .await
@@ -272,18 +272,24 @@ impl Scope {
             if device == Identifier::from(self.realm.device) || !seen.insert(device) {
                 continue;
             }
-            demands.push(Demand {
-                id: format!(
-                    "anchor:{}:{}:{}:{}",
-                    self.realm.drawer,
-                    route.doc_id,
-                    route.datum_key,
-                    GroupKey(device.to_bytes())
-                ),
-                local: GroupKey(self.realm.device.to_bytes()),
-                contact: Contact { card, addresses },
-                expires_at: Some(anchor.expires_at),
-            });
+            let via =
+                DatumReference::new(ReferenceDocId::Concrete(target.doc_id), target.datum_key);
+            demands.push((
+                via,
+                Demand {
+                    discover_devices: false,
+                    id: format!(
+                        "anchor:{}:{}:{}:{}",
+                        self.realm.drawer,
+                        route.doc_id,
+                        route.datum_key,
+                        GroupKey(device.to_bytes())
+                    ),
+                    local: GroupKey(self.realm.device.to_bytes()),
+                    contact: Contact { card, addresses },
+                    expires_at: Some(anchor.expires_at),
+                },
+            ));
         }
         Ok(demands)
     }

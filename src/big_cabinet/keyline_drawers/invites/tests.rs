@@ -2,6 +2,21 @@
 
 mod mesh;
 
+fn bob_identity() -> big_cabinet_core::anchoring::Identity {
+    use big_cabinet_core::anchoring::Did;
+    use big_cabinet_core::anchoring::Identity;
+    use big_cabinet_core::anchoring::IdentityMethod;
+    Identity {
+        method: IdentityMethod::Did(Did {
+            did: "did:plc:bob".into(),
+            proof: None,
+            extra: Default::default(),
+        }),
+        also_known_as: vec![],
+        extra: Default::default(),
+    }
+}
+
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -135,6 +150,21 @@ async fn owed_demand_ids(drawers: &KeylineDrawers) -> Vec<String> {
     ids
 }
 
+// Key custody can become visible before the reserved bid is written. No
+// submission or collection connection is justified by those keys alone.
+async fn assert_reserved_bid_does_not_dial(
+    drawers: &KeylineDrawers,
+    mut incomplete: crate::keyline_drawers::realm::UnboundRealm,
+) {
+    incomplete.bid_doc = crate::hive::doc_id(drawers.hive().reserve_doc().id());
+    assert!(
+        super::demands::pending(drawers, &incomplete, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 async fn assert_zero_target_invite_edges(
     alice: &Site,
     target: &DrawerRef,
@@ -205,6 +235,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     let issued = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: target.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -241,8 +272,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
             capability: None,
             invite_link: url.to_owned(),
             display_name: Some("Bob".into()),
-            did_claim: Some("did:plc:bob123".into()),
-            did_proof: None,
+            identity: Some(bob_identity()),
         })
         .await
         .unwrap();
@@ -252,8 +282,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Carol".into()),
-            did_claim: None,
-            did_proof: None,
+            identity: None,
         })
         .await
         .unwrap();
@@ -436,6 +465,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     let issued = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: target.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -458,8 +488,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
             capability: None,
             invite_link: url.to_owned(),
             display_name: Some("Bob".into()),
-            did_claim: None,
-            did_proof: None,
+            identity: None,
         })
         .await
         .unwrap();
@@ -498,12 +527,11 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         &InviteBid {
             kind: InviteKind::DrawerInvite,
             offered_group: bob_bid.offered_group,
-            device_card: "unused".into(),
+            node: super::document::reference::<big_cabinet_core::anchoring::NodeAddress>("device"),
             proof: Vec::new(),
-            invitee_addresses: Vec::new(),
-            display_name: Some("Bob again".into()),
-            did_claim: None,
-            did_proof: None,
+            profile: None,
+            expires_at: None,
+            identity: None,
             extra: Default::default(),
         },
     )
@@ -602,6 +630,7 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
     let issued = owner
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: drawer.clone(),
             grant_role: KnownInviteGrantRole::MemberRead,
@@ -673,6 +702,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     let expired = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: real_drawer.clone(),
             grant_role: KnownInviteGrantRole::MemberRead,
@@ -697,8 +727,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
             capability: None,
             invite_link: expired.invite_link.clone(),
             display_name: None,
-            did_claim: None,
-            did_proof: None,
+            identity: None,
         })
         .await
         .unwrap();
@@ -722,6 +751,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     let valid = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: real_drawer.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -742,8 +772,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
             capability: None,
             invite_link: valid.invite_link.clone(),
             display_name: Some("Bob".into()),
-            did_claim: None,
-            did_proof: None,
+            identity: None,
         })
         .await
         .unwrap();
@@ -919,6 +948,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         async move {
             drawers
                 .issue_invite(IssueInvite {
+                    host: None,
                     capability: None,
                     drawer,
                     grant_role: KnownInviteGrantRole::MemberRead,
@@ -1108,6 +1138,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     let issued = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: target.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -1128,8 +1159,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Bob".into()),
-            did_claim: Some("did:plc:bob".into()),
-            did_proof: None,
+            identity: Some(bob_identity()),
         })
         .await
         .unwrap();
@@ -1307,6 +1337,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let issued = alice
         .drawers
         .issue_invite(IssueInvite {
+            host: None,
             capability: None,
             drawer: target.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -1336,8 +1367,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Bob".into()),
-            did_claim: Some("did:plc:bob".into()),
-            did_proof: None,
+            identity: Some(bob_identity()),
         })
         .await
         .unwrap();
@@ -1360,12 +1390,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let attempt = bob
         .drawers
         .realms()
-        .unbound_realms()
+        .unbound_realm(bob_bid.offered_group)
         .await
         .unwrap()
-        .into_iter()
-        .find(|attempt| attempt.group == bob_bid.offered_group)
         .expect("the pending attempt is durable before admission");
+    assert_reserved_bid_does_not_dial(&bob.drawers, attempt.clone()).await;
     let bob_unbound_device = attempt.device;
     bob.endpoint.unserve(bob_unbound_device).await;
 
@@ -1375,7 +1404,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     assert_eq!(
         owed,
         vec![
-            format!("invite-collect:{}", bob_bid.offered_group),
+            format!("invite-collect:{}:0", bob_bid.offered_group),
             format!("invite-submit:{}", bob_bid.offered_group),
         ]
     );

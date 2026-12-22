@@ -33,16 +33,10 @@ pub struct UnboundRealm {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
     pub bid_doc: DocId,
-    /// Bid destination addresses the invite advertised, kept so the bidder can resubmit or
-    /// collect later (ADR 085 §1).
-    pub bid_addresses: Vec<String>,
-    /// Contact card of the target-standing principal at that destination that serves the grant
-    /// to `D''` by ordinary Keyhive sync (empty when the invite named none).
-    pub collect_card: String,
-    /// The bid realm device that submits the bid to the invite usher (absent on legacy rows).
-    pub bid_device: Option<IndividualId>,
-    /// Contact card of the invite usher at the bid destination, used to (re)submit the bid.
-    pub bid_node_card: String,
+    /// Retained invite replica from which to read submission and collection contacts (ADR 085 §1).
+    pub invite_doc: DocId,
+    /// The bid realm device that submits the bid to the invite usher.
+    pub bid_device: IndividualId,
     /// Expiry of the invite that produced this pending attempt, if any.
     pub expires_at: Option<Timestamp>,
     pub nonce: [u8; 32],
@@ -107,15 +101,10 @@ fn unbound_of_row(row: sqlite::UnboundRealmRow) -> UnboundRealm {
         bid_doc: DocId::new(
             <[u8; 32]>::try_from(row.bid_doc).expect("a stored doc id is 32 bytes"),
         ),
-        bid_addresses: if row.bid_addresses.is_empty() {
-            Vec::new()
-        } else {
-            serde_json::from_str(&row.bid_addresses)
-                .expect("a stored bid address list is valid JSON")
-        },
-        collect_card: row.collect_card,
-        bid_device: row.bid_device.map(|bytes| individual_of(&bytes)),
-        bid_node_card: row.bid_node_card,
+        invite_doc: DocId::new(
+            <[u8; 32]>::try_from(row.invite_doc).expect("a stored doc id is 32 bytes"),
+        ),
+        bid_device: individual_of(&row.bid_device),
         expires_at: row.expires_at_ms.map(|ms| {
             Timestamp::from_millisecond(ms).expect("a stored attempt expiry is a valid timestamp")
         }),
@@ -201,10 +190,37 @@ impl Realms {
         Ok(())
     }
 
+    /// Record the public ids of an invite or bid drawer's temporary founder for enrollment.
+    /// Its keys remain in invite custody, outside the ordinary drawer listing.
+    pub(in crate::keyline_drawers) async fn remember_founder(
+        &self,
+        realm: Realm,
+    ) -> Result<(), RealmError> {
+        sqlite::put_invite_founder(
+            &self.db,
+            realm.drawer.node().0.to_vec(),
+            realm.group.0.to_vec(),
+            Identifier::from(realm.steward).to_bytes().to_vec(),
+            Identifier::from(realm.device).to_bytes().to_vec(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Look up the temporary founder while both invite individuals are held locally.
+    pub(in crate::keyline_drawers) async fn founder(
+        &self,
+        drawer: DrawerId,
+    ) -> Result<Option<Realm>, RealmError> {
+        Ok(sqlite::invite_founder(&self.db, drawer.node().0.to_vec())
+            .await?
+            .map(|row| super::realm_of(&row.drawer, &row.group_id, &row.steward, &row.device)))
+    }
+
     /// Mint a fresh unbound target realm proxy (`G''/S''/D''`) for an invite bid.
     #[expect(
         clippy::too_many_arguments,
-        reason = "an unbound attempt persists its contacts, bid device and verification inputs together"
+        reason = "an unbound attempt persists its document ids, bid device and verification inputs together"
     )]
     pub async fn mint_unbound(
         &self,
@@ -212,10 +228,8 @@ impl Realms {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
         bid_doc: &DocId,
-        bid_addresses: Vec<String>,
-        collect_card: String,
-        bid_device: Option<IndividualId>,
-        bid_node_card: String,
+        invite_doc: &DocId,
+        bid_device: IndividualId,
         expires_at: Option<Timestamp>,
         nonce: [u8; 32],
         invite_commitment: [u8; 32],
@@ -246,10 +260,11 @@ impl Realms {
             invite_drawer.node().0.to_vec(),
             invite_realm.node().0.to_vec(),
             bid_doc.to_bytes32().expect("a doc id is 32 bytes").to_vec(),
-            serde_json::to_string(&bid_addresses).expect("bid addresses serialize"),
-            collect_card.clone(),
-            bid_device.map(|id| Identifier::from(id).to_bytes().to_vec()),
-            bid_node_card.clone(),
+            invite_doc
+                .to_bytes32()
+                .expect("a doc id is 32 bytes")
+                .to_vec(),
+            Identifier::from(bid_device).to_bytes().to_vec(),
             expires_at.map(|ts| ts.as_millisecond()),
             nonce.to_vec(),
             invite_commitment.to_vec(),
@@ -262,10 +277,8 @@ impl Realms {
             invite_drawer,
             invite_realm,
             bid_doc: bid_doc.clone(),
-            bid_addresses,
-            collect_card,
+            invite_doc: invite_doc.clone(),
             bid_device,
-            bid_node_card,
             expires_at,
             nonce,
             invite_commitment,
@@ -305,6 +318,9 @@ impl Realms {
             .unbound_realm(group)
             .await?
             .ok_or(RealmError::NotUnbound(group))?;
+        if unbound.expires_at.is_some_and(|t| t <= Timestamp::now()) {
+            return Err(RealmError::Expired);
+        }
         for role in ["steward", "device"] {
             for kind in ["seed", "kek"] {
                 let (src_svc, src_name) = self.unbound_entry(kind, role, &group.0);
@@ -318,6 +334,18 @@ impl Realms {
             }
         }
         let tx = self.db.begin_write().await?;
+        // Keyring IO and waiting for the writer can cross the deadline. Do not
+        // promote a stale grant or leave copies under the destination drawer.
+        if unbound.expires_at.is_some_and(|t| t <= Timestamp::now()) {
+            drop(tx);
+            for role in ["steward", "device"] {
+                for kind in ["seed", "kek"] {
+                    let (svc, name) = self.keyring_entry(kind, role, &drawer.node().0);
+                    self.secrets.delete_secret(svc, &name).await?;
+                }
+            }
+            return Err(RealmError::Expired);
+        }
         sqlite::put_realm(
             &tx,
             drawer.node().0.to_vec(),

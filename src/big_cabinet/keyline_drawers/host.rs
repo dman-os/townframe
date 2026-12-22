@@ -140,6 +140,8 @@ pub struct KeylineDrawers {
     /// device.
     pending:
         std::sync::Mutex<std::collections::BTreeMap<DrawerId, (RealmEntry, Interest<Database>)>>,
+    /// A public reconciliation and the follower must not promote the same proxy concurrently.
+    pub(super) binding: tokio::sync::Semaphore,
     /// Wakes the follow driver to reconcile newly-created or changed durable demands.
     pub(super) dialer_wake: Arc<tokio::sync::Notify>,
     /// At most one private document writer per node. Capacity is reserved from
@@ -147,6 +149,8 @@ pub struct KeylineDrawers {
     pub(super) agreement_writer: tokio::sync::Semaphore,
     pub(super) anchoring_configuration: tokio::sync::OnceCell<(DocId, IndividualId)>,
     pub(super) anchor_demands: super::dialer::Updates,
+    /// The same verified, bounded selections used for dialing, never private offers.
+    pub(super) collection: super::invites::Collection,
     realms: Realms,
 }
 
@@ -263,9 +267,11 @@ impl KeylineDrawers {
             listing,
             stewards: Default::default(),
             pending: Default::default(),
+            binding: tokio::sync::Semaphore::new(1),
             dialer_wake: Arc::new(tokio::sync::Notify::new()),
             agreement_writer: tokio::sync::Semaphore::new(1),
             anchoring_configuration: Default::default(),
+            collection: Default::default(),
             anchor_demands: Default::default(),
             realms,
         };
@@ -456,10 +462,8 @@ impl KeylineDrawers {
             .insert(entry.realm.drawer, (entry.clone(), interest));
     }
 
-    /// Verify and bind any unbound invite bid proxies (`G''`) whose admission has arrived, then
-    /// follow all pending admissions whose descriptor is now readable.
-    pub async fn follow_admitted(&self) -> Result<(), HostError> {
-        self.follow_unbound().await?;
+    // Descriptor contents can arrive without a new certificate.
+    pub(super) async fn follow_pending(&self) -> Result<(), HostError> {
         let awaited: Vec<RealmEntry> = self
             .pending
             .lock()

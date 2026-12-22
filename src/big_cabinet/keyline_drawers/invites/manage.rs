@@ -8,9 +8,7 @@ use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::anchoring::Did;
 use big_cabinet_core::anchoring::Identity;
-use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -24,8 +22,8 @@ use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteAdmissionStatus;
-use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteDocStatus;
+use big_cabinet_core::invite::InviteKind;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteAdmissionStatus;
@@ -57,8 +55,13 @@ use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
 use crate::keyline_drawers::signed;
 
+enum Decision {
+    Admit(Option<KnownInviteGrantRole>),
+    Reject,
+}
+
 fn decode_admitted_bid(
-    bid: &InviteBid,
+    bid: &InviteAdmission,
 ) -> Result<(Identifier, ContactCard, Vec<Vec<u8>>), InviteHostError> {
     let card_bytes = decode_b64url(&bid.device_card)
         .map_err(|e| InviteHostError::Failed(format!("bid device_card: {e}")))?;
@@ -85,6 +88,8 @@ async fn commit_admission(
     heads: Vec<ChangeHash>,
     expires_at: Option<Timestamp>,
     mut admission: InviteAdmission,
+    details: &Profile,
+    identity: Option<&Identity>,
 ) -> Result<(), HostError> {
     let device = open.acting().device;
     let steward = open.acting().steward;
@@ -95,24 +100,11 @@ async fn commit_admission(
     // immediately and editable even while the admitting manager is offline.
     let reservation = open.hive().reserve_doc();
     let profile = crate::hive::doc_id(reservation.id());
-    let details = Profile {
-        display_name: admission.display_name.clone(),
-        extra: Default::default(),
-    };
     let mut values = vec![(
         DatumKey::from_text(Profile::ID, "main").unwrap(),
         serde_json::to_value(details).unwrap(),
     )];
-    if let Some(did) = &admission.did_claim {
-        let identity = Identity {
-            method: IdentityMethod::Did(Did {
-                did: did.clone(),
-                proof: None,
-                extra: Default::default(),
-            }),
-            also_known_as: Vec::new(),
-            extra: Default::default(),
-        };
+    if let Some(identity) = identity {
         values.push((
             DatumKey::from_text(Identity::ID, "main").unwrap(),
             serde_json::to_value(identity).unwrap(),
@@ -147,16 +139,26 @@ async fn commit_admission(
         Change::Admission {
             role,
             profile: reference(Profile::ID),
-            identity: admission
-                .did_claim
-                .as_ref()
-                .map(|_| reference(Identity::ID)),
+            identity: identity.map(|_| reference(Identity::ID)),
         },
     )
     .await?;
     plan.memberships(steward, batch);
+    commit_decision(open, plan, steward, heads, expires_at, admission).await
+}
+
+/// A rejection racing an admission must not erase the only manager record
+/// naming the direct placeholder grant that removal will have to revoke.
+async fn commit_decision(
+    open: &OpenDrawer,
+    mut plan: Plan<sqlite_rs::Database, InviteHostError>,
+    writer: keyhive_core::principal::individual::id::IndividualId,
+    heads: Vec<ChangeHash>,
+    expires_at: Option<Timestamp>,
+    mut admission: InviteAdmission,
+) -> Result<(), HostError> {
     if let Some(expiry) = expires_at {
-        // Proof import, signing and the plan itself may run past the deadline.
+        // Proof import, signing and the plan itself may run past either deadline.
         // Check again inside the commit transaction, rolling back every write.
         plan.with_rows(move |_| {
             Box::pin(async move {
@@ -168,18 +170,6 @@ async fn commit_admission(
             })
         });
     }
-    commit_decision(open, plan, steward, heads, admission).await
-}
-
-/// A rejection racing an admission must not erase the only manager record
-/// naming the direct placeholder grant that removal will have to revoke.
-async fn commit_decision(
-    open: &OpenDrawer,
-    mut plan: Plan<sqlite_rs::Database, InviteHostError>,
-    writer: keyhive_core::principal::individual::id::IndividualId,
-    heads: Vec<ChangeHash>,
-    mut admission: InviteAdmission,
-) -> Result<(), HostError> {
     let slot = admission_slot(
         DrawerId::new(admission.invite_drawer),
         DrawerId::new(admission.invite_realm),
@@ -276,7 +266,7 @@ impl KeylineDrawers {
 
             let pending_bids = if effective_status.known() == Some(KnownInviteRecordStatus::Open) {
                 let (usher, _, _) = self.import_record_custody(&record, true).await?;
-                self.discover_usher_bids(usher)
+                self.discover_usher_bids(usher, record.expires_at)
                     .await?
                     .into_iter()
                     .filter(|(bid_realm, _)| !decided_realms.contains(&bid_realm.drawer))
@@ -284,12 +274,13 @@ impl KeylineDrawers {
                         // A realm that roots more than one document has no reviewable bid: it is
                         // refused at admission, so listing one would misrepresent it.
                         DiscoveredBid::Ambiguous => None,
+                        DiscoveredBid::Bid { bid, .. } if bid.expired() => None,
                         DiscoveredBid::Bid { doc, bid } => Some(InviteBidView {
                             invite_realm,
                             bid_doc: doc,
                             offered_group: bid.offered_group,
-                            display_name: bid.display_name,
-                            did_claim: bid.did_claim,
+                            display_name: bid.profile.display_name,
+                            identity: bid.identity,
                         }),
                     })
                     .collect()
@@ -305,7 +296,6 @@ impl KeylineDrawers {
                     offered_group: a.offered_group,
                     profile_doc: a.profile_doc,
                     display_name: a.display_name,
-                    did_claim: a.did_claim,
                     status: a.status,
                     decided_by: a.decided_by,
                     decided_at: a.decided_at,
@@ -337,24 +327,22 @@ impl KeylineDrawers {
     ) -> Result<(), HostError> {
         let open = self.get(drawer).await?;
         open.require_manager().await?;
-        match action {
+        let (invite_drawer, invite_realm, decision) = match action {
             InviteAction::AdmitBid {
                 invite_drawer,
                 invite_realm,
                 grant_role,
-            } => {
-                self.admit_invite_bid(&open, invite_drawer, invite_realm, grant_role)
-                    .await
-            }
+            } => (invite_drawer, invite_realm, Decision::Admit(grant_role)),
             InviteAction::RejectBid {
                 invite_drawer,
                 invite_realm,
-            } => {
-                self.reject_invite_bid(&open, invite_drawer, invite_realm)
-                    .await
+            } => (invite_drawer, invite_realm, Decision::Reject),
+            InviteAction::Close { invite_drawer } => {
+                return self.close_invite(&open, invite_drawer).await;
             }
-            InviteAction::Close { invite_drawer } => self.close_invite(&open, invite_drawer).await,
-        }
+        };
+        self.decide_invite_bid(&open, invite_drawer, invite_realm, decision)
+            .await
     }
 
     async fn load_record(
@@ -371,12 +359,12 @@ impl KeylineDrawers {
         .ok_or_else(|| InviteHostError::NotFound(invite_drawer).into())
     }
 
-    async fn admit_invite_bid(
+    async fn decide_invite_bid(
         &self,
         open: &OpenDrawer,
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
-        override_role: Option<KnownInviteGrantRole>,
+        decision: Decision,
     ) -> Result<(), HostError> {
         let slot = invite_drawer.to_string();
         let (record, admissions, heads) =
@@ -390,6 +378,9 @@ impl KeylineDrawers {
             .await?
             .flatten()
             .ok_or(InviteHostError::NotFound(invite_drawer))?;
+        if record.kind != InviteKind::DrawerInvite {
+            return Err(InviteHostError::Failed("unsupported invite kind".into()).into());
+        }
         match record.status.known() {
             Some(KnownInviteRecordStatus::Open) => {}
             Some(KnownInviteRecordStatus::Closed) => return Err(InviteHostError::Closed.into()),
@@ -406,12 +397,9 @@ impl KeylineDrawers {
             return Err(InviteHostError::Expired.into());
         }
 
-        let for_invite = admissions
-            .iter()
-            .map(|(_, a)| a)
-            .filter(|a| a.invite_drawer == invite_drawer.node());
-        if for_invite.clone().any(|a| {
-            a.invite_realm == invite_realm.node()
+        if admissions.iter().any(|(_, a)| {
+            a.invite_drawer == invite_drawer.node()
+                && a.invite_realm == invite_realm.node()
                 && matches!(
                     a.status.known(),
                     Some(
@@ -423,7 +411,7 @@ impl KeylineDrawers {
         }
         let (usher, _, _) = self.import_record_custody(&record, true).await?;
         let (bid_realm_ref, bid_doc, bid) = match self
-            .discover_usher_bids(usher)
+            .discover_usher_bids(usher, record.expires_at)
             .await?
             .into_iter()
             .find(|(realm_ref, _)| realm_ref.drawer == invite_realm)
@@ -435,14 +423,45 @@ impl KeylineDrawers {
             None => return Err(InviteHostError::NotFound(invite_realm).into()),
         };
 
+        if bid.expired() {
+            return Err(InviteHostError::Expired.into());
+        }
+        let admission = InviteAdmission {
+            invite_drawer: invite_drawer.node(),
+            invite_realm: bid_realm_ref.drawer.node(),
+            invite_realm_descriptor: bid_realm_ref.descriptor,
+            bid_doc,
+            offered_group: bid.offered_group,
+            profile_doc: None,
+            device_card: bid.device_card,
+            proof: bid.proof,
+            display_name: bid.profile.display_name.clone(),
+            status: match decision {
+                Decision::Admit(_) => InviteAdmissionStatus::Admitted,
+                Decision::Reject => InviteAdmissionStatus::Rejected,
+            },
+            decided_by: Some(open.acting().group),
+            decided_at: None,
+            extra: Default::default(),
+        };
+        let Decision::Admit(override_role) = decision else {
+            return commit_decision(
+                open,
+                Plan::new(self.hive()),
+                open.acting().device,
+                heads,
+                bid.expires_at,
+                admission,
+            )
+            .await;
+        };
         if admissions.iter().any(|(_, a)| {
-            a.offered_group == bid.offered_group
+            a.offered_group == admission.offered_group
                 && a.status.known() == Some(KnownInviteAdmissionStatus::Admitted)
         }) {
             return Err(InviteHostError::DuplicateBid.into());
         }
-
-        let (group_id, device_card, proof) = decode_admitted_bid(&bid)?;
+        let (group_id, device_card, proof) = decode_admitted_bid(&admission)?;
         let device_id = Identifier::from(device_card.id());
         self.hive()
             .receive_keyhive_contact_card(open.acting().steward, &device_card)
@@ -461,93 +480,22 @@ impl KeylineDrawers {
                     record.grant_role.as_str()
                 ))
             })?;
-        let admission = InviteAdmission {
-            invite_drawer: invite_drawer.node(),
-            invite_realm: bid_realm_ref.drawer.node(),
-            invite_realm_descriptor: bid_realm_ref.descriptor,
-            bid_doc,
-            offered_group: bid.offered_group,
-            profile_doc: None,
-            device_card: bid.device_card,
-            proof: bid.proof,
-            invitee_addresses: bid.invitee_addresses,
-            display_name: bid.display_name,
-            did_claim: bid.did_claim,
-            status: InviteAdmissionStatus::Admitted,
-            decided_by: Some(open.acting().group),
-            decided_at: None,
-            extra: Default::default(),
-        };
-        commit_admission(open, role, heads, record.expires_at, admission).await?;
+        commit_admission(
+            open,
+            role,
+            heads,
+            bid.expires_at,
+            admission,
+            &bid.profile,
+            bid.identity.as_ref(),
+        )
+        .await?;
 
         // Delivery of the committed grant to the offered `D''` is an owed demand derived from the
         // admission record and grant, retried by the follow Dialer while authorized and unexpired
         // (ADR 085 §4(a)). The bidder may instead collect it later without this node returning.
         self.dialer_wake.notify_one();
         Ok(())
-    }
-
-    async fn reject_invite_bid(
-        &self,
-        open: &OpenDrawer,
-        invite_drawer: DrawerId,
-        invite_realm: DrawerId,
-    ) -> Result<(), HostError> {
-        let record = self.load_record(open, invite_drawer).await?;
-        let slot = admission_slot(invite_drawer, invite_realm);
-        let (existing, heads) = read_hydrated(self.hive(), open.manager_meta_doc(), move |doc| {
-            Ok((read_datum::<InviteAdmission>(doc, &slot)?, doc.get_heads()))
-        })
-        .await?
-        .ok_or(InviteHostError::NotFound(invite_drawer))?;
-        if let Some(existing) = existing
-            && matches!(
-                existing.status.known(),
-                Some(KnownInviteAdmissionStatus::Admitted | KnownInviteAdmissionStatus::Rejected)
-            )
-        {
-            return Err(InviteHostError::DuplicateBid.into());
-        }
-
-        let (usher, _, _) = self.import_record_custody(&record, true).await?;
-        let (bid_realm_ref, bid_doc, bid) = match self
-            .discover_usher_bids(usher)
-            .await?
-            .into_iter()
-            .find(|(realm_ref, _)| realm_ref.drawer == invite_realm)
-        {
-            Some((realm_ref, DiscoveredBid::Bid { doc, bid })) => (realm_ref, doc, bid),
-            Some((_, DiscoveredBid::Ambiguous)) => {
-                return Err(InviteHostError::AmbiguousBid(invite_realm).into());
-            }
-            None => return Err(InviteHostError::NotFound(invite_realm).into()),
-        };
-
-        let admission = InviteAdmission {
-            invite_drawer: invite_drawer.node(),
-            invite_realm: bid_realm_ref.drawer.node(),
-            invite_realm_descriptor: bid_realm_ref.descriptor,
-            bid_doc,
-            offered_group: bid.offered_group,
-            profile_doc: None,
-            device_card: bid.device_card,
-            proof: bid.proof,
-            invitee_addresses: bid.invitee_addresses,
-            display_name: bid.display_name,
-            did_claim: bid.did_claim,
-            status: InviteAdmissionStatus::Rejected,
-            decided_by: Some(open.acting().group),
-            decided_at: None,
-            extra: Default::default(),
-        };
-        commit_decision(
-            open,
-            Plan::new(self.hive()),
-            open.acting().device,
-            heads,
-            admission,
-        )
-        .await
     }
 
     async fn close_invite(
@@ -638,9 +586,7 @@ mod tests {
             profile_doc: None,
             device_card: String::new(),
             proof: Vec::new(),
-            invitee_addresses: Vec::new(),
             display_name: Some("Alice".into()),
-            did_claim: Some("did:plc:alice".into()),
             status: InviteAdmissionStatus::Admitted,
             decided_by: Some(manager.group),
             decided_at: None,
@@ -689,6 +635,14 @@ mod tests {
             .unwrap();
         let members = Identifier::from_bytes(open.role_node(RoleKind::Members).unwrap().0).unwrap();
         let role = KnownInviteGrantRole::MemberRead;
+        let details: Profile = serde_json::from_value(serde_json::json!({
+            "displayName": "Alice", "pronouns": "she/her"
+        }))
+        .unwrap();
+        let identity: Identity = serde_json::from_value(serde_json::json!({
+            "method": {"$type": "org.example.daybook.identity.did", "did": "did:plc:alice", "proof": "unverified"},
+            "alsoKnownAs": ["alice.example"], "future": "extension"
+        })).unwrap();
         // An expiry discovered at commit rolls back even the freshly founded
         // placeholder, the public entry and the membership certificate.
         assert!(matches!(
@@ -697,23 +651,33 @@ mod tests {
                 role,
                 heads.clone(),
                 Some(Timestamp::now()),
-                second.clone()
+                second.clone(),
+                &details,
+                Some(&identity),
             )
             .await,
             Err(HostError::Invite(InviteHostError::Expired))
         ));
         assert_eq!(hive.agent_access_on(second_group, members).await, None);
-        commit_admission(&as_manager, role, heads.clone(), None, first.clone())
-            .await
-            .unwrap();
+        commit_admission(
+            &as_manager,
+            role,
+            heads.clone(),
+            None,
+            first.clone(),
+            &details,
+            Some(&identity),
+        )
+        .await
+        .unwrap();
         let mut rejected = first.clone();
         rejected.status = InviteAdmissionStatus::Rejected;
         assert!(matches!(
-            commit_decision(&as_manager, Plan::new(&hive), manager.device, heads.clone(), rejected).await,
+            commit_decision(&as_manager, Plan::new(&hive), manager.device, heads.clone(), None, rejected).await,
             Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
         ));
         assert!(matches!(
-            commit_admission(&as_manager, role, heads, None, second).await,
+            commit_admission(&as_manager, role, heads, None, second, &details, None).await,
             Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
         ));
         let mut recorded = read_hydrated(&hive, open.manager_meta_doc(), |doc| {
@@ -752,12 +716,17 @@ mod tests {
             seat["identity"],
             format!("dtxt:datum:{profile}/org.example.daybook.identity/main")
         );
-        let identity = read_hydrated(&hive, &profile, |doc| read_datum::<Identity>(doc, "main"))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(matches!(identity.method, IdentityMethod::Did(did) if did.did == "did:plc:alice"));
+        let (copied_profile, copied_identity) = read_hydrated(&hive, &profile, |doc| {
+            Ok((
+                read_datum::<Profile>(doc, "main")?,
+                read_datum::<Identity>(doc, "main")?,
+            ))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(copied_profile, Some(details));
+        assert_eq!(copied_identity, Some(identity));
         assert!(
             !entries
                 .iter()

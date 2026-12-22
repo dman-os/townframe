@@ -55,11 +55,14 @@ macro_rules! try_call {
     }};
 }
 
+mod anchored;
+
 /// `issuer` invites members at Edit to `drawer` with a fragment URL under `daybook.local`.
 async fn issue(issuer: &BigNode, drawer: &SharedDrawer, title: &str) -> IssuedInvite {
     call!(
         issuer,
         IssueInvite {
+            host: None,
             capability: None,
             drawer: drawer.reference.clone(),
             grant_role: KnownInviteGrantRole::MemberEdit,
@@ -94,8 +97,7 @@ async fn bid(invitee: &BigNode, link: &str, name: &str) -> SubmittedInviteBid {
             capability: None,
             invite_link: link.into(),
             display_name: Some(name.into()),
-            did_claim: None,
-            did_proof: None,
+            identity: None,
         }
     )
 }
@@ -320,6 +322,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
         let error = try_call!(
             cluster.node(refused),
             IssueInvite {
+                host: None,
                 capability: None,
                 drawer: drawer.reference.clone(),
                 grant_role: KnownInviteGrantRole::MemberEdit,

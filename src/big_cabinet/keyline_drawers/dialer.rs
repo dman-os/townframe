@@ -36,6 +36,7 @@ pub(super) struct Demand {
     /// The local individual that acts on this demand.
     pub local: GroupKey,
     pub contact: Contact,
+    pub discover_devices: bool,
     /// Optional end of the durable fact. An expired demand is never dialed.
     pub expires_at: Option<Timestamp>,
 }
@@ -65,6 +66,7 @@ pub(super) struct DialAttempt {
     pub incarnation: u64,
     pub local: GroupKey,
     pub contact: Contact,
+    pub discover_devices: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -171,8 +173,9 @@ impl Dialer {
     }
     fn upsert(&mut self, id: String, demand: Demand, now: Timestamp) {
         if let Some(entry) = self.entries.get_mut(&id) {
-            let replaced =
-                entry.demand.local != demand.local || entry.demand.contact != demand.contact;
+            let replaced = entry.demand.local != demand.local
+                || entry.demand.contact != demand.contact
+                || entry.demand.discover_devices != demand.discover_devices;
             entry.demand = demand;
             if replaced {
                 self.next_incarnation += 1;
@@ -239,6 +242,7 @@ impl Dialer {
             }
             entry.state = State::Dialing;
             attempts.push(DialAttempt {
+                discover_devices: entry.demand.discover_devices,
                 id: entry.demand.id.clone(),
                 incarnation: entry.incarnation,
                 local: entry.demand.local,
@@ -338,6 +342,7 @@ mod tests {
 
     fn demand(id: &str, tag: u8) -> Demand {
         Demand {
+            discover_devices: false,
             id: id.to_owned(),
             local: GroupKey([tag; 32]),
             contact: contact(tag),

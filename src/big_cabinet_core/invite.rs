@@ -17,6 +17,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::DatumReference;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
@@ -465,22 +466,29 @@ pub struct Invite {
     pub kind: InviteKind,
     pub status: InviteDocStatus,
     pub notice: InviteNotice,
-    pub usher_card: String,
+    /// The usher's `nodeAddress`; the bidder grants Read to this key even when using a host.
+    pub usher: DatumReference,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_group: Option<GroupKey>,
-    pub bid_addresses: Vec<String>,
-    pub bid_node_card: String,
-    /// Optional contact card of a target-standing principal at the bid destination that the
-    /// bidder can address as `D''` to collect an admission by ordinary Keyhive sync (ADR 085 §4).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collect_card: Option<String>,
+    /// `anchorOffer` references for bid hosting, empty for direct delivery to the usher.
+    pub bid_at: Vec<DatumReference>,
+    /// Copies of target anchors' `nodeAddress` datums for collecting an admission as `D''`.
+    pub collect_at: Vec<DatumReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     pub nonce: String,
-    pub invite_commitment: String,
+    pub target_commitment: String,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
+}
+
+// A bare reference annotation publishes a string even inside Option. Put it on the
+// non-null branch so an anonymous bid can store null without losing reference indexing.
+#[cfg(feature = "schemars")]
+fn nullable_reference(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use schemars::JsonSchema;
+    schemars::json_schema!({"anyOf": [DatumReference::json_schema(generator), {"type": "null"}]})
 }
 
 /// `org.example.daybook.invite.bid`: an invitee's bid document inside its per-invitee invite realm (ADR 077 section 6).
@@ -492,16 +500,28 @@ pub struct InviteBid {
     pub kind: InviteKind,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
-    pub device_card: String,
     pub proof: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invitee_addresses: Vec<String>,
+    /// The `nodeAddress` carrying the offered group's device card.
+    pub node: DatumReference,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub profile: Option<DatumReference>,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub identity: Option<DatumReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_claim: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_proof: Option<String>,
+    pub expires_at: Option<Timestamp>,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
+/// A co-hosted invitation can reuse a verified target anchor's transport
+/// addresses. Authentication still names the separate invite drawer device.
+#[macros::datum]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteBootstrap {
+    pub via: DatumReference,
+    pub contact_card: String,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -527,7 +547,7 @@ pub struct InviteRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     pub nonce: String,
-    pub invite_commitment: String,
+    pub target_commitment: String,
     pub usher_bundle: String,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub owner_group: GroupKey,
@@ -535,8 +555,8 @@ pub struct InviteRecord {
     pub owner_device_bundle: String,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub reader_id: GroupKey,
-    pub bid_addresses: Vec<String>,
-    pub bid_node_card: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap: Option<InviteBootstrap>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -573,12 +593,9 @@ pub struct InviteAdmission {
     pub profile_doc: Option<DocId>,
     pub device_card: String,
     pub proof: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invitee_addresses: Vec<String>,
+    /// Retain the name so a rejected bid remains readable after its bid drawer expires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_claim: Option<String>,
     pub status: InviteAdmissionStatus,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

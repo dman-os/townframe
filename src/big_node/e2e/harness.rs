@@ -366,7 +366,7 @@ impl Cluster {
         }
     }
 
-    async fn link(&mut self, from: usize, to: usize) {
+    pub(super) async fn link(&mut self, from: usize, to: usize) {
         network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
         self.dial_realms().await;

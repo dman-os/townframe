@@ -29,6 +29,24 @@ fn active(caller: u8, realm: u8, expiry: i64) -> Enrollment {
 }
 
 #[test]
+fn discovery_has_no_selectors_or_enrollment_fields() {
+    use big_cabinet_core::anchoring::DiscoverHostedDevices;
+    use big_cabinet_core::anchoring::HostedDevices;
+    use serde_json::json;
+
+    assert_eq!(
+        serde_json::to_value(DiscoverHostedDevices {}).unwrap(),
+        json!({})
+    );
+    for selector in ["caller", "principal", "drawer", "id"] {
+        let input = json!({(selector): "not a selector"});
+        assert!(serde_json::from_value::<DiscoverHostedDevices>(input).is_err());
+    }
+    let empty = HostedDevices { cards: vec![] };
+    assert_eq!(serde_json::to_value(empty).unwrap(), json!({"cards": []}));
+}
+
+#[test]
 fn withdrawal_only_releases_its_callers_reason_and_deadline() {
     let mut book = Agreements::default();
     let mut a = active(1, 7, 90);

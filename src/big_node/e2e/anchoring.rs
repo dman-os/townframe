@@ -12,7 +12,7 @@ use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
 
-async fn request(owner: &BigNode, drawer: &SharedDrawer, id: u8) -> RequestAnchoring {
+pub(super) async fn request(owner: &BigNode, drawer: &SharedDrawer, id: u8) -> RequestAnchoring {
     RequestAnchoring {
         request: [id; 16],
         reference: drawer.reference.clone(),
@@ -60,6 +60,11 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
     // Bob does not offer hosting. R does, but a ticket alone isn't a live pair.
     assert!(
         a.anchor_request(b.node_ticket(), req.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        a.discover_hosted_devices(&b.node_ticket(), admin)
             .await
             .is_err()
     );
@@ -113,6 +118,13 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
         .await
         .unwrap();
     assert!(a.anchor_complete(ticket.clone(), id).await.is_err());
+    assert!(a.discover_hosted_devices(&ticket, admin).await.is_err());
+    assert!(
+        a.discover_hosted_devices(&ticket, local)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Only persist the request. No test-side grant, reconnect or completion
     // call until the requester has learned activation from the host.

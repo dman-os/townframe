@@ -30,12 +30,58 @@ use serde_json::to_value;
 const RESERVATION_DEADLINE: &str = "reservationDeadline";
 
 impl Store {
+    /// A throwaway founder has normal authority in its drawer, but is deliberately
+    /// absent from the user's drawer list. Only the requester needs its locator.
+    pub async fn requester_drawer(
+        &self,
+        record: &Anchorship,
+    ) -> Result<crate::keyline_drawers::members::OpenDrawer, Error> {
+        let reference = record.drawer.clone();
+        let drawers = &self.drawers;
+        match drawers.get(reference.clone()).await {
+            Ok(open) => Ok(open),
+            Err(crate::keyline_drawers::host::HostError::NoRealm(_)) => {
+                let founder = drawers
+                    .realms()
+                    .founder(reference.drawer)
+                    .await
+                    .map_err(|e| Error::Host(Box::new(e.into())))?
+                    .ok_or(Error::Standing)?;
+                if founder.device.to_bytes() != record.introducer.0 {
+                    return Err(Error::Standing);
+                }
+                drawers.register_steward(founder.steward);
+                crate::keyline_drawers::members::OpenDrawer::open(
+                    drawers.hive(),
+                    founder,
+                    reference,
+                )
+                .await
+                .map_err(|e| Error::Host(Box::new(e.into())))
+            }
+            Err(e) => Err(Error::Host(Box::new(e))),
+        }
+    }
+
     pub async fn request(
         &self,
         card: &ContactCard,
         address: DnodeAddress,
         request: RequestAnchoring,
     ) -> Result<(), Error> {
+        self.request_via(card, std::slice::from_ref(&address), request)
+            .await
+    }
+
+    pub(in crate::keyline_drawers) async fn request_via(
+        &self,
+        card: &ContactCard,
+        addresses: &[DnodeAddress],
+        request: RequestAnchoring,
+    ) -> Result<(), Error> {
+        if addresses.is_empty() || addresses.len() > 8 {
+            return Err(Error::Terms);
+        }
         let host = card.id().to_bytes();
         let id = request.request;
         let now = Timestamp::now();
@@ -95,10 +141,13 @@ impl Store {
                 addresses: vec![],
                 extra: Default::default(),
             });
-        let address = address.to_string();
         node.contact_card = encode_b64url(&card.to_bytes());
-        node.addresses.retain(|old| old != &address);
-        node.addresses.insert(0, address);
+        // Preserve the supplied preference order while keeping older backup routes.
+        for address in addresses.iter().rev() {
+            let address = address.to_string();
+            node.addresses.retain(|old| old != &address);
+            node.addresses.insert(0, address);
+        }
         node.addresses.truncate(8);
         values.push((node_key, to_value(node).unwrap()));
         if self.read::<Contact>(&contact_key).await?.is_none() {
@@ -203,11 +252,7 @@ impl Store {
             let member = admission.group;
             let card = &admission.card;
             let proxy = Identifier::from_bytes(member.0).map_err(|_| Error::Terms)?;
-            let drawer = self
-                .drawers
-                .get(before.drawer.clone())
-                .await
-                .map_err(Box::new)?;
+            let drawer = self.requester_drawer(before).await?;
             let realm = drawer.acting();
             if before.member.is_some()
                 || realm.device.to_bytes() != before.introducer.0
@@ -278,11 +323,7 @@ impl Store {
         let bytes = decode_b64url(record.device_card.as_deref().ok_or(Error::Terms)?)
             .map_err(|_| Error::Terms)?;
         let card = ContactCard::from_bytes(&bytes).map_err(|_| Error::Terms)?;
-        let drawer = self
-            .drawers
-            .get(record.drawer.clone())
-            .await
-            .map_err(Box::new)?;
+        let drawer = self.requester_drawer(record).await?;
         let hive = drawer.hive();
         if drawer.acting().device.to_bytes() != record.introducer.0
             || hive.agent_access_on(card.id().into(), proxy).await != Some(Power::Edit)
@@ -324,6 +365,7 @@ impl Store {
         self.drawers.anchor_demands.replace(
             id.clone(),
             Some(Demand {
+                discover_devices: false,
                 id,
                 local: record.introducer,
                 contact: DialContact {

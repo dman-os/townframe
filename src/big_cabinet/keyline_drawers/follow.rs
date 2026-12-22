@@ -10,13 +10,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::InviteRecord;
 use big_hive::Interest;
 use big_hive::Subject;
+use big_hive::certificates::Touched;
 use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
@@ -33,7 +37,123 @@ mod tests;
 
 const MAX_DIALS: usize = 8;
 
+/// The graph projections live exactly as long as the follower's leases. A fresh
+/// follower takes the certificate head *before* the initial graph reads so a
+/// concurrent grant is either in those reads or in the next page (possibly both).
+#[derive(Default)]
+pub(super) struct InviteWatches {
+    cursor: Option<u64>,
+    access_cursor: Option<u64>,
+    pub unbound: BTreeMap<GroupKey, BTreeSet<Identifier>>,
+    pub unbound_expiry: Option<Timestamp>,
+    pub ushers: BTreeMap<GroupKey, UsherWatch>,
+}
+
+pub(super) struct UsherWatch {
+    pub record: InviteRecord,
+    pub usher: IndividualId,
+    pub owner: IndividualId,
+    pub visited: BTreeSet<Identifier>,
+    pub docs: Vec<DocId>,
+}
+
+impl InviteWatches {
+    // A subject with delegations may only become a document on a later CGKA
+    // operation. That rewrites its access feed entry but adds no certificate.
+    // Read the two frontiers independently before using cached graph walks.
+    async fn access_changes<const PAGE: usize>(&mut self, hive: &Hive) -> BTreeSet<Identifier> {
+        use big_automata::part_store::LogKey;
+        use big_automata::rev::Cursor;
+        use big_automata::rev::Limits;
+        use big_automata::rev::Page;
+        use big_automata::rev::RevSource;
+        use big_hive::access_feed::access_selector;
+        use big_hive::access_feed::access_subject;
+        let parts = hive.access_part_store();
+        let head = parts.latest_rev().await.expect("read access frontier");
+        let mut changed = BTreeSet::new();
+        if let Some(after) = self.access_cursor {
+            let mut cursor = Cursor::whole(after);
+            let selector = access_selector();
+            let limits = Limits {
+                max_entries: std::num::NonZeroUsize::new(PAGE).unwrap(),
+                max_bytes: None,
+            };
+            let mut page = Page::default();
+            while cursor.settled_rev() < head {
+                parts
+                    .read(&selector, &cursor, head, limits, &mut page)
+                    .await
+                    .expect("read access changes");
+                for entry in page.entries.drain(..) {
+                    let LogKey::Member { obj, .. } = entry.key;
+                    changed.insert(access_subject(&obj).expect("access feed subject"));
+                }
+                cursor = page.through.clone();
+            }
+        }
+        self.access_cursor = Some(head);
+        changed
+    }
+
+    async fn advance<const PAGE: usize>(&mut self, hive: &Hive) {
+        let mut changed = self.access_changes::<PAGE>(hive).await;
+        let Some(cursor) = &mut self.cursor else {
+            self.cursor = Some(hive.certificates_after(0, 1).await.head);
+            return;
+        };
+        // Bound the pass by its first snapshot even under continuous writes.
+        let mut page = hive.certificates_after(*cursor, PAGE).await;
+        let head = page.head;
+        loop {
+            *cursor = page.through(PAGE);
+            for entry in page.entries {
+                match entry.touched {
+                    Touched::Delegation { subject, audience } => {
+                        changed.extend([subject, audience])
+                    }
+                    // A revocation arriving before its delegation has no live edge
+                    // to remove. The subsequent delegation will name both keys.
+                    Touched::Revocation { subject, .. } => changed.extend(subject),
+                }
+            }
+            if *cursor >= head {
+                break;
+            }
+            page = hive.certificates_after(*cursor, PAGE).await;
+        }
+        if !changed.is_empty() {
+            self.unbound
+                .retain(|_, visited| visited.is_disjoint(&changed));
+            for watch in self.ushers.values_mut() {
+                if !watch.visited.is_disjoint(&changed) {
+                    watch.visited.clear();
+                }
+            }
+        }
+    }
+
+    pub(super) fn track_unbound(
+        &mut self,
+        group: GroupKey,
+        expiry: Option<Timestamp>,
+        visited: BTreeSet<Identifier>,
+    ) {
+        self.unbound_expiry = self.unbound_expiry.into_iter().chain(expiry).min();
+        self.unbound.insert(group, visited);
+    }
+
+    fn deadline(&self) -> Option<Timestamp> {
+        self.ushers
+            .values()
+            .filter_map(|watch| watch.record.expires_at)
+            .chain(self.unbound_expiry)
+            .min()
+    }
+}
+
 struct Following {
+    watches: InviteWatches,
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
     /// The hive syncs as a particular individual. Two drawers listing the same doc
@@ -55,9 +175,21 @@ async fn want(hive: &Arc<Hive>, device: IndividualId, doc: &DocId) -> Interest<D
         .expect("the hive outlives the follower")
 }
 
+impl KeylineDrawers {
+    /// Verify and bind any unbound invite bid proxies (`G''`) whose admission has arrived, then
+    /// follow all pending admissions whose descriptor is now readable.
+    pub async fn follow_admitted(&self) -> Result<(), HostError> {
+        // Explicit callers request a full reconciliation, independent of the
+        // background follower's certificate cursor and in-memory watches.
+        self.follow_unbound(&mut Default::default()).await?;
+        self.follow_pending().await
+    }
+}
+
 impl Following {
     fn new(drawers: Arc<KeylineDrawers>, hive: Arc<Hive>) -> Self {
         Self {
+            watches: InviteWatches::default(),
             drawers,
             hive,
             held: BTreeMap::new(),
@@ -75,10 +207,17 @@ impl Following {
             .collect())
     }
 
+    async fn reconcile(&mut self) -> Result<(), HostError> {
+        self.watches.advance::<128>(&self.hive).await;
+        self.drawers.follow_unbound(&mut self.watches).await?;
+        self.drawers.follow_pending().await?;
+        self.everything().await
+    }
+
     async fn refresh_metadata(&mut self) -> Result<(), HostError> {
         let wanted: BTreeSet<(IndividualId, DocId)> = self
             .drawers
-            .metadata_interests()
+            .metadata_interests(&mut self.watches)
             .await?
             .into_iter()
             .collect();
@@ -182,13 +321,14 @@ async fn pump_dialer(
     for attempt in dialer.flush_up_to(now, MAX_DIALS.saturating_sub(attempts.len())) {
         let net = Arc::clone(drawers.invite_net());
         attempts.spawn(async move {
-            let result = net
-                .connect_individual(
-                    &attempt.contact.addresses,
-                    attempt.local,
-                    &attempt.contact.card,
-                )
-                .await;
+            let contact = &attempt.contact;
+            let result = if attempt.discover_devices {
+                net.review(&contact.addresses, attempt.local, &contact.card)
+                    .await
+            } else {
+                net.connect_individual(&contact.addresses, attempt.local, &contact.card)
+                    .await
+            };
             (attempt.id, attempt.incarnation, result)
         });
     }
@@ -222,7 +362,7 @@ async fn drive(
     let mut dialer = Dialer::new(DialerPolicy::default());
     let mut attempts = JoinSet::new();
     let mut refresh = true;
-    following.everything().await?;
+    following.reconcile().await?;
     loop {
         pump_dialer(&drawers, &mut dialer, refresh, &mut attempts).await?;
         refresh = false;
@@ -235,6 +375,10 @@ async fn drive(
         } else {
             None
         };
+        // Expiry retires local watches and their document leases even when
+        // there are no dials left, or every dial slot is occupied.
+        let watch_deadline = following.watches.deadline();
+        let deadline = deadline.into_iter().chain(watch_deadline).min();
         let sleep = async move {
             match deadline {
                 Some(at) => {
@@ -283,10 +427,74 @@ async fn drive(
                 refresh = true;
                 changed.expect("the hive outlives the follower");
                 drawers.listing().catch_up().await?;
-                drawers.follow_admitted().await?;
-                following.everything().await?;
+                following.reconcile().await?;
             }
-            () = &mut sleep => {}
+            () = &mut sleep => {
+                if watch_deadline.is_some_and(|at| Timestamp::now() >= at) {
+                    following.reconcile().await?;
+                    refresh = true;
+                }
+            }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() {
+    use super::test_hive;
+    use big_hive::NewDoc;
+    use keyline::power::Power;
+
+    let (hive, people) = test_hive::hive(&[11, 22, 33]).await;
+    let (alice, bob, other) = (people[0], people[1], people[2]);
+    let first = hive.create_doc(alice, NewDoc::default()).await.unwrap();
+    let second = hive.create_doc(alice, NewDoc::default()).await.unwrap();
+    let mut watches = InviteWatches::default();
+    watches.advance::<1>(&hive).await;
+    let subject = GroupKey([1; 32]);
+    let audience = GroupKey([2; 32]);
+    let unaffected = GroupKey([3; 32]);
+    watches.track_unbound(subject, None, BTreeSet::from([first.into()]));
+    watches.track_unbound(audience, None, BTreeSet::from([bob.into()]));
+    watches.track_unbound(unaffected, None, BTreeSet::from([other.into()]));
+    // A wake with no new certificates must not replay founding history.
+    watches.advance::<1>(&hive).await;
+    assert_eq!(watches.unbound.len(), 3);
+    hive.grant_doc_access(alice, first, bob.into(), Power::Read)
+        .await
+        .unwrap();
+    hive.grant_doc_access(alice, second, bob.into(), Power::Read)
+        .await
+        .unwrap();
+    watches.advance::<1>(&hive).await;
+    assert_eq!(
+        watches.cursor,
+        Some(hive.certificates_after(0, 1).await.head)
+    );
+    assert_eq!(
+        watches.unbound.keys().copied().collect::<Vec<_>>(),
+        [unaffected]
+    );
+    // Revocations identify only the subject. An intermediate key still counts.
+    watches.track_unbound(subject, None, BTreeSet::from([bob.into(), first.into()]));
+    hive.revoke_doc_access(alice, first, bob.into())
+        .await
+        .unwrap();
+    watches.advance::<1>(&hive).await;
+    assert!(!watches.unbound.contains_key(&subject));
+    assert!(watches.unbound.contains_key(&unaffected));
+
+    // The access log can advance without a new certificate (a first CGKA op
+    // classifies a delegated subject as a document). Advance the certificate
+    // cursor separately to exercise only the access-log notification.
+    watches.track_unbound(subject, None, BTreeSet::from([first.into()]));
+    hive.grant_doc_access(alice, first, bob.into(), Power::Read)
+        .await
+        .unwrap();
+    watches.cursor = Some(hive.certificates_after(0, 1).await.head);
+    watches.advance::<1>(&hive).await;
+    assert!(!watches.unbound.contains_key(&subject));
+    assert!(watches.unbound.contains_key(&unaffected));
+    hive.shutdown().await;
 }

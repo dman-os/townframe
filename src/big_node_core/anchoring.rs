@@ -10,6 +10,8 @@ use big_cabinet_core::anchoring::AnchoringMessage;
 use big_cabinet_core::anchoring::AnchoringProtocol;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::CompleteAnchoring;
+use big_cabinet_core::anchoring::DiscoverHostedDevices;
+use big_cabinet_core::anchoring::HostedDevices;
 use big_cabinet_core::anchoring::Outcome;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Reservation;
@@ -36,7 +38,16 @@ pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
+// The open host admits at most 32 concurrent agreements, each funding at
+// least one slot. Enforce the bound on both sides, even with an untrusted peer.
+const MAX_HOSTED_DEVICES: usize = 32;
+
 enum Call {
+    Discover(
+        [u8; 32],
+        DiscoverHostedDevices,
+        oneshot::Sender<Result<HostedDevices, AnchoringError>>,
+    ),
     Reserve(
         [u8; 32],
         RequestAnchoring,
@@ -74,9 +85,14 @@ macro_rules! handle {
 }
 handle!(Reserve, RequestAnchoring, Reservation);
 handle!(Complete, CompleteAnchoring, Outcome);
+handle!(Discover, DiscoverHostedDevices, HostedDevices);
 service_utils_rs::bind_service_protocol! {
-    pub struct EnrollmentRpc for AnchoringProtocol => AnchoringMessage {
-        unary {RequestAnchoring(RequestAnchoring),CompleteAnchoring(CompleteAnchoring)}
+    pub struct AnchoringRpc for AnchoringProtocol => AnchoringMessage {
+        unary {
+            RequestAnchoring(RequestAnchoring),
+            CompleteAnchoring(CompleteAnchoring),
+            DiscoverHostedDevices(DiscoverHostedDevices)
+        }
         stream {}
     }
 }
@@ -89,9 +105,9 @@ pub(crate) fn mount(
     let (tx, rx) = mpsc::channel(16);
     let (host, stop) = Host::new(Service(tx));
     iroh.add_with_services(std::sync::Arc::clone(node.serving), |router| {
-        <EnrollmentRpc<_> as ServerBinding<AnchoringProtocol>>::mount(
+        <AnchoringRpc<_> as ServerBinding<AnchoringProtocol>>::mount(
             router,
-            EnrollmentRpc::new(host),
+            AnchoringRpc::new(host),
         )
         .expect("mount anchoring on the node principal");
     });
@@ -110,6 +126,46 @@ fn refusal(error: Error) -> AnchoringError {
 }
 
 impl Peers {
+    /// Query the admin router on the existing (local, host) session. Neither
+    /// endpoint's default principal substitutes for a missing relationship.
+    pub async fn discover_hosted_devices(
+        &self,
+        to: &NodeTicket,
+        local: keyhive_core::principal::individual::id::IndividualId,
+    ) -> Res<Vec<keyhive_core::contact_card::ContactCard>> {
+        let pair = (Identifier::from(local), Identifier::from(to.card.id()));
+        // connect_realm can also acknowledge a dial already in progress.
+        eyre::ensure!(
+            self.live_pairs()
+                .borrow()
+                .get(&pair)
+                .is_some_and(|(_, session)| !session.is_closed()),
+            "host discovery session not ready"
+        );
+        let wire = big_hive_iroh::session_http(
+            self.endpoint.clone(),
+            to.addr.clone(),
+            pair.0,
+            pair.1,
+            64 * 1024,
+        );
+        let devices: HostedDevices = n0_future::time::timeout(
+            std::time::Duration::from_secs(15),
+            Client::new(wire).call(RequestContext::root(), DiscoverHostedDevices {}),
+        )
+        .await??;
+        eyre::ensure!(
+            devices.cards.len() <= MAX_HOSTED_DEVICES,
+            "too many hosted devices"
+        );
+        let mut cards = std::collections::BTreeMap::new();
+        for encoded in devices.cards {
+            let card = crate::peers::decode_contact_card(&encoded)?;
+            cards.insert(card.id(), card);
+        }
+        Ok(cards.into_values().collect())
+    }
+
     pub async fn anchor_request(
         &self,
         to: NodeTicket,
