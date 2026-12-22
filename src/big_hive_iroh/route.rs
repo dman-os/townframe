@@ -76,8 +76,8 @@ pub struct RouteLimits {
     pub first_frame_deadline: Duration,
     /// How many connections may wait for their first frame at once.
     pub pending: usize,
-    /// How long a part-store request waits for a handshake in flight between the two identities
-    /// it names.
+    /// Bound outbound establishment (including QUIC) and the time a part-store
+    /// request waits for the handshake of the identity pair it names.
     pub handshake_deadline: Duration,
 }
 
