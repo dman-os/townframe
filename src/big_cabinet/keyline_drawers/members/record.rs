@@ -141,4 +141,134 @@ impl OpenDrawer {
         self.hive.write_docs(plan).await?;
         Ok(())
     }
+
+    async fn resolve_standing(
+        &self,
+        who: Identifier,
+    ) -> big_cabinet_core::drawer::service::MemberStanding {
+        use big_cabinet_core::drawer::service::MemberStanding;
+        let access = async |role: RoleKind| match self.descriptor.role(&role) {
+            Some(node) => self.hive.agent_access_on(who, identifier(node)).await,
+            None => None,
+        };
+        if access(RoleKind::Owners).await >= Some(Power::Admin) {
+            return MemberStanding::Owner;
+        }
+        if access(RoleKind::MemberManagers).await >= Some(Power::Admin) {
+            return MemberStanding::MemberManager;
+        }
+        if access(RoleKind::Curators).await >= Some(Power::Edit) {
+            return MemberStanding::Curator;
+        }
+        match access(RoleKind::Members).await {
+            Some(Power::Edit | Power::Admin) => return MemberStanding::MemberEdit,
+            Some(Power::Read) => return MemberStanding::MemberRead,
+            Some(Power::Relay) | None => {}
+        }
+        if access(RoleKind::Relays).await >= Some(Power::Read) {
+            return MemberStanding::Relay;
+        }
+        MemberStanding::None
+    }
+
+    async fn readable_by_realm(&self, doc_id: &big_cabinet_core::DocId) -> bool {
+        let Ok(document) = crate::hive::document_id(doc_id) else {
+            return false;
+        };
+        let power = self
+            .hive
+            .standing(
+                Identifier::from(document),
+                &[Identifier::from(self.acting.steward)],
+            )
+            .await[0];
+        power >= Some(Power::Read)
+    }
+
+    async fn resolve_profile_name(&self, reference: &DatumReference) -> Option<String> {
+        let big_cabinet_core::ReferenceDocId::Concrete(doc_id) = reference.document() else {
+            return None;
+        };
+        if !self.readable_by_realm(doc_id).await {
+            return None;
+        }
+        let slot = std::str::from_utf8(reference.key().slot_bytes())
+            .ok()?
+            .to_owned();
+        let profile = read_hydrated(&self.hive, doc_id, move |doc| {
+            read_datum::<big_cabinet_core::profile::Profile>(doc, &slot)
+        })
+        .await
+        .ok()??;
+        profile?.display_name
+    }
+
+    async fn resolve_identity_did(&self, reference: &DatumReference) -> Option<String> {
+        let big_cabinet_core::ReferenceDocId::Concrete(doc_id) = reference.document() else {
+            return None;
+        };
+        if !self.readable_by_realm(doc_id).await {
+            return None;
+        }
+        let slot = std::str::from_utf8(reference.key().slot_bytes())
+            .ok()?
+            .to_owned();
+        let identity = read_hydrated(&self.hive, doc_id, move |doc| {
+            read_datum::<big_cabinet_core::anchoring::Identity>(doc, &slot)
+        })
+        .await
+        .ok()??;
+        match identity?.method {
+            big_cabinet_core::anchoring::IdentityMethod::Did(did) => Some(did.did),
+            _ => None,
+        }
+    }
+
+    /// Read the drawer's recorded `drawer.member` entries joined with live Keyline standing
+    /// and locally readable profile/identity details.
+    pub async fn list_members(
+        &self,
+    ) -> Result<Vec<big_cabinet_core::drawer::service::MemberEntry>, DrawerError> {
+        use crate::keyline_drawers::invites::doc_ops::read_all_datums;
+        let list = &self.descriptor.member_list;
+        if !self.readable_by_realm(list).await {
+            return Err(DrawerError::Unreadable);
+        }
+        let entries = read_hydrated(&self.hive, list, read_all_datums::<DrawerMember>)
+            .await
+            .map_err(|err| DrawerError::MemberList(err.to_string()))?
+            .unwrap_or_default();
+        let mut members = Vec::with_capacity(entries.len());
+        for (slot, record) in entries {
+            let Ok(proxy) = slot.parse::<GroupKey>() else {
+                continue;
+            };
+            let Ok(who) = Identifier::from_bytes(proxy.0) else {
+                continue;
+            };
+            let standing = self.resolve_standing(who).await;
+            let profile_ref = record.profile.as_ref().map(ToString::to_string);
+            let display_name = match &record.profile {
+                Some(r) => self.resolve_profile_name(r).await,
+                None => None,
+            };
+            let identity_ref = record.identity.as_ref().map(ToString::to_string);
+            let identity_did = match &record.identity {
+                Some(r) => self.resolve_identity_did(r).await,
+                None => None,
+            };
+            members.push(big_cabinet_core::drawer::service::MemberEntry {
+                proxy,
+                role: record.role,
+                standing,
+                removed_at: record.removed_at,
+                profile_ref,
+                display_name,
+                identity_ref,
+                identity_did,
+            });
+        }
+        members.sort_by_key(|entry| entry.proxy.to_string());
+        Ok(members)
+    }
 }
