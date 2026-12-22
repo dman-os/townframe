@@ -315,6 +315,12 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - Matrix `m.room.member`: one state event per member, with `membership` (`invite`, `join`, `knock`, `leave`, `ban`), `reason`, and a `sender` that differs from the member when someone else changed it.
   - Farcaster Storage Registry: anyone can rent units for any account (`Rent(payer, account, units)`), units last a fixed term with a grace period, each unit carries per-type and rate limits, and an operator can credit units without payment.
   - **Borrowings:** `Endpoint::Node` gains `addressHints`; the member datum uses a `membership` vocabulary and `reason`, with the actor from dmeta; anchorship terms are units with a term and grace, per-type and rate limits, and a payer distinct from the requester, which is the later anchor token.
+- **Operator (2026-12-22): removed members keep their entry.** `left` and `banned` entries stay. This matters for concurrent role rotations resurrecting revocations; that work is for later.
+- **Final datum set (2026-12-22), to be written into ADRs 080, 085, 086 and 087:**
+  - New: `identity` (DID, endpoints), `drawer.anchor` (the anchor claim in an identity document), `drawer.member/<proxy>` (membership, role, identity reference, reason), `node.relationship/<node key>` with kind `anchorHost`.
+  - Changed: `drawer.knownEntry/<drawerId>` gains `anchorships`; `invite` and `invite.bid` replace their address fields with `anchors`; `invite.admission` gains `identity`.
+  - Unchanged: `profile`, the invite link, `invite.record` apart from dropped address copies.
+  - Replaced: `DrawerDescriptor.anchors` and `anchorService`.
 
 ### Dialer review and enrollment draft (2026-12-21)
 
