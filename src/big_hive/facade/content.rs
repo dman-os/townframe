@@ -221,8 +221,35 @@ impl BigSyncRpcClient for Rpc {
 type SessionOf = Box<dyn Fn(&PeerKey) -> Option<Session> + Send + Sync>;
 
 /// What `Peers` pulls with: a subduction pull over the node.
-pub(super) type Puller<D> =
-    SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>;
+pub(super) struct Puller<D: SqliteDb> {
+    inner: Arc<SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>>,
+    selection: crate::sync::selection::Selection,
+}
+
+impl<D: SqliteDb> crate::sync::Pull for Puller<D> {
+    async fn pull(
+        &self,
+        peer: &PeerKey,
+        tree: sedimentree_core::id::SedimentreeId,
+    ) -> utils_rs::prelude::Res<()> {
+        if !self.selection.restricted() {
+            return self.inner.pull(peer, tree).await;
+        }
+        let source = PeerId::new(peer.as_bytes().try_into()?);
+        let inner = self.inner.clone();
+        let peer = peer.clone();
+        self.selection
+            .round(source, tree, async move { inner.pull(&peer, tree).await })
+            .await?
+    }
+    async fn holds(
+        &self,
+        tree: sedimentree_core::id::SedimentreeId,
+        heads: &[sedimentree_core::loose_commit::id::CommitId],
+    ) -> bool {
+        self.inner.holds(tree, heads).await
+    }
+}
 
 /// A keyhive round with a peer, through the Hub: what a refused fetch reconciles with before it
 /// classifies the refusal (E17).
@@ -369,7 +396,10 @@ impl<D: SqliteDb> Content<D> {
         // (The replay cursors need no scope per node: they are keyed by the part, and a node's
         // part is its principal's.)
         let sync = HiveSync::new(
-            SubductionPull::new(node, sessions, trees),
+            Puller {
+                inner: Arc::new(SubductionPull::new(node, sessions, trees)),
+                selection: selection.clone(),
+            },
             Naming {
                 docs,
                 keyhive,

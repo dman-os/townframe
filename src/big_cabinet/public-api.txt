@@ -356,6 +356,7 @@ pub use big_cabinet::index::datum_set :: DatumSetStore
 pub use big_cabinet::keyline_drawers::anchoring::identity :: Hosting
 pub use big_cabinet::keyline_drawers::anchoring::requester :: Sponsorship
 pub use big_cabinet::keyline_drawers::anchoring::store :: Store
+pub use big_cabinet::keyline_drawers::anchoring::super :: dialer :: hosting
 pub use big_cabinet::keyline_drawers::realm::invites :: InviteIndividual
 pub use big_cabinet::keyline_drawers::realm::invites :: UnboundRealm
 pub use big_cabinet::schema :: SchemaHandle

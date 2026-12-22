@@ -78,6 +78,23 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
     tx.commit().await?;
     assert_eq!(parts.member_count(&part).await?, 257);
     mirrors.admission.pins(&inventory, 1, &pins, true).await?;
+    assert!(
+        mirrors
+            .pin_reservation(&inventory, 256, 257 * 42)
+            .await?
+            .is_none()
+    );
+    assert!(
+        mirrors
+            .pin_reservation(&inventory, 257, 257 * 42 - 1)
+            .await?
+            .is_none()
+    );
+    let reserved = mirrors
+        .pin_reservation(&inventory, 257, 257 * 42)
+        .await?
+        .unwrap();
+    assert_eq!(reserved.bytes(), 257 * 42);
     progress.wait_for(|revision| *revision >= 5).await?;
     assert_eq!(*progress.borrow(), 5);
     assert!(mirrors.admission.dirty().await?.is_empty());

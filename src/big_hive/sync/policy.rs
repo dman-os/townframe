@@ -209,6 +209,11 @@ where
         tree: SedimentreeId,
     ) -> BoxFuture<'_, Result<(), Self::PutDisallowed>> {
         async move {
+            if !self.selection.accepts_put(requestor, tree) {
+                return Err(InsufficientPowerError::require(PUT_POWER, None)
+                    .unwrap_err()
+                    .into());
+            }
             let requestor =
                 peer_identifier(requestor).map_err(PutDisallowedError::InvalidRequestorId)?;
             match self.require(PUT_POWER, requestor, tree).await {

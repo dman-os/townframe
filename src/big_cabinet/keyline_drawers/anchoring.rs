@@ -1,4 +1,5 @@
 //! Local authority and durable commitments for directly sponsored drawers (ADR 087).
+pub use super::dialer::hosting;
 mod identity;
 pub use identity::Hosting;
 #[cfg(test)]

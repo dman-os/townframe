@@ -149,6 +149,66 @@ impl Hosting {
         Ok(admission)
     }
 
+    /// Only take this drawer's listed entries, not everything reachable with Relay.
+    /// The main inventory must be a direct metadata root, not just a readable ID.
+    pub async fn history(
+        &self,
+        row: &Enrollment,
+        device: Identifier,
+        service: &DocId,
+    ) -> Result<(std::collections::BTreeSet<[u8; 32]>, DocId), Error> {
+        use big_cabinet_core::drawer::node::DrawerDescriptor;
+        use big_cabinet_core::drawer::node::MAIN_INVENTORY;
+        let hive = self.drawers.hive();
+        let reference = &row.request.reference;
+        let descriptor = doc_ops::read_hydrated(hive, &reference.descriptor, |doc| {
+            doc_ops::read_datum::<DrawerDescriptor>(doc, "main")
+        })
+        .await
+        .map_err(Box::new)?
+        .flatten()
+        .ok_or(Error::Standing)?;
+        if descriptor.drawer != reference.drawer.node() {
+            return Err(Error::Standing);
+        }
+        let main = descriptor.inventory(MAIN_INVENTORY).ok_or(Error::Terms)?;
+        let mut documents = std::collections::BTreeSet::new();
+        for doc in [&reference.descriptor, service, main] {
+            let id = document_id(doc).map_err(|_| Error::Terms)?;
+            documents.insert(id.to_bytes());
+        }
+        let meta = Identifier::from_bytes(descriptor.role(&RoleKind::Meta).ok_or(Error::Terms)?.0)
+            .map_err(|_| Error::Terms)?;
+        let inventory = Identifier::from(document_id(main).map_err(|_| Error::Terms)?);
+        if !hive.supplies_into(meta).await.iter().any(|edge| {
+            edge.issuer == inventory
+                && edge.subject == inventory
+                && edge.conveys == Some(Power::Edit)
+        }) || hive.agent_access_on(device, inventory).await != Some(Power::Read)
+        {
+            return Err(Error::Standing);
+        }
+        for subject in self
+            .drawers
+            .listing()
+            .hosted_documents(&descriptor)
+            .await
+            .ok_or(Error::Terms)?
+        {
+            if hive.agent_access_on(device, subject).await != Some(Power::Relay) {
+                return Err(Error::Standing);
+            }
+            documents.insert(subject.to_bytes());
+            if documents.len() > row.request.limits.objects as usize {
+                return Err(Error::Capacity);
+            }
+        }
+        if documents.len() > row.request.limits.objects as usize {
+            return Err(Error::Capacity);
+        }
+        Ok((documents, main.clone()))
+    }
+
     /// Called on grant delivery and recovery, not driven by the completion RPC.
     /// None means bootstrap has not supplied the descriptor or its standing yet.
     pub async fn reconcile(
