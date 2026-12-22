@@ -62,8 +62,17 @@ pub struct big_node_core::peers::PeersConfig  { accept_anchoring: bool, loopback
 pub trait big_node_core::NodeComposition { fn net_platform (& self) -> big_nodule_exec :: egress :: NetPlatform; async fn boot_blobs (& mut self) -> Res < BlobsBackend >; async fn executor (& mut self , deps : ExecutorDeps) -> Res < HostedExecutor > }
 pub type big_node_core::HostedExecutor = (Arc < dyn NoduleExecutor > , service_utils_rs :: StopToken)
 pub type big_node_core::peers::LivePairs = HashMap < (Identifier , Identifier) , (Direction , big_hive :: Connection) >
+pub use big_node_core::info :: AnchorshipEntry
+pub use big_node_core::info :: Anchorships
+pub use big_node_core::info :: GET_ANCHORSHIP
 pub use big_node_core::info :: GET_NODE_INFO
+pub use big_node_core::info :: GetAnchorship
+pub use big_node_core::info :: GetAnchorshipOutput
 pub use big_node_core::info :: GetNodeInfo
+pub use big_node_core::info :: LIST_ANCHORSHIPS
+pub use big_node_core::info :: ListAnchorships
 pub use big_node_core::info :: NodeInfo
 pub use big_node_core::info :: NodeInfoError
+pub use big_node_core::info :: REQUEST_ANCHORING
 pub use big_node_core::info :: RealmInfo
+pub use big_node_core::info :: RequestAnchoringCall

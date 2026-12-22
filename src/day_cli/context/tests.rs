@@ -278,6 +278,28 @@ fn blob_settings_carry_the_upload_hold_grace() {
     assert!(absent.is_default());
 }
 
+#[test]
+fn peer_settings_default_relays_and_hosting_off_and_validate_relay_urls() {
+    let absent: PeerSettings = serde_json::from_str("{}").unwrap();
+    assert!(absent.relays.is_empty());
+    assert!(!absent.accept_anchoring);
+    let default_cfg = absent.peers_config().unwrap();
+    assert!(default_cfg.relays.is_empty());
+    assert!(!default_cfg.accept_anchoring);
+
+    let set: PeerSettings = serde_json::from_str(
+        r#"{"relays": ["https://relay.example.org/"], "acceptAnchoring": true}"#,
+    )
+    .unwrap();
+    let cfg = set.peers_config().unwrap();
+    assert!(cfg.accept_anchoring);
+    assert_eq!(cfg.relays.len(), 1);
+    assert_eq!(cfg.relays[0].to_string(), "https://relay.example.org/");
+
+    let invalid: PeerSettings = serde_json::from_str(r#"{"relays": ["not a relay url"]}"#).unwrap();
+    assert!(invalid.peers_config().is_err());
+}
+
 /// Updating the settings of a version 1 node moves its seed first, so the rewritten file
 /// does not strand the identity.
 #[tokio::test]

@@ -391,3 +391,149 @@ async fn offline_intent_resumes_after_requester_restart_without_resubmission() {
     assert!(active.member.is_some());
     cluster.stop_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authority() {
+    use big_cabinet_core::authority::Rights;
+    use big_dispatch_core::DispatchScope;
+    use big_dispatch_core::Invoke;
+    use big_dispatch_core::MintDispatchCapability;
+    use big_node_core::AnchorshipEntry;
+    use big_node_core::Anchorships;
+    use big_node_core::GET_ANCHORSHIP;
+    use big_node_core::GetAnchorshipOutput;
+    use big_node_core::LIST_ANCHORSHIPS;
+    use big_node_core::REQUEST_ANCHORING;
+
+    let mut cluster = Cluster::boot_with_host(&["alice", "cipher"], Some(1)).await;
+    let ticket = cluster.node(1).core.peers.as_ref().unwrap().ticket();
+    let drawer = cluster.share_drawer(0, &[]).await;
+    let alice = cluster.node(0);
+    let operator = Authorization::identity(alice.core.authority.root);
+    let id = [0x42; 16];
+
+    let created: AnchorshipEntry = serde_json::from_value(
+        alice
+            .core
+            .dispatch
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                Invoke::json(
+                    REQUEST_ANCHORING,
+                    json!({
+                        "ticket": ticket,
+                        "request": id,
+                        "reference": drawer.reference,
+                        "expiresAtMs": big_node_core::anchoring::now_ms() + 600_000,
+                        "limits": { "bytes": 256 * 1024, "objects": 32, "concurrent": 1 },
+                    }),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap()
+            .body
+            .into_json(),
+    )
+    .unwrap();
+    assert_eq!(created.id, id);
+    let host = created.anchorship.counterparty;
+
+    let fetched: GetAnchorshipOutput = serde_json::from_value(
+        alice
+            .core
+            .dispatch
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                Invoke::json(
+                    GET_ANCHORSHIP,
+                    json!({ "host": host, "id": id }),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap()
+            .body
+            .into_json(),
+    )
+    .unwrap();
+    assert_eq!(fetched.anchorship, Some(created.anchorship.clone()));
+
+    let listed: Anchorships = serde_json::from_value(
+        alice
+            .core
+            .dispatch
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                Invoke::json(LIST_ANCHORSHIPS, json!({}), Default::default()),
+            )
+            .await
+            .unwrap()
+            .body
+            .into_json(),
+    )
+    .unwrap();
+    assert!(listed.anchorships.iter().any(|entry| entry.id == id));
+
+    let scoped = alice
+        .core
+        .dispatch
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            MintDispatchCapability {
+                capability: None,
+                scope: DispatchScope {
+                    operations: [
+                        REQUEST_ANCHORING.to_owned(),
+                        GET_ANCHORSHIP.to_owned(),
+                        LIST_ANCHORSHIPS.to_owned(),
+                    ]
+                    .into(),
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let other_id = [0x43; 16];
+    let as_scoped = Authorization::identity(scoped);
+    for (nsid, body) in [
+        (LIST_ANCHORSHIPS, json!({})),
+        (GET_ANCHORSHIP, json!({ "host": host, "id": id })),
+        (
+            REQUEST_ANCHORING,
+            json!({
+                "ticket": ticket,
+                "request": other_id,
+                "reference": drawer.reference,
+                "expiresAtMs": big_node_core::anchoring::now_ms() + 600_000,
+                "limits": { "bytes": 256 * 1024, "objects": 32, "concurrent": 1 },
+            }),
+        ),
+    ] {
+        let denied = alice
+            .core
+            .dispatch
+            .client
+            .call_with(
+                RequestContext::root(),
+                as_scoped.metadata(),
+                Invoke::json(nsid, body, Default::default()),
+            )
+            .await;
+        assert!(denied.is_err(), "scoped handle must be denied {nsid}");
+    }
+
+    cluster.stop_all().await;
+}
