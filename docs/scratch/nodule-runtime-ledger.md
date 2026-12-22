@@ -309,6 +309,12 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - Identity: a DID that can verify a signature (`identity-layers.md`); identity is not authority.
   - Member list: roster entries keyed by id with one datum each (ADR 019), authorship from dmeta signatures (ADR 020 §5), the existing `RoleKind` vocabulary.
   - Private node state: `knownEntry/<drawerId>` on the node's own known-drawers list (ADR 019), and node relationships in the owner's configuration drawer (ADR 056 §3).
+- **Operator: look to the wider ecosystem for schema ideas (2026-12-22).** Checked against their current docs:
+  - iroh `EndpointAddr { id, addrs: [TransportAddr] }`, with `TransportAddr::{Relay, Ip}` open to more: a node address is an id plus tagged transport addresses, which is what `dnode:` already is.
+  - ATSMS (atproto): a DID's device certificate, prekey and inbox are ordinary records; the inbox lists ordered delivery endpoints by transport, carries first contact only, and delivery addresses for a conversation are exchanged inside the encrypted channel. This matches a copied address in the invite link and the real one in the drawer's identity document.
+  - Matrix `m.room.member`: one state event per member, with `membership` (`invite`, `join`, `knock`, `leave`, `ban`), `reason`, and a `sender` that differs from the member when someone else changed it.
+  - Farcaster Storage Registry: anyone can rent units for any account (`Rent(payer, account, units)`), units last a fixed term with a grace period, each unit carries per-type and rate limits, and an operator can credit units without payment.
+  - **Borrowings:** `Endpoint::Node` gains `addressHints`; the member datum uses a `membership` vocabulary and `reason`, with the actor from dmeta; anchorship terms are units with a term and grace, per-type and rate limits, and a payer distinct from the requester, which is the later anchor token.
 
 ### Dialer review and enrollment draft (2026-12-21)
 
