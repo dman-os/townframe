@@ -321,6 +321,15 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - Changed: `drawer.knownEntry/<drawerId>` gains `anchorships`; `invite` and `invite.bid` replace their address fields with `anchors`; `invite.admission` gains `identity`.
   - Unchanged: `profile`, the invite link, `invite.record` apart from dropped address copies.
   - Replaced: `DrawerDescriptor.anchors` and `anchorService`.
+- **Operator review of that set (2026-12-22).** The revision below supersedes it where they differ and awaits agreement.
+  - No implied siblings: a datum that needs another names it with a `dtxt:datum:` reference.
+  - `nodeAddress/<name>`: one datum per reachable node (`contactCard`, `addresses`). `identity` loses its endpoints; services such as anchoring reference the addresses that serve them.
+  - `identity/<name>`: an open union of methods plus `alsoKnownAs`, optional and not written by the demo. `profile` loses `didClaim`.
+  - `drawer.member/<proxy>`: `role` (the `InviteGrantRole` words plus `owner` and `relay`), `identity`, `profile`, `removedAt`. No `membership` (an invitee has no proxy yet) and no `reason`. Removal is its own field so a concurrent role change cannot overwrite it.
+  - `drawer.anchor/<name>`: `drawer`, `member`, `nodes`, `expiresAt`. No `service`: the member's role says what it can read.
+  - Private to a user: `contact` (petname, after Backchannel), `anchorOffer` (a contact's nodes that take requests), `anchorship/<id>` (contact, nodes, drawer, counterparty key, limits, expiry), the same shape on both sides. `knownEntry` keeps its existing meaning and gains nothing; `node.relationship` and the unit, grace and payer terms are dropped.
+  - Invites: `usher` and `collectAt` reference `nodeAddress` datums, replacing `usherCard`, `bidNodeCard`, `bidAddresses` and `collectCard`. The bid references `nodeAddress`, `profile` and `identity`, and gains `expiresAt`. `inviteCommitment` becomes `targetCommitment`. Datum expiries are timestamps; the binary link keeps milliseconds.
+  - Correction: the invite reader already has Read on the whole invite drawer (`issue_invite` adds it as a member), so reading an anchor's address there needs no new grant.
 
 ### Dialer review and enrollment draft (2026-12-21)
 
