@@ -345,6 +345,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
     let issued = issue(cluster.node(1), &drawer, "Run by the manager").await;
     let invite_url = issued.invite_url.clone().unwrap();
     let erin_bid = bid(cluster.node(4), &invite_url, "Erin").await;
+    tracing::info!("STEP waiting for Bob to list Erin's pending bid");
     cluster
         .until(async |cluster| {
             listed(cluster.node(1), &drawer)
@@ -354,6 +355,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
                 .any(|invite| invite.pending_bids.len() == 1)
         })
         .await;
+    tracing::info!("STEP Bob is admitting Erin");
     admit(
         cluster.node(1),
         &drawer,
@@ -361,11 +363,13 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
         erin_bid.invite_realm.drawer,
     )
     .await;
+    tracing::info!("STEP waiting for Erin to collect the admission");
     cluster
         .until(async |cluster| cluster.follows(4, &drawer).await)
         .await;
 
     // The owner learns the manager's decision and the profile it minted, without acting.
+    tracing::info!("STEP waiting for Alice to observe Bob's admission decision");
     cluster
         .until(async |cluster| {
             listed(cluster.node(0), &drawer)
