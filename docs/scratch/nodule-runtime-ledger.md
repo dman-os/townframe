@@ -302,6 +302,13 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - **Anchorship is private between a user and a relay.** Keep it out of drawers in general; no value in leaking it to every drawer.
   - **Relays see only part of the member list:** the realm proxies' public keys, which they authorize by. They do not read identity documents.
   - **Revised shapes:** `nodeAddress` (`id`, `addresses`); `anchorContact` (`proxy`, `identity` document, `deviceCard`, `nodeAddress`); `org.example.daybook.identity` (`participant`, `deviceCard`, `nodeAddresses`, optional `anchoring`, optional external profile pointers); `org.example.daybook.profile` (display fields); `anchorship` in the node's own settings drawer on both sides.
+- **Operator: reuse previous schemas (2026-12-22).** The two lines above proposed new records; earlier designs already cover most of them:
+  - Node address: the `dnode:` scheme with a transport tag (ADR 077 §4), `addressHints[]` (ADR 019 `DrawerHome`, ADR 056 `DrawerAnchor`).
+  - First contact: the peer ticket `NodeTicket { addr, card }` and the invite ticket's `via` entries (`identity-drawer-grants.md` §6). `InviteLinkV1` already has this shape.
+  - What an identity publishes: the signed `Endpoint` union (`Node`, `Group`, `Recovery`) and `resolve(did, context)` (`identity-drawer-grants.md` §1), whose third channel is a datum written inside a shared drawer for its members only.
+  - Identity: a DID that can verify a signature (`identity-layers.md`); identity is not authority.
+  - Member list: roster entries keyed by id with one datum each (ADR 019), authorship from dmeta signatures (ADR 020 §5), the existing `RoleKind` vocabulary.
+  - Private node state: `knownEntry/<drawerId>` on the node's own known-drawers list (ADR 019), and node relationships in the owner's configuration drawer (ADR 056 §3).
 
 ### Dialer review and enrollment draft (2026-12-21)
 
