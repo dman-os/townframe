@@ -211,7 +211,8 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
     // corresponding JWK only travels inside the protected attachment document.
     let alice = cluster.node(0);
     let attachment =
-        super::super::blobs::transfer::file_blob_doc(alice, &drawer, "pin-ciphertext", &info).await;
+        super::super::blobs::transfer::file_blob_doc(alice, drawer.id(), "pin-ciphertext", &info)
+            .await;
     let key = DatumKey::from_text(CipherBlob::ID, "main").unwrap();
     let mut moves = alice.core.hive.moves();
     let cipher: CipherBlob = loop {

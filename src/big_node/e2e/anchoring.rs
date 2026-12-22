@@ -9,6 +9,73 @@ use big_cabinet_core::anchoring::Outcome;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_node_core::peers::PeersConfig;
 
+async fn quota_blocks_catch_up(
+    alice: &BigNode,
+    relay: &BigNode,
+    req: &RequestAnchoring,
+    reservation: &big_cabinet_core::anchoring::Reservation,
+) {
+    // Exceed the agreement deliberately, while the pair is live. Wait for
+    // the host's actual pin manifest, not just Alice's upload or history.
+    let limits = req.limits;
+    let inventory = alice
+        .core
+        .drawers
+        .drawers
+        .get(req.reference.clone())
+        .await
+        .unwrap()
+        .descriptor()
+        .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
+        .unwrap()
+        .clone();
+    let mirrors = &relay.core.blob_workers.mirrors;
+    let mut pins = mirrors.subscribe_changes();
+    let oversized = super::blob_caps::put_bytes(alice, &vec![7; limits.bytes as usize + 1]).await;
+    super::blobs::transfer::file_blob_doc(
+        alice,
+        req.reference.drawer,
+        "exceeds-agreement",
+        &oversized,
+    )
+    .await;
+    while mirrors
+        .pin_reservation(&inventory, limits.objects, limits.bytes)
+        .await
+        .unwrap()
+        .is_some()
+    {
+        pins.changed().await.unwrap();
+    }
+    assert!(
+        mirrors
+            .pin_reservation(&inventory, limits.objects, u64::MAX)
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes()
+            > limits.bytes
+    );
+    let a = alice.core.peers.as_ref().unwrap();
+    let r = relay.core.peers.as_ref().unwrap();
+    let replay = a
+        .anchor_request(r.node_ticket(), req.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        replay.offer.unwrap().proof,
+        reservation.offer.as_ref().unwrap().proof
+    );
+    // The actor recomputes the schedule between the reservation replay
+    // and completion. Capacity blocks catch-up, not the original grant.
+    assert_eq!(
+        a.anchor_complete(r.node_ticket(), reservation.id)
+            .await
+            .unwrap(),
+        Outcome::Blocked
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_authorized_administrative_pair_can_enroll() {
     utils_rs::testing::setup_tracing_once();
@@ -42,10 +109,27 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
     let a = alice.core.peers.as_ref().unwrap();
     let r = relay.core.peers.as_ref().unwrap();
     let b = bob.core.peers.as_ref().unwrap();
-    let drawer = alice.core.drawers.drawers.default_drawer().await.unwrap();
+    // The node's default drawer also pins cartridge artifacts. Do not let
+    // their asynchronous arrival decide whether this agreement fits.
+    let drawer = alice
+        .core
+        .drawers
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator(&alice).metadata(),
+            big_cabinet_core::drawer::service::CreateDrawer {
+                command: "sponsored-drawer".to_owned().try_into().unwrap(),
+                capability: None,
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap();
     let deadline = big_node_core::anchoring::now_ms() + 600_000;
-    let note = create(
+    let note = create_at(
         &alice,
+        format!("drawer {}", drawer.drawer),
         "prior-to-sponsorship",
         json!({"$type":NOTE,"value":"unseen history"}),
     )
@@ -60,7 +144,7 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
     .await
     .doc_id;
     let limits = Limits {
-        bytes: 4_194_304,
+        bytes: 256 * 1024,
         objects: 16,
         concurrent: 1,
     };
@@ -204,14 +288,9 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
             .unwrap(),
         accepted
     );
-    let replay = a
-        .anchor_request(r.node_ticket(), req.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        replay.offer.unwrap().proof,
-        reservation.offer.as_ref().unwrap().proof
-    );
+    quota_blocks_catch_up(&alice, &relay, &req, &reservation).await;
+    assert!(binding.grant_stands(&alice.core.drawers.drawers).await);
+    assert!(super::relay::holds(&relay, &owned).await);
     let proxy = keyhive_crypto::identifier::Identifier::from_bytes(
         reservation.offer.as_ref().unwrap().group.0,
     )

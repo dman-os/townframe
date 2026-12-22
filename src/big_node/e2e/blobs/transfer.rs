@@ -23,11 +23,11 @@ fn blob_datum(info: &BlobInfo, mime: &str) -> BTreeMap<DatumKey, serde_json::Val
 /// `node` files a document that references the blob `info` in `drawer`.
 pub(in crate::e2e) async fn file_blob_doc(
     node: &BigNode,
-    drawer: &SharedDrawer,
+    drawer: big_cabinet_core::drawer::node::DrawerId,
     command: &str,
     info: &BlobInfo,
 ) -> DocId {
-    let placement = format!("drawer {}", drawer.id());
+    let placement = format!("drawer {drawer}");
     node.core
         .docs
         .client
@@ -153,7 +153,7 @@ async fn a_member_receives_the_bytes_of_a_blob_a_drawer_document_references(leve
 
     let owner = cluster.node(alice);
     let info = put_bytes(owner, b"bytes a member has to fetch from the owner").await;
-    file_blob_doc(owner, &drawer, "shared-blob-content", &info).await;
+    file_blob_doc(owner, drawer.id(), "shared-blob-content", &info).await;
 
     let member = cluster.node(bob);
     // A transfer that completes moves the member's admission state after the bytes are whole in
@@ -204,7 +204,7 @@ async fn writes_to_a_listed_doc_do_not_pass_the_drawer_follower() {
     let drawer = cluster.share_drawer(0, &[]).await;
     let node = cluster.node(0);
     let info = put_bytes(node, b"bytes of a doc that is written over and over").await;
-    let doc = file_blob_doc(node, &drawer, "follower-quiet", &info).await;
+    let doc = file_blob_doc(node, drawer.id(), "follower-quiet", &info).await;
     let write = capability(
         node,
         DocScope {
