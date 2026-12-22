@@ -87,7 +87,7 @@ pub(crate) fn mount(
 ) -> StopToken {
     let (tx, rx) = mpsc::channel(16);
     let (host, stop) = Host::new(Service(tx));
-    iroh.add_with_services(node.serving.clone(), |router| {
+    iroh.add_with_services(std::sync::Arc::clone(node.serving), |router| {
         <AnchorBinding<_> as ServerBinding<AnchoringProtocol>>::mount(
             router,
             AnchorBinding::new(host),

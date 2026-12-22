@@ -1,3 +1,5 @@
+mod availability;
+
 use super::*;
 use big_cabinet::keyline_drawers::anchoring::Allowance;
 use big_cabinet::keyline_drawers::anchoring::Phase;
@@ -25,7 +27,7 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
     let home = tempfile::tempdir().unwrap();
     let owner = async || {
         let bindings = Bindings::in_directory(&runtime, home.path()).await.unwrap();
-        let mut cfg = config(owner_keys.clone(), bindings.sql);
+        let mut cfg = config(Arc::clone(&owner_keys), bindings.sql);
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [180; 32];
         cfg.peers = Some(PeersConfig {

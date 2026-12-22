@@ -21,7 +21,7 @@ fn blob_datum(info: &BlobInfo, mime: &str) -> BTreeMap<DatumKey, serde_json::Val
 }
 
 /// `node` files a document that references the blob `info` in `drawer`.
-async fn file_blob_doc(
+pub(in crate::e2e) async fn file_blob_doc(
     node: &BigNode,
     drawer: &SharedDrawer,
     command: &str,

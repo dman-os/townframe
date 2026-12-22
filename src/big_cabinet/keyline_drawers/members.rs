@@ -249,11 +249,12 @@ impl OpenDrawer {
         Ok(self.hive.write_docs(plan).await?)
     }
 
-    /// Commit `batch` and, in the same plan, rewrite the descriptor to `next`: a change of roles
-    /// lands together with the nodes it names (founded under reserved identities), or not at all.
-    async fn commit_rewriting(
+    /// A descriptor-only edit is a normal device write. Only a change of roles
+    /// needs the steward's exclusive membership batch; then the new nodes and
+    /// the descriptor naming them must land together or not at all.
+    pub(super) async fn commit_rewriting(
         &mut self,
-        batch: MembershipBatch,
+        batch: Option<MembershipBatch>,
         next: DrawerDescriptor,
     ) -> Result<(), DrawerError> {
         let document: DocumentId = crate::hive::document_id(&self.reference.descriptor)
@@ -267,7 +268,11 @@ impl OpenDrawer {
         let mut plan = Plan::<_, Infallible>::new(&self.hive);
         let slot = plan.edit(
             &handle,
-            self.acting.steward,
+            if batch.is_some() {
+                self.acting.steward
+            } else {
+                self.acting.device
+            },
             big_hive::DocEdit::<(), Infallible>::new(move |tx| {
                 // the descriptor is this crate's own datum: failing to write it is a bug
                 descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
@@ -276,7 +281,9 @@ impl OpenDrawer {
             // A stale descriptor can miss roles that arrived after it was read.
             .if_heads(self.descriptor_heads.clone()),
         );
-        plan.memberships(self.acting.steward, batch);
+        if let Some(batch) = batch {
+            plan.memberships(self.acting.steward, batch);
+        }
         let outputs = self.hive.write_docs(plan).await?;
         self.descriptor_heads = outputs.heads(&slot).to_vec();
         self.descriptor = next;
@@ -471,7 +478,7 @@ impl OpenDrawer {
             node: key(reserved.id()),
             extra: Default::default(),
         });
-        self.commit_rewriting(batch, next).await
+        self.commit_rewriting(Some(batch), next).await
     }
 
     /// Add a named blob inventory: a doc rooted in the Meta node (like the descriptor, so the roles
@@ -717,7 +724,7 @@ impl OpenDrawer {
         }
         self.carry_forward(&mut batch, version, key(reserved_curators.id()))
             .await?;
-        self.commit_rewriting(batch, next).await
+        self.commit_rewriting(Some(batch), next).await
     }
 }
 

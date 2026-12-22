@@ -165,11 +165,13 @@ impl Following {
 async fn pump_dialer(
     drawers: &Arc<KeylineDrawers>,
     dialer: &mut Dialer,
+    discovery: &mut super::anchoring::Discovery,
     attempts: &mut JoinSet<(String, u64, Result<(), String>)>,
 ) -> Result<(), HostError> {
     let mut demands = invite_demands(drawers).await?;
     let now = Timestamp::now();
     demands.extend(super::anchoring::demands(drawers, now).await?);
+    demands.extend(discovery.demands(drawers, now).await?);
     dialer.reconcile(demands, now);
     for attempt in dialer.flush(now) {
         let net = Arc::clone(drawers.invite_net());
@@ -200,9 +202,10 @@ pub async fn follow(
     let wake = Arc::clone(&drawers.dialer_wake);
     let mut dialer = Dialer::new(DialerPolicy::default());
     let mut attempts = JoinSet::new();
+    let mut discovery = super::anchoring::Discovery::default();
     following.everything().await?;
     loop {
-        pump_dialer(&drawers, &mut dialer, &mut attempts).await?;
+        pump_dialer(&drawers, &mut dialer, &mut discovery, &mut attempts).await?;
         // Wait for input or the next policy deadline; with no deadline only a fact change, dial
         // outcome or owner wake can move the Dialer.
         let deadline = dialer.next_deadline(Timestamp::now());

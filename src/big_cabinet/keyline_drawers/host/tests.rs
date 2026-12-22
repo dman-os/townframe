@@ -293,7 +293,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
         limits,
     };
     let row = store.reserve([2; 32], &request, 1).await.unwrap();
-    let mut hosting = Hosting::new(drawers.clone());
+    let mut hosting = Hosting::new(Arc::clone(&drawers));
     let offer = hosting.offer(&row, 2).await.unwrap();
     let proxy = group_id(offer.group);
     let device = Identifier::from(offer.card.id());
@@ -360,7 +360,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     drop(substituted);
     let preparing = store.prepare(&row, 5).await.unwrap();
     drop(hosting);
-    let mut hosting = Hosting::new(drawers.clone());
+    let mut hosting = Hosting::new(Arc::clone(&drawers));
     let recovered = hosting.offer(&preparing, 6).await.unwrap();
     assert_eq!(offer.group, recovered.group);
     assert_eq!(offer.card.id(), recovered.card.id());
@@ -413,6 +413,37 @@ async fn activation_requires_exact_grant_and_service_identity() {
         .unwrap()
     };
     assert_eq!(read_service().await.routes, ["dnode:iroh:next"]);
+    let mut owner = owner;
+    assert!(
+        owner
+            .endorse_anchor(offer.group, reference.descriptor.clone(), 9)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .endorse_anchor(stranger.group, doc.clone(), 9)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .endorse_anchor(offer.group, doc.clone(), 100)
+            .await
+            .is_err()
+    );
+    owner
+        .endorse_anchor(offer.group, doc.clone(), 9)
+        .await
+        .unwrap();
+    let current = async |drawer: &OpenDrawer| drawer.anchor_contacts(9).await.unwrap();
+    assert_eq!(current(&owner).await[0].routes, ["dnode:iroh:next"]);
+    // Two concurrent endorsements can merge into duplicate list elements.
+    // They must not create two demands with the same stable ID.
+    let mut merged = owner.descriptor().clone();
+    merged.anchors.push(merged.anchors[0].clone());
+    owner.commit_rewriting(None, merged).await.unwrap();
+    assert_eq!(current(&owner).await.len(), 1);
     // Shorter coverage must not truncate the longer agreement's public offer.
     store
         .configure(Allowance {
@@ -437,7 +468,16 @@ async fn activation_requires_exact_grant_and_service_identity() {
         Some(doc.clone())
     );
     assert_eq!(read_service().await.expires_at_ms, 100);
+    assert_eq!(current(&owner).await[0].routes, routes);
+    assert!(owner.anchor_contacts(100).await.unwrap().is_empty());
+    owner.withdraw_anchor(offer.group).await.unwrap();
+    assert!(current(&owner).await.is_empty());
+    owner
+        .endorse_anchor(offer.group, doc.clone(), 9)
+        .await
+        .unwrap();
     owner.remove_relay(proxy).await.unwrap();
+    assert!(current(&owner).await.is_empty());
     assert!(matches!(
         hosting.reconcile(&active, &routes, 10).await,
         Ok(None) | Err(crate::keyline_drawers::anchoring::Error::Standing)

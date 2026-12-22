@@ -244,6 +244,20 @@ impl DocKind {
     }
 }
 
+/// An owner endorses an identity and a service document, never a route or a sponsor.
+#[macros::datum]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchorBinding {
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub proxy: GroupKey,
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub service: DocId,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
 /// `org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's Meta node.
 ///
 /// Carries what the graph cannot say: which node plays which role, and which kinds of doc the
@@ -272,6 +286,8 @@ pub struct DrawerDescriptor {
     /// The blob inventories of the drawer (`meta.inventories`), by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventories: Vec<InventoryEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<AnchorBinding>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -327,6 +343,7 @@ mod tests {
             accepts: vec![DocKind::Owned],
             realm_default: true,
             manager_meta: DocId::new([6; 32]),
+            anchors: Vec::new(),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -366,6 +383,11 @@ mod tests {
                 {"role": "archivists", "node": GroupKey([4; 32]).to_string(), "since": 3},
             ],
             "accepts": ["owned", "mirrored"],
+            "anchors": [{
+                "proxy": GroupKey([7; 32]).to_string(),
+                "service": DocId::new([8; 32]).to_string(),
+                "future": {"scope": 5},
+            }],
             "realmDefault": false,
             "managerMeta": DocId::new([6; 32]).to_string(),
             "future": {"x": 1},

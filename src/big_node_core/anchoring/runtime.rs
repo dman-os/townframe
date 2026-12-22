@@ -39,8 +39,8 @@ pub(super) fn start(
     rx: mpsc::Receiver<Call>,
 ) -> StopToken {
     let mut runtime = Runtime {
-        hive: node.hive.clone(),
-        host: Hosting::new(node.drawers.clone()),
+        hive: Arc::clone(node.hive),
+        host: Hosting::new(Arc::clone(node.drawers)),
         store: Store::for_drawers(node.drawers),
         peers,
         served: BTreeMap::new(),
@@ -71,7 +71,7 @@ impl Runtime {
             serving.restrict_replication();
             self.mirrors.restrict_mirror(serving.individual().into());
             let serving = Arc::new(serving);
-            self.peers.serve(serving.clone()).await;
+            self.peers.serve(Arc::clone(&serving)).await;
             self.served.insert(row.realm, serving);
         }
         Ok(PreparedAdmission {
@@ -365,7 +365,7 @@ impl Runtime {
         let mut moves = self.hive.moves();
         let mut commitments = self.store.changes();
         let mut pins = self.mirrors.subscribe_changes();
-        let hive = self.hive.clone();
+        let hive = Arc::clone(&self.hive);
         let revisions = async |metadata: &BTreeSet<DocId>| {
             let mut heads = BTreeMap::new();
             for id in metadata {

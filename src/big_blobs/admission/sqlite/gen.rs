@@ -84,6 +84,11 @@ pub async fn fail_attempt(db: &impl crate::sqlite_rs_alias::Executor, inventory_
     db.execute(FAIL_ATTEMPT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(generation), crate::sqlite_rs_alias::IntoValue::into_value(attempt)]).await
 }
 
+pub const FORGET_HOSTED_CLAIMS_SQL: &str = include_str!("queries/forget_hosted_claims.sql");
+pub async fn forget_hosted_claims(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FORGET_HOSTED_CLAIMS_SQL, &[]).await
+}
+
 pub const INSERT_CLAIM_SQL: &str = include_str!("queries/insert_claim.sql");
 pub async fn insert_claim(db: &impl crate::sqlite_rs_alias::Executor, inventory_id: String, owner: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_CLAIM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(owner)]).await

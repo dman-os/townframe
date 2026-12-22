@@ -236,7 +236,7 @@ impl<D: SqliteDb> crate::sync::Pull for Puller<D> {
             return self.inner.pull(peer, tree).await;
         }
         let source = PeerId::new(peer.as_bytes().try_into()?);
-        let inner = self.inner.clone();
+        let inner = Arc::clone(&self.inner);
         let peer = peer.clone();
         self.selection
             .round(source, tree, async move { inner.pull(&peer, tree).await })
