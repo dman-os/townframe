@@ -82,18 +82,26 @@ impl Site {
             .observe_realms(Arc::clone(&endpoint) as Arc<dyn RealmObserver>)
             .await
             .unwrap();
-        let (follow_stop, tasks) = service_utils_rs::StopToken::new();
-        let cancel = tasks.clone();
-        let (d, h) = (Arc::clone(&drawers), Arc::clone(&test.hive));
-        tasks
-            .spawn(async move { follow(d, h, cancel.cancelled()).await.unwrap() })
-            .unwrap();
-        Self {
+        let site = Self {
             test,
             drawers,
             endpoint,
-            follow_stop: std::sync::Mutex::new(Some(follow_stop)),
-        }
+            follow_stop: std::sync::Mutex::new(None),
+        };
+        site.start_follow();
+        site
+    }
+
+    fn start_follow(&self) {
+        let mut stop = self.follow_stop.lock().unwrap();
+        assert!(stop.is_none());
+        let (follow_stop, tasks) = service_utils_rs::StopToken::new();
+        let cancel = tasks.clone();
+        let (d, h) = (Arc::clone(&self.drawers), Arc::clone(&self.test.hive));
+        tasks
+            .spawn(async move { follow(d, h, cancel.cancelled()).await.unwrap() })
+            .unwrap();
+        *stop = Some(follow_stop);
     }
 
     /// Stop the follow driver (and its Dialer) while keeping this node's endpoint serving.
@@ -1318,6 +1326,60 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     mesh.shutdown().await;
 }
 
+// Interrupt collection after the graph has arrived but before the follower
+// can request the descriptor. No manager node dials Bob on either connection.
+async fn interrupt_collection(
+    alice: &Site,
+    bob: &Site,
+    target: &DrawerRef,
+    attempt: &crate::keyline_drawers::realm::UnboundRealm,
+) {
+    bob.stop_follow().await;
+    // Ordinary peers can pull history even without a follower. Disable those
+    // pulls on this connection only, leaving authenticated grant sync intact.
+    bob.endpoint.serve_graph_only(attempt.device).await;
+    assert_eq!(bob.drawers.collect_pending_admissions().await.unwrap(), 1);
+    let owner = alice.drawers.realm(target.drawer).await.unwrap();
+    bob.test
+        .hive
+        .sync_keyhive_with_peer(attempt.device, owner.device.into())
+        .await
+        .unwrap();
+    bob.endpoint.unserve(attempt.device).await;
+    assert_eq!(
+        crate::keyline_drawers::found::descriptor_by_edge(&bob.test.hive, target.drawer).await,
+        Some(target.descriptor.clone())
+    );
+    let descriptor = crate::hive::document_id(&target.descriptor).unwrap();
+    assert!(
+        bob.test
+            .hive
+            .doc_head_state(&descriptor)
+            .await
+            .is_none_or(|head| head.tree_rev == 0)
+    );
+    bob.drawers.follow_admitted().await.unwrap();
+    assert!(
+        owed_demand_ids(&bob.drawers)
+            .await
+            .contains(&format!("invite-collect:{}:0", attempt.group)),
+        "graph-only admission must not consume the last collection route"
+    );
+    assert!(
+        bob.drawers
+            .realms()
+            .get(target.drawer)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A fresh follower must rederive the contact and descriptor interest and
+    // complete collection without an explicit check or another certificate.
+    bob.endpoint.serve(attempt.device).await;
+    bob.start_follow();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     use super::doc_ops::edit_hydrated;
@@ -1462,10 +1524,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         "the offline bidder cannot bind while unserved"
     );
 
-    // Bob returns, serves his unbound D'', and explicitly collects from the bid destination. No
-    // manager node dials him and no reply document is written.
-    bob.endpoint.serve(bob_unbound_device).await;
-    assert_eq!(bob.drawers.collect_pending_admissions().await.unwrap(), 1);
+    interrupt_collection(&alice, &bob, &target, &attempt).await;
     until("bob binds the collected admission", || async {
         bob.drawers
             .list_drawers()

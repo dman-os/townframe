@@ -42,7 +42,12 @@ impl Served {
 }
 
 enum Command {
-    Serve(Peer, Arc<Hive>, oneshot::Sender<()>),
+    Serve {
+        peer: Peer,
+        hive: Arc<Hive>,
+        graph_only: bool,
+        done: oneshot::Sender<()>,
+    },
     Unserve(Peer, oneshot::Sender<()>),
     ShutdownSite(usize, oneshot::Sender<()>),
     Connect {
@@ -64,10 +69,18 @@ impl Mesh {
             let mut served = BTreeMap::<Peer, Served>::new();
             while let Some(command) = rx.recv().await {
                 match command {
-                    Command::Serve(peer, hive, done) => {
+                    Command::Serve {
+                        peer,
+                        hive,
+                        graph_only,
+                        done,
+                    } => {
                         if let std::collections::btree_map::Entry::Vacant(slot) = served.entry(peer)
                         {
-                            let node = hive.serve(peer.1).await.expect("serves individual");
+                            let mut node = hive.serve(peer.1).await.expect("serves individual");
+                            if graph_only {
+                                node.restrict_replication();
+                            }
                             slot.insert(Served {
                                 node,
                                 links: Vec::new(),
@@ -167,9 +180,22 @@ impl MeshEndpoint {
     }
 
     pub(super) async fn serve(&self, individual: IndividualId) {
+        self.start_serving(individual, false).await;
+    }
+
+    pub(super) async fn serve_graph_only(&self, individual: IndividualId) {
+        self.start_serving(individual, true).await;
+    }
+
+    async fn start_serving(&self, individual: IndividualId, graph_only: bool) {
         let hive = self.hive.upgrade().expect("hive outlives endpoint");
-        self.request(|done| Command::Serve((self.site, individual), hive, done))
-            .await;
+        self.request(|done| Command::Serve {
+            peer: (self.site, individual),
+            hive,
+            graph_only,
+            done,
+        })
+        .await;
     }
 
     pub(super) async fn unserve(&self, individual: IndividualId) {

@@ -44,9 +44,16 @@ const MAX_DIALS: usize = 8;
 pub(super) struct InviteWatches {
     cursor: Option<u64>,
     access_cursor: Option<u64>,
-    pub unbound: BTreeMap<GroupKey, BTreeSet<Identifier>>,
+    pub unbound: BTreeMap<GroupKey, UnboundWatch>,
     pub unbound_expiry: Option<Timestamp>,
     pub ushers: BTreeMap<GroupKey, UsherWatch>,
+}
+
+pub(super) struct UnboundWatch {
+    pub visited: BTreeSet<Identifier>,
+    // A graph result can stay valid across many content-only moves. Lease
+    // this descriptor as the unbound device until it opens or the path changes.
+    pub candidate: Option<(IndividualId, big_cabinet_core::drawer::node::DrawerRef)>,
 }
 
 pub(super) struct UsherWatch {
@@ -124,7 +131,7 @@ impl InviteWatches {
         }
         if !changed.is_empty() {
             self.unbound
-                .retain(|_, visited| visited.is_disjoint(&changed));
+                .retain(|_, watch| watch.visited.is_disjoint(&changed));
             for watch in self.ushers.values_mut() {
                 if !watch.visited.is_disjoint(&changed) {
                     watch.visited.clear();
@@ -137,10 +144,10 @@ impl InviteWatches {
         &mut self,
         group: GroupKey,
         expiry: Option<Timestamp>,
-        visited: BTreeSet<Identifier>,
+        watch: UnboundWatch,
     ) {
         self.unbound_expiry = self.unbound_expiry.into_iter().chain(expiry).min();
-        self.unbound.insert(group, visited);
+        self.unbound.insert(group, watch);
     }
 
     fn deadline(&self) -> Option<Timestamp> {
@@ -455,9 +462,13 @@ async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() 
     let subject = GroupKey([1; 32]);
     let audience = GroupKey([2; 32]);
     let unaffected = GroupKey([3; 32]);
-    watches.track_unbound(subject, None, BTreeSet::from([first.into()]));
-    watches.track_unbound(audience, None, BTreeSet::from([bob.into()]));
-    watches.track_unbound(unaffected, None, BTreeSet::from([other.into()]));
+    let watch = |visited| UnboundWatch {
+        visited,
+        candidate: None,
+    };
+    watches.track_unbound(subject, None, watch(BTreeSet::from([first.into()])));
+    watches.track_unbound(audience, None, watch(BTreeSet::from([bob.into()])));
+    watches.track_unbound(unaffected, None, watch(BTreeSet::from([other.into()])));
     // A wake with no new certificates must not replay founding history.
     watches.advance::<1>(&hive).await;
     assert_eq!(watches.unbound.len(), 3);
@@ -477,7 +488,11 @@ async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() 
         [unaffected]
     );
     // Revocations identify only the subject. An intermediate key still counts.
-    watches.track_unbound(subject, None, BTreeSet::from([bob.into(), first.into()]));
+    watches.track_unbound(
+        subject,
+        None,
+        watch(BTreeSet::from([bob.into(), first.into()])),
+    );
     hive.revoke_doc_access(alice, first, bob.into())
         .await
         .unwrap();
@@ -488,7 +503,7 @@ async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() 
     // The access log can advance without a new certificate (a first CGKA op
     // classifies a delegated subject as a document). Advance the certificate
     // cursor separately to exercise only the access-log notification.
-    watches.track_unbound(subject, None, BTreeSet::from([first.into()]));
+    watches.track_unbound(subject, None, watch(BTreeSet::from([first.into()])));
     hive.grant_doc_access(alice, first, bob.into(), Power::Read)
         .await
         .unwrap();

@@ -31,6 +31,7 @@ use super::doc_ops::read_hydrated;
 use super::document::contact;
 use super::document::resolve;
 use crate::keyline_drawers::follow::InviteWatches;
+use crate::keyline_drawers::follow::UnboundWatch;
 use crate::keyline_drawers::follow::UsherWatch;
 use crate::keyline_drawers::found::descriptor_by_edge;
 use crate::keyline_drawers::host::HostError;
@@ -146,7 +147,12 @@ impl KeylineDrawers {
         watches: &mut InviteWatches,
     ) -> Result<Vec<(IndividualId, DocId)>, HostError> {
         let mut previous = std::mem::take(&mut watches.ushers);
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<_> = watches
+            .unbound
+            .values()
+            .filter_map(|watch| watch.candidate.as_ref())
+            .map(|(device, reference)| (*device, reference.descriptor.clone()))
+            .collect();
         for reference in self.held_drawers().await? {
             let open = match self.get(reference).await {
                 Ok(open) => open,
@@ -353,6 +359,46 @@ impl KeylineDrawers {
         Ok(bids)
     }
 
+    async fn admission_candidates(
+        &self,
+        group_id: Identifier,
+        dependencies: &mut BTreeSet<Identifier>,
+    ) -> BTreeMap<DrawerId, DocId> {
+        let mut frontier = vec![group_id];
+        let mut visited = BTreeSet::from([group_id]);
+        let mut candidates = BTreeMap::new();
+        for _hop in 0..3 {
+            let mut next = Vec::new();
+            for node in frontier {
+                for grant in self.hive().supplies_into(node).await {
+                    dependencies.insert(grant.subject);
+                    if grant.conveys.is_none() || !visited.insert(grant.subject) {
+                        continue;
+                    }
+                    // A probed descriptor is a dependency, not a step in the graph walk.
+                    if let Some(descriptor) =
+                        self.watched_descriptor(grant.subject, dependencies).await
+                        && self
+                            .hive()
+                            .agent_access_on(group_id, grant.subject)
+                            .await
+                            .is_some()
+                    {
+                        let drawer = DrawerId::new(GroupKey(grant.subject.to_bytes()));
+                        candidates.insert(drawer, descriptor);
+                    } else {
+                        next.push(grant.subject);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        candidates
+    }
+
     /// Inspect every unbound target proxy (`G''`) for incoming drawer admissions, verifying
     /// `BLAKE3("drawer-invite" || drawer_id || nonce) == invite_commitment` before binding `G''`
     /// into `big_cabinet_realms` or discarding it on mismatch / duplicate admission.
@@ -376,64 +422,34 @@ impl KeylineDrawers {
             if expired() {
                 continue;
             }
-            if let Some(visited) = previous.remove(&unbound.group) {
-                watches.track_unbound(unbound.group, unbound.expires_at, visited);
-                continue;
-            }
             let group_id =
                 Identifier::from_bytes(unbound.group.0).expect("an unbound group is a key");
-            let mut frontier = vec![group_id];
-            let mut visited = BTreeSet::from([group_id]);
-            // A probed descriptor is a dependency, not a step in the graph walk.
-            let mut dependencies = BTreeSet::new();
-            let mut candidates = BTreeMap::<DrawerId, DocId>::new();
-
-            for _hop in 0..3 {
-                let mut next = Vec::new();
-                for node in frontier {
-                    for grant in self.hive().supplies_into(node).await {
-                        dependencies.insert(grant.subject);
-                        if grant.conveys.is_none() || !visited.insert(grant.subject) {
-                            continue;
-                        }
-                        let maybe_drawer = DrawerId::new(GroupKey(grant.subject.to_bytes()));
-                        if let Some(descriptor) = self
-                            .watched_descriptor(grant.subject, &mut dependencies)
-                            .await
-                            && self
-                                .hive()
-                                .agent_access_on(group_id, grant.subject)
-                                .await
-                                .is_some()
-                        {
-                            candidates.insert(maybe_drawer, descriptor);
-                        } else {
-                            next.push(grant.subject);
-                        }
-                    }
+            let watch = if let Some(watch) = previous.remove(&unbound.group) {
+                watch
+            } else {
+                let mut visited = BTreeSet::from([group_id]);
+                let candidates = self.admission_candidates(group_id, &mut visited).await;
+                if candidates.len() > 1 {
+                    tracing::warn!(
+                        group = %unbound.group,
+                        count = candidates.len(),
+                        "discarding unbound invite proxy admitted to multiple drawers"
+                    );
+                    self.unserve_individual(unbound.device).await;
+                    self.realms().discard_unbound(unbound.group).await?;
+                    continue;
                 }
-                if next.is_empty() {
-                    break;
-                }
-                frontier = next;
-            }
-
-            if candidates.is_empty() {
-                dependencies.insert(group_id);
-                watches.track_unbound(unbound.group, unbound.expires_at, dependencies);
+                let candidate = candidates
+                    .into_iter()
+                    .next()
+                    .map(|(drawer, descriptor)| (unbound.device, DrawerRef { drawer, descriptor }));
+                UnboundWatch { visited, candidate }
+            };
+            let Some((device, reference)) = &watch.candidate else {
+                watches.track_unbound(unbound.group, unbound.expires_at, watch);
                 continue;
-            }
-            if candidates.len() > 1 {
-                tracing::warn!(
-                    group = %unbound.group,
-                    count = candidates.len(),
-                    "discarding unbound invite proxy admitted to multiple drawers"
-                );
-                self.unserve_individual(unbound.device).await;
-                self.realms().discard_unbound(unbound.group).await?;
-                continue;
-            }
-            let (drawer_id, descriptor_doc) = candidates.into_iter().next().unwrap();
+            };
+            let drawer_id = reference.drawer;
             let actual = drawer_invite_commitment(drawer_id, &unbound.nonce);
             if actual != unbound.invite_commitment {
                 tracing::warn!(
@@ -445,13 +461,37 @@ impl KeylineDrawers {
                 self.realms().discard_unbound(unbound.group).await?;
                 continue;
             }
-            // Walking the grant graph may itself have crossed the attempt deadline.
-            if expired() {
+            // Binding atomically removes the durable collection route. A reverse
+            // edge identifies a document, but only a readable descriptor that
+            // names this drawer lets ordinary following take over after restart.
+            let acting = super::Realm {
+                drawer: drawer_id,
+                group: unbound.group,
+                steward: unbound.steward,
+                device: *device,
+            };
+            match super::OpenDrawer::open(self.hive(), acting, reference.clone()).await {
+                Ok(_) => {}
+                Err(DrawerError::Absent | DrawerError::Unreadable) => {
+                    watches.track_unbound(unbound.group, unbound.expires_at, watch);
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            }
+            // The cached path is not authority. A cut may have arrived during hydration.
+            let target = Identifier::from_bytes(drawer_id.node().0).expect("a drawer is a key");
+            if self
+                .hive()
+                .agent_access_on(group_id, target)
+                .await
+                .is_none()
+                || expired()
+            {
                 continue;
             }
             match self
                 .realms()
-                .bind_unbound(unbound.group, drawer_id, &descriptor_doc)
+                .bind_unbound(unbound.group, drawer_id, &reference.descriptor)
                 .await
             {
                 Ok(realm) => {
