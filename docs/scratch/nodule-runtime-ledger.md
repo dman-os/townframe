@@ -267,6 +267,22 @@ Stack 612 landed on `main` at `6a2266820`. For actual review sections and the **
 - Verification: 80/80 targeted native tests, including the proof with and without `instr`; all-target/all-feature native Clippy, SQL, guardrails lint/API/doctor and WASIp3 Hive/core checks passed. Browser `big_node_core` Clippy passed with `--config 'profile.wasm-release.package.sqlite-wasm-rs.debug=0'` only: default debug info hits an unwritable cached `printf.o` even after `mbx clean`. No cache permissions changed. A separate 7-test run timed out once in the five-node member-manager invitation: Bob and Erin both had the bid commit and four CGKA operations, neither had pending Keyhive events, and Bob lacked the offered group and grant. Added stage logging in `8cc38111d`; cause not established. Keep this on the qualification list. `2416b205c` drains the publication test's Hive rather than dropping running tasks.
 - The administrative replay test initially raced the default drawer's cartridge pins. Waiting for R's manifest reproduced `Blocked` at **17,432,618 bytes against 4,194,304**. It now uses an isolated review drawer, verifies the stable active agreement on restart, deliberately overfills a 256 KiB budget while connected and checks for `Blocked` with standing and previous history intact. Anchoring and blob transfer rerun: 5/5.
 
+### Alignment check and review of the cipher relay (2026-12-22, open for the operator)
+
+The operator said the Chunk 2 description didn't match what we had discussed. Compared with the earlier messages and `ba21508e3`, by reading code only:
+
+- **As discussed:** two enrollment RPCs, a fresh proxy per hosted drawer, a host that never dials, addresses in the host's own independently rooted document, and the manager-minted placeholder profile.
+- **Not built:**
+  - Invites through anchors. `invites.rs::issue_invite` takes its addresses from `local_addresses()` and its collect card from the issuer's device, so every link points at the issuing device. The operator asked for anchors here, including when the anchor is a participant's device.
+  - A participant's device as an anchor. `discovery.rs::contact` requires the proxy to be seated in `Relays`, and only the hosting flow founds an `AnchorService`.
+  - Durable participant identity (086). `Profile` and `AnchorService` are separate documents. Only the second is independently rooted.
+  - Open sponsorship. `store.rs::authorized` needs an allowance already configured for the caller's node key, so no unknown visitor can use a default host. That needs its own admission policy, not a looser check.
+- **Review findings confirmed by a second reading, not reproduced:**
+  - A hosted drawer over its limit also stops being served. `KeylinePolicy::require` applies the pull selection to fetches, so `Blocked` cuts Bob off from history the host still holds. The quota test only checks that the host holds it.
+  - `Sponsorship::save` stores a zero deadline on `Blocked`, which removes the sponsor's private Dialer demand until `sponsor` is called again.
+- **Merge rehearsal with `5a30c5f06`:** 12 of 64 commits are already there. One merge with those folded into the base leaves 11 conflicted files. `CreateDrawer`, `AddDoc` and Lab "New note" call sites also break without a conflict. The intxt panel reads no drawer data, and no page opens an invite link. The Dialer's `tokio::time::sleep` in `follow.rs` needs a browser check.
+- **Unsettled:** whether anchored invites and open sponsorship come before the browser slice, and whether Thursday shares Lab notes or intxt reviews.
+
 ### Dialer review and enrollment draft (2026-12-21)
 
 - [ADR 083: the Dialer](../adrs/083-dialer-demand-contacts-and-scheduling-policy.md) accepted in direction after operator review. Supersedes the draft status below. Keep Rust interfaces, recovery records and traces in a short implementation design after the enrollment and progress contracts are in view.
