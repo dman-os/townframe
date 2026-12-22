@@ -37,19 +37,35 @@ async fn placed(cluster: &Cluster, writer: usize, doc: &DocId) {
     );
 }
 
+enum Review {
+    Issuer,
+    SecondManager,
+    RevokeBeforeCollection,
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn long_af_test_first_admission_with_no_participant_overlap() {
-    disconnected_admission(0).await;
+    disconnected_admission(Review::Issuer).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn long_af_test_another_manager_reviews_without_the_issuer_or_bidder() {
-    disconnected_admission(3).await;
+    disconnected_admission(Review::SecondManager).await;
 }
 
-async fn disconnected_admission(manager: usize) {
+#[tokio::test(flavor = "multi_thread")]
+async fn long_af_test_link_holder_isolated_and_revoked_bidder_cannot_collect() {
+    disconnected_admission(Review::RevokeBeforeCollection).await;
+}
+
+async fn disconnected_admission(review: Review) {
+    let (manager, count) = match review {
+        Review::Issuer => (0, 3),
+        Review::SecondManager => (3, 4),
+        Review::RevokeBeforeCollection => (0, 4),
+    };
     let names = ["alice", "bob", "cipher", "carol"];
-    let mut cluster = Cluster::boot_with_host(&names[..=manager.max(2)], Some(2)).await;
+    let mut cluster = Cluster::boot_with_host(&names[..count], Some(2)).await;
     cluster.stop(1).await;
     let drawer = if manager == 0 {
         cluster.share_drawer(0, &[]).await
@@ -100,7 +116,15 @@ async fn disconnected_admission(manager: usize) {
     let expires = Timestamp::from_millisecond(req.expires_at_ms - 30_000).unwrap();
     let alice = &cluster.node(0).core;
     alice.request_anchoring(ticket, req.clone()).await.unwrap();
-    alice.wait_anchored(key, req.request).await.unwrap();
+    let active = alice.wait_anchored(key, req.request).await.unwrap();
+    // Only the test observes this oracle. Bob must get the device from collectAt.
+    let card =
+        big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap()).unwrap();
+    let collection_device = Identifier::from(
+        keyhive_core::contact_card::ContactCard::from_bytes(&card)
+            .unwrap()
+            .id(),
+    );
     placed(&cluster, 0, &note).await;
     tracing::info!("STEP issue hosted invitation");
     let issued = call!(
@@ -175,9 +199,99 @@ async fn disconnected_admission(manager: usize) {
     while host.hive.agent_access_on(proxy, target).await.is_none() {
         moves.changed().await.unwrap();
     }
+    if matches!(review, Review::RevokeBeforeCollection) {
+        tracing::info!("STEP revoke before pickup and wait for host convergence");
+        let capability = cluster
+            .drawer_capability(manager, drawer.id(), DrawerAccess::Admin)
+            .await;
+        call!(
+            cluster.node(manager),
+            ChangeMembers {
+                capability,
+                drawer: drawer.reference.clone(),
+                change: MemberChange::RemoveMember {
+                    who: submitted.offered_group
+                },
+            }
+        );
+        while host.hive.agent_access_on(proxy, target).await.is_some() {
+            moves.changed().await.unwrap();
+        }
+    }
     cluster.stop(manager).await;
+    if matches!(review, Review::RevokeBeforeCollection) {
+        // A different bearer opens the hosted bulletin after the bid and
+        // decision exist. Neither the issuer nor the bidder is available.
+        let visitor = cluster.node(3);
+        assert_eq!(
+            open(visitor, &issued.invite_link).await.invite_doc,
+            issued.invite_doc
+        );
+        for hidden in [
+            target,
+            proxy,
+            Identifier::from_bytes(submitted.invite_realm.drawer.node().0).unwrap(),
+            document_id(&submitted.bid_doc).unwrap().into(),
+            document_id(&note).unwrap().into(),
+        ] {
+            assert!(
+                visitor.core.hive.known_as(hidden).await.is_none(),
+                "leaked {hidden:?}"
+            );
+        }
+        assert_eq!(
+            visitor
+                .core
+                .drawers
+                .drawers
+                .collect_pending_admissions()
+                .await
+                .unwrap(),
+            0
+        );
+        cluster.stop(3).await;
+    }
     cluster.restart(1).await;
     tracing::info!("STEP bidder collects with manager stopped");
+    let bob = &cluster.node(1).core;
+    let mut pairs = bob.peers.as_ref().unwrap().live_pairs();
+    let mut incoming = cluster.node(2).core.peers.as_ref().unwrap().live_pairs();
+    let device = loop {
+        let pair = pairs
+            .borrow()
+            .keys()
+            .find(|(_, remote)| *remote == collection_device)
+            .copied();
+        if let Some((local, remote)) = pair
+            && let Some((direction, _)) = incoming.borrow().get(&(remote, local))
+        {
+            assert_eq!(*direction, big_node_core::peers::Direction::Incoming);
+            break local;
+        }
+        tokio::select! {
+            changed = pairs.changed() => changed.unwrap(),
+            changed = incoming.changed() => changed.unwrap(),
+        }
+    };
+    assert!(bob.hive.agent_access_on(device, proxy).await.is_some());
+    if matches!(review, Review::RevokeBeforeCollection) {
+        // A negative check before a real post-revocation round would be vacuous.
+        let local = ed25519_dalek::VerifyingKey::from_bytes(&device.to_bytes()).unwrap();
+        bob.hive
+            .sync_keyhive_with_peer(local.try_into().unwrap(), collection_device)
+            .await
+            .unwrap();
+        bob.drawers.drawers.follow_admitted().await.unwrap();
+        assert!(bob.hive.agent_access_on(proxy, target).await.is_none());
+        assert!(!cluster.follows(1, &drawer).await);
+        assert!(
+            big_cabinet::hive::readers(&bob.hive, &note)
+                .await
+                .is_empty()
+        );
+        cluster.stop_all().await;
+        return;
+    }
     cluster.until(async |c| c.follows(1, &drawer).await).await;
     assert_eq!(
         cluster
