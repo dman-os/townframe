@@ -274,6 +274,69 @@ pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
 }
 
 #[tokio::test]
+async fn controlled_realm_serves_held_history_while_quota_blocks_pulls() {
+    let (reader, mut host) = (Site::open(&[164]).await, Site::open(&[165]).await);
+    host.nodes[0].restrict_replication();
+    host.take(0, reader.nodes[0].contact_card()).await;
+    let held = host.create(0).await;
+    let other = host.create(0).await;
+    for doc in [held, other] {
+        host.write(0, doc, "before").await;
+        host.grant(0, doc, reader.id(0), Power::Read).await;
+    }
+    let blocked = host.nodes[0].replication_budget(&[held, other], 1).await;
+    assert!(*blocked.borrow());
+    let (_, incoming) = link_undeclared(&reader, 0, &host, 0).await;
+    reader.nodes[0]
+        .sync_keyhive_with_peer(host.id(0))
+        .await
+        .unwrap();
+    let fetch = |doc| reader.nodes[0].sync_doc_with_peer(doc, host.id(0));
+    // A reservation alone cannot grant access, even to a reader with standing.
+    assert!(matches!(
+        fetch(held).await,
+        Err(crate::SyncDocError::Unauthorized)
+    ));
+    assert!(host.nodes[0].select_replication(&incoming, &[held]).await);
+    assert!(
+        host.hive
+            .object_routes(host.who[0], reader.id(0))
+            .is_empty(),
+        "quota parks the pull driver"
+    );
+    assert!(matches!(
+        fetch(other).await,
+        Err(crate::SyncDocError::Unauthorized)
+    ));
+    fetch(held).await.expect("quota does not block serving");
+    assert!(reader.reads(held, "before").await);
+    assert!(!reader.reads(other, "before").await);
+    // A separate bootstrap reservation for another tree must neither start
+    // pulling the held document nor authorize the bootstrap tree on this link.
+    let bootstrap = host.nodes[0].replication_budget(&[other], 4_194_304).await;
+    assert!(!*bootstrap.borrow());
+    assert!(host.nodes[0].select_replication(&incoming, &[held]).await);
+    assert!(
+        host.hive
+            .object_routes(host.who[0], reader.id(0))
+            .is_empty()
+    );
+    fetch(held).await.unwrap();
+    assert!(matches!(
+        fetch(other).await,
+        Err(crate::SyncDocError::Unauthorized)
+    ));
+    // Expiry retracts the live selection, regardless of the remaining budget.
+    assert!(host.nodes[0].select_replication(&incoming, &[]).await);
+    assert!(matches!(
+        fetch(held).await,
+        Err(crate::SyncDocError::Unauthorized)
+    ));
+    host.shutdown().await;
+    reader.shutdown().await;
+}
+
+#[tokio::test]
 async fn controlled_realm_starts_with_no_content_routes() {
     use subduction_core::connection::test_utils::ChannelTransport;
     let (writer, mut host) = (Site::open(&[162]).await, Site::open(&[163]).await);
@@ -311,21 +374,20 @@ async fn controlled_realm_starts_with_no_content_routes() {
     );
     exhausted.wait_for(|blocked| *blocked).await.unwrap();
     assert!(!host.reads(descriptor, "before").await);
-    assert!(host.nodes[0].select_replication(&incoming, &[]).await);
+    let routes = || host.hive.object_routes(host.who[0], writer.id(0));
+    until("exhausted history parks pulls", async || {
+        routes().is_empty()
+    })
+    .await;
+    // No new session or selection: replacing the budget alone rearms the descriptor.
     let raised = host.nodes[0]
         .replication_budget(&[descriptor, note], 4_194_304)
         .await;
     assert!(!*raised.borrow());
-    assert!(
-        host.nodes[0]
-            .select_replication(&incoming, &[descriptor])
-            .await
-    );
     until("bootstrap descriptor", async || {
         host.reads(descriptor, "before").await
     })
     .await;
-    let routes = || host.hive.object_routes(host.who[0], writer.id(0));
     assert_eq!(
         routes(),
         [big_automata_rpc_core::ObjKey::new(

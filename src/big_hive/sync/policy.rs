@@ -133,7 +133,7 @@ where
             && !self
                 .docs
                 .document_of(tree)
-                .is_some_and(|doc| self.selection.permits(peer, doc.into()))
+                .is_some_and(|doc| self.selection.serves(peer, doc.into()))
         {
             None
         } else {

@@ -631,8 +631,27 @@ impl<D: SqliteDb> Drivers<D> {
         if *current != id || !self.content.selection.restricted() {
             return false;
         }
-        let old = self.content.selection.replace(peer, docs.clone());
-        if old != docs {
+        self.route_selection(peer, driver, Some(docs)).await;
+        true
+    }
+
+    /// The realm's budget can close or reopen without any session change. Reconcile
+    /// against the latest state, never a queued snapshot of an old session's grants.
+    pub(super) async fn budget_changed(&self) {
+        for (key, links) in &self.peers {
+            if let Some((_, driver)) = &links.driver {
+                self.route_selection(PeerId::new(*key), driver, None).await;
+            }
+        }
+    }
+
+    async fn route_selection(
+        &self,
+        peer: PeerId,
+        driver: &PeerDriver<Rpc>,
+        selection: Option<BTreeSet<[u8; 32]>>,
+    ) {
+        if let Some((old, docs)) = self.content.selection.route(peer, selection) {
             driver
                 .update_routes(RouteUpdate {
                     added_objects: docs.difference(&old).map(|doc| ObjKey::new(doc)).collect(),
@@ -641,7 +660,6 @@ impl<D: SqliteDb> Drivers<D> {
                 })
                 .await;
         }
-        true
     }
 
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
@@ -669,7 +687,7 @@ impl<D: SqliteDb> Drivers<D> {
         driver.connect(Rpc(rpc));
         // Every new connection starts closed, including a surviving link promoted after loss.
         if content.selection.restricted() {
-            content.selection.replace(peer, BTreeSet::new());
+            content.selection.clear(peer);
             return driver;
         }
         let mut added_parts = vec![content.ours.clone()];
@@ -770,7 +788,7 @@ impl<D: SqliteDb> Drivers<D> {
         }
         if let Some((_, driver)) = ended {
             if self.content.selection.restricted() {
-                self.content.selection.replace(peer, BTreeSet::new());
+                self.content.selection.clear(peer);
             }
             driver.disconnect();
         }

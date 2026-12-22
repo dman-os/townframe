@@ -1,5 +1,6 @@
 //! Optional deny-by-default restriction on one serving individual's content path.
-//! The pump changes the set after checking the current session. Keyline still applies.
+//! Live session selections authorize serving. Only their funded subset drives pulls.
+//! Neither set confers standing: Keyline still checks both principals on each request.
 use crate::sedimentree::Error;
 use keyhive_crypto::identifier::Identifier;
 use sedimentree_core::id::SedimentreeId;
@@ -15,7 +16,8 @@ use tokio::sync::watch;
 type Documents = BTreeSet<[u8; 32]>;
 #[derive(Default)]
 struct State {
-    peers: BTreeMap<[u8; 32], Arc<Documents>>,
+    serving: BTreeMap<[u8; 32], Arc<Documents>>,
+    pulls: BTreeMap<[u8; 32], Arc<Documents>>,
     budget: Option<Arc<Budget>>,
     active: std::sync::Weak<Permit>,
 }
@@ -57,6 +59,7 @@ impl Budget {
 }
 struct Gate {
     state: Mutex<State>,
+    changed: tokio::sync::Notify,
     /// A dropped driver may have already queued a mutation. The task, not
     /// its waiter, owns the slot until Subduction acknowledges the last write.
     pending: Mutex<Option<n0_future::task::JoinHandle<()>>>,
@@ -82,6 +85,7 @@ impl Selection {
             self.0
                 .set(Gate {
                     state: Mutex::default(),
+                    changed: Default::default(),
                     pending: Default::default(),
                     slot: Arc::new(Semaphore::new(1))
                 })
@@ -95,22 +99,63 @@ impl Selection {
     pub(crate) fn restricted(&self) -> bool {
         self.0.get().is_some()
     }
-    pub(crate) fn replace(&self, peer: PeerId, docs: Documents) -> Documents {
+
+    /// The driver is being discarded. A replacement inherits neither permission.
+    pub(crate) fn clear(&self, peer: PeerId) {
         let mut state = self.0.get().expect("controlled mode").state.lock().unwrap();
-        let map = &mut state.peers;
-        if map
-            .get(peer.as_bytes())
-            .is_some_and(|previous| **previous == docs)
+        state.serving.remove(peer.as_bytes());
+        state.pulls.remove(peer.as_bytes());
+    }
+
+    /// Install a new selection (or keep the current one for a budget change)
+    /// and retire obsolete pull permits under the same lock as writer admission.
+    /// The pump applies the returned delta to the driver. Never infer serving
+    /// permission from a budget: it can include another peer's bootstrap descriptor.
+    pub(crate) fn route(
+        &self,
+        peer: PeerId,
+        selection: Option<Documents>,
+    ) -> Option<(Arc<Documents>, Arc<Documents>)> {
+        let mut state = self.0.get().expect("controlled mode").state.lock().unwrap();
+        let key = peer.as_bytes();
+        if let Some(docs) = selection {
+            if docs.is_empty() {
+                state.serving.remove(key);
+            } else {
+                state.serving.insert(*key, Arc::new(docs));
+            }
+        }
+        let next = match (state.serving.get(key), &state.budget) {
+            (Some(docs), Some(budget)) if !*budget.blocked.borrow() => {
+                let funded = |doc: &[u8; 32]| budget.trees.contains(&SedimentreeId::new(*doc));
+                if docs.iter().all(funded) {
+                    Arc::clone(docs)
+                } else {
+                    Arc::new(docs.iter().copied().filter(funded).collect())
+                }
+            }
+            _ => return state.pulls.remove(key).map(|old| (old, Arc::default())),
+        };
+        if state
+            .pulls
+            .get(key)
+            .map_or(next.is_empty(), |old| old == &next)
         {
-            return docs;
+            return None;
         }
-        if docs.is_empty() {
-            map.remove(peer.as_bytes())
+        let old = if next.is_empty() {
+            state.pulls.remove(key)
         } else {
-            map.insert(*peer.as_bytes(), Arc::new(docs))
+            state.pulls.insert(*key, Arc::clone(&next))
+        };
+        Some((old.unwrap_or_default(), next))
+    }
+
+    pub(crate) async fn budget_changed(&self) {
+        match self.0.get() {
+            Some(gate) => gate.changed.notified().await,
+            None => std::future::pending().await,
         }
-        .map(Arc::unwrap_or_clone)
-        .unwrap_or_default()
     }
     #[cfg(test)]
     pub(crate) fn selected(&self, peer: PeerId) -> Documents {
@@ -120,17 +165,17 @@ impl Selection {
             .state
             .lock()
             .unwrap()
-            .peers
+            .pulls
             .get(peer.as_bytes())
             .map(|docs| (**docs).clone())
             .unwrap_or_default()
     }
-    pub(crate) fn permits(&self, peer: Identifier, doc: Identifier) -> bool {
+    pub(crate) fn serves(&self, peer: Identifier, doc: Identifier) -> bool {
         self.0.get().is_none_or(|gate| {
             gate.state
                 .lock()
                 .unwrap()
-                .peers
+                .serving
                 .get(&peer.to_bytes())
                 .is_some_and(|docs| docs.contains(&doc.to_bytes()))
         })
@@ -141,14 +186,16 @@ impl Selection {
         trees: BTreeSet<SedimentreeId>,
         bytes: u64,
     ) -> watch::Receiver<bool> {
-        let (blocked, rx) = watch::channel(false);
+        let gate = self.0.get().expect("controlled mode");
+        // Retire the old permit immediately, but do not admit pulls against
+        // the replacement until the retained history has been counted.
         let budget = Arc::new(Budget {
             trees,
             bytes,
-            blocked,
+            blocked: watch::Sender::new(true),
         });
         {
-            let mut state = self.0.get().expect("controlled mode").state.lock().unwrap();
+            let mut state = gate.state.lock().unwrap();
             if let Some(current) = &state.budget
                 && current.trees == budget.trees
                 && current.bytes == bytes
@@ -158,12 +205,14 @@ impl Selection {
             state.budget = Some(Arc::clone(&budget));
         }
         // A new pin reservation can reduce headroom even without a history write.
-        let tx = db.begin_read().await.unwrap();
-        if !budget.fits(&tx).await.unwrap() {
-            budget.blocked.send_replace(true);
+        if bytes > 0 {
+            let tx = db.begin_read().await.unwrap();
+            let fits = budget.fits(&tx).await.unwrap();
+            D::end_read(tx).await.unwrap();
+            budget.blocked.send_replace(!fits);
         }
-        D::end_read(tx).await.unwrap();
-        rx
+        gate.changed.notify_one();
+        budget.blocked.subscribe()
     }
     pub(crate) async fn drain(&self) {
         if let Some(gate) = self.0.get() {
@@ -186,7 +235,7 @@ impl Selection {
             .state
             .lock()
             .unwrap()
-            .peers
+            .pulls
             .get(peer.as_bytes())
             .cloned()
             .ok_or(Error::Admission)?;
@@ -196,7 +245,7 @@ impl Selection {
             let mut state = gate.state.lock().unwrap();
             if !route.contains(tree.as_bytes())
                 || !state
-                    .peers
+                    .pulls
                     .get(peer.as_bytes())
                     .is_some_and(|current| Arc::ptr_eq(current, &route))
             {
@@ -268,7 +317,7 @@ impl Selection {
         if pull.tree != tree
             || !state.active.ptr_eq(&lease)
             || !state
-                .peers
+                .pulls
                 .get(pull.peer.as_bytes())
                 .is_some_and(|route| Arc::ptr_eq(route, &pull.route))
             || !state
@@ -280,6 +329,7 @@ impl Selection {
         }
         if !accepted {
             budget.blocked.send_replace(true);
+            gate.changed.notify_one();
             return Err(Error::Admission);
         }
         Ok(())
