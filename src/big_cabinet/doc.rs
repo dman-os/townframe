@@ -806,24 +806,11 @@ pub async fn prepare(config: DocsConfig) -> Result<(DocsRepo, StopToken), DocsEr
                 AuthorityServiceError::UnrecognizedActor,
             ))
         })?;
-    let core = |tag: &str| {
-        config
-            .schema_repo
-            .resolve_for_read(tag)
-            .expect("SchemaRepo always registers the core datums")
-    };
-    let (dmeta, branch) = (core(Dmeta::ID), core(BranchPath::ID));
     let (service_stop, service_spawner) = StopToken::new();
     let service = Arc::new(DocsService {
         hive: config.hive,
         acting: config.acting,
-        codec: Arc::new(Codec {
-            schema_repo: config.schema_repo,
-            raw: CompiledSchema::compile(serde_json::json!({})).expect("the empty schema compiles"),
-            dmeta: DmetaSchema::new(dmeta.compiled().clone())
-                .expect("dmeta's member declarations compile on their own"),
-            branch,
-        }),
+        codec: Arc::new(Codec::new(config.schema_repo)),
         capabilities: DomainCapabilities::new(
             config.authority.clone(),
             config.namespace,

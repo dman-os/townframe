@@ -40,6 +40,42 @@ async fn power(hive: &Hive, realm: &Realm, node: GroupKey) -> Option<Power> {
         .await
 }
 
+async fn entry(open: &OpenDrawer, proxy: GroupKey) -> serde_json::Value {
+    use crate::doc::ClaimHistoryResult;
+    use crate::doc::HistoryBudget;
+    use crate::doc::reconstruct_current_claims;
+    use crate::keyline_drawers::invites::doc_ops::read_datum;
+    use crate::keyline_drawers::invites::doc_ops::read_hydrated;
+    use big_cabinet_core::anchoring::DrawerMember;
+    let signer = open.acting().device;
+    let member = read_hydrated(open.hive(), &open.descriptor().member_list, move |doc| {
+        let key = big_cabinet_core::DatumKey::from_text(
+            "org.example.daybook.drawer.member",
+            proxy.to_string(),
+        )
+        .unwrap();
+        let verdict = crate::doc::gate::Gate::new(doc, &doc.get_heads()).verify(&key);
+        assert!(
+            matches!(verdict, crate::doc::gate::Verdict::Accepted { .. }),
+            "{verdict:?}"
+        );
+        let claims =
+            reconstruct_current_claims(doc, &key, &doc.get_heads(), HistoryBudget::default())
+                .unwrap();
+        assert_eq!(claims.len(), 1);
+        let ClaimHistoryResult::Accepted(claim) = &claims[0].result else {
+            panic!("expected a valid signature")
+        };
+        assert_eq!(claim.actor_public_key.as_bytes(), &signer.to_bytes());
+        read_datum::<DrawerMember>(doc, &proxy.to_string())
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .expect("proxy is recorded");
+    serde_json::to_value(member).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_descriptor_reads_back_and_resolves_the_roles() {
     let (hive, who) = people(1).await;
@@ -158,6 +194,61 @@ async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty
     hive.shutdown().await;
 }
 
+#[test]
+fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
+    use crate::keyline_drawers::invites::doc_ops::read_datum;
+    use crate::keyline_drawers::invites::doc_ops::stage_datum;
+    use crate::keyline_drawers::invites::doc_ops::write_datum;
+    use big_cabinet_core::anchoring::DrawerMember;
+    let proxy = GroupKey([7; 32]).to_string();
+    let original: DrawerMember = serde_json::from_value(serde_json::json!({
+        "role": "memberRead", "identity": null, "removedAt": null,
+        "profile": format!("dtxt:datum:{}/org.example.daybook.profile/main", big_cabinet_core::DocId::new([8; 32])),
+        "futureField": true
+    })).unwrap();
+    let mut removal = stage_datum(&proxy, &original).unwrap();
+    let mut level = removal.fork();
+    for (doc, change) in [
+        (&mut removal, Change::Remove(MemberRole::MemberRead)),
+        (&mut level, Change::Level(MemberRole::MemberEdit)),
+    ] {
+        let record = change.apply(Some(original.clone()));
+        let mut tx = doc.transaction();
+        write_datum(&mut tx, &proxy, &record).unwrap();
+        tx.commit();
+    }
+    removal.merge(&mut level).unwrap();
+    let merged = read_datum::<DrawerMember>(&removal, &proxy)
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged.role, MemberRole::MemberEdit);
+    assert!(merged.removed_at.is_some());
+    assert_eq!(merged.profile, original.profile);
+    assert_eq!(merged.extra, original.extra);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_list_is_readable_by_relays_but_writable_only_by_managers() {
+    let (hive, who) = people(4).await;
+    let (reference, _, open) = drawer(&hive, who[0]).await;
+    let value = serde_json::to_value(open.descriptor()).unwrap();
+    let list: big_cabinet_core::DocId = serde_json::from_value(value["memberList"].clone())
+        .expect("the descriptor names the member list");
+    let list = Identifier::from(crate::hive::document_id(&list).unwrap());
+    assert_eq!(entry(&open, open.acting().group).await["role"], "owner");
+    let (_, relay) = invitee(&hive, who[1], reference.drawer).await;
+    let (_, manager) = invitee(&hive, who[2], reference.drawer).await;
+    let (_, editor) = invitee(&hive, who[3], reference.drawer).await;
+    open.add_relay(relay).await.unwrap();
+    open.add_member_manager(manager).await.unwrap();
+    open.add_member(editor, Level::Edit).await.unwrap();
+    assert_eq!(hive.agent_access_on(relay, list).await, Some(Power::Read));
+    assert_eq!(hive.agent_access_on(editor, list).await, Some(Power::Read));
+    assert_eq!(hive.agent_access_on(manager, list).await, Some(Power::Edit));
+    drop(open);
+    hive.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it() {
     let (hive, who) = people(3).await;
@@ -165,8 +256,19 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
     let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
     let (bob, bob_group) = invitee(&hive, who[2], reference.drawer).await;
     let drawer_node = reference.drawer.node();
+    // Pause one enrollment after its checks. The other commits and is then
+    // revoked before this old attempt gets to write the grant and its record.
+    let pending = open.relay_grant(relay_group).await.unwrap().unwrap();
     open.add_relay(relay_group).await.unwrap();
     assert_eq!(power(&hive, &relay, drawer_node).await, Some(Power::Relay));
+    let version = hive.certificate_version().await;
+    open.add_relay(relay_group)
+        .await
+        .expect("idempotent replay");
+    assert_eq!(hive.certificate_version().await, version);
+    let seat = entry(&open, relay.group).await;
+    assert_eq!(seat["role"], "relay");
+    assert!(seat["removedAt"].is_null());
     // only an owner administers Relays
     open.add_member_manager(bob_group).await.unwrap();
     let as_bob = OpenDrawer::open(&hive, bob, reference.clone())
@@ -180,6 +282,17 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
     ));
     open.remove_relay(relay_group).await.unwrap();
     assert_eq!(power(&hive, &relay, drawer_node).await, None);
+    let removed = entry(&open, relay.group).await;
+    assert_eq!(removed["role"], "relay");
+    assert!(!removed["removedAt"].is_null());
+    assert!(matches!(
+        open.commit_change(pending, relay_group, Change::Grant(MemberRole::Relay))
+            .await,
+        Err(DrawerError::Plan(PlanError::Membership { .. }))
+    ));
+    assert!(open.add_relay(relay_group).await.is_err());
+    assert_eq!(power(&hive, &relay, drawer_node).await, None);
+    assert_eq!(entry(&open, relay.group).await, removed);
     drop((open, as_bob));
     hive.shutdown().await;
 }
@@ -237,8 +350,21 @@ async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite
         .await
         .unwrap();
     assert!(power(&hive, &carol, drawer_node).await >= Some(Power::Edit));
+    let updated = entry(&as_manager, carol.group).await;
+    assert_eq!(updated["role"], "memberEdit");
+    assert!(updated.get("membership").is_none());
     as_manager.remove_member(carol_group).await.unwrap();
     assert_eq!(power(&hive, &carol, drawer_node).await, None);
+    let removed = entry(&as_manager, carol.group).await;
+    assert_eq!(removed["role"], "memberEdit");
+    assert!(!removed["removedAt"].is_null());
+    as_manager
+        .add_member(carol_group, Level::Read)
+        .await
+        .unwrap();
+    let readmitted = entry(&as_manager, carol.group).await;
+    assert_eq!(readmitted["role"], "memberRead");
+    assert!(readmitted["removedAt"].is_null());
     assert!(power(&hive, &bob, drawer_node).await >= Some(Power::Edit));
     drop((open, as_manager, as_bob, as_carol));
     hive.shutdown().await;
@@ -366,6 +492,23 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         .role(&RoleKind::MemberManagers)
         .unwrap();
     assert_eq!(power(&hive, &frank, new_managers).await, None);
+    let list =
+        Identifier::from(crate::hive::document_id(&rotated.descriptor().member_list).unwrap());
+    assert_eq!(hive.agent_access_on(frank_group, list).await, None);
+    assert_eq!(
+        hive.agent_access_on(alice_group, list).await,
+        Some(Power::Edit)
+    );
+    let former = entry(&rotated, frank.group).await;
+    assert_eq!(former["role"], "memberManager");
+    assert!(!former["removedAt"].is_null());
+    let survivor = OpenDrawer::open(&hive, alice, reference.clone())
+        .await
+        .unwrap();
+    survivor.set_level(bob_group, Level::Read).await.unwrap();
+    assert_eq!(entry(&survivor, bob.group).await["role"], "memberRead");
+    survivor.set_level(bob_group, Level::Edit).await.unwrap();
+    drop(survivor);
     // the ex-manager reads no metadata any more, so cannot even open the drawer
     assert!(
         OpenDrawer::open(&hive, frank, reference.clone())
@@ -410,10 +553,9 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
         node: future_node,
         extra: Default::default(),
     });
-    writer
-        .commit_rewriting(Some(batch), before.clone())
-        .await
-        .unwrap();
+    let mut plan = Plan::new(&hive);
+    plan.memberships(owner.steward, batch);
+    writer.commit_rewriting(plan, before.clone()).await.unwrap();
     let mut current = OpenDrawer::open(&hive, owner, reference.clone())
         .await
         .unwrap();
@@ -443,6 +585,7 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
         power(&hive, &manager, manager_meta).await,
         Some(Power::Edit)
     );
+    assert!(entry(&reopened, manager.group).await["removedAt"].is_null());
     drop((writer, current, stale, reopened));
     hive.shutdown().await;
 }

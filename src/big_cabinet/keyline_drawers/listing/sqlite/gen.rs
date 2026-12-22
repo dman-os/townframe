@@ -5,227 +5,37 @@ use crate::sqlite_rs_alias::SqlResult;
 pub const MIGRATION_TABLE: &str = "_big_cabinet_keyline_drawers_listing_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
-    Migration {
-        version: 1,
-        name: "001_listing.sql",
-        sql: include_str!("migrations/001_listing.sql"),
-    },
-    Migration {
-        version: 2,
-        name: "002_known.sql",
-        sql: include_str!("migrations/002_known.sql"),
-    },
-    Migration {
-        version: 3,
-        name: "003_entry_doc_id.sql",
-        sql: include_str!("migrations/003_entry_doc_id.sql"),
-    },
-    Migration {
-        version: 4,
-        name: "004_realms.sql",
-        sql: include_str!("migrations/004_realms.sql"),
-    },
-    Migration {
-        version: 5,
-        name: "005_drop_known.sql",
-        sql: include_str!("migrations/005_drop_known.sql"),
-    },
-    Migration {
-        version: 6,
-        name: "006_inventories.sql",
-        sql: include_str!("migrations/006_inventories.sql"),
-    },
-    Migration {
-        version: 7,
-        name: "007_invites.sql",
-        sql: include_str!("migrations/007_invites.sql"),
-    },
-    Migration {
-        version: 8,
-        name: "008_rejudge_inclusions.sql",
-        sql: include_str!("migrations/008_rejudge_inclusions.sql"),
-    },
-    Migration {
-        version: 9,
-        name: "009_curator_supplies.sql",
-        sql: include_str!("migrations/009_curator_supplies.sql"),
-    },
-    Migration {
-        version: 10,
-        name: "010_unbound_destinations.sql",
-        sql: include_str!("migrations/010_unbound_destinations.sql"),
-    },
-    Migration {
-        version: 11,
-        name: "011_anchoring.sql",
-        sql: include_str!("migrations/011_anchoring.sql"),
-    },
-    Migration {
-        version: 12,
-        name: "012_anchor_contacts.sql",
-        sql: include_str!("migrations/012_anchor_contacts.sql"),
-    },
+    Migration { version: 1, name: "001_listing.sql", sql: include_str!("migrations/001_listing.sql") },
+    Migration { version: 2, name: "002_known.sql", sql: include_str!("migrations/002_known.sql") },
+    Migration { version: 3, name: "003_entry_doc_id.sql", sql: include_str!("migrations/003_entry_doc_id.sql") },
+    Migration { version: 4, name: "004_realms.sql", sql: include_str!("migrations/004_realms.sql") },
+    Migration { version: 5, name: "005_drop_known.sql", sql: include_str!("migrations/005_drop_known.sql") },
+    Migration { version: 6, name: "006_inventories.sql", sql: include_str!("migrations/006_inventories.sql") },
+    Migration { version: 7, name: "007_invites.sql", sql: include_str!("migrations/007_invites.sql") },
+    Migration { version: 8, name: "008_rejudge_inclusions.sql", sql: include_str!("migrations/008_rejudge_inclusions.sql") },
+    Migration { version: 9, name: "009_curator_supplies.sql", sql: include_str!("migrations/009_curator_supplies.sql") },
+    Migration { version: 10, name: "010_unbound_destinations.sql", sql: include_str!("migrations/010_unbound_destinations.sql") },
+    Migration { version: 11, name: "011_anchoring.sql", sql: include_str!("migrations/011_anchoring.sql") },
+    Migration { version: 12, name: "012_anchor_contacts.sql", sql: include_str!("migrations/012_anchor_contacts.sql") },
+    Migration { version: 13, name: "013_private_agreements.sql", sql: include_str!("migrations/013_private_agreements.sql") },
 ];
 
-pub const ANCHOR_ALLOWANCE_SQL: &str = include_str!("queries/anchor_allowance.sql");
-pub async fn anchor_allowance(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    id: Vec<u8>,
-) -> SqlResult<Option<String>> {
-    let set = db
-        .query(
-            ANCHOR_ALLOWANCE_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(id)],
-        )
-        .await?;
-    set.optional()
-}
-
-pub const ANCHOR_BINDING_SQL: &str = include_str!("queries/anchor_binding.sql");
-pub async fn anchor_binding(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    host: Vec<u8>,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-) -> SqlResult<Option<String>> {
-    let set = db
-        .query(
-            ANCHOR_BINDING_SQL,
-            &[
-                crate::sqlite_rs_alias::IntoValue::into_value(host),
-                crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-                crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            ],
-        )
-        .await?;
-    set.optional()
-}
-
 #[derive(Clone, Debug, PartialEq)]
-pub struct AnchorCapacityRow {
-    pub slots: i64,
-    pub bytes: i64,
-    pub objects: i64,
-    pub concurrent: i64,
+pub struct AnchorPublicationRow {
+    pub device: Vec<u8>,
+    pub service: Vec<u8>,
 }
-impl crate::sqlite_rs_alias::FromRow for AnchorCapacityRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(AnchorCapacityRow {
-            slots: row.get::<i64>("slots")?,
-            bytes: row.get::<i64>("bytes")?,
-            objects: row.get::<i64>("objects")?,
-            concurrent: row.get::<i64>("concurrent")?,
-        })
-    }
-}
-
-pub const ANCHOR_CAPACITY_SQL: &str = include_str!("queries/anchor_capacity.sql");
-pub async fn anchor_capacity(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    allowance: Vec<u8>,
-) -> SqlResult<AnchorCapacityRow> {
-    let set = db
-        .query(
-            ANCHOR_CAPACITY_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(allowance)],
-        )
-        .await?;
-    set.one()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AnchorContactsRow {
-    pub intent: String,
-    pub binding: String,
-}
-impl crate::sqlite_rs_alias::FromRow for AnchorContactsRow {
+impl crate::sqlite_rs_alias::FromRow for AnchorPublicationRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(AnchorContactsRow {
-            intent: row.get::<String>("intent")?,
-            binding: row.get::<String>("binding")?,
-        })
+        Ok(AnchorPublicationRow { device: row.get::<Vec<u8>>("device")?, service: row.get::<Vec<u8>>("service")? })
     }
 }
 
-pub const ANCHOR_CONTACTS_SQL: &str = include_str!("queries/anchor_contacts.sql");
-pub async fn anchor_contacts(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    now: i64,
-) -> SqlResult<Vec<AnchorContactsRow>> {
-    let set = db
-        .query(
-            ANCHOR_CONTACTS_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(now)],
-        )
-        .await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AnchorEnrollmentRow {
-    pub id: Vec<u8>,
-    pub request: String,
-    pub realm: Vec<u8>,
-    pub phase: String,
-    pub version: i64,
-    pub deadline: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for AnchorEnrollmentRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(6)?;
-        Ok(AnchorEnrollmentRow {
-            id: row.get::<Vec<u8>>("id")?,
-            request: row.get::<String>("request")?,
-            realm: row.get::<Vec<u8>>("realm")?,
-            phase: row.get::<String>("phase")?,
-            version: row.get::<i64>("version")?,
-            deadline: row.get::<i64>("deadline")?,
-        })
-    }
-}
-
-pub const ANCHOR_ENROLLMENT_SQL: &str = include_str!("queries/anchor_enrollment.sql");
-pub async fn anchor_enrollment(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    id: Vec<u8>,
-) -> SqlResult<Option<AnchorEnrollmentRow>> {
-    let set = db
-        .query(
-            ANCHOR_ENROLLMENT_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(id)],
-        )
-        .await?;
+pub const ANCHOR_PUBLICATION_SQL: &str = include_str!("queries/anchor_publication.sql");
+pub async fn anchor_publication(db: &impl crate::sqlite_rs_alias::QueryExecutor, realm: Vec<u8>) -> SqlResult<Option<AnchorPublicationRow>> {
+    let set = db.query(ANCHOR_PUBLICATION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await?;
     set.optional()
-}
-
-pub const ANCHOR_INTENT_SQL: &str = include_str!("queries/anchor_intent.sql");
-pub async fn anchor_intent(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    host: Vec<u8>,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-) -> SqlResult<Option<String>> {
-    let set = db
-        .query(
-            ANCHOR_INTENT_SQL,
-            &[
-                crate::sqlite_rs_alias::IntoValue::into_value(host),
-                crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-                crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            ],
-        )
-        .await?;
-    set.optional()
-}
-
-pub const ANCHOR_INTENTS_SQL: &str = include_str!("queries/anchor_intents.sql");
-pub async fn anchor_intents(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<String>> {
-    let set = db.query(ANCHOR_INTENTS_SQL, &[]).await?;
-    set.all()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,90 +51,24 @@ pub struct AnchorRealmRow {
 impl crate::sqlite_rs_alias::FromRow for AnchorRealmRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(7)?;
-        Ok(AnchorRealmRow {
-            realm: row.get::<Vec<u8>>("realm")?,
-            descriptor: row.get::<Vec<u8>>("descriptor")?,
-            proxy: row.get::<Option<Vec<u8>>>("proxy")?,
-            steward: row.get::<Option<Vec<u8>>>("steward")?,
-            device: row.get::<Option<Vec<u8>>>("device")?,
-            service: row.get::<Option<Vec<u8>>>("service")?,
-            proof: row.get::<Option<String>>("proof")?,
-        })
+        Ok(AnchorRealmRow { realm: row.get::<Vec<u8>>("realm")?, descriptor: row.get::<Vec<u8>>("descriptor")?, proxy: row.get::<Option<Vec<u8>>>("proxy")?, steward: row.get::<Option<Vec<u8>>>("steward")?, device: row.get::<Option<Vec<u8>>>("device")?, service: row.get::<Option<Vec<u8>>>("service")?, proof: row.get::<Option<String>>("proof")? })
     }
 }
 
 pub const ANCHOR_REALM_SQL: &str = include_str!("queries/anchor_realm.sql");
-pub async fn anchor_realm(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    drawer: Vec<u8>,
-) -> SqlResult<Option<AnchorRealmRow>> {
-    let set = db
-        .query(
-            ANCHOR_REALM_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-        )
-        .await?;
+pub async fn anchor_realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Option<AnchorRealmRow>> {
+    let set = db.query(ANCHOR_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.optional()
-}
-
-pub const ANCHOR_RETRY_SQL: &str = include_str!("queries/anchor_retry.sql");
-pub async fn anchor_retry(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-) -> SqlResult<Option<Vec<u8>>> {
-    let set = db
-        .query(
-            ANCHOR_RETRY_SQL,
-            &[
-                crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-                crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            ],
-        )
-        .await?;
-    set.optional()
-}
-
-pub const ANCHOR_SERVICE_DEADLINE_SQL: &str = include_str!("queries/anchor_service_deadline.sql");
-pub async fn anchor_service_deadline(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    expires_at_ms: i64,
-    realm: Vec<u8>,
-) -> SqlResult<i64> {
-    let set = db
-        .query(
-            ANCHOR_SERVICE_DEADLINE_SQL,
-            &[
-                crate::sqlite_rs_alias::IntoValue::into_value(expires_at_ms),
-                crate::sqlite_rs_alias::IntoValue::into_value(realm),
-            ],
-        )
-        .await?;
-    set.one()
 }
 
 pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");
-pub async fn clear_inventories(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        CLEAR_INVENTORIES_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-    )
-    .await
+pub async fn clear_inventories(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(CLEAR_INVENTORIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const CLEAR_NODES_SQL: &str = include_str!("queries/clear_nodes.sql");
-pub async fn clear_nodes(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        CLEAR_NODES_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-    )
-    .await
+pub async fn clear_nodes(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(CLEAR_NODES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,90 +85,39 @@ pub struct DefaultRealmsRow {
 impl crate::sqlite_rs_alias::FromRow for DefaultRealmsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(8)?;
-        Ok(DefaultRealmsRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            steward: row.get::<Vec<u8>>("steward")?,
-            device: row.get::<Vec<u8>>("device")?,
-            descriptor: row.get::<Vec<u8>>("descriptor")?,
-            realm_default: row.get::<bool>("realm_default")?,
-            standing: row.get::<String>("standing")?,
-            lapsed_at: row.get::<Option<i64>>("lapsed_at")?,
-        })
+        Ok(DefaultRealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
 pub const DEFAULT_REALMS_SQL: &str = include_str!("queries/default_realms.sql");
-pub async fn default_realms(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<DefaultRealmsRow>> {
+pub async fn default_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<DefaultRealmsRow>> {
     let set = db.query(DEFAULT_REALMS_SQL, &[]).await?;
     set.all()
 }
 
 pub const DELETE_INVITE_INDIVIDUAL_SQL: &str = include_str!("queries/delete_invite_individual.sql");
-pub async fn delete_invite_individual(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    individual: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        DELETE_INVITE_INDIVIDUAL_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(individual)],
-    )
-    .await
+pub async fn delete_invite_individual(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_INVITE_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await
 }
 
 pub const DELETE_REALM_SQL: &str = include_str!("queries/delete_realm.sql");
-pub async fn delete_realm(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        DELETE_REALM_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-    )
-    .await
+pub async fn delete_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const DELETE_UNBOUND_REALM_SQL: &str = include_str!("queries/delete_unbound_realm.sql");
-pub async fn delete_unbound_realm(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    group_id: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        DELETE_UNBOUND_REALM_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(group_id)],
-    )
-    .await
+pub async fn delete_unbound_realm(db: &impl crate::sqlite_rs_alias::Executor, group_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_UNBOUND_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(group_id)]).await
 }
 
 pub const DISMISS_LAPSED_SQL: &str = include_str!("queries/dismiss_lapsed.sql");
-pub async fn dismiss_lapsed(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-    doc: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        DISMISS_LAPSED_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(doc),
-        ],
-    )
-    .await
+pub async fn dismiss_lapsed(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DISMISS_LAPSED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await
 }
 
 pub const DRAWERS_WITH_DOC_SQL: &str = include_str!("queries/drawers_with_doc.sql");
-pub async fn drawers_with_doc(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    doc: Vec<u8>,
-) -> SqlResult<Vec<Vec<u8>>> {
-    let set = db
-        .query(
-            DRAWERS_WITH_DOC_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(doc)],
-        )
-        .await?;
+pub async fn drawers_with_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(DRAWERS_WITH_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
     set.all()
 }
 
@@ -439,27 +132,13 @@ pub struct EntriesRow {
 impl crate::sqlite_rs_alias::FromRow for EntriesRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(5)?;
-        Ok(EntriesRow {
-            doc: row.get::<Vec<u8>>("doc")?,
-            kind: row.get::<String>("kind")?,
-            state: row.get::<String>("state")?,
-            signer: row.get::<Vec<u8>>("signer")?,
-            lapsed_at: row.get::<Option<i64>>("lapsed_at")?,
-        })
+        Ok(EntriesRow { doc: row.get::<Vec<u8>>("doc")?, kind: row.get::<String>("kind")?, state: row.get::<String>("state")?, signer: row.get::<Vec<u8>>("signer")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
 pub const ENTRIES_SQL: &str = include_str!("queries/entries.sql");
-pub async fn entries(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    drawer: Vec<u8>,
-) -> SqlResult<Vec<EntriesRow>> {
-    let set = db
-        .query(
-            ENTRIES_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-        )
-        .await?;
+pub async fn entries(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Vec<EntriesRow>> {
+    let set = db.query(ENTRIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.all()
 }
 
@@ -473,100 +152,29 @@ pub struct EntryRow {
 impl crate::sqlite_rs_alias::FromRow for EntryRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(4)?;
-        Ok(EntryRow {
-            kind: row.get::<String>("kind")?,
-            state: row.get::<String>("state")?,
-            signer: row.get::<Vec<u8>>("signer")?,
-            lapsed_at: row.get::<Option<i64>>("lapsed_at")?,
-        })
+        Ok(EntryRow { kind: row.get::<String>("kind")?, state: row.get::<String>("state")?, signer: row.get::<Vec<u8>>("signer")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
 pub const ENTRY_SQL: &str = include_str!("queries/entry.sql");
-pub async fn entry(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    drawer: Vec<u8>,
-    doc: Vec<u8>,
-) -> SqlResult<Option<EntryRow>> {
-    let set = db
-        .query(
-            ENTRY_SQL,
-            &[
-                crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-                crate::sqlite_rs_alias::IntoValue::into_value(doc),
-            ],
-        )
-        .await?;
+pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<Option<EntryRow>> {
+    let set = db.query(ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
     set.optional()
 }
 
-pub const EXPIRE_ANCHORS_SQL: &str = include_str!("queries/expire_anchors.sql");
-pub async fn expire_anchors(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    now_ms: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        EXPIRE_ANCHORS_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(now_ms)],
-    )
-    .await
-}
-
 pub const FOUND_ANCHOR_PROXY_SQL: &str = include_str!("queries/found_anchor_proxy.sql");
-pub async fn found_anchor_proxy(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    proxy: Vec<u8>,
-    steward: Vec<u8>,
-    device: Vec<u8>,
-    realm: Vec<u8>,
-    id: Vec<u8>,
-    version: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        FOUND_ANCHOR_PROXY_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(proxy),
-            crate::sqlite_rs_alias::IntoValue::into_value(steward),
-            crate::sqlite_rs_alias::IntoValue::into_value(device),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm),
-            crate::sqlite_rs_alias::IntoValue::into_value(id),
-            crate::sqlite_rs_alias::IntoValue::into_value(version),
-        ],
-    )
-    .await
+pub async fn found_anchor_proxy(db: &impl crate::sqlite_rs_alias::Executor, proxy: Vec<u8>, steward: Vec<u8>, device: Vec<u8>, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FOUND_ANCHOR_PROXY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(proxy), crate::sqlite_rs_alias::IntoValue::into_value(steward), crate::sqlite_rs_alias::IntoValue::into_value(device), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
 }
 
 pub const FOUND_ANCHOR_SERVICE_SQL: &str = include_str!("queries/found_anchor_service.sql");
-pub async fn found_anchor_service(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    service: Vec<u8>,
-    realm: Vec<u8>,
-    id: Vec<u8>,
-    version: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        FOUND_ANCHOR_SERVICE_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(service),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm),
-            crate::sqlite_rs_alias::IntoValue::into_value(id),
-            crate::sqlite_rs_alias::IntoValue::into_value(version),
-        ],
-    )
-    .await
+pub async fn found_anchor_service(db: &impl crate::sqlite_rs_alias::Executor, service: Vec<u8>, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FOUND_ANCHOR_SERVICE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(service), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
 }
 
 pub const INVENTORY_DRAWER_SQL: &str = include_str!("queries/inventory_drawer.sql");
-pub async fn inventory_drawer(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    doc: Vec<u8>,
-) -> SqlResult<Option<Vec<u8>>> {
-    let set = db
-        .query(
-            INVENTORY_DRAWER_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(doc)],
-        )
-        .await?;
+pub async fn inventory_drawer(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Option<Vec<u8>>> {
+    let set = db.query(INVENTORY_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
     set.optional()
 }
 
@@ -579,25 +187,13 @@ pub struct InviteIndividualRow {
 impl crate::sqlite_rs_alias::FromRow for InviteIndividualRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(3)?;
-        Ok(InviteIndividualRow {
-            individual: row.get::<Vec<u8>>("individual")?,
-            frozen: row.get::<bool>("frozen")?,
-            served: row.get::<bool>("served")?,
-        })
+        Ok(InviteIndividualRow { individual: row.get::<Vec<u8>>("individual")?, frozen: row.get::<bool>("frozen")?, served: row.get::<bool>("served")? })
     }
 }
 
 pub const INVITE_INDIVIDUAL_SQL: &str = include_str!("queries/invite_individual.sql");
-pub async fn invite_individual(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    individual: Vec<u8>,
-) -> SqlResult<Option<InviteIndividualRow>> {
-    let set = db
-        .query(
-            INVITE_INDIVIDUAL_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(individual)],
-        )
-        .await?;
+pub async fn invite_individual(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Option<InviteIndividualRow>> {
+    let set = db.query(INVITE_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
     set.optional()
 }
 
@@ -610,55 +206,19 @@ pub struct InviteIndividualsRow {
 impl crate::sqlite_rs_alias::FromRow for InviteIndividualsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(3)?;
-        Ok(InviteIndividualsRow {
-            individual: row.get::<Vec<u8>>("individual")?,
-            frozen: row.get::<bool>("frozen")?,
-            served: row.get::<bool>("served")?,
-        })
+        Ok(InviteIndividualsRow { individual: row.get::<Vec<u8>>("individual")?, frozen: row.get::<bool>("frozen")?, served: row.get::<bool>("served")? })
     }
 }
 
 pub const INVITE_INDIVIDUALS_SQL: &str = include_str!("queries/invite_individuals.sql");
-pub async fn invite_individuals(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<InviteIndividualsRow>> {
+pub async fn invite_individuals(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<InviteIndividualsRow>> {
     let set = db.query(INVITE_INDIVIDUALS_SQL, &[]).await?;
     set.all()
 }
 
 pub const KEEP_ANCHOR_PROOF_SQL: &str = include_str!("queries/keep_anchor_proof.sql");
-pub async fn keep_anchor_proof(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    proof: String,
-    realm: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        KEEP_ANCHOR_PROOF_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(proof),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm),
-        ],
-    )
-    .await
-}
-
-pub const LIVE_ANCHORS_SQL: &str = include_str!("queries/live_anchors.sql");
-pub async fn live_anchors(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<crate::keyline_drawers::listing::sqlite::AnchorEnrollmentRow>> {
-    let set = db.query(LIVE_ANCHORS_SQL, &[]).await?;
-    set.all_with(|row| {
-        Ok(
-            crate::keyline_drawers::listing::sqlite::AnchorEnrollmentRow {
-                id: row.get::<Vec<u8>>("id")?,
-                request: row.get::<String>("request")?,
-                realm: row.get::<Vec<u8>>("realm")?,
-                phase: row.get::<String>("phase")?,
-                version: row.get::<i64>("version")?,
-                deadline: row.get::<i64>("deadline")?,
-            },
-        )
-    })
+pub async fn keep_anchor_proof(db: &impl crate::sqlite_rs_alias::Executor, proof: String, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(KEEP_ANCHOR_PROOF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(proof), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -669,24 +229,13 @@ pub struct NodeOfRow {
 impl crate::sqlite_rs_alias::FromRow for NodeOfRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(NodeOfRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            role: row.get::<String>("role")?,
-        })
+        Ok(NodeOfRow { drawer: row.get::<Vec<u8>>("drawer")?, role: row.get::<String>("role")? })
     }
 }
 
 pub const NODE_OF_SQL: &str = include_str!("queries/node_of.sql");
-pub async fn node_of(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    node: Vec<u8>,
-) -> SqlResult<Vec<NodeOfRow>> {
-    let set = db
-        .query(
-            NODE_OF_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(node)],
-        )
-        .await?;
+pub async fn node_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, node: Vec<u8>) -> SqlResult<Vec<NodeOfRow>> {
+    let set = db.query(NODE_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(node)]).await?;
     set.all()
 }
 
@@ -698,24 +247,13 @@ pub struct NodesOfRow {
 impl crate::sqlite_rs_alias::FromRow for NodesOfRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(NodesOfRow {
-            node: row.get::<Vec<u8>>("node")?,
-            role: row.get::<String>("role")?,
-        })
+        Ok(NodesOfRow { node: row.get::<Vec<u8>>("node")?, role: row.get::<String>("role")? })
     }
 }
 
 pub const NODES_OF_SQL: &str = include_str!("queries/nodes_of.sql");
-pub async fn nodes_of(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    drawer: Vec<u8>,
-) -> SqlResult<Vec<NodesOfRow>> {
-    let set = db
-        .query(
-            NODES_OF_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-        )
-        .await?;
+pub async fn nodes_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Vec<NodesOfRow>> {
+    let set = db.query(NODES_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.all()
 }
 
@@ -725,211 +263,36 @@ pub async fn position(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlRes
     set.optional()
 }
 
-pub const PUT_ANCHOR_ALLOWANCE_SQL: &str = include_str!("queries/put_anchor_allowance.sql");
-pub async fn put_anchor_allowance(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    id: Vec<u8>,
-    principal: Vec<u8>,
-    policy: String,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_ANCHOR_ALLOWANCE_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(id),
-            crate::sqlite_rs_alias::IntoValue::into_value(principal),
-            crate::sqlite_rs_alias::IntoValue::into_value(policy),
-        ],
-    )
-    .await
-}
-
-pub const PUT_ANCHOR_BINDING_SQL: &str = include_str!("queries/put_anchor_binding.sql");
-#[allow(clippy::too_many_arguments)]
-pub async fn put_anchor_binding(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    binding: String,
-    until_ms: i64,
-    host: Vec<u8>,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-    intent: String,
-    previous: Option<String>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_ANCHOR_BINDING_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(binding),
-            crate::sqlite_rs_alias::IntoValue::into_value(until_ms),
-            crate::sqlite_rs_alias::IntoValue::into_value(host),
-            crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-            crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(intent),
-            crate::sqlite_rs_alias::IntoValue::into_value(previous),
-        ],
-    )
-    .await
-}
-
-pub const PUT_ANCHOR_INTENT_SQL: &str = include_str!("queries/put_anchor_intent.sql");
-pub async fn put_anchor_intent(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    host: Vec<u8>,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-    intent: String,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_ANCHOR_INTENT_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(host),
-            crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-            crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(intent),
-        ],
-    )
-    .await
-}
-
 pub const PUT_ENTRY_SQL: &str = include_str!("queries/put_entry.sql");
 #[allow(clippy::too_many_arguments)]
-pub async fn put_entry(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-    doc: Vec<u8>,
-    doc_id: String,
-    kind: String,
-    state: String,
-    signer: Vec<u8>,
-    lapsed_at: Option<i64>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_ENTRY_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(doc),
-            crate::sqlite_rs_alias::IntoValue::into_value(doc_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(kind),
-            crate::sqlite_rs_alias::IntoValue::into_value(state),
-            crate::sqlite_rs_alias::IntoValue::into_value(signer),
-            crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at),
-        ],
-    )
-    .await
+pub async fn put_entry(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>, doc_id: String, kind: String, state: String, signer: Vec<u8>, lapsed_at: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(signer), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at)]).await
 }
 
 pub const PUT_INVENTORY_SQL: &str = include_str!("queries/put_inventory.sql");
-pub async fn put_inventory(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    doc: Vec<u8>,
-    drawer: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_INVENTORY_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(doc),
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-        ],
-    )
-    .await
+pub async fn put_inventory(db: &impl crate::sqlite_rs_alias::Executor, doc: Vec<u8>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const PUT_INVITE_INDIVIDUAL_SQL: &str = include_str!("queries/put_invite_individual.sql");
-pub async fn put_invite_individual(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    individual: Vec<u8>,
-    frozen: bool,
-    served: bool,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_INVITE_INDIVIDUAL_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(individual),
-            crate::sqlite_rs_alias::IntoValue::into_value(frozen),
-            crate::sqlite_rs_alias::IntoValue::into_value(served),
-        ],
-    )
-    .await
+pub async fn put_invite_individual(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>, frozen: bool, served: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_INVITE_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual), crate::sqlite_rs_alias::IntoValue::into_value(frozen), crate::sqlite_rs_alias::IntoValue::into_value(served)]).await
 }
 
 pub const PUT_NODE_SQL: &str = include_str!("queries/put_node.sql");
-pub async fn put_node(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    node: Vec<u8>,
-    drawer: Vec<u8>,
-    role: String,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_NODE_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(node),
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(role),
-        ],
-    )
-    .await
+pub async fn put_node(db: &impl crate::sqlite_rs_alias::Executor, node: Vec<u8>, drawer: Vec<u8>, role: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_NODE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(node), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(role)]).await
 }
 
 pub const PUT_REALM_SQL: &str = include_str!("queries/put_realm.sql");
-pub async fn put_realm(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-    group_id: Vec<u8>,
-    steward: Vec<u8>,
-    device: Vec<u8>,
-    descriptor: Vec<u8>,
-    realm_default: bool,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_REALM_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(group_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(steward),
-            crate::sqlite_rs_alias::IntoValue::into_value(device),
-            crate::sqlite_rs_alias::IntoValue::into_value(descriptor),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm_default),
-        ],
-    )
-    .await
+pub async fn put_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, group_id: Vec<u8>, steward: Vec<u8>, device: Vec<u8>, descriptor: Vec<u8>, realm_default: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(group_id), crate::sqlite_rs_alias::IntoValue::into_value(steward), crate::sqlite_rs_alias::IntoValue::into_value(device), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm_default)]).await
 }
 
 pub const PUT_UNBOUND_REALM_SQL: &str = include_str!("queries/put_unbound_realm.sql");
 #[allow(clippy::too_many_arguments)]
-pub async fn put_unbound_realm(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    group_id: Vec<u8>,
-    steward: Vec<u8>,
-    device: Vec<u8>,
-    invite_drawer: Vec<u8>,
-    invite_realm: Vec<u8>,
-    bid_doc: Vec<u8>,
-    bid_addresses: String,
-    collect_card: String,
-    bid_device: Option<Vec<u8>>,
-    bid_node_card: String,
-    expires_at_ms: Option<i64>,
-    nonce: Vec<u8>,
-    invite_commitment: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        PUT_UNBOUND_REALM_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(group_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(steward),
-            crate::sqlite_rs_alias::IntoValue::into_value(device),
-            crate::sqlite_rs_alias::IntoValue::into_value(invite_drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(invite_realm),
-            crate::sqlite_rs_alias::IntoValue::into_value(bid_doc),
-            crate::sqlite_rs_alias::IntoValue::into_value(bid_addresses),
-            crate::sqlite_rs_alias::IntoValue::into_value(collect_card),
-            crate::sqlite_rs_alias::IntoValue::into_value(bid_device),
-            crate::sqlite_rs_alias::IntoValue::into_value(bid_node_card),
-            crate::sqlite_rs_alias::IntoValue::into_value(expires_at_ms),
-            crate::sqlite_rs_alias::IntoValue::into_value(nonce),
-            crate::sqlite_rs_alias::IntoValue::into_value(invite_commitment),
-        ],
-    )
-    .await
+pub async fn put_unbound_realm(db: &impl crate::sqlite_rs_alias::Executor, group_id: Vec<u8>, steward: Vec<u8>, device: Vec<u8>, invite_drawer: Vec<u8>, invite_realm: Vec<u8>, bid_doc: Vec<u8>, bid_addresses: String, collect_card: String, bid_device: Option<Vec<u8>>, bid_node_card: String, expires_at_ms: Option<i64>, nonce: Vec<u8>, invite_commitment: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_UNBOUND_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(group_id), crate::sqlite_rs_alias::IntoValue::into_value(steward), crate::sqlite_rs_alias::IntoValue::into_value(device), crate::sqlite_rs_alias::IntoValue::into_value(invite_drawer), crate::sqlite_rs_alias::IntoValue::into_value(invite_realm), crate::sqlite_rs_alias::IntoValue::into_value(bid_doc), crate::sqlite_rs_alias::IntoValue::into_value(bid_addresses), crate::sqlite_rs_alias::IntoValue::into_value(collect_card), crate::sqlite_rs_alias::IntoValue::into_value(bid_device), crate::sqlite_rs_alias::IntoValue::into_value(bid_node_card), crate::sqlite_rs_alias::IntoValue::into_value(expires_at_ms), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(invite_commitment)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -946,30 +309,13 @@ pub struct RealmRow {
 impl crate::sqlite_rs_alias::FromRow for RealmRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(8)?;
-        Ok(RealmRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            steward: row.get::<Vec<u8>>("steward")?,
-            device: row.get::<Vec<u8>>("device")?,
-            descriptor: row.get::<Vec<u8>>("descriptor")?,
-            realm_default: row.get::<bool>("realm_default")?,
-            standing: row.get::<String>("standing")?,
-            lapsed_at: row.get::<Option<i64>>("lapsed_at")?,
-        })
+        Ok(RealmRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
 pub const REALM_SQL: &str = include_str!("queries/realm.sql");
-pub async fn realm(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    drawer: Vec<u8>,
-) -> SqlResult<Option<RealmRow>> {
-    let set = db
-        .query(
-            REALM_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)],
-        )
-        .await?;
+pub async fn realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Option<RealmRow>> {
+    let set = db.query(REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.optional()
 }
 
@@ -981,24 +327,13 @@ pub struct RealmOfRow {
 impl crate::sqlite_rs_alias::FromRow for RealmOfRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(RealmOfRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            role: row.get::<String>("role")?,
-        })
+        Ok(RealmOfRow { drawer: row.get::<Vec<u8>>("drawer")?, role: row.get::<String>("role")? })
     }
 }
 
 pub const REALM_OF_SQL: &str = include_str!("queries/realm_of.sql");
-pub async fn realm_of(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    individual: Vec<u8>,
-) -> SqlResult<Option<RealmOfRow>> {
-    let set = db
-        .query(
-            REALM_OF_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(individual)],
-        )
-        .await?;
+pub async fn realm_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Option<RealmOfRow>> {
+    let set = db.query(REALM_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
     set.optional()
 }
 
@@ -1016,16 +351,7 @@ pub struct RealmsRow {
 impl crate::sqlite_rs_alias::FromRow for RealmsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(8)?;
-        Ok(RealmsRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            steward: row.get::<Vec<u8>>("steward")?,
-            device: row.get::<Vec<u8>>("device")?,
-            descriptor: row.get::<Vec<u8>>("descriptor")?,
-            realm_default: row.get::<bool>("realm_default")?,
-            standing: row.get::<String>("standing")?,
-            lapsed_at: row.get::<Option<i64>>("lapsed_at")?,
-        })
+        Ok(RealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
@@ -1035,116 +361,29 @@ pub async fn realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResul
     set.all()
 }
 
-pub const RESERVE_ANCHOR_SQL: &str = include_str!("queries/reserve_anchor.sql");
-#[allow(clippy::too_many_arguments)]
-pub async fn reserve_anchor(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    id: Vec<u8>,
-    allowance: Vec<u8>,
-    request_id: Vec<u8>,
-    request: String,
-    realm: Vec<u8>,
-    deadline: i64,
-    bytes: i64,
-    objects: i64,
-    concurrent: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        RESERVE_ANCHOR_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(id),
-            crate::sqlite_rs_alias::IntoValue::into_value(allowance),
-            crate::sqlite_rs_alias::IntoValue::into_value(request_id),
-            crate::sqlite_rs_alias::IntoValue::into_value(request),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm),
-            crate::sqlite_rs_alias::IntoValue::into_value(deadline),
-            crate::sqlite_rs_alias::IntoValue::into_value(bytes),
-            crate::sqlite_rs_alias::IntoValue::into_value(objects),
-            crate::sqlite_rs_alias::IntoValue::into_value(concurrent),
-        ],
-    )
-    .await
-}
-
 pub const RESERVE_ANCHOR_REALM_SQL: &str = include_str!("queries/reserve_anchor_realm.sql");
-pub async fn reserve_anchor_realm(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-    descriptor: Vec<u8>,
-    realm: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        RESERVE_ANCHOR_REALM_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(descriptor),
-            crate::sqlite_rs_alias::IntoValue::into_value(realm),
-        ],
-    )
-    .await
+pub async fn reserve_anchor_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, descriptor: Vec<u8>, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RESERVE_ANCHOR_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
 }
 
-pub const SET_INVITE_INDIVIDUAL_SERVED_SQL: &str =
-    include_str!("queries/set_invite_individual_served.sql");
-pub async fn set_invite_individual_served(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    served: bool,
-    individual: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        SET_INVITE_INDIVIDUAL_SERVED_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(served),
-            crate::sqlite_rs_alias::IntoValue::into_value(individual),
-        ],
-    )
-    .await
+pub const SET_INVITE_INDIVIDUAL_SERVED_SQL: &str = include_str!("queries/set_invite_individual_served.sql");
+pub async fn set_invite_individual_served(db: &impl crate::sqlite_rs_alias::Executor, served: bool, individual: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_INVITE_INDIVIDUAL_SERVED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(served), crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await
 }
 
 pub const SET_POSITION_SQL: &str = include_str!("queries/set_position.sql");
-pub async fn set_position(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    position: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        SET_POSITION_SQL,
-        &[crate::sqlite_rs_alias::IntoValue::into_value(position)],
-    )
-    .await
+pub async fn set_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
 }
 
 pub const SET_REALM_STANDING_SQL: &str = include_str!("queries/set_realm_standing.sql");
-pub async fn set_realm_standing(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    standing: String,
-    lapsed_at: Option<i64>,
-    drawer: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        SET_REALM_STANDING_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(standing),
-            crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at),
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-        ],
-    )
-    .await
+pub async fn set_realm_standing(db: &impl crate::sqlite_rs_alias::Executor, standing: String, lapsed_at: Option<i64>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_REALM_STANDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(standing), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const TRACK_DRAWER_SQL: &str = include_str!("queries/track_drawer.sql");
-pub async fn track_drawer(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: Vec<u8>,
-    descriptor: Vec<u8>,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        TRACK_DRAWER_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(drawer),
-            crate::sqlite_rs_alias::IntoValue::into_value(descriptor),
-        ],
-    )
-    .await
+pub async fn track_drawer(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, descriptor: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(TRACK_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1155,39 +394,14 @@ pub struct TrackedRow {
 impl crate::sqlite_rs_alias::FromRow for TrackedRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(TrackedRow {
-            drawer: row.get::<Vec<u8>>("drawer")?,
-            descriptor: row.get::<Vec<u8>>("descriptor")?,
-        })
+        Ok(TrackedRow { drawer: row.get::<Vec<u8>>("drawer")?, descriptor: row.get::<Vec<u8>>("descriptor")? })
     }
 }
 
 pub const TRACKED_SQL: &str = include_str!("queries/tracked.sql");
-pub async fn tracked(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<TrackedRow>> {
+pub async fn tracked(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<TrackedRow>> {
     let set = db.query(TRACKED_SQL, &[]).await?;
     set.all()
-}
-
-pub const TRANSITION_ANCHOR_SQL: &str = include_str!("queries/transition_anchor.sql");
-pub async fn transition_anchor(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    phase: String,
-    deadline: i64,
-    id: Vec<u8>,
-    version: i64,
-) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(
-        TRANSITION_ANCHOR_SQL,
-        &[
-            crate::sqlite_rs_alias::IntoValue::into_value(phase),
-            crate::sqlite_rs_alias::IntoValue::into_value(deadline),
-            crate::sqlite_rs_alias::IntoValue::into_value(id),
-            crate::sqlite_rs_alias::IntoValue::into_value(version),
-        ],
-    )
-    .await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1209,35 +423,13 @@ pub struct UnboundRealmRow {
 impl crate::sqlite_rs_alias::FromRow for UnboundRealmRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(13)?;
-        Ok(UnboundRealmRow {
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            steward: row.get::<Vec<u8>>("steward")?,
-            device: row.get::<Vec<u8>>("device")?,
-            invite_drawer: row.get::<Vec<u8>>("invite_drawer")?,
-            invite_realm: row.get::<Vec<u8>>("invite_realm")?,
-            bid_doc: row.get::<Vec<u8>>("bid_doc")?,
-            bid_addresses: row.get::<String>("bid_addresses")?,
-            collect_card: row.get::<String>("collect_card")?,
-            bid_device: row.get::<Option<Vec<u8>>>("bid_device")?,
-            bid_node_card: row.get::<String>("bid_node_card")?,
-            expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?,
-            nonce: row.get::<Vec<u8>>("nonce")?,
-            invite_commitment: row.get::<Vec<u8>>("invite_commitment")?,
-        })
+        Ok(UnboundRealmRow { group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, invite_drawer: row.get::<Vec<u8>>("invite_drawer")?, invite_realm: row.get::<Vec<u8>>("invite_realm")?, bid_doc: row.get::<Vec<u8>>("bid_doc")?, bid_addresses: row.get::<String>("bid_addresses")?, collect_card: row.get::<String>("collect_card")?, bid_device: row.get::<Option<Vec<u8>>>("bid_device")?, bid_node_card: row.get::<String>("bid_node_card")?, expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?, nonce: row.get::<Vec<u8>>("nonce")?, invite_commitment: row.get::<Vec<u8>>("invite_commitment")? })
     }
 }
 
 pub const UNBOUND_REALM_SQL: &str = include_str!("queries/unbound_realm.sql");
-pub async fn unbound_realm(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    group_id: Vec<u8>,
-) -> SqlResult<Option<UnboundRealmRow>> {
-    let set = db
-        .query(
-            UNBOUND_REALM_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(group_id)],
-        )
-        .await?;
+pub async fn unbound_realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, group_id: Vec<u8>) -> SqlResult<Option<UnboundRealmRow>> {
+    let set = db.query(UNBOUND_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(group_id)]).await?;
     set.optional()
 }
 
@@ -1249,61 +441,24 @@ pub struct UnboundRealmOfRow {
 impl crate::sqlite_rs_alias::FromRow for UnboundRealmOfRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
         row.require_width(2)?;
-        Ok(UnboundRealmOfRow {
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            role: row.get::<String>("role")?,
-        })
+        Ok(UnboundRealmOfRow { group_id: row.get::<Vec<u8>>("group_id")?, role: row.get::<String>("role")? })
     }
 }
 
 pub const UNBOUND_REALM_OF_SQL: &str = include_str!("queries/unbound_realm_of.sql");
-pub async fn unbound_realm_of(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    individual: Vec<u8>,
-) -> SqlResult<Option<UnboundRealmOfRow>> {
-    let set = db
-        .query(
-            UNBOUND_REALM_OF_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(individual)],
-        )
-        .await?;
+pub async fn unbound_realm_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Option<UnboundRealmOfRow>> {
+    let set = db.query(UNBOUND_REALM_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
     set.optional()
 }
 
 pub const UNBOUND_REALMS_SQL: &str = include_str!("queries/unbound_realms.sql");
-pub async fn unbound_realms(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-) -> SqlResult<Vec<crate::keyline_drawers::listing::sqlite::UnboundRealmRow>> {
+pub async fn unbound_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<crate::keyline_drawers::listing::sqlite::UnboundRealmRow>> {
     let set = db.query(UNBOUND_REALMS_SQL, &[]).await?;
-    set.all_with(|row| {
-        Ok(crate::keyline_drawers::listing::sqlite::UnboundRealmRow {
-            group_id: row.get::<Vec<u8>>("group_id")?,
-            steward: row.get::<Vec<u8>>("steward")?,
-            device: row.get::<Vec<u8>>("device")?,
-            invite_drawer: row.get::<Vec<u8>>("invite_drawer")?,
-            invite_realm: row.get::<Vec<u8>>("invite_realm")?,
-            bid_doc: row.get::<Vec<u8>>("bid_doc")?,
-            bid_addresses: row.get::<String>("bid_addresses")?,
-            collect_card: row.get::<String>("collect_card")?,
-            bid_device: row.get::<Option<Vec<u8>>>("bid_device")?,
-            bid_node_card: row.get::<String>("bid_node_card")?,
-            expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?,
-            nonce: row.get::<Vec<u8>>("nonce")?,
-            invite_commitment: row.get::<Vec<u8>>("invite_commitment")?,
-        })
-    })
+    set.all_with(|row| Ok(crate::keyline_drawers::listing::sqlite::UnboundRealmRow { group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, invite_drawer: row.get::<Vec<u8>>("invite_drawer")?, invite_realm: row.get::<Vec<u8>>("invite_realm")?, bid_doc: row.get::<Vec<u8>>("bid_doc")?, bid_addresses: row.get::<String>("bid_addresses")?, collect_card: row.get::<String>("collect_card")?, bid_device: row.get::<Option<Vec<u8>>>("bid_device")?, bid_node_card: row.get::<String>("bid_node_card")?, expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?, nonce: row.get::<Vec<u8>>("nonce")?, invite_commitment: row.get::<Vec<u8>>("invite_commitment")? }))
 }
 
 pub const VISIBLE_DRAWERS_WITH_DOC_SQL: &str = include_str!("queries/visible_drawers_with_doc.sql");
-pub async fn visible_drawers_with_doc(
-    db: &impl crate::sqlite_rs_alias::QueryExecutor,
-    doc: Vec<u8>,
-) -> SqlResult<Vec<Vec<u8>>> {
-    let set = db
-        .query(
-            VISIBLE_DRAWERS_WITH_DOC_SQL,
-            &[crate::sqlite_rs_alias::IntoValue::into_value(doc)],
-        )
-        .await?;
+pub async fn visible_drawers_with_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(VISIBLE_DRAWERS_WITH_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
     set.all()
 }

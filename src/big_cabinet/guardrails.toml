@@ -52,6 +52,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/010_unbound_destinations.sql" = "543168b65edd531b174e9fb9fa7acd9e6cb20767c054da7ab90f5e808c9c7056"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/011_anchoring.sql" = "bc39ac559fa3eb6271229ac81305cd744dfd9c3fedce6dcae066e3ad3965f167"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/012_anchor_contacts.sql" = "255a0c7145cf9d7c3085e491543447ecc530d17fe754bef4bda95a8da40b3930"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/013_private_agreements.sql" = "95c258995e792601604d5b158eb3f1595de4e668c2a39799399f28dd86b81db5"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

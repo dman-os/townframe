@@ -515,6 +515,7 @@ pub(crate) async fn boot(
     let iroh = Arc::new(iroh);
     let (stop, tasks) = service_utils_rs::StopToken::new();
     let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
+    let requester = crate::anchoring::start_requester(&node, peers.clone());
     let serving_stop = if config.accept_anchoring {
         Some(crate::anchoring::mount(&iroh, &node, &peers))
     } else {
@@ -565,10 +566,10 @@ pub(crate) async fn boot(
     Ok((
         peers,
         PeersStop {
-            tasks: match serving_stop {
+            tasks: requester.then(match serving_stop {
                 Some(hosting) => hosting.then(stop),
                 None => stop,
-            },
+            }),
             router,
             iroh,
         },

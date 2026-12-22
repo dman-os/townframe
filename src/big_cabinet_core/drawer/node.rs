@@ -144,8 +144,8 @@ pub enum RoleKind {
     /// one.
     #[serde(rename = "shared")]
     Shared,
-    /// The node relay-readable metadata docs (the descriptor, anchors, the ciphertext blob
-    /// inventory) are rooted in.
+    /// The node relay-readable metadata docs (the descriptor, member list and ciphertext
+    /// blob inventory) are rooted in.
     #[serde(rename = "meta")]
     Meta,
     /// Non-rotating manager-only metadata node: rooted in Owners at Edit, with MemberManagers at
@@ -244,20 +244,6 @@ impl DocKind {
     }
 }
 
-/// An owner endorses an identity and a service document, never a route or a sponsor.
-#[macros::datum]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnchorBinding {
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub proxy: GroupKey,
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub service: DocId,
-    #[serde(flatten)]
-    pub extra: crate::datum::Extra,
-}
-
 /// `org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's Meta node.
 ///
 /// Carries what the graph cannot say: which node plays which role, and which kinds of doc the
@@ -286,8 +272,9 @@ pub struct DrawerDescriptor {
     /// The blob inventories of the drawer (`meta.inventories`), by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventories: Vec<InventoryEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub anchors: Vec<AnchorBinding>,
+    /// Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub member_list: DocId,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -343,7 +330,7 @@ mod tests {
             accepts: vec![DocKind::Owned],
             realm_default: true,
             manager_meta: DocId::new([6; 32]),
-            anchors: Vec::new(),
+            member_list: DocId::new([8; 32]),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -383,16 +370,13 @@ mod tests {
                 {"role": "archivists", "node": GroupKey([4; 32]).to_string(), "since": 3},
             ],
             "accepts": ["owned", "mirrored"],
-            "anchors": [{
-                "proxy": GroupKey([7; 32]).to_string(),
-                "service": DocId::new([8; 32]).to_string(),
-                "future": {"scope": 5},
-            }],
+            "memberList": DocId::new([8; 32]).to_string(),
             "realmDefault": false,
             "managerMeta": DocId::new([6; 32]).to_string(),
             "future": {"x": 1},
         });
         let carried: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(carried.member_list, DocId::new([8; 32]));
         assert_eq!(carried.roles[0].role, RoleKind::Owners);
         assert_eq!(
             carried.roles[1].role,

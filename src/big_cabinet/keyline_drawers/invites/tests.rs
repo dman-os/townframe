@@ -862,6 +862,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
+    utils_rs::testing::setup_tracing_once();
     let mesh = Mesh::start();
     let owner = Site::boot(0, &mesh).await;
     let removed = Site::boot(1, &mesh).await;
@@ -976,22 +977,34 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         "the owner removed the real realm device from ManagerMeta",
     );
     let after = issue(&owner).await;
-    until(
-        "surviving manager sees the post-rotation invite",
-        || async {
-            survivor
-                .drawers
-                .list_invites(drawer.clone())
-                .await
-                .is_ok_and(|listed| {
-                    listed
-                        .invites
-                        .iter()
-                        .any(|view| view.invite_drawer == after)
-                })
-        },
-    )
-    .await;
+    // The new role, descriptor and ManagerMeta can arrive in any order. Track
+    // all three without querying the manager in a timer loop. If convergence
+    // stalls, the last move identifies which dependency is still missing.
+    let mut moves = survivor.test.hive.moves();
+    let manager = survivor.drawers.realm(drawer.drawer).await.unwrap();
+    let descriptor = crate::hive::document_id(&drawer.descriptor).unwrap();
+    let expected_manager = owner.test.hive.tree_heads(&manager_doc).await;
+    let expected_descriptor = owner.test.hive.tree_heads(&descriptor).await;
+    loop {
+        let result = survivor.drawers.list_invites(drawer.clone()).await;
+        if result.as_ref().is_ok_and(|listed| {
+            listed
+                .invites
+                .iter()
+                .any(|view| view.invite_drawer == after)
+        }) {
+            break;
+        }
+        let hive = &survivor.test.hive;
+        let standing = hive
+            .agent_access_on(manager.device.into(), manager_doc.into())
+            .await;
+        let descriptor_current = hive.tree_heads(&descriptor).await == expected_descriptor;
+        let manager_current = hive.tree_heads(&manager_doc).await == expected_manager;
+        tracing::info!(?standing, descriptor_current, manager_current, error = ?result.err(),
+            "surviving manager waiting for the post-rotation invite");
+        moves.changed().await.unwrap();
+    }
     // A surviving non-owner manager can write the same rooted metadata document too.
     let from_survivor = issue(&survivor).await;
     until("owner sees the surviving manager's invite", || async {
@@ -1212,7 +1225,18 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     .flatten()
     .unwrap();
     assert_eq!(profile.display_name.as_deref(), Some("Bob"));
-    assert_eq!(profile.did_claim.as_deref(), Some("did:plc:bob"));
+    assert!(!profile.extra.contains_key("didClaim"));
+    let identity = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
+        read_datum::<big_cabinet_core::anchoring::Identity>(doc, "main")
+    })
+    .await
+    .unwrap()
+    .flatten()
+    .unwrap();
+    let big_cabinet_core::anchoring::IdentityMethod::Did(did) = identity.method else {
+        panic!("the admission copied the bid's DID");
+    };
+    assert_eq!(did.did, "did:plc:bob");
 
     // The manager's node stops participating; Bob can still maintain the profile through the
     // Edit grant carried by his bound realm device (ADR 086 section 4).

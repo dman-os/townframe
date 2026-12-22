@@ -30,9 +30,10 @@ pub impl big_node_core::IdentityKeyring < '_ >::async fn load (& self , node_id 
 pub impl big_node_core::IdentityKeyring < '_ >::async fn store (& self , identity_seed : & [u8 ; 32]) -> Res < () >
 pub impl big_node_core::StopToken::async fn stop (mut self) -> Res < () >
 pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16]) -> Res < Outcome >
-pub impl big_node_core::anchoring::Peers::async fn anchor_request (& self , to : NodeTicket , request : RequestAnchoring ,) -> Res < Reservation >
-pub impl big_node_core::anchoring::crate :: CoreNode::async fn admit_anchor (& self , ticket : NodeTicket , request : & RequestAnchoring , reservation : & Reservation ,) -> Res < () >
-pub impl big_node_core::anchoring::crate :: CoreNode::async fn sponsor (& self , ticket : NodeTicket , request : RequestAnchoring) -> Res < Outcome >
+pub impl big_node_core::anchoring::Peers::async fn anchor_request (& self , to : NodeTicket , request : RequestAnchoring ,) -> Result < Reservation , service_utils_rs :: ClientError < AnchoringError > >
+pub impl big_node_core::anchoring::crate :: CoreNode::async fn anchorship (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Option < Anchorship > >
+pub impl big_node_core::anchoring::crate :: CoreNode::async fn request_anchoring (& self , ticket : NodeTicket , request : RequestAnchoring ,) -> Res < () >
+pub impl big_node_core::anchoring::crate :: CoreNode::async fn wait_anchored (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Anchorship >
 pub impl big_node_core::peers::Peers::async fn connect (& self , ticket : NodeTicket) -> Res < Identifier >
 pub impl big_node_core::peers::Peers::async fn connect_realm (& self , addr : iroh :: EndpointAddr , local : IndividualId , card : ContactCard ,) -> Res < Identifier >
 pub impl big_node_core::peers::Peers::async fn connected (& self) -> Res < Vec < Identifier > >

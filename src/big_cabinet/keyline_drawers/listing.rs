@@ -175,6 +175,11 @@ fn doc_id(doc: Identifier) -> DocId {
 }
 
 impl Listing {
+    /// The projection whose frontier includes this listing's membership changes.
+    pub fn datum_set(&self) -> &Arc<DatumSetStore> {
+        &self.index
+    }
+
     /// A listing over `db`, the node's one database (the hive's own), applying its migrations.
     pub async fn open(
         hive: &Arc<Hive>,

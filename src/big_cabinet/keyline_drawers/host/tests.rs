@@ -256,7 +256,6 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
 
 #[tokio::test(flavor = "multi_thread")]
 async fn activation_requires_exact_grant_and_service_identity() {
-    use crate::keyline_drawers::anchoring::Allowance;
     use crate::keyline_drawers::anchoring::Hosting;
     use crate::keyline_drawers::anchoring::Phase;
     use crate::keyline_drawers::anchoring::Store;
@@ -266,39 +265,37 @@ async fn activation_requires_exact_grant_and_service_identity() {
     let test = node(2).await;
     let drawers = Arc::new(service(&test).await);
     let (reference, owner) = founded_by_a_person(&test, 0).await;
-    let store = Store::new(test.db.clone());
+    let store = Store::for_drawers(&drawers);
     let limits = Limits {
         bytes: 1024,
         objects: 8,
         concurrent: 2,
     };
-    store
-        .configure(Allowance {
-            id: [1; 16],
-            principal: [2; 32],
-            expires_at_ms: 200,
-            reservation_ms: 30,
-            slots: 1,
-            capacity: limits,
-            enabled: true,
-        })
-        .await
-        .unwrap();
+    // Activation samples wall time after acquiring the configuration writer.
+    // Use the same clock for reservations, retries and publication terms.
+    let now = || jiff::Timestamp::now().as_millisecond();
+    let expiry = now() + 600_000;
     let request = RequestAnchoring {
-        allowance: [1; 16],
         request: [3; 16],
         reference: reference.clone(),
         introducer: Identifier::from(owner.acting().device).to_bytes(),
-        expires_at_ms: 100,
+        expires_at_ms: expiry,
         limits,
     };
-    let row = store.reserve([2; 32], &request, 1).await.unwrap();
+    let row = store.reserve([2; 32], &request, now()).await.unwrap();
     let mut hosting = Hosting::new(Arc::clone(&drawers));
-    let offer = hosting.offer(&row, 2).await.unwrap();
+    let offer = hosting.offer(&row, now()).await.unwrap();
+    let row = store.bind(&row, offer.group, now()).await.unwrap();
     let proxy = group_id(offer.group);
     let device = Identifier::from(offer.card.id());
     let routes = vec!["dnode:iroh:first".to_string()];
-    assert!(hosting.reconcile(&row, &routes, 3).await.unwrap().is_none());
+    assert!(
+        hosting
+            .reconcile(&row, &routes, now(), expiry)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         drawers
             .realms()
@@ -308,7 +305,12 @@ async fn activation_requires_exact_grant_and_service_identity() {
             .is_none()
     );
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
-    assert!(hosting.reconcile(&row, &routes, 4).await.is_err());
+    assert!(
+        hosting
+            .reconcile(&row, &routes, now(), expiry)
+            .await
+            .is_err()
+    );
     owner.remove_member(proxy).await.unwrap();
     // A member cannot turn the exact same group proof into a relay grant.
     let stranger = test.people[1].invitee(&test.hive, reference.drawer).await;
@@ -326,14 +328,14 @@ async fn activation_requires_exact_grant_and_service_identity() {
     // device read plaintext invalidates the offer.
     owner.add_member(device, MemberLevel::Read).await.unwrap();
     assert!(matches!(
-        hosting.reconcile(&row, &routes, 4).await,
+        hosting.reconcile(&row, &routes, now(), expiry).await,
         Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
     owner.remove_member(device).await.unwrap();
     let mut wrong = row.clone();
     wrong.request.reference.drawer = DrawerId::new(stranger.group);
     assert!(matches!(
-        hosting.offer(&wrong, 4).await,
+        hosting.offer(&wrong, now()).await,
         Err(crate::keyline_drawers::anchoring::Error::Conflict)
     ));
     // Even an otherwise valid realm cannot substitute its device for the one in the signed proxy.
@@ -358,22 +360,23 @@ async fn activation_requires_exact_grant_and_service_identity() {
         Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
     drop(substituted);
-    let preparing = store.prepare(&row, 5).await.unwrap();
+    // Retrying after a restart must reuse both the slot and its original proof.
+    let preparing = row.clone();
     drop(hosting);
     let mut hosting = Hosting::new(Arc::clone(&drawers));
-    let recovered = hosting.offer(&preparing, 6).await.unwrap();
+    let recovered = hosting.offer(&preparing, now()).await.unwrap();
     assert_eq!(offer.group, recovered.group);
     assert_eq!(offer.card.id(), recovered.card.id());
     let doc = hosting
-        .reconcile(&preparing, &routes, 7)
+        .reconcile(&preparing, &routes, now(), expiry)
         .await
         .unwrap()
         .unwrap();
-    let active = store.status([2; 32], row.id, 8).await.unwrap();
+    let active = store.status([2; 32], row.id, now()).await.unwrap();
     assert_eq!(active.phase, Phase::Active);
     assert_eq!(
         hosting
-            .reconcile(&active, &["dnode:iroh:next".into()], 9)
+            .reconcile(&active, &["dnode:iroh:next".into()], now(), expiry)
             .await
             .unwrap(),
         Some(doc.clone())
@@ -401,88 +404,53 @@ async fn activation_requires_exact_grant_and_service_identity() {
     );
     let custody = Identifier::from(crate::hive::document_id(owner.manager_meta_doc()).unwrap());
     assert_eq!(test.hive.agent_access_on(device, custody).await, None);
-    let read_service = async || {
+    // A second requester can use the same request ID. It reuses the restricted
+    // proxy, not the first caller's reservation or expiry.
+    let another = RequestAnchoring {
+        expires_at_ms: expiry - 60_000,
+        ..request.clone()
+    };
+    let second = store.reserve([5; 32], &another, now()).await.unwrap();
+    assert_eq!(second.realm, active.realm);
+    let second = store.bind(&second, offer.group, now()).await.unwrap();
+    assert_eq!(
+        hosting
+            .reconcile(&second, &routes, now(), expiry)
+            .await
+            .unwrap(),
+        Some(doc.clone())
+    );
+    let second = store.status([5; 32], second.id, now()).await.unwrap();
+    store.withdraw(&second, now()).await.unwrap();
+    assert_eq!(
+        store.status([2; 32], active.id, now()).await.unwrap(),
+        active
+    );
+    let published_expiry = async || {
         crate::keyline_drawers::invites::doc_ops::read_hydrated(&test.hive, &doc, |history| {
             crate::keyline_drawers::invites::doc_ops::read_datum::<
-                big_cabinet_core::anchoring::AnchorService,
+                big_cabinet_core::anchoring::DrawerAnchor,
             >(history, "main")
         })
         .await
         .unwrap()
         .flatten()
         .unwrap()
+        .expires_at
+        .as_millisecond()
     };
-    assert_eq!(read_service().await.routes, ["dnode:iroh:next"]);
-    let mut owner = owner;
-    assert!(
-        owner
-            .endorse_anchor(offer.group, reference.descriptor.clone(), 9)
-            .await
-            .is_err()
-    );
-    assert!(
-        owner
-            .endorse_anchor(stranger.group, doc.clone(), 9)
-            .await
-            .is_err()
-    );
-    assert!(
-        owner
-            .endorse_anchor(offer.group, doc.clone(), 100)
-            .await
-            .is_err()
-    );
-    owner
-        .endorse_anchor(offer.group, doc.clone(), 9)
-        .await
-        .unwrap();
-    let current = async |drawer: &OpenDrawer| drawer.anchor_contacts(9).await.unwrap();
-    assert_eq!(current(&owner).await[0].routes, ["dnode:iroh:next"]);
-    // Two concurrent endorsements can merge into duplicate list elements.
-    // They must not create two demands with the same stable ID.
-    let mut merged = owner.descriptor().clone();
-    merged.anchors.push(merged.anchors[0].clone());
-    owner.commit_rewriting(None, merged).await.unwrap();
-    assert_eq!(current(&owner).await.len(), 1);
-    // Shorter coverage must not truncate the longer agreement's public offer.
-    store
-        .configure(Allowance {
-            id: [4; 16],
-            principal: [5; 32],
-            expires_at_ms: 200,
-            reservation_ms: 30,
-            slots: 1,
-            capacity: limits,
-            enabled: true,
-        })
-        .await
-        .unwrap();
-    let another = RequestAnchoring {
-        allowance: [4; 16],
-        expires_at_ms: 70,
-        ..request.clone()
-    };
-    let second = store.reserve([5; 32], &another, 9).await.unwrap();
-    assert_eq!(
-        hosting.reconcile(&second, &routes, 9).await.unwrap(),
-        Some(doc.clone())
-    );
-    assert_eq!(read_service().await.expires_at_ms, 100);
-    assert_eq!(current(&owner).await[0].routes, routes);
-    assert!(owner.anchor_contacts(100).await.unwrap().is_empty());
-    owner.withdraw_anchor(offer.group).await.unwrap();
-    assert!(current(&owner).await.is_empty());
-    owner
-        .endorse_anchor(offer.group, doc.clone(), 9)
-        .await
-        .unwrap();
+    hosting.retire(second.realm, now()).await.unwrap();
+    assert_eq!(published_expiry().await, expiry);
     owner.remove_relay(proxy).await.unwrap();
-    assert!(current(&owner).await.is_empty());
     assert!(matches!(
-        hosting.reconcile(&active, &routes, 10).await,
+        hosting.reconcile(&active, &routes, now(), expiry).await,
         Ok(None) | Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
-    drop((hosting, owner, drawers));
+    store.withdraw(&active, now()).await.unwrap();
+    let retired = now();
+    hosting.retire(active.realm, retired).await.unwrap();
+    assert_eq!(published_expiry().await, retired);
+    drop((hosting, owner, store, drawers));
     test.hive.shutdown().await;
 }
 

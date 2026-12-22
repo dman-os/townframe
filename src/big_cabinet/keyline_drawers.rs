@@ -19,5 +19,6 @@ pub mod listing;
 pub mod members;
 pub mod placement;
 pub mod realm;
+pub(crate) mod signed;
 #[cfg(test)]
 mod test_hive;
