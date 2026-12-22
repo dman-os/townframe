@@ -1,6 +1,7 @@
 # ADR 080: Voluntary anchors and drawer reachability
 
-**Status:** Accepted direction (operator review, 2026-12-15). Not an implementation report.
+**Status:** Accepted direction (operator review, 2026-12-15; §2 replaced 2026-12-22). Not an implementation report.
+The code still follows the earlier §2, in which the descriptor endorsed each anchor.
 
 **Amends:** [ADR 056](056-node-relationships-drawer-roles-and-the-default-topology.md) §§3–5 and their consequences.
 Keep the relationship vocabulary, the distinction between relationship and machine profile, and K1–K6.
@@ -10,6 +11,8 @@ assumption that all drawers at one anchor share one connection.
 **Related:** [ADR 067: privacy per drawer](067-default-privacy-identity-per-drawer.md),
 [ADR 075: shared Iroh endpoint](075-one-iroh-endpoint-per-node.md),
 [ADR 077: introductions](077-keyhive-native-invites.md),
+[ADR 086: shared datum shapes](086-participant-identity-and-drawer-association.md#5-shared-datum-shapes),
+[ADR 087: private anchorship records](087-anchor-enrollment-and-sponsorship.md),
 [observation ledger](../scratch/private-observation-ledger.md#2026-12-15--baseline-for-adr-review).
 
 ## Context and requirements
@@ -44,66 +47,96 @@ both where authorized. A **relay** can hold ciphertext at Keyline `Relay` standi
 network connection requires no such standing and does not make the forwarder a drawer anchor.
 
 An **anchor** is an eligible replica that volunteers to be reachable for this drawer by a particular audience.
-A laptop can volunteer; an always-on server can decline. Distinguish four facts:
+A laptop can volunteer; an always-on server can decline. Never assume that an anchor is always online or that it
+holds only ciphertext. Distinguish three facts:
 
 | Question | Who decides? | What it does not imply |
 |---|---|---|
 | May A serve this drawer? | Current Keyline standing, at least `Relay` | A has the latest data or will retain it. |
-| Will A serve it, and where? | A, in a scoped offer | The drawer recommends A. |
-| Is A a recommended anchor? | An authorized drawer metadata editor | A is available, honest or the only source. |
+| Will A serve it, and where? | A, in its own announcement | A is available, honest or the only source, or that anyone else vouches for it. |
 | Should I use A now? | My node, given its obligations and eligible routes | Anyone else must contact A. |
 
-The drawer can recommend zero, one or several anchors. Keep the list small; it is not a replica census.
-Membership alone neither advertises a route nor authorizes a member to direct everyone else's traffic.
+A drawer can have zero, one or several anchors. It is not a replica census: membership alone advertises no route,
+and most members should never announce one.
 
-For example, Bob can prefer his mother B if B consents and someone authorized grants B standing. Bob need
-not publish B as a shared anchor. The preference is private; the grant need not be invisible in the graph.
+For example, Bob can prefer his mother B if B consents and someone authorized grants B standing. B need
+not announce itself as an anchor. The preference is private; the grant need not be invisible in the graph.
 A copy at B can protect Bob from device loss without making his edit available to Alice. Do not count it as
 publication to Alice unless she has a usable path to that copy.
 
-### 2. The drawer controls inclusion; the anchor controls its offer
+### 2. The anchor announces itself
 
-The drawer endorses a binding between an expected drawer-scoped principal and a service document. The anchor
-can update that document without being able to edit the drawer descriptor or any other anchor's offer.
-The offer describes how to contact the serving identity, the services offered and their validity. It can name
-an observation publication and cadence. It does not contain a stream of change notifications.
+Any participant with at least `Relay` standing can announce itself as an anchor of the drawer, without an owner's
+approval. It publishes a `drawer.anchor` datum in a document only it can edit. The descriptor lists no anchors.
 
-```text
-Drawer descriptor  ── endorses (anchor principal, service document) ──┐
-Anchor realm G     ── Edit ──────────────────────────────────────────┤ service document
-Drawer Meta        ── Read ──────────────────────────────────────────┘
+```json
+"org.example.daybook.drawer.anchor/main": {
+  "drawer": "<drawer id>",
+  "member": "<the anchor's realm proxy>",
+  "nodes": ["dtxt:datum:self/org.example.daybook.nodeAddress/server-1"],
+  "expiresAt": "2027-01-21T00:00:00Z"
+}
 ```
 
-This is the first Keyline arrangement to validate, not a new role or a wire schema. The anchor founds a
-separate document for this drawer. Its editing power comes from its own realm, not from `Relay` standing.
-The descriptor reference supplies discovery, not access. Check both the author and the audience: an arbitrary
-document readable through `Meta` is not an endorsement. There are precedents for
-[descriptor-named documents](../../src/big_cabinet/keyline_drawers/found.rs#L291) and
-[founding through an Edit role](../../src/big_hive/e2e/test2/plan_memberships.rs#L460); the combined graph,
-including what happens when either party leaves, still needs testing.
+- **`nodes`** names the [`nodeAddress`](086-participant-identity-and-drawer-association.md#5-shared-datum-shapes)
+  datums that serve this drawer, in order of preference. There may be several. Addresses live only in those datums,
+  so other services a node offers later can point at the same ones, and an address change is one edit.
+- **What the anchor can read is not stated here.** Its role in the
+  [member list](086-participant-identity-and-drawer-association.md#2-the-member-list-is-a-datum-per-member-keyed-by-realm-proxy)
+  already says so: a `relay` carries ciphertext, a member's laptop can read.
+- **Who arranged the anchoring is not stated either.** That is private between the two parties
+  ([ADR 087](087-anchor-enrollment-and-sponsorship.md)). Members see that R serves the drawer, not who asked.
+- It does not contain a stream of change notifications. An observation publication would be another datum.
 
-Choose the audience deliberately. [Today `Meta` is readable by Relays](../../src/big_cabinet/keyline_drawers/found.rs#L393)
-as well as members and curators. That suits cooperating replicas. It is neither public nor a way to hide a
-family server from a ciphertext-only relay. Use separately protected data or a bilateral introduction for a
-narrower audience. A public mirror can advertise publicly. Don't put a narrower secret in a wider offer.
-Who can discover a route, who may initiate contact and what an authenticated caller may fetch are separate checks.
+```text
+Anchor's realm proxy G ── only Edit root ──► anchor's document ── Read ──► Shared ──► members read it
+                                                                                 └──► relays only carry it
+```
+
+**This datum is the only source of an anchor's contact address.** Only a node knows its own address, so only it
+publishes one. Copies exist solely for someone who cannot read the drawer yet: the invite link and the invite
+document ([ADR 077](077-keyhive-native-invites.md)).
+
+**Discovery.** A follower enumerates the documents supplied to the drawer's `Shared` node from the graph and reads
+the anchor datums in them. It needs neither the curator-attested content listing nor an index of anchors. Before an
+announcement produces a dial, check that:
+
+1. `drawer` is this drawer and `expiresAt` has not passed;
+2. `member` has current standing of at least `Relay`;
+3. that proxy is the document's **only** Edit root, so nobody else could have written the announcement; a
+   manager-minted placeholder therefore never qualifies;
+4. each node's contact card names a device of that proxy.
+
+An invalid announcement is ignored, not an error. Announcing costs a member nothing, so bound how many anchors and
+addresses are considered per drawer, and prefer ones that have worked. A member can still attract dials from others
+and learn when they connect; revoking its standing is the remedy.
+
+**Audience.** Members can read announcements; other relays cannot, and neither can an outsider. The earlier
+arrangement supplied the document to [`Meta`, which relays read](../../src/big_cabinet/keyline_drawers/found.rs#L393),
+and so told every relay about every other. A public mirror can still advertise publicly. Don't put a narrower
+secret in a wider announcement. Who can discover a route, who may initiate contact and what an authenticated caller
+may fetch are separate checks.
+
+**Every drawer has anchors the same way.** Invite drawers and bid drawers are ordinary drawers here: their anchors
+announce themselves with the same datum, and that is where the parties watch for new grants.
 
 ### 3. Bootstrap and failure
 
 1. **Introduce.** A new peer needs a usable first contact from an invite, another peer or an existing copy.
    An advertisement inside an inaccessible drawer cannot bootstrap itself. An introduction is not a grant.
-   [ADR 077](077-keyhive-native-invites.md#L78) already separates contact cards from transport addresses.
-2. **Dial.** Ordinary members initiate outbound contact. Use an eligible offer, check current standing and
+   [ADR 077](077-keyhive-native-invites.md#4-node-addressing-dnode-and-the-invite-link) carries a copied address
+   for this purpose only; once the peer can read the drawer, it uses the anchor's own datum.
+2. **Dial.** Ordinary members initiate outbound contact. Use an eligible announcement, check current standing and
    authenticate the serving individual for the expected realm. A route alone cannot substitute a different
    principal. Retain allow-only inbound policy; advertising one drawer does not open the rest of the node.
    Either side can pull over the relationship. The writer can dial so the anchor can pull; opening the
    connection is not evidence that it did.
 3. **Change.** An anchor can refresh routes or move services under the same principal. Distribute replacements
-   before retiring the old path where possible. Stop relying on an expired or withdrawn offer; try another
+   before retiring the old path where possible. Stop relying on an expired or withdrawn announcement; try another
    eligible route. A stale offline copy cannot reveal a withdrawal it has not received.
-4. **Remove.** The drawer can withdraw its endorsement without taking control of the document. Stop treating
-   that reference as a recommendation. This does not revoke access, erase retained copies or cancel a separate
-   private introduction. Revocation changes Keyline standing; an old recommendation cannot restore it.
+4. **Remove.** An anchor withdraws by removing its announcement or letting it expire. That revokes no access and
+   erases no copy. To stop a member acting as an anchor against its will, revoke its standing;
+   an old announcement cannot restore it. There is no separate step for withdrawing a recommendation.
 5. **Recover.** If the last known route disappears, two surviving peers may have to exchange fresh contacts
    out of band, authenticate, reconcile and arrange a replacement. A known human identity alone is not a route.
    No automatic rendezvous is promised, nor recovery of bytes held only by a vanished replica.
@@ -138,9 +171,13 @@ abuse controls and alternatives to Iroh remain separate decisions.
   offline delivery, but one provider can learn unrelated interests and becomes a dependency. Keep the
   convenience where chosen, not a protocol requirement.
 - **Have administrators maintain every address, or let relays edit shared metadata.** The former makes an
-  operator's address change wait for a drawer editor; the latter gives the operator power over other offers.
-  Independent documents cost an extra reference, replication and stale-state handling. Unlike a lookup only
-  at the serving anchor, another replica can supply a previously published offer while its author is offline.
+  operator's address change wait for a drawer editor; the latter gives the operator power over other announcements.
+  Independent documents cost replication and stale-state handling. Unlike a lookup only
+  at the serving anchor, another replica can supply a previously published announcement while its author is offline.
+- **Have the descriptor endorse each anchor** (this ADR's first version, and ADR 056's list). The descriptor is
+  owner-written, so a member's laptop could not volunteer without an owner online, and replacing an anchor needed
+  an owner twice: once to grant standing, once to endorse. Standing already gates who may announce. The cost of
+  dropping it is that any member can attract dials; §2 bounds that.
 - **One authenticated subscription for everything at a provider.** Saves handshakes and state but hands the
   provider the association. Prefer separate live contexts for unrelated work. Measure the cost; do not
   silently combine them when under pressure.
@@ -151,8 +188,9 @@ Keep [K1–K6](056-node-relationships-drawer-roles-and-the-default-topology.md#L
 overlap, two people with disjoint schedules and a shared anchor, and independent anchors with one unavailable.
 Measure freshness and write-to-safe separately, availability with writers asleep, cold-open and connection
 cost, disclosures to each observer, storage, bandwidth and battery. Include an offline edit across restart and
-two unrelated drawers at the same provider. Verify that replacing a route needs no new drawer grant and that
-an unendorsed, expired or revoked offer cannot act as a current recommendation.
+two unrelated drawers at the same provider. Verify that replacing a route needs no new drawer grant, that a
+member can volunteer with no owner online, and that an announcement that has expired, belongs to a member without
+standing or sits in a document someone else can edit never produces a dial.
 
 **Privacy can cost bandwidth while the user does nothing.** A common summary lets readers test watches
 locally instead of giving the publisher a list. A reader with no relevant changes still downloads opaque

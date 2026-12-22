@@ -7,6 +7,11 @@ still to be confirmed.
 §§3–5 for mother involvement, anchor publication and connection sharing. It retains K1–K6.
 [ADR 081](081-realm-scoped-dialing-and-delivery-progress.md) defines the outbound dialing policy.
 
+**Amended (2026-12-22):** the drawer does not list its anchors (§4). An anchor announces itself in its own document
+([ADR 080 §2](080-voluntary-anchors-and-drawer-reachability.md#2-the-anchor-announces-itself)). Nodes one may ask to anchor
+are `anchorOffer` datums in the configuration drawer of §3
+([ADR 087 §6](087-anchor-enrollment-and-sponsorship.md#6-the-private-records)).
+
 **Amends:** [ADR 038](038-node-orientations-and-the-relay-alpha.md) §2. Its same-owner "sister" becomes **twin**,
 and "mother" keeps its meaning. It also settles [ADR 019](019-cabinet-drawers-and-selective-mirroring.md)
 §"Home and provider hints", which this ADR turns from a deferred design into the anchor role.

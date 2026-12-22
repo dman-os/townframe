@@ -283,7 +283,7 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
 - **Merge rehearsal with `5a30c5f06`:** 12 of 64 commits are already there. One merge with those folded into the base leaves 11 conflicted files. `CreateDrawer`, `AddDoc` and Lab "New note" call sites also break without a conflict. The intxt panel reads no drawer data, and no page opens an invite link. The Dialer's `tokio::time::sleep` in `follow.rs` needs a browser check.
 - **Unsettled:** whether anchored invites and open sponsorship come before the browser slice, and whether Thursday shares Lab notes or intxt reviews.
 
-**Operator's model (2026-12-22), replaces the Chunk 2 state design. ADRs 080, 085, 086 and 087 still need amending.**
+**Operator's model (2026-12-22), replaces the Chunk 2 state design. ADRs amended 2026-12-22; no code changed yet.**
 
 - **Both sides record an anchorship in datums:** which drawer, from which realm, under which Iroh endpoint. There may be several endpoints. Use the same general shape for asking and accepting, and don't assume that an anchor is an always-available relay. SQLite was the assistant's choice, never agreed.
 - **Nodes I may ask** are separate state: nodes I have a relationship with and that policy allows. Mothers will build on it. Probably shared across twins, like much of the rest.
@@ -291,7 +291,7 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
 - **The identity document is the only place to learn how to contact an anchor (operator, 2026-12-22).** Only the device knows its own address, so only it can publish one. Someone who can't read the drawer yet needs a copy for first contact, in the invite link or from the node they are about to ask. Today addresses also sit in `Invite`, `InviteBid`, `InviteRecord`, `InviteAdmission`, `big_cabinet_unbound_realms` and the private `Sponsorship` row. Remove those.
 - **A list of the drawer's users in datums**, doubling as a mod log. Dmeta or similar metadata says who added whom, relays included.
 - **Found while checking today's code:** `Profile` documents are named only by `InviteAdmission` in `ManagerMeta`, so ordinary members have no typed way to match a member to a profile. Founders get no profile. A sponsored relay gets no admission record, so only the grant's issuer shows who added it. `invites/doc_ops.rs::write_datum` writes no dmeta.
-- **To confirm:** each side keeps its own copy of an anchorship; the descriptor's `anchors` list goes away, so any participant with standing can announce itself without an owner's endorsement.
+- **Confirmed (2026-12-22):** each side keeps its own copy of an anchorship; the descriptor's `anchors` list goes away, so any participant with standing can announce itself without an owner's endorsement.
 - **Operator confirmed (2026-12-22):** the identity document is the only source of an anchor's address; a copy in the invite link is acceptable first contact. Invite and bid drawers use the same anchor-contact shape to name where closures are watched. **Relays accept anchoring requests from anybody for now**; gates come later.
 - **For later, bearer anchor tokens:** a node asks a relay for a token that authorizes later anchoring requests under the requester's name, and hands it to invitees so they can anchor bid realms. Tokens carry small quotas (one document, a few kilobytes) and the usher must have Read on whatever is anchored with them.
 - **Proposed datum shapes, not yet in ADRs:** one shared `endpoint` record (`id`, `addresses`); one shared `anchorContact` record (`proxy`, `identity` document, `deviceCard`, `endpoint`) used in identity links, invite links, `Invite` and `InviteBid`; `anchoring` in a profile; per-realm `anchorship` records with the same shape on both sides; `anchorCandidate` for nodes a node may ask; a member-change datum per change, with Keyline standing remaining the truth.
@@ -321,7 +321,7 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - Changed: `drawer.knownEntry/<drawerId>` gains `anchorships`; `invite` and `invite.bid` replace their address fields with `anchors`; `invite.admission` gains `identity`.
   - Unchanged: `profile`, the invite link, `invite.record` apart from dropped address copies.
   - Replaced: `DrawerDescriptor.anchors` and `anchorService`.
-- **Operator review of that set (2026-12-22).** The revision below supersedes it where they differ and awaits agreement.
+- **Operator review of that set (2026-12-22).** The revision below supersedes it where they differ. **Agreed, and written into ADRs 077, 080, 085, 086 and 087**, which are now the reference; the shapes earlier in this section are history.
   - No implied siblings: a datum that needs another names it with a `dtxt:datum:` reference.
   - `nodeAddress/<name>`: one datum per reachable node (`contactCard`, `addresses`). `identity` loses its endpoints; services such as anchoring reference the addresses that serve them.
   - `identity/<name>`: an open union of methods plus `alsoKnownAs`, optional and not written by the demo. `profile` loses `didClaim`.
@@ -330,6 +330,13 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
   - Private to a user: `contact` (petname, after Backchannel), `anchorOffer` (a contact's nodes that take requests), `anchorship/<id>` (contact, nodes, drawer, counterparty key, limits, expiry), the same shape on both sides. `knownEntry` keeps its existing meaning and gains nothing; `node.relationship` and the unit, grace and payer terms are dropped.
   - Invites: `usher` and `collectAt` reference `nodeAddress` datums, replacing `usherCard`, `bidNodeCard`, `bidAddresses` and `collectCard`. The bid references `nodeAddress`, `profile` and `identity`, and gains `expiresAt`. `inviteCommitment` becomes `targetCommitment`. Datum expiries are timestamps; the binary link keeps milliseconds.
   - Correction: the invite reader already has Read on the whole invite drawer (`issue_invite` adds it as a member), so reading an anchor's address there needs no new grant.
+- **Settled while amending the ADRs (2026-12-22), not discussed beforehand:**
+  - `invite.bidAt` names hosts that accept bid anchorships, as `anchorOffer` datums. The usher's key and the host's key are different, so `usher` alone cannot say where a hosted bid goes.
+  - An anchor's document is supplied to `Shared` at Read, not `Meta`: members read it, relays carry it. An announcement counts only if its member is the document's sole editor, so it needs no signature check and never sits in a manager-minted placeholder.
+  - The member list is a new document rooted in `Meta` with Edit for `MemberManagers`, named by the descriptor. That changes founding and rotation.
+  - `anchorship.requestedAt` is new, to time out reservations. `invite.admission` keeps `profileDoc`, because removal must revoke the placeholder grant.
+  - A bidder stops collecting at expiry, so someone admitted just before it can be left out. A grace period is deferred.
+  - Dmeta actor certificates are issued by the drawer's device key (`realm-proxies-design.md`), so authorship on the member list links nobody across drawers.
 
 ### Dialer review and enrollment draft (2026-12-21)
 
