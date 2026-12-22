@@ -292,6 +292,9 @@ The operator said the Chunk 2 description didn't match what we had discussed. Co
 - **A list of the drawer's users in datums**, doubling as a mod log. Dmeta or similar metadata says who added whom, relays included.
 - **Found while checking today's code:** `Profile` documents are named only by `InviteAdmission` in `ManagerMeta`, so ordinary members have no typed way to match a member to a profile. Founders get no profile. A sponsored relay gets no admission record, so only the grant's issuer shows who added it. `invites/doc_ops.rs::write_datum` writes no dmeta.
 - **To confirm:** each side keeps its own copy of an anchorship; the descriptor's `anchors` list goes away, so any participant with standing can announce itself without an owner's endorsement.
+- **Operator confirmed (2026-12-22):** the identity document is the only source of an anchor's address; a copy in the invite link is acceptable first contact. Invite and bid drawers use the same anchor-contact shape to name where closures are watched. **Relays accept anchoring requests from anybody for now**; gates come later.
+- **For later, bearer anchor tokens:** a node asks a relay for a token that authorizes later anchoring requests under the requester's name, and hands it to invitees so they can anchor bid realms. Tokens carry small quotas (one document, a few kilobytes) and the usher must have Read on whatever is anchored with them.
+- **Proposed datum shapes, not yet in ADRs:** one shared `endpoint` record (`id`, `addresses`); one shared `anchorContact` record (`proxy`, `identity` document, `deviceCard`, `endpoint`) used in identity documents, invite links, `Invite` and `InviteBid`; `anchoring` in a profile; per-realm `anchorship` records with the same shape on both sides; `anchorCandidate` for nodes a node may ask; a member-change datum per change, with Keyline standing remaining the truth.
 
 ### Dialer review and enrollment draft (2026-12-21)
 
