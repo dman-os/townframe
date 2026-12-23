@@ -50,7 +50,7 @@ pub(super) const DEFAULT_LIMITS: HostLimits = HostLimits {
         concurrent: 16,
     },
     total: Limits {
-        bytes: 16 * 1024 * 1024 * 1024,
+        bytes: 4 * 1024 * 1024 * 1024,
         objects: 10_000_000,
         concurrent: 1024,
     },
