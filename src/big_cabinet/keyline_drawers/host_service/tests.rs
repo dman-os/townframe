@@ -650,3 +650,152 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
     authority_stop.stop().await;
     hive.shutdown().await;
 }
+
+/// The member list and the documents it refers to are written by other people, so what one of them
+/// got wrong costs that row or that detail, not the roster.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_members_skips_malformed_rows_and_undecodable_details() {
+    use crate::keyline_drawers::invites::doc_ops;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+    use big_cabinet_core::DatumKey;
+    use big_cabinet_core::DatumReference;
+    use big_cabinet_core::ReferenceDocId;
+    use big_cabinet_core::anchoring::DrawerMember;
+    use big_cabinet_core::anchoring::MemberRole;
+    use big_cabinet_core::datum::DatumMember;
+    use big_cabinet_core::drawer::GroupKey;
+    use big_cabinet_core::profile::Profile;
+
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let drawer = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            DefaultDrawer { capability: None },
+        )
+        .await
+        .unwrap();
+    let open = service.drawers.get(drawer.clone()).await.unwrap();
+    let owner = open.acting().group;
+    let named = people[0].invitee(&hive, drawer.drawer).await.group;
+    let garbled = people[0].invitee(&hive, drawer.drawer).await.group;
+    let undecodable_row = people[0].invitee(&hive, drawer.drawer).await.group;
+
+    let readable = doc_ops::stage_datum(
+        "main",
+        &Profile {
+            display_name: Some("Bob".into()),
+            extra: Default::default(),
+        },
+    )
+    .unwrap();
+    let mut undecodable = automerge::AutoCommit::new();
+    let datums = undecodable
+        .put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+        .unwrap();
+    undecodable
+        .put(&datums, format!("{}/main", Profile::ID), "not a profile")
+        .unwrap();
+    let undecodable = automerge::Automerge::load(&undecodable.save()).unwrap();
+    let mut profiles = vec![];
+    for content in [readable, undecodable] {
+        let doc = hive
+            .create_doc(
+                open.acting().steward,
+                big_hive::NewDoc {
+                    content: Some(content),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        profiles.push(DatumReference::new(
+            ReferenceDocId::Concrete(crate::hive::doc_id(doc)),
+            DatumKey::from_text(Profile::ID, "main").unwrap(),
+        ));
+    }
+    let [readable, undecodable] = profiles.try_into().unwrap();
+    // The right length and encoding for a key, but not a point on the curve.
+    let off_curve = (0..=u8::MAX)
+        .map(|byte| [byte; 32])
+        .find(|bytes| Identifier::from_bytes(*bytes).is_err())
+        .expect("about half of all encodings are not points");
+    let rows = [
+        (named.to_string(), Some(readable)),
+        (garbled.to_string(), Some(undecodable)),
+        ("not-a-key".to_owned(), None),
+        (GroupKey(off_curve).to_string(), None),
+    ];
+    doc_ops::edit_hydrated(
+        &hive,
+        &open.descriptor().member_list,
+        open.acting().device,
+        move |tx| {
+            rows.into_iter().try_for_each(|(slot, profile)| {
+                let row = DrawerMember {
+                    role: MemberRole::MemberRead,
+                    profile,
+                    identity: None,
+                    removed_at: None,
+                    extra: Default::default(),
+                };
+                doc_ops::write_datum(tx, &slot, &row)
+            })?;
+            let (_, datums) = tx
+                .get(automerge::ROOT, "datums")
+                .unwrap()
+                .expect("the rows above are in it");
+            tx.put(
+                &datums,
+                format!("{}/{undecodable_row}", DrawerMember::ID),
+                "not a member",
+            )
+            .map_err(|error| error.to_string())
+        },
+    )
+    .await
+    .unwrap();
+
+    let roster = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(roster.members.len(), 3, "{roster:?}");
+    for (proxy, has_profile, display_name) in [
+        (owner, false, None),
+        (named, true, Some("Bob")),
+        (garbled, true, None),
+    ] {
+        let entry = roster
+            .members
+            .iter()
+            .find(|entry| entry.proxy == proxy)
+            .expect("a valid row is listed");
+        assert_eq!(entry.profile_ref.is_some(), has_profile, "{entry:?}");
+        assert_eq!(entry.display_name.as_deref(), display_name, "{entry:?}");
+    }
+
+    drop(open);
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}

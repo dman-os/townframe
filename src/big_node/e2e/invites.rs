@@ -309,6 +309,21 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
         .until(async |cluster| try_call!(cluster.node(1), list_request(&drawer)).is_ok())
         .await;
 
+    // A node that has not received the drawer yet answers that it does not know it.
+    cluster
+        .until(async |cluster| {
+            for refused in [2, 3] {
+                if matches!(
+                    try_call!(cluster.node(refused), list_request(&drawer)),
+                    Err(ClientError::Method(DrawersError::UnknownDrawer(_)))
+                ) {
+                    return false;
+                }
+            }
+            true
+        })
+        .await;
+
     // Neither an editor nor a Relay administers the drawer's members, so neither may list,
     // issue or decide: each refusal is the standing, before any link or bid is looked at.
     for refused in [2, 3] {

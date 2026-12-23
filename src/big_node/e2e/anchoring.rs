@@ -395,6 +395,7 @@ async fn offline_intent_resumes_after_requester_restart_without_resubmission() {
 #[tokio::test(flavor = "multi_thread")]
 async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authority() {
     use big_cabinet_core::authority::Rights;
+    use big_dispatch_core::DispatchError;
     use big_dispatch_core::DispatchScope;
     use big_dispatch_core::Invoke;
     use big_dispatch_core::MintDispatchCapability;
@@ -404,6 +405,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
     use big_node_core::GetAnchorshipOutput;
     use big_node_core::LIST_ANCHORSHIPS;
     use big_node_core::REQUEST_ANCHORING;
+    use service_utils_rs::ClientError;
 
     let mut cluster = Cluster::boot_with_host(&["alice", "cipher"], Some(1)).await;
     let ticket = cluster.node(1).core.peers.as_ref().unwrap().ticket();
@@ -411,6 +413,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
     let alice = cluster.node(0);
     let operator = Authorization::identity(alice.core.authority.root);
     let id = [0x42; 16];
+    let expires_at_ms = big_node_core::anchoring::now_ms() + 600_000;
 
     let created: AnchorshipEntry = serde_json::from_value(
         alice
@@ -426,7 +429,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
                         "ticket": ticket,
                         "request": id,
                         "reference": drawer.reference,
-                        "expiresAtMs": big_node_core::anchoring::now_ms() + 600_000,
+                        "expiresAtMs": expires_at_ms,
                         "limits": { "bytes": 256 * 1024, "objects": 32, "concurrent": 1 },
                     }),
                     Default::default(),
@@ -480,6 +483,42 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
     )
     .unwrap();
     assert!(listed.anchorships.iter().any(|entry| entry.id == id));
+
+    // A client can tell a request that will never succeed from one worth retrying.
+    for (request, expires_at_ms, objects, refusal) in [
+        (id, expires_at_ms, 33, (409, "Conflict")),
+        (
+            [0x44; 16],
+            big_node_core::anchoring::now_ms() - 1,
+            32,
+            (400, "Terms"),
+        ),
+    ] {
+        let refused = alice
+            .core
+            .dispatch
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                Invoke::json(
+                    REQUEST_ANCHORING,
+                    json!({
+                        "ticket": ticket,
+                        "request": request,
+                        "reference": drawer.reference,
+                        "expiresAtMs": expires_at_ms,
+                        "limits": { "bytes": 256 * 1024, "objects": objects, "concurrent": 1 },
+                    }),
+                    Default::default(),
+                ),
+            )
+            .await;
+        let Err(ClientError::Method(DispatchError::Provider { status, body })) = refused else {
+            panic!("expected {refusal:?}, got another answer");
+        };
+        assert_eq!((status, body["error"].as_str().unwrap()), refusal, "{body}");
+    }
 
     let scoped = alice
         .core

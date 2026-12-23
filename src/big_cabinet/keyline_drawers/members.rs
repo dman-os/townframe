@@ -95,7 +95,7 @@ pub enum DrawerError {
     NotADescriptor,
     #[error("the descriptor cannot be read or written: {0}")]
     Descriptor(String),
-    #[error("cannot update the drawer member list: {0}")]
+    #[error("cannot read or update the drawer member list: {0}")]
     MemberList(String),
     #[error("the drawer has no {0:?} role")]
     NoRole(RoleKind),
