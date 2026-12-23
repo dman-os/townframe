@@ -106,6 +106,13 @@ pub trait InviteNetwork: Send + Sync {
         local: GroupKey,
         peer_card: &'a [u8],
     ) -> InviteFuture<'a, Result<(), String>>;
+
+    /// Resolves once `local` has no session with the peer `peer_card` names; at once if it has none
+    /// now. A transport that cannot tell never resolves, and its sessions are only checked at the
+    /// Dialer's watch interval.
+    fn session_ended<'a>(&'a self, _local: GroupKey, _peer_card: &'a [u8]) -> InviteFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 /// Offline / in-memory network adapter used by unit tests that connect hives directly in memory.
