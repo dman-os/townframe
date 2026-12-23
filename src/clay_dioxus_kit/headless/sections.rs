@@ -42,6 +42,7 @@
 use super::part;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// One pane's size limits, in logical px along the split axis.
@@ -256,6 +257,8 @@ struct Drag {
     origin: f64,
     delta: f64,
     from_edge: bool,
+    /// The arrangement of panes it began in; see [`Sections`].
+    arrangement: u64,
 }
 
 /// What releasing a drag asks of the parent.
@@ -269,12 +272,13 @@ enum Release {
 
 impl Drag {
     /// A drag of `handle` that began with the pointer at page `x`.
-    fn press(handle: usize, x: f64, from_edge: bool) -> Self {
+    fn press(handle: usize, x: f64, from_edge: bool, arrangement: u64) -> Self {
         Self {
             handle,
             origin: x,
             delta: 0.0,
             from_edge,
+            arrangement,
         }
     }
 
@@ -387,22 +391,32 @@ pub fn Sections(
     let mut drag = use_signal(|| None::<Drag>);
     let split = Rc::new(split);
     let captures_pointer = split.renderer.captures_pointer();
+    // A pane can go while the handle beside it is held: a window narrows to one pane, or an open
+    // row is closed. The drag ends with the panes it began among, and is not resumed when the pane
+    // comes back.
+    let panes_seen = use_hook(|| Rc::new(Cell::new((panes.len(), 0_u64))));
+    let (count, mut arrangement) = panes_seen.get();
+    if count != panes.len() {
+        arrangement += 1;
+        panes_seen.set((panes.len(), arrangement));
+    }
+    let held = drag().filter(|drag| drag.arrangement == arrangement);
     let Layout {
         weights,
         sizes,
         shut,
         first_shown,
-    } = Layout::of(&split, drag(), folded);
+    } = Layout::of(&split, held, folded);
     let handles = HandleView::between(&panes, &split, &sizes);
 
     let release = use_callback({
         let split = Rc::clone(&split);
         move |()| {
-            let Some(drag) = drag.write().take() else {
-                return;
-            };
-            drag.release(&split)
-                .report(on_resize, on_collapse, on_expand);
+            let ended = drag.write().take();
+            if let Some(drag) = ended.filter(|drag| drag.arrangement == arrangement) {
+                drag.release(&split)
+                    .report(on_resize, on_collapse, on_expand);
+            }
         }
     });
     let abort = use_callback(move |()| {
@@ -421,11 +435,8 @@ pub fn Sections(
         }
     });
     let tabindex = split.renderer.takes_focus().then_some("0");
-    let dragging = drag();
-    let dragging_handle = dragging
-        .filter(|drag| !drag.from_edge)
-        .map(|drag| drag.handle);
-    let edge_dragging = dragging.is_some_and(|drag| drag.from_edge);
+    let dragging_handle = held.filter(|drag| !drag.from_edge).map(|drag| drag.handle);
+    let edge_dragging = held.is_some_and(|drag| drag.from_edge);
 
     rsx! {
         div {
@@ -459,7 +470,7 @@ pub fn Sections(
                         "data-state": if dragging_handle == Some(index) { "dragging" } else { "idle" },
                         onpointerdown: move |event| {
                             event.prevent_default();
-                            drag.set(Some(Drag::press(index, event.page_coordinates().x, false)));
+                            drag.set(Some(Drag::press(index, event.page_coordinates().x, false, arrangement)));
                         },
                         onpointermove: move |event| track.call(event),
                         onpointerup: move |_| release.call(()),
@@ -495,7 +506,7 @@ pub fn Sections(
                     "data-state": if edge_dragging { "dragging" } else { "idle" },
                     onpointerdown: move |event| {
                         event.prevent_default();
-                        drag.set(Some(Drag::press(0, event.page_coordinates().x, true)));
+                        drag.set(Some(Drag::press(0, event.page_coordinates().x, true, arrangement)));
                     },
                     onpointermove: move |event| track.call(event),
                     onpointerup: move |_| release.call(()),
@@ -512,7 +523,7 @@ pub fn Sections(
                     div { "part": "sections-grip" }
                 }
             }
-            if drag().is_some() {
+            if held.is_some() {
                 div {
                     "part": "sections-gesture",
                     role: "presentation",

@@ -9,6 +9,32 @@ async function stripDebug(input: string, output: string): Promise<void> {
   await $`wasm-tools strip --delete "^[.]debug_" ${input} -o ${output}`;
 }
 
+// Builds an example natively and runs the executable the build names. Not `cargo run`: mbx does not
+// wrap it, so a second cargo with another environment would look at outputs that are hard links into
+// mbx's store, find some stale (always once a low disk has made mbx drop generated sources), and
+// have rustc fail to write over them.
+async function runExample(
+  options: readonly string[],
+  example: string,
+  output: string,
+): Promise<void> {
+  const messages =
+    await $`cargo build --locked ${options} --example ${example} --message-format json-render-diagnostics`
+      .text();
+  const executable = messages.split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) =>
+      JSON.parse(line) as {
+        target?: { name: string };
+        executable?: string | null;
+      }
+    )
+    .find((message) => message.executable && message.target?.name === example)
+    ?.executable;
+  if (!executable) throw new Error(`cargo named no executable for ${example}`);
+  await $`${executable} ${output}`;
+}
+
 // Each packaged micro has a wasm crate `micro_<name>` and a native manifest emitter
 // `micro_<name>_manifest`. The desktop and web shells discover packages by these sidecars.
 export const packagedMicros: readonly string[] = [
@@ -83,7 +109,11 @@ export async function prepareDaytxtPackages(
       packages.join(`${stem}.component.wasm`).toString(),
     );
     const manifest = packages.join(`${stem}.manifest.json`);
-    await $`cargo run --locked ${isolated} -q -p ${`micro_${name}_manifest`} --example emit_manifest -- ${manifest}`;
+    await runExample(
+      [...isolated, "-p", `micro_${name}_manifest`],
+      "emit_manifest",
+      manifest.toString(),
+    );
     // The example executable name is shared by the emitters. Never package another
     // micro's sidecar if concurrent builds replaced the executable before it ran.
     const { id } = JSON.parse(await Deno.readTextFile(manifest.toString()));
@@ -106,14 +136,20 @@ export async function prepareDaytxtPackages(
       wasm.join("examples", "props_provider.wasm").toString(),
       packages.join("cards.component.wasm").toString(),
     );
-    await $`cargo run --locked ${isolated} -q -p clay_mdk --example emit_props_manifest -- ${packages}`;
+    await runExample(
+      [...isolated, "-p", "clay_mdk"],
+      "emit_props_manifest",
+      packages.toString(),
+    );
     await stripDebug(
       wasm.join("examples", "trapper.wasm").toString(),
       packages.join("trapper.component.wasm").toString(),
     );
-    await $`cargo run --locked ${isolated} -q -p clay_mdk --example emit_trapper_manifest -- ${
-      packages.join("trapper.manifest.json")
-    }`;
+    await runExample(
+      [...isolated, "-p", "clay_mdk"],
+      "emit_trapper_manifest",
+      packages.join("trapper.manifest.json").toString(),
+    );
   }
   for (const [key, value] of Object.entries(env)) {
     console.log(`${key}=${value}`);

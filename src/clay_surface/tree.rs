@@ -311,19 +311,7 @@ impl<C: Clone> SurfaceTree<C> {
     }
 
     pub fn text_content(&self) -> String {
-        fn collect<C: Clone>(tree: &SurfaceTree<C>, id: SurfaceNodeId, out: &mut String) {
-            let node = tree.node(id);
-            if let SurfaceNodeKind::Text(text) = &node.kind {
-                out.push_str(text);
-            }
-            for &child in &node.children {
-                collect(tree, child, out);
-            }
-        }
-
-        let mut out = String::new();
-        collect(self, SurfaceNodeId::ROOT, &mut out);
-        out
+        text_of(self, SurfaceNodeId::ROOT)
     }
 
     pub fn listener_id(&self, tag: &str, event: &str) -> Option<ElementId> {
@@ -562,6 +550,57 @@ impl<C: Clone> SurfaceTree<C> {
         self.node_mut(cloned).children = cloned_children;
         cloned
     }
+}
+
+fn text_of<C: Clone>(tree: &SurfaceTree<C>, root: SurfaceNodeId) -> String {
+    fn collect<C: Clone>(tree: &SurfaceTree<C>, id: SurfaceNodeId, out: &mut String) {
+        let node = tree.node(id);
+        if let SurfaceNodeKind::Text(text) = &node.kind {
+            out.push_str(text);
+        }
+        for &child in &node.children {
+            collect(tree, child, out);
+        }
+    }
+
+    let mut out = String::new();
+    collect(tree, root, &mut out);
+    out
+}
+
+/// Every element listening for `event` that a person would call `name`: by its
+/// `aria-label`, or by its text when it has none. In document order.
+pub fn listeners_named<C: Clone>(
+    tree: &SurfaceTree<C>,
+    name: &str,
+    event: &str,
+) -> Vec<ElementId> {
+    let mut found = Vec::new();
+    let mut pending = vec![SurfaceNodeId::ROOT];
+    while let Some(id) = pending.pop() {
+        let node = tree.node(id);
+        pending.extend(node.children.iter().rev());
+        let SurfaceNodeKind::Element {
+            attributes,
+            listeners,
+            element_id: Some(element),
+            ..
+        } = &node.kind
+        else {
+            continue;
+        };
+        if !listeners.contains_key(event) {
+            continue;
+        }
+        let called = match attributes.get(&("aria-label".to_owned(), None)) {
+            Some(AttributeValue::Text(label)) => label.clone(),
+            _ => text_of(tree, id),
+        };
+        if called == name {
+            found.push(*element);
+        }
+    }
+    found
 }
 
 mod outline;
