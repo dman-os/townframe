@@ -3,6 +3,10 @@
 **Status:** Accepted direction (operator, 2026-11-25): mother and twin between nodes; member and anchor per drawer. **Building waits on keyline:** nothing here, nor the grant and invite work of identity-drawer-grants.md, is built until the automata lane delivers the upstream keyhive/keyline move (operator, 2026-11-25). The defaults in §5 and the open questions at the end are
 still to be confirmed.
 
+**Amended (2026-12-15):** [ADR 080](080-voluntary-anchors-and-drawer-reachability.md) replaces the defaults in
+§§3–5 for mother involvement, anchor publication and connection sharing. It retains K1–K6.
+[ADR 081](081-realm-scoped-dialing-and-delivery-progress.md) defines the outbound dialing policy.
+
 **Amends:** [ADR 038](038-node-orientations-and-the-relay-alpha.md) §2. Its same-owner "sister" becomes **twin**,
 and "mother" keeps its meaning. It also settles [ADR 019](019-cabinet-drawers-and-selective-mirroring.md)
 §"Home and provider hints", which this ADR turns from a deferred design into the anchor role.

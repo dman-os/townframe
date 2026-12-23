@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-14
+Updated: 2026-12-15
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -205,6 +205,48 @@ What is not covered:
 - **`setCartridgeGrant` still writes** a `grant/net` for a native-only target on a webnode; only the call treats it as inert.
 - **A body on `GET` or `HEAD`** is still sent by the native client and refused in the browser.
 
+### Private observation and node relationships (operator, 2026-12-15)
+
+**ADRs 080–082 accepted in direction (2026-12-15).** Next: settle MVP scope and sequencing before implementation. Resume from the
+[agreed baseline](private-observation-ledger.md#2026-12-15--baseline-for-adr-review) and
+[proposed ADRs and acceptance scenario](private-observation-ledger.md#proposed-adr-boundaries-and-first-delivery).
+The December 9 realm-session gaps below are cases to explain, not an instruction to persist a connection per drawer.
+
+- Default to efficient, private, zero-configuration operation at small scale. Compare per-drawer realms, context identities and
+  alternatives against observed metadata and costs. Do not assume a mother is on the path to every resource.
+- Keep authority, placement, observation, indexing and transport separate. A private drawer's activity is sensitive even to
+  an outsider who knows its ID. Protect it where possible; assess timing and follow-up reads, not just identifiers.
+- **First delivery direction:** voluntary anchors with anchor-authored offers, local realm-scoped dialing, exact live sync
+  and common Bloom windows for watched inactive drawers. Hints accelerate discovery; independent authorized reconciliation
+  remains the backstop. Measure idle cost even with no relevant changes. No superparts, inboxes or external distributor required.
+- **Follow-up:** one proxy per drawer for relays too; keep the shard assignment out of the authority graph. Use existing
+  `big_sync` for active interests. Test five-minute observation of the broader inactive set while online. See the
+  [cost model and research leads](private-observation-ledger.md#a-concrete-budget-for-the-broad-set).
+- **Level 1 structural privacy accepted.** Only anchors normally advertise reachability; membership alone publishes no
+  route. Distinguish that from what an anchor learns on a dial. [ADR 080](../adrs/080-voluntary-anchors-and-drawer-reachability.md)
+  records the agreed transport requirement: demonstrate independent outbound identities in the first delivery, measure
+  before choosing the default and document remaining linkage. ADR 075 still uses one stable endpoint key today.
+- **Offline writes drive dialing independently of observation.** Prioritize local changes still awaiting offload after reconnect
+  or restart, even for closed drawers. A private backup need not satisfy delivery to other members. See the
+  [offload case and anchor alternatives](private-observation-ledger.md#2026-12-15--offline-writes-anchor-recommendations-and-summary-routing).
+- Relays currently read `Meta`; it isn't a place to hide a member-only route. Compare keeping endorsements in drawer data
+  and [summary routing](private-observation-ledger.md#who-chooses-the-summary-channel) at the anchor before adding any new
+  metadata authority. No change to Keyline or ADR 075 decided.
+- **Dialing policy:** [ADR 081 §5](../adrs/081-realm-scoped-dialing-and-delivery-progress.md#5-earlier-requirements-the-policy-must-accommodate)
+  carries forward parent/child replay coverage, selection and sponsorship catch-up, pending invite bids, admission
+  delivery and manager fetching. These are policy requirements, not a claim of completed implementation.
+- **Writer dials, anchor pulls.** [ADR 081](../adrs/081-realm-scoped-dialing-and-delivery-progress.md) separates
+  processed progress from evidence of stored bytes. A committed cursor can pass a processed revocation. Verify what each
+  backend's progress covers before retiring an outstanding write. [Reverse pulls and anchor-authored documents](private-observation-ledger.md#2026-12-15--reverse-pulls-and-anchor-authored-service-documents):
+  the drawer endorses a reference; the anchor edits its own service description, readable through `Meta`. Test before
+  requiring an assignment XRPC. Budget all selected channels, not the size of a single filter.
+- **Observation is not implied by a grant or a copy.** [ADR 082](../adrs/082-private-change-observation-and-independent-distribution.md):
+  document and relevant Keyline graph changes signal the same drawer. No separate blob signal in the baseline.
+  Parent/child propagation and naming are [deferred](private-observation-ledger.md#2026-12-15--observation-accepted-stopping-point).
+  Test exact per-context live sessions for active work and common drawer hints for explicit cold watches. Ephemeral seals
+  document payloads, not subscriptions. See the [ten-anchor budget](private-observation-ledger.md#incremental-notifications-and-ten-anchor-client-budget)
+  for filter memory versus wire cost, Talek deltas and limits of fast windows.
+
 ### Shelved to this week (D50/D56)
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
@@ -228,6 +270,10 @@ What is not covered:
 ## To do
 
 Items are open unless noted; verify against the stack before starting.
+
+- **Next (2026-12-15):** choose the small-scale [observation default](private-observation-ledger.md#next-decisions-and-evidence).
+  Start with two intermittent peers and two independently anchored peers. Determine what may be disclosed together before
+  choosing the dialing policy. Keep Wikipedia, RSS and Discord as scale checks, not required infrastructure.
 
 - **Late watermark stamping (2026-12-13): deferred for upstream discussion.** See [Keyhive gaps P3](big-hive-known-problems.md#p3-keyhive-fork-gaps) for the pre-revocation tree refresh, late witnesses, Byzantine fault tolerance on sparse networks, and missing evidence of Edit. No change to retention policy.
 - **Cabinet allocation (2026-12-12).** One node-local command ID space, completed receipts kept for seven days. Send `<key>.createDrawer` in `CreateDrawer.command`; use the returned Drawer node id in `CreateDoc.placement = "owned <id>"`, `<key>.createDoc` in `CreateDoc.command`, and initial datums in that same call. No transport header, allocating `PutDoc`, or follow-up marker write. A fresh handle for the same authorized actor is fine; changed actor, operation or inputs are not. Replay returns the original `DrawerRef` or `WriteReceipt`. `drawer <id>` remains shared placement. Public Add requires an existing document and a curator, and returns a listed entry, not a submission status. **Clarification, 2026-12-13:** Only a live Shared supply conveying at least Read signed by a current target curator or higher qualifies for a shared listing. Someone else's supply can confer access but cannot list, even with a separate curator attestation. Owned listing still requires an Edit root in the drawer and a curator attestation. The re-listing rule is settled (ADR 079 §3): Add reverses observed applicable delistings, not unseen concurrent ones. The target device now signs the required access or acceptance and reversals in one guarded batch. Reversals name exact Relay occurrences; they neither cut plaintext grants nor confer authority over moderation. Removing a curator or rotating managers preserves observed decisions that would lapse on otherwise qualifying documents. It does not adopt a departing signer's Shared supply or late decisions.
