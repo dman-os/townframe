@@ -40,7 +40,7 @@ fn datum_key<T: DatumMember>(slot: &str) -> String {
         .to_string()
 }
 
-pub(super) fn write_datum<T: DatumMember + Serialize>(
+pub(in crate::keyline_drawers) fn write_datum<T: DatumMember + Serialize>(
     tx: &mut Transaction<'_>,
     slot: &str,
     value: &T,
@@ -63,7 +63,7 @@ pub(super) fn write_datum<T: DatumMember + Serialize>(
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn stage_datum<T: DatumMember + Serialize>(
+pub(in crate::keyline_drawers) fn stage_datum<T: DatumMember + Serialize>(
     slot: &str,
     value: &T,
 ) -> Result<Automerge, String> {
@@ -81,7 +81,7 @@ pub(super) fn stage_datum<T: DatumMember + Serialize>(
     }
 }
 
-pub(super) fn read_datum<T: DatumMember + DeserializeOwned>(
+pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
     slot: &str,
 ) -> Result<Option<T>, String> {
@@ -110,7 +110,7 @@ pub(super) fn read_datum<T: DatumMember + DeserializeOwned>(
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn read_all_datums<T: DatumMember + DeserializeOwned>(
+pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
 ) -> Result<Vec<(String, T)>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
@@ -138,7 +138,7 @@ pub(super) fn read_all_datums<T: DatumMember + DeserializeOwned>(
 
 /// Read a hydrated document from `hive` without starting an empty document machine while
 /// `tree_rev == 0`.
-pub(super) async fn read_hydrated<R: Send + 'static>(
+pub(in crate::keyline_drawers) async fn read_hydrated<R: Send + 'static>(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     reader: impl FnOnce(&Automerge) -> Result<R, String> + Send + 'static,
@@ -164,7 +164,7 @@ pub(super) async fn read_hydrated<R: Send + 'static>(
 }
 
 /// Commit a datum edit into `doc_id` signed by `by`.
-pub(super) async fn edit_hydrated(
+pub(in crate::keyline_drawers) async fn edit_hydrated(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     by: IndividualId,
@@ -193,7 +193,7 @@ pub(super) async fn edit_hydrated(
 
 /// Commit an admission grant, optional placeholder profile founding, and its decision together,
 /// only against the checked snapshot. The plan signs every founding and membership by `by`.
-pub(super) async fn commit_admission_edit(
+pub(in crate::keyline_drawers) async fn commit_admission_edit(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     by: IndividualId,

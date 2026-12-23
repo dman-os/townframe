@@ -229,6 +229,24 @@ pub async fn anchor_retry(
     set.optional()
 }
 
+pub const ANCHOR_SERVICE_DEADLINE_SQL: &str = include_str!("queries/anchor_service_deadline.sql");
+pub async fn anchor_service_deadline(
+    db: &impl crate::sqlite_rs_alias::QueryExecutor,
+    expires_at_ms: i64,
+    realm: Vec<u8>,
+) -> SqlResult<i64> {
+    let set = db
+        .query(
+            ANCHOR_SERVICE_DEADLINE_SQL,
+            &[
+                crate::sqlite_rs_alias::IntoValue::into_value(expires_at_ms),
+                crate::sqlite_rs_alias::IntoValue::into_value(realm),
+            ],
+        )
+        .await?;
+    set.one()
+}
+
 pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");
 pub async fn clear_inventories(
     db: &impl crate::sqlite_rs_alias::Executor,
@@ -434,6 +452,50 @@ pub async fn expire_anchors(
     db.execute(
         EXPIRE_ANCHORS_SQL,
         &[crate::sqlite_rs_alias::IntoValue::into_value(now_ms)],
+    )
+    .await
+}
+
+pub const FOUND_ANCHOR_PROXY_SQL: &str = include_str!("queries/found_anchor_proxy.sql");
+pub async fn found_anchor_proxy(
+    db: &impl crate::sqlite_rs_alias::Executor,
+    proxy: Vec<u8>,
+    steward: Vec<u8>,
+    device: Vec<u8>,
+    realm: Vec<u8>,
+    id: Vec<u8>,
+    version: i64,
+) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(
+        FOUND_ANCHOR_PROXY_SQL,
+        &[
+            crate::sqlite_rs_alias::IntoValue::into_value(proxy),
+            crate::sqlite_rs_alias::IntoValue::into_value(steward),
+            crate::sqlite_rs_alias::IntoValue::into_value(device),
+            crate::sqlite_rs_alias::IntoValue::into_value(realm),
+            crate::sqlite_rs_alias::IntoValue::into_value(id),
+            crate::sqlite_rs_alias::IntoValue::into_value(version),
+        ],
+    )
+    .await
+}
+
+pub const FOUND_ANCHOR_SERVICE_SQL: &str = include_str!("queries/found_anchor_service.sql");
+pub async fn found_anchor_service(
+    db: &impl crate::sqlite_rs_alias::Executor,
+    service: Vec<u8>,
+    realm: Vec<u8>,
+    id: Vec<u8>,
+    version: i64,
+) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(
+        FOUND_ANCHOR_SERVICE_SQL,
+        &[
+            crate::sqlite_rs_alias::IntoValue::into_value(service),
+            crate::sqlite_rs_alias::IntoValue::into_value(realm),
+            crate::sqlite_rs_alias::IntoValue::into_value(id),
+            crate::sqlite_rs_alias::IntoValue::into_value(version),
+        ],
     )
     .await
 }

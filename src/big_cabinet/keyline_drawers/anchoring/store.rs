@@ -224,7 +224,11 @@ impl Store {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    pub(super) async fn prepare(&self, row: &Enrollment, now: i64) -> Result<Enrollment, Error> {
+    pub(in crate::keyline_drawers) async fn prepare(
+        &self,
+        row: &Enrollment,
+        now: i64,
+    ) -> Result<Enrollment, Error> {
         self.transition(row, Phase::Preparing, now).await
     }
     pub(super) async fn activate(&self, row: &Enrollment, now: i64) -> Result<Enrollment, Error> {

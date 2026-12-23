@@ -435,15 +435,24 @@ pub async fn found_proxy_keys(
     steward: keyhive_core::principal::individual::id::IndividualId,
     device: keyhive_core::principal::individual::id::IndividualId,
 ) -> Result<(), PlanError<Infallible, Infallible>> {
+    let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.memberships(steward, proxy_membership(&reservation, steward, device));
+    hive.write_docs(plan).await.map(drop)
+}
+
+/// Hosting adds a conditional binding row to this same membership transaction.
+pub(super) fn proxy_membership(
+    reservation: &GroupReservation,
+    steward: keyhive_core::principal::individual::id::IndividualId,
+    device: keyhive_core::principal::individual::id::IndividualId,
+) -> MembershipBatch {
     let mut batch = MembershipBatch::new();
     let proxy = batch.found_group(
         Roots::Explicit(vec![(Principal::Id(steward.into()), Power::Admin)]),
-        Some(&reservation),
+        Some(reservation),
     );
     batch.add(device, proxy, Power::Edit);
-    let mut plan = Plan::<_, Infallible>::new(hive);
-    plan.memberships(steward, batch);
-    hive.write_docs(plan).await.map(drop)
+    batch
 }
 
 /// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself

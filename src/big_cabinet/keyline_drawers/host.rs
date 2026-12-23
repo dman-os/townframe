@@ -114,6 +114,20 @@ pub struct Admission {
     pub proof: Vec<Vec<u8>>,
 }
 
+impl Admission {
+    pub(super) async fn of(hive: &Hive, realm: &Realm) -> Self {
+        let group = realm.group;
+        let card = hive.local_keyhive_contact_card(realm.device).await;
+        let proof = hive
+            .keyhive_events_of(
+                realm.steward,
+                Identifier::from_bytes(group.0).expect("a group is a key"),
+            )
+            .await;
+        Self { group, card, proof }
+    }
+}
+
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
     observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
@@ -415,15 +429,7 @@ impl KeylineDrawers {
         }
         let entry = self.entry(reference.drawer).await?;
         self.await_admission(&entry).await;
-        let card = self.hive.local_keyhive_contact_card(realm.device).await;
-        let proof = self
-            .hive
-            .keyhive_events_of(
-                realm.steward,
-                Identifier::from_bytes(group.0).expect("a group is a key"),
-            )
-            .await;
-        Ok(Admission { group, card, proof })
+        Ok(Admission::of(&self.hive, &realm).await)
     }
 
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is

@@ -1,4 +1,8 @@
 //! Local authority and durable commitments for directly sponsored drawers (ADR 087).
+mod identity;
+pub use identity::Hosting;
+#[cfg(test)]
+pub(super) use identity::verify;
 mod store;
 pub use store::Store;
 #[cfg(test)]
@@ -60,6 +64,12 @@ pub enum Error {
     Conflict,
     #[error("unsupported hosting terms")]
     Terms,
+    #[error("the offered realm does not have ciphertext-only standing")]
+    Standing,
+    #[error("the service identity commit failed: {0}")]
+    Identity(String),
+    #[error(transparent)]
+    Host(#[from] Box<super::host::HostError>),
     #[error(transparent)]
     Storage(#[from] sqlite_rs::SqlError),
 }

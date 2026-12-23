@@ -149,7 +149,7 @@ pub(super) fn drawer_of(bytes: &[u8]) -> DrawerId {
     ))
 }
 
-fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
+pub(super) fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
     Realm {
         drawer: drawer_of(drawer),
         group: GroupKey(group.try_into().expect("a stored group is 32 bytes")),

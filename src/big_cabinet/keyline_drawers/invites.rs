@@ -3,7 +3,7 @@
 //! per-invitee bid drawers with fresh unbound target proxies (`G''`), and reviewing/admitting bids
 //! in `ManagerMeta`.
 
-mod doc_ops;
+pub(super) mod doc_ops;
 mod manage;
 #[cfg(test)]
 mod tests;

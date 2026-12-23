@@ -79,6 +79,8 @@ static CORE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<InviteAdmission>()
             .expect("invite admission is a well-formed datum declaration"),
         Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
+        Declaration::of::<big_cabinet_core::anchoring::AnchorService>()
+            .expect("anchor service is a well-formed datum declaration"),
     ])
 });
 
