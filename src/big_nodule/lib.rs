@@ -171,6 +171,10 @@ pub struct NodulesConfig {
     pub blobs: Client<big_blobs_core::BlobsProtocol>,
     pub blobs_capability: CapId,
     pub executor: Option<Arc<dyn big_nodule_exec::executor::NoduleExecutor>>,
+    /// The client this node performs a routine's `#net` requests with (see
+    /// `big_nodule_exec::egress::NetPlatform`): a node with only the page's `fetch` refuses a
+    /// permbind that states `browser: false`, at the request and at the call.
+    pub net_platform: big_nodule_exec::egress::NetPlatform,
     pub schemas: Arc<SchemaRepo>,
     /// Whether the dev takeover hook is on (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5).
     /// Fixed at boot: with it off, `setNoduleDevTakeover` refuses to set one and a takeover datum
@@ -1077,6 +1081,7 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         dispatch_client: config.dispatch_client,
         dispatch_authority: config.dispatch_authority,
         executor: config.executor,
+        net_platform: config.net_platform,
         schemas: config.schemas,
         allow_slot_takeover: config.allow_slot_takeover,
         core_cartridge: config.core_cartridge.clone(),

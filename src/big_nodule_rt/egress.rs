@@ -60,6 +60,8 @@ impl NoduleEgress for DispatchEgress {
 pub(crate) struct WorkloadEgress {
     egress: Arc<dyn NoduleEgress>,
     caller: WorkloadCaller,
+    /// The client this node performs `#net` requests with (see [`egress::NetPlatform`]).
+    platform: egress::NetPlatform,
     /// The workload's own `#net` client and connection pool.
     net: Arc<NetClient>,
     /// The workload's working directory, which `materialize` places blobs in.
@@ -70,14 +72,86 @@ impl WorkloadEgress {
     pub(crate) fn new(
         egress: Arc<dyn NoduleEgress>,
         caller: WorkloadCaller,
+        platform: egress::NetPlatform,
         allow_host_loopback: bool,
         mount: Option<Arc<dyn Mount>>,
     ) -> Self {
         Self {
             egress,
             caller,
+            platform,
             net: Arc::new(NetClient::new(allow_host_loopback)),
             mount,
+        }
+    }
+
+    /// Performs a `#net` request, which [`egress::authorize_net`] decides hop by hop: a
+    /// browser-workable permbind's request is followed through its redirects here, as a browser
+    /// would, and never shows the guest a `3xx`; any other permbind's is sent once and answered
+    /// as it came, the guest following a redirect itself.
+    async fn send_net(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> Result<http::Response<Bytes>, String> {
+        let mut node = HeaderMap::new();
+        egress::carry_node_headers(request.headers(), &mut node);
+        let mut request = request;
+        let mut redirects = 0;
+        loop {
+            let profile = match egress::authorize_net(
+                Some(&self.caller),
+                self.platform,
+                request.method(),
+                request.uri(),
+                request.headers(),
+            ) {
+                Ok(profile) => profile,
+                Err(refusal) => return response_of(refusal).await,
+            };
+            egress::strip_node_headers(request.headers_mut());
+            // What the next hop is computed from: the request as it went out.
+            let sent = (
+                request.method().clone(),
+                request.uri().clone(),
+                request.headers().clone(),
+            );
+            let response = match self.net.send(request, crate::MAX_BODY_OCTETS).await {
+                Ok(response) => response,
+                // A destination in a refused range is answered as an undeclared host is.
+                Err(NetError::Refused(refused)) => {
+                    tracing::warn!(%refused, "refused a network destination");
+                    return response_of(egress::net_refused()).await;
+                }
+                Err(NetError::Transport(message)) => return Err(message),
+            };
+            if profile != egress::NetProfile::Browser {
+                return Ok(response);
+            }
+            let (mut parts, body) = response.into_parts();
+            let hop = egress::redirect_hop(
+                &sent.0,
+                &sent.1,
+                &sent.2,
+                parts.status,
+                parts.headers.get(http::header::LOCATION),
+            )?;
+            let Some(hop) = hop else {
+                egress::hide_browser_response_headers(&mut parts.headers);
+                return Ok(http::Response::from_parts(parts, body));
+            };
+            redirects += 1;
+            if redirects > egress::MAX_REDIRECTS {
+                return Err(format!(
+                    "the request followed more than {} redirects",
+                    egress::MAX_REDIRECTS
+                ));
+            }
+            let mut next = http::Request::new(if hop.keeps_body { body } else { Bytes::new() });
+            *next.method_mut() = hop.method;
+            *next.uri_mut() = hop.uri;
+            *next.headers_mut() = hop.headers;
+            egress::carry_node_headers(&node, next.headers_mut());
+            request = next;
         }
     }
 }
@@ -128,31 +202,7 @@ impl Egress for WorkloadEgress {
                 // Anything but dispatch is a `#net` request: authorized by `authorize_net`
                 // (shared with the wasmtime executor), then performed by this workload's own
                 // client, which re-checks every address it dials (see `net`).
-                if let Err(refusal) = egress::authorize_net(
-                    Some(&this.caller),
-                    &parts.method,
-                    &parts.uri,
-                    &parts.headers,
-                ) {
-                    return response_of(refusal).await;
-                }
-                egress::strip_node_headers(&mut parts.headers);
-                return match this
-                    .net
-                    .send(
-                        http::Request::from_parts(parts, body),
-                        crate::MAX_BODY_OCTETS,
-                    )
-                    .await
-                {
-                    Ok(response) => Ok(response),
-                    // A destination in a refused range is answered as an undeclared host is.
-                    Err(NetError::Refused(refused)) => {
-                        tracing::warn!(%refused, "refused a network destination");
-                        response_of(egress::net_refused()).await
-                    }
-                    Err(NetError::Transport(message)) => Err(message),
-                };
+                return this.send_net(http::Request::from_parts(parts, body)).await;
             }
             let is_json = parts.method == Method::GET
                 || parts

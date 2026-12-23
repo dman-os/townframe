@@ -125,8 +125,14 @@ impl TestNodeBuilder {
             move |deps, mounts| async move {
                 // The core cartridge's nodule is the production wasm one, hosted by the production
                 // executor; only the authors' nodules are native.
-                let (wasm, wasm_stop) =
-                    big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch.clone(), false).await?;
+                let (wasm, wasm_stop) = big_nodule_wasm::boot(
+                    deps.blobs,
+                    mounts,
+                    deps.dispatch.clone(),
+                    deps.net_platform,
+                    false,
+                )
+                .await?;
                 let executor = NativeExecutor::new(
                     CoreHost {
                         cartridge_id: deps.core_cartridge,
