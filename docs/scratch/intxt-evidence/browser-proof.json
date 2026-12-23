@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-23",
+  "revision": "uncommitted on 5a30c5f06",
+  "note": "Local rehearsal: daytxt_web served from the worktree with the loopback web_fixture relay; producer is a native `day` node on the same relay; fresh headless Chromium profile. Static renders of the published records were screenshotted separately because the browser could not be admitted (see failures).",
+  "steps": [
+    "1. cold profile boots the shell and its node: connected",
+    "2. before any grant, Intxt shows Not granted yet",
+    "3. operator grants the Lab everything it declares",
+    "4. Lab opens the invite and asks to join: Asked to join; the drawer is not openable yet",
+    "5. native operator lists pending bids: none from the browser (a native reader's bid on the same invite is listed within 5 s)"
+  ],
+  "observations": {
+    "beforeGrant": "Not granted yet",
+    "producerReachable": "the browser reads the invite document from the native producer over the relay (Check invite answers)",
+    "browserBid": "never listed by the producer; its log shows `no keyhive round: we hold no contact card of the peer` then `our own policy denied a pull; retrying` until the browser's connection ends",
+    "loopbackOnlyProducer": "a producer bound to loopback only cannot be dialed by the browser (dial timed out); with loopbackOnly false the dial succeeds",
+    "staticRender": {
+      "records": "the published intxt's accepted records (day dump drawer), rendered through the reader's own view code",
+      "horizontalOverflow": false,
+      "consoleErrors": 0,
+      "note": "the diff widget is virtualized and lays out only in the guest runtime; diff-widget-runtime.png shows it in the live shell"
+    }
+  },
+  "failures": [
+    "browser bid not pulled by the native issuer: nodules-lane contract gap, reproducer = native producer + relay, browser Lab Ask to join, `day exec org.example.daybook.drawers.listInvites --get`"
+  ]
+}

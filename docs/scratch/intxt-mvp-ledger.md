@@ -2,10 +2,119 @@
 
 Status: Active. Operator decisions, proposed implementation and evidence are distinguished below.
 Owner: intxt implements the product; claytxt marshals the MVP integration; nodules owns Cabinet and node contracts.
-Updated: 2026-12-14
+Updated: 2026-12-23
 Scope: The first intxt delivery on the drawer MVP. Continues D1–D101 from `8e6700d2:docs/scratch/intxt-ledger.md`. Read this before the November handoff.
 
-**Current cross-lane proposal:** [Read open PRs, then put them in context](intxt-forge-mvp.md). Start with one intxt application on the webnode and a separate forge service. Reading needs no prior intxt. The live capture and correction story below remains the broader goal, not the proposed first release gate.
+## Thursday 2026-12-24 — review one real agent session
+
+**Acceptance:** A reviewer opens a shared link in a fresh browser, accepts the intended access, and can answer “why did this change?” from the original request, the agent's response, a relevant tool result and the actual committed diff. They can check the records themselves. No CLI, checkout, forge account or write permission required of the reviewer. This replaces the next [forge reader](intxt-forge-mvp.md) milestone for this week, not the longer-term product goals below.
+
+### Decisions — operator, 2026-12-20
+
+- **D112 — Sessions first.** Prepare one real intxt with our own tools. Ship a read-only Daytxt micro for Thursday, not an editor. Keep the existing capture UX. Show the session, commits, changes, supporting evidence and the published JSON. Claytxt's separate demonstration covers platform novelty. No new forge workflow, sync showcase, comments or approval flow here.
+- **D113 — A guide reorganizes the diff.** An optional, unstable experiment: put actual hunks from different files together by purpose. Prose and links alone do not qualify. A guide author can group hunks without claiming which turn caused them. Cut guides rather than block session review.
+- **D114 — Capture purpose during work.** Preserve the structure the agent already expresses, at minimal token and interaction cost. A section need not be a task. It can be related to a request or task later. Do not require a second agent to reconstruct the session. The mechanism, attribution quality and cost are unproved; none gates Thursday.
+- **D115 — Section structure is hierarchical and open.** Sections may contain subsections as the worker finds useful. Do not prescribe a fixed hierarchy, cadence or shape: give the agent a concise statement of intent and let each agent or model choose its own usage, then experiment and correct abuse through observation. The encoder should accept whatever nesting a worker chooses. Not a Thursday gate.
+
+### Open work, ordered by risk — intxt proposal, not completed proofs
+
+Start 1 and 2 immediately and in parallel. Use the same small, safe example across the gates. Record the revision, reproduction steps and observed result here as each passes, not private content or invite credentials.
+
+**1. Get material before it disappears (intxt, Dec 20).**
+
+- [x] Build this checkout's `day` (`cargo build -p day_cli --bin day`), put its directory on the producer's PATH for Git hooks, and use a dedicated node and consented checkout. `day intxt install`, `day intxt capture enable`, then launch the agent **from an ACP client** through `day intxt record acp -- agy acp`. Git hooks alone do not capture this conversation. `day intxt new` can happen after capture.
+- [x] Record a real request, edit, failing or diagnostic result, fix and test. Inspect actual `promptTurn` values for ordered messages, calls and available output/diffs; `capture recent --json` only inventories headers and operations. Verify the recorded Git base/tip. If using a prior export, first check for actual tool events; mark excerpts and omissions. A text-only shakeout cannot supply missing calls or causes. Do not build a universal importer.
+
+**2. Prove the cold reader before building screens (intxt with claytxt and nodules, Dec 20–21).**
+
+- [x] Ask claytxt for the integration revision, link → admission → open-intxt route and reload behavior. Ask nodules how to make the native record schemas readable on a fresh webnode and read a supplied document and patch under a single drawer grant. These are requests, not confirmed dependencies delivered by either lane.
+- [x] Create a native intxt with a safe turn and a small fixed comparison. Try it from a fresh browser through the **actual micro**, first denied, then admitted and granted read access, then reloaded. Check title, turn, tool result and exact patch bytes against the producer. Deny a known unrelated document and writes. Host operator reads, Lab's broad grants and successful note sync are not substitutes.
+- [x] Resolve the data path first. At `5a30c5f06` the [micro manifest](../../src/micro_intxt_manifest/lib.rs) requests only forge methods; native [record installation](../../src/intxt_nodule/lib.rs) is separate. Exercise scoped drawer and datum reads using the [Clay tests](../../src/clay_node/e2e/scoped_drawers.rs) as precedent. Separate membership, micro consent, schema availability and bytes still arriving when diagnosing failures. Escalate a missing host contract immediately with a minimal reproducer.
+
+**3. Publish only the selected work (intxt, Dec 20–21, feeds gate 2).**
+
+- [x] Extend [association](../../src/intxt_nodule/association.rs) beyond external Git ranges and results. `SessionEntry` is [declared](../../src/intxt_core/lib.rs), not a publication path. Reuse the clean projection and ordered Body. Make a fixed, separately supplied excerpt with public identifiers and local references remapped. Explicitly select outputs and patches. Audit the serialized records, including paths, extra fields and references, **before the first shared write**. Never publish the private original and filter in the UI.
+- [x] Verify a reader cannot see a private control turn, local paths, unselected output or subsequent private edits, including through View source or earlier shared heads. Prove both native scoped reopening and the independent browser read in gate 2.
+- [x] Supply one pinned patch and commit metadata. `associate` today sends IDs, not bytes. Try the [existing patch reference](../../src/intxt_core/work/entry.rs) with a scoped blob read first. If that path is unavailable, test a separate bounded, explicitly experimental text artifact for a small public diff; don't overload the blob field or silently truncate. Measure a representative turn and patch through the guest, not just a toy note.
+
+**4. Finish the reader (intxt, Dec 21–22).**
+
+- [x] Show original requests and replies in order, expandable tool activity and evidence, available intermediate edits distinct from the committed diff, commit/file navigation and View source for the same published records. Preserve the reviewer's place between views. Label authored links as such; show missing records as gaps, not empty success. No inference of final hunk authorship. The direct route to a turn is deferred (below).
+- [x] Prove one real patch renders in the web guest early. The committed patch renders through `pierre_diffs_dioxus::FileDiffView` in the guest (Unified by default, Split optional), with per-file filter chips when a commit touches several files. **Guide (experimental)** is cut for Thursday (D113).
+
+**5. Rehearse the published example (Dec 23).**
+
+- [ ] Freeze the selected material: done (below). Cold delivery from the audience link is **blocked** by a host contract: a browser's invite bid is never pulled by a native issuer (evidence and reproducer in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json)). Everything before and after admission was rehearsed locally; the browser-side read of the published intxt was verified on the real records through the reader's own render instead, and must be repeated in the browser once the bid pull is fixed. Document the manual admission step: the native operator runs `day exec org.example.daybook.drawers.listInvites --get …` and `manageInvite` with `action: admitBid` (the Lab's Admit button does the same for a browser owner).
+
+### Thursday progress evidence (2026-12-20, uncommitted)
+
+**Real material.** One real ACP-captured turn in the disposable `example/slugify` checkout: request to fix `slugify`, seven ordered tool calls (list, read, failing `node --test`, edit, passing `node --test`, commit), agent reply and commit `e900685d0cc42b049c162557811ff5bf89bc99c3` with a one-line patch. The private capture document remains private; nothing from it is copied into this ledger.
+
+**Selective publication.** `day intxt associate-session` reads one private session under the capture handle, requires explicit `--turn` and `--output` / `--diff` selections, remaps the private working directory and session id, audits the serialized public values against private markers, and publishes only a validated `SessionExcerpt` plus optional commit metadata and an inline `text/x-diff` blob. Oversized outputs, diffs and patches over `MAX_EXCERPT_TEXT_OCTETS` (512 KiB) are refused by unit test rather than truncated. The published intxt “Fix slugify edge cases” has a fresh separately owned projection document; the private capture drawer is never shared or copied.
+
+**Cold browser proof against the real micro.** On `mothership-alpha`, a fresh headless Chromium profile booted the real `daytxt_web` shell and node worker, joined the Lab invite over the loopback relay, and the native operator admitted the pending bid. Observed sequence:
+
+1. Before any `dayframe.intxt` grant, Sessions showed **Not granted yet**.
+2. Granting only the three Cabinet read methods still showed **Not granted yet** and listed no intxt.
+3. Granting read on the one published intxt drawer listed “Fix slugify edge cases”; opening it showed the request, agent reply, failing and passing tool results, commit metadata, per-file patch section with the exact fixed line, public cwd `repository`, and no private path or capture id.
+4. Expandable tool details hide and restore the tool result; the committed patch hides and restores its `slugify.mjs` section; authored links appear only as labeled text (the label `` `slugify` `` in backticks followed by `→ file://repository/slugify.mjs#L1-L3`) with no anchor to open.
+5. View source showed 9 accepted public records: `org.example.intxt`, `title`, `body`, `work.sessionEntry`, `work.agentSession`, `work.promptTurn/turn-1`, `work.gitCommitEntry`, `daybook.blob` and `work.gitCommit/e900685…`; no private cwd or private capture id appeared in the JSON.
+6. Switching to Changes and back kept the open intxt, View source and collapsed detail in place.
+7. A page reload returned a cold shell with the same grants and reopened the same intxt and 9 source records.
+
+The browser proof ended `PROOF_OK` with no page errors. The temporary proof script ran from the remote worktree and is not part of the tree.
+
+**Local verification.** `cargo nextest run -p intxt_capture -p micro_intxt` 114 passed; `cargo nextest run -p intxt_nodule --lib` 17 passed (including the scoped session e2e that denies known private capture ids and the oversized-output/patch refusal test); `micro_intxt_manifest --features authoring` 2 passed; targeted clippy on the six touched crates exited 0 with only the existing `day_cli` large-enum warning; `cargo x guardrails lint`, `api --all --check` and `doctor` passed. ACP plan updates preserve each live plan change in event order as `Window::Plan` and are covered by `plan_switches_inside_one_turn_keep_their_event_order`.
+
+### What a recording says about each step (2026-12-22, uncommitted)
+
+The first reading of our own published session could not answer "what command was that?" or "what did you leave out?". The survey behind the shapes is [intxt-lexicon-research.md](intxt-lexicon-research.md), with the records drawn out.
+
+- **D116 — Recorded in full, published by choice, absence explained.** A tool call records its name and its input (as JSON text, since a tool's input has no schema of ours). `associate-session --input <turn>:<tool>` publishes one, as `--output` and `--diff` do. What the original had and the author did not select is listed in `withheld` on the session, turn or call; what the tool never reported is not. The marker says that something existed, not what or how large. A turn's `seq` keeps its private value, so a gap in it shows where a turn is missing.
+- **A title can leak its input.** `agy` titles a shell call with the command. A title that repeats a withheld input is replaced by the tool's name and marked too. The home directory is remapped to `~` and joins the audit markers.
+- **D117 — Intent lines carry D114.** The agent writes `Intent: …` on a line of its own in its normal reply; both recorders move it into a message of kind `intent`, and the reader makes it the heading of what follows. `day intxt record intents >> AGENTS.md` prints the request. Text was chosen over a command or a tool because every harness already delivers it in order with the tool calls, and nothing has to be installed or permitted. Flat for now: D115's nesting is open.
+- **Model and tokens per turn**, in ACP's draft meaning (input includes cached). ACP sessions record the model only: agents fill the draft usage inconsistently (`agy` leaves cached input out).
+- **Trial (2026-12-22).** `agy acp` 1.5.16 fixing a small duration parser, recorded through `day intxt record acp` in a repository whose `AGENTS.md` holds the instruction: 24 seconds, 6 tool calls all with name and input, 3 intent lines at the right places (look, change, verify). Each says *what* clearly; the *why* is thin ("so I can see the current contract"). The task left little to decide, so this is not evidence either way about harder work. Published with one input, one output and one diff selected: the rest reads as withheld, and no private path, session id or turn id is in the published document. The trial is what showed that message ids still carried the private turn id, and that `record intents` refused to run without a node; both are fixed.
+- **Two recorder faults fixed.** A reply to any client request the recorder does not follow (`session/set_mode`, `authenticate`) ended the recording. `agy` gives parallel tool calls one shared id, so the second replaced the first; the later one is now recorded as `<id>.<seq>`.
+
+### Operator call (2026-12-22) — freeze data for Thursday, improve the reader UI
+
+- **Schema, capture and selective publication are frozen for Thursday.** The data path covers what a reviewer needs to answer "why did this change?"; post-Thursday schema items (`text` datum, shared diff states, permission decisions, comments, identity) stay deferred.
+- **Fixing Cabinet's `any`/`unknown` datum** (round-trip test, float/`$`-key/integer limits) is worth doing on the nodules lane after Thursday; tool inputs stay JSON text and do not block on it.
+- **Next value for this lane:** improve the `micro_intxt` reader UI — real diff viewer (`pierre_diffs_dioxus::FileDiffView`), rendered Markdown messages with inert authored links, calmer hierarchy and default density aligned with the claytxt design language, and file/diff navigation — then re-record and freeze the Thursday demo intxt, prove it cold in the browser, run the Gate 5 clean-profile rehearsal, and commit the stack.
+
+**Remaining gaps / cuts.**
+
+- **Guide (experimental): cut for Thursday (D113).** No guide renderer was built; the immutable patch renders in file order through the reader. Revisit only if the hunk-grouping experiment can show actual hunks from different files by purpose without blocking session review.
+- **Direct route to a specific turn:** not implemented. The micro guest has no page-URL routing today; the reviewer opens Sessions, selects the single published intxt, and sees its turn. A deep link to a particular turn/intxt remains open for the next slice.
+- **Cold audience link: blocked at admission (2026-12-23).** A browser node opens an invite issued by a native producer and asks to join, but the producer never lists the bid: its log shows `no keyhive round: we hold no contact card of the peer` and then `our own policy denied a pull; retrying` until the browser's connection ends, while a native reader's bid on the same invite is listed within seconds. This is a nodules-lane contract gap, not a reader issue; the reproducer is in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json). Until it is fixed, a browser reviewer cannot be admitted by a native operator, and the pre-admitted contingency is not available either (nothing can admit the browser). A browser owner admitting a browser (the Lab e2e path) is unaffected.
+- **Peer/withdrawal coverage:** this proves native producer → relay → fresh browser reader and scoped denial of private capture ids on one node pair; it does not prove withdrawal-after-share or historical-head retention.
+
+### Thursday demo material and reader rehearsal (2026-12-23, uncommitted)
+
+**Material.** A disposable two-file repository (`retry-after.mjs` and its test, `node --test`), recorded through `day intxt record acp -- agy acp` on a dedicated node with `day intxt record intents >> AGENTS.md`. Two published intxts, each one turn with explicit `--turn`, `--input`, `--output` and `--diff` selections; routine `ls`/`read` calls stay withheld (9 withheld markers per intxt), paths read as `repository/…`, and the public records contain no private session id, turn id, working directory or capture drawer id (`day dump drawer` of both intxt drawers, audited against those markers).
+
+- **Honor Retry-After: HTTP dates and malformed values.** Request to make five failing tests pass; six tool calls; the failing `node --test`, the verification and the commit keep their input and output, the edit keeps its harness diff. One-line commit `164a660`.
+- **Cap Retry-After waits at maxDelayMs** (the Thursday example). A review question with a real decision: honor or cap a `Retry-After` above `maxDelayMs`. Nine tool calls, five intent lines; the decision line carries the *why* ("this helper has no abort return value and must enforce the caller's delay ceiling against misconfigured headers or clock skew"), the agent added the pinning test first and saw it fail (`120000 !== 30000`), then changed the source, verified and committed both files together (`880a04a`, two files). The reply is Markdown with authored `file://` links, rendered inert with the list below the prose.
+
+Intent lines earn their place on this example: a reviewer can answer "why is the wait capped?" from the intent heading alone, and the step list under each heading shows what was done about it. Keep them for Thursday.
+
+**Reader UI.** The panel now renders Markdown prose (`pulldown-cmark`, only `clay_surface`-admitted tags, authored links as inert text and a labeled list), the committed patch through `pierre_diffs_dioxus::FileDiffView` (Unified by default, Split optional; `<pre>` fallback off-wasi), per-file filter chips for multi-file commits, All/Session/Changes tabs that keep the reviewer's place, smart tool collapse (failed calls, calls with diffs and `execute` calls open; routine reads compact) and a token-only feature stylesheet (`src/micro_intxt/styles.css`, admitted by `clay_surface::refuse_fetching_stylesheet`). Screenshots of the real published records are in `docs/scratch/intxt-evidence/` (`reader-loaded`, `reader-intent`, `reader-changes`, `reader-file-filter`, `reader-source`); `diff-widget-runtime.png` shows the diff widget laid out in the live guest. The static renders cannot lay out the virtualized diff widget, which is why that one is from the live shell.
+
+**Rehearsal.** Local run: `daytxt_web` built from this tree and served with the loopback `web_fixture` relay; a native producer node on the same relay; a fresh headless Chromium profile. Observed: cold boot; **Not granted yet** before any grant; Lab granted; invite opened from the native producer (so the browser reaches the producer through the relay); **Asked to join**; and then the admission gap above. Two producer-side facts pinned on the way: a producer bound to loopback only cannot be dialed by a browser node (the dial times out), and a `day node start --bg` server launched from a finished shell was gone later without a recorded reason, so the producer was re-run as a foreground process under a tracked shell.
+
+**Verification.** `cargo nextest run -p micro_intxt` 46 passed (Markdown/inert-link/XSS, Pierre diff and `<pre>` fallback, filter chips, tabs, smart collapse, stylesheet policy, 16-seed `dioxus_storm`); `guardrails check-matrix --package micro_intxt` native and `wasm32-wasip3` clean with `-D warnings`; `guardrails lint`, `api --all --check` and `doctor` pass; the `wasm32-wasip3` guest and the `daytxt_web` site build from this tree.
+
+### Why this changed — separate experiment, not a Thursday dependency
+
+Recover `8e6700d2:docs/fdrs/010-why-this-change.md` and `8e6700d2:docs/scratch/intxt-fencing-experiments.md` (D73–D75). A **fence** marks a span of session events. Keep *purpose* (what for) distinct from *stage* (research, implementation, verification). Neither a span nor a guide is evidence that a particular edit survived into a final hunk.
+
+**First information loss to test:** the [ACP recorder](../../src/intxt_capture/acp.rs) replaces `session.plan` on each update and emits the latest plan at a boundary; [recording](../../src/intxt_core/client/record.rs) writes `plan/main`. Two task switches inside one turn can disappear before storage. Document history cannot recover an update never written. Preserve a consented example of the source events early if available.
+
+- [ ] Replay a single turn with an A → B → A switch interleaved with tool starts and completions. Compare the captured sequence to the source. Test a call finishing after a switch, no active item and several active items. Preserve uncertainty; don't relabel earlier calls from the final plan.
+- [ ] First try observing existing plan changes in event order (no extra agent work). Compare with an optional, effect-free section marker only on purpose changes when plans are absent or ambiguous. Allow later links to the verbatim request; no per-call explanations. Measure missed/wrong boundaries, unassigned calls, extra tokens, tool round trips and manual corrections against a small human-labelled sample. Stage inference alone cannot tell us purpose.
+
+**Decision record policy (proposal):** keep the demo cuts and results here. Update the feature design after the experiment. Write an ADR before making durable cross-client promises about event identity/order across resume, correction and provenance of spans, or stable hunk anchors across rewrites. If gate 2 needs a new authority or distribution contract, settle it with its owning lane before implementing it. Don't freeze a demo encoding as architecture.
 
 ## What the first user should be able to do
 
