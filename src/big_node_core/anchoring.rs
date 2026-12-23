@@ -38,9 +38,8 @@ pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
-// The open host admits at most 32 concurrent agreements, each funding at
-// least one slot. Enforce the bound on both sides, even with an untrusted peer.
-const MAX_HOSTED_DEVICES: usize = 32;
+// Keep `DiscoverHostedDevices` responses bounded even on a large beta mother node.
+const MAX_HOSTED_DEVICES: usize = 1024;
 
 enum Call {
     Discover(

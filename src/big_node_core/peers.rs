@@ -68,9 +68,9 @@ pub struct PeersConfig {
     /// the ticket peers dial, then changes on every restart, which strands a peer that only holds
     /// the old ticket. A node others dial directly pins it.
     pub listen_port: Option<u16>,
-    /// The relays the endpoint connects through. Empty leaves relays off (D53: public relays are
-    /// off by default; a browser node or a relay-backed node names its own). Ignored when
-    /// [`Self::loopback_only`] is set.
+    /// The relays the endpoint connects through. Empty uses iroh's built-in default relays
+    /// ([`iroh::RelayMode::Default`]), which works on both native and browser nodes (supersedes
+    /// D53). Ignored when [`Self::loopback_only`] is set.
     pub relays: Vec<iroh::RelayUrl>,
     /// The nodes to keep a connection to: dialed at boot and redialed when the connection ends.
     pub dial: Vec<NodeTicket>,
@@ -477,8 +477,9 @@ pub async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str)
 
 /// The node's Iroh endpoint, keyed by `seed`: on loopback only with relays off for
 /// [`PeersConfig::loopback_only`], on every interface at a fixed port for
-/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, with
-/// [`PeersConfig::relays`] when named. `lookup` is the address book the blob downloader dials
+/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, using
+/// [`PeersConfig::relays`] when named or [`iroh::RelayMode::Default`] when empty (unless
+/// [`PeersConfig::loopback_only`] is set). `lookup` is the address book the blob downloader dials
 /// peers through.
 async fn bind_endpoint(
     config: &PeersConfig,
@@ -488,14 +489,19 @@ async fn bind_endpoint(
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(iroh::SecretKey::from_bytes(&seed))
         .address_lookup(lookup.clone());
-    // A browser has no sockets to bind: its endpoint reaches peers through the relay.
+    // A browser has no sockets to bind: its endpoint reaches peers through relays.
     #[cfg(target_arch = "wasm32")]
     eyre::ensure!(
-        !config.loopback_only && config.listen_port.is_none() && !config.relays.is_empty(),
-        "a browser node binds no sockets: peers require at least one relay, and loopback_only and listen_port are native settings"
+        !config.loopback_only && config.listen_port.is_none(),
+        "a browser node binds no sockets: loopback_only and listen_port are native settings"
     );
-    if !config.loopback_only && !config.relays.is_empty() {
-        builder = builder.relay_mode(iroh::RelayMode::custom(config.relays.clone()));
+    if !config.loopback_only {
+        let mode = if config.relays.is_empty() {
+            iroh::RelayMode::Default
+        } else {
+            iroh::RelayMode::custom(config.relays.clone())
+        };
+        builder = builder.relay_mode(mode);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -539,7 +545,7 @@ pub(crate) async fn boot(
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let peers = Peers {
         endpoint: endpoint.clone(),
-        relayed: !config.loopback_only && !config.relays.is_empty(),
+        relayed: !config.loopback_only,
         card: node.serving.contact_card().clone(),
         pairs: tokio::sync::watch::Sender::default(),
         events: events.clone(),
