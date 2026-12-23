@@ -74,6 +74,12 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
         Some(peers) => {
             writeln!(out, "peers     {} connected", peers.connected.len())?;
             writeln!(out, "  address {}", peers.address)?;
+            if !peers.online {
+                writeln!(
+                    out,
+                    "  relay not connected: others cannot dial this address yet"
+                )?;
+            }
             for peer in &peers.connected {
                 writeln!(out, "  {peer}")?;
             }

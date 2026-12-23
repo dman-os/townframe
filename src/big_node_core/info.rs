@@ -141,8 +141,11 @@ pub struct RealmInfo {
 #[serde(rename_all = "camelCase")]
 pub struct PeersInfo {
     /// This node's dialable address as an `iroh_tickets` endpoint ticket: what another node
-    /// puts in its bootstrap list to dial this one.
+    /// puts in its bootstrap list to dial this one. Only complete while [`Self::online`].
     pub address: String,
+    /// Whether other nodes can reach this one now. False while a configured relay is not
+    /// connected; the node still serves its own documents then.
+    pub online: bool,
     /// The ids (lowercase hex) of the peers with a registered connection now, sorted.
     pub connected: Vec<String>,
 }
@@ -331,6 +334,7 @@ impl NodeInfoProvider {
                 connected.sort();
                 Some(PeersInfo {
                     address: peers.ticket(),
+                    online: peers.online(),
                     connected,
                 })
             }

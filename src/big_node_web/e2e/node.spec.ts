@@ -201,6 +201,7 @@ type PeerNodeInfo = {
   realms: Array<{ drawer: string; group: string; device: string }>;
   peers: {
     address: string;
+    online: boolean;
     connected: string[];
   } | null;
 };
@@ -302,8 +303,63 @@ const openPeerContext = async (browser: Browser) => {
   const failures = watchFailures(page);
   await page.goto("/?relay&peer");
   await waitForStatus(page, "ready");
+  await waitForRelay(page);
   return { context, page, failures };
 };
+
+// A node boots without waiting for its relay, and its ticket names the relay only once connected.
+const waitForRelay = (page: Page) =>
+  expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => window.peerNode.nodeInfo())).peers?.online,
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+
+test("a node reopens, reads and writes while its relay is unreachable", async ({
+  browser,
+}) => {
+  const { context, page, failures } = await openPeerContext(browser);
+  const { drawer } = await page.evaluate(() => window.peerNode.createDrawer());
+  const before = await page.evaluate(
+    (id) => window.peerNode.createNote(id, "with-relay", "written online"),
+    drawer,
+  );
+  if (!before) throw new Error("the owner cannot create a note online");
+  await page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(page);
+  await page.close();
+
+  // Port 9 (discard) refuses every connection: the page has its files, and the relay is gone.
+  await context.route("**/fixture.json", (route) =>
+    route.fulfill({ json: { relay_url: "http://127.0.0.1:9/" } }),
+  );
+  const offline = await context.newPage();
+  // The browser logs each refused relay connection as an error, so only page errors count here.
+  const crashes: string[] = [];
+  offline.on("pageerror", (error) => crashes.push(error.message));
+  await offline.goto("/?relay&peer");
+  await waitForStatus(offline, "ready");
+  const info = await offline.evaluate(() => window.peerNode.nodeInfo());
+  expect(info.peers?.online).toBe(false);
+  expect(
+    await offline.evaluate((id) => window.peerNode.readNote(id), before),
+  ).toBe("written online");
+  const during = await offline.evaluate(
+    (id) => window.peerNode.createNote(id, "without-relay", "written offline"),
+    drawer,
+  );
+  if (!during) throw new Error("the owner cannot create a note offline");
+  expect(
+    await offline.evaluate((id) => window.peerNode.readNote(id), during),
+  ).toBe("written offline");
+
+  await offline.evaluate(() => window.peerNode.stop());
+  await waitForStatus(offline);
+  await context.close();
+  expect([...failures, ...crashes]).toEqual([]);
+});
 
 test("a fragment invitation admits a browser without exchanging tickets and survives reload", async ({
   browser,

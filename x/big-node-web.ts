@@ -183,6 +183,7 @@ try {
     post({ step: "the node serves the page's port" });
     await next();
   } else {
+    await node.wait_online();
     const info = JSON.parse(await node.node_info());
     if (params.has("audit")) {
       post({ audit: JSON.parse(await node.audit_secrets()) });
