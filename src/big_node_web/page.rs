@@ -58,6 +58,7 @@ use big_cartridges_core::Nodule;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::PermbindDatum;
 use big_cartridges_core::PermbindMethod;
+use big_cartridges_core::PermbindNet;
 use big_cartridges_core::Routine;
 use big_cartridges_core::RoutineImpl;
 use big_cartridges_core::RoutineUse;
@@ -66,6 +67,7 @@ use big_cartridges_core::WasmComponent;
 use big_cartridges_core::config::Component as CartridgeComponent;
 use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
+use big_cartridges_core::config::NetTarget;
 use big_cartridges_core::protocol::CartridgesProtocol;
 use big_cartridges_core::protocol::GetCartridge;
 use big_cartridges_core::protocol::GetPublisher;
@@ -102,6 +104,8 @@ const TEST_AUTHORITY: &str = "org.example.test";
 const TEST_ECHO: &str = "org.example.test.echo";
 const TEST_CONFIG: &str = "org.example.test.config";
 const TEST_RELAY: &str = "org.example.test.relay";
+const TEST_FETCH: &str = "org.example.test.fetch";
+const TEST_NET: &str = "net";
 const TEST_SETTINGS: &str = "org.example.test.settings";
 const PEER_AUTHORITY: &str = "org.example.echo";
 const PEER_ECHO: &str = "org.example.echo.echo";
@@ -516,6 +520,8 @@ impl PortClients {
         publisher: &str,
         version: &Version,
         components: BTreeMap<String, ManifestComponent>,
+        net_host: &str,
+        net_port: u16,
     ) -> Result<CartridgeId, JsError> {
         let cartridge_id = CartridgeId::new(publisher, "test").map_err(failure)?;
         let mut lexicons = BTreeMap::new();
@@ -523,6 +529,7 @@ impl PortClients {
             (TEST_ECHO, procedure_lexicon(TEST_ECHO)),
             (TEST_CONFIG, procedure_lexicon(TEST_CONFIG)),
             (TEST_RELAY, procedure_lexicon(TEST_RELAY)),
+            (TEST_FETCH, procedure_lexicon(TEST_FETCH)),
             (TEST_SETTINGS, setting_lexicon(TEST_SETTINGS)),
         ] {
             let parsed: Nsid = nsid.parse().map_err(failure)?;
@@ -553,12 +560,14 @@ impl PortClients {
                 },
             ),
             (PEER_ECHO.to_owned(), RoutineUse::default()),
+            (TEST_NET.to_owned(), RoutineUse::default()),
         ]);
         let mut nodule = Nodule::default();
         for (key, nsid) in [
             ("echo", TEST_ECHO),
             ("config", TEST_CONFIG),
             ("relay", TEST_RELAY),
+            ("fetch", TEST_FETCH),
         ] {
             nodule.routines.insert(
                 key.to_owned(),
@@ -602,6 +611,20 @@ impl PortClients {
                 extra: Default::default(),
             }),
         );
+        // The one `#net` permbind: browser-workable, since this node has no client but the page's
+        // `fetch`, and naming the HTTPS fixture the host script serves at `net_host:net_port`. A
+        // public name: admission refuses a permbind that names this machine or a private network.
+        envelope.permbinds.insert(
+            TEST_NET.to_owned(),
+            Permbind::Net(PermbindNet {
+                host: net_host.to_owned(),
+                port: Some(net_port),
+                methods: None,
+                browser: true,
+                description: "the HTTPS fixture".to_owned(),
+                extra: Default::default(),
+            }),
+        );
         envelope.nodule = Some(nodule);
         envelope.micro = Some(MicroContribution {
             uses: Default::default(),
@@ -619,6 +642,111 @@ impl PortClients {
             .map_err(failure)?;
         self.install_published(&cartridge_id, version).await?;
         Ok(cartridge_id)
+    }
+
+    /// What the test nodule's `fetch` routine answers for a request of `method` with `headers` to
+    /// `url`: `{ status, body }`, the status being the destination's or the host's refusal.
+    async fn fetch(
+        &self,
+        url: &str,
+        method: &str,
+        headers: Value,
+    ) -> Result<(u16, Value), JsError> {
+        let fetched = self
+            .call_procedure_json(
+                TEST_FETCH,
+                json!({ "url": url, "method": method, "headers": headers }),
+            )
+            .await?;
+        let status = fetched["status"]
+            .as_u64()
+            .ok_or_else(|| failure(format!("fetch answered no status: {fetched}")))?;
+        Ok((
+            u16::try_from(status).map_err(failure)?,
+            fetched["body"].clone(),
+        ))
+    }
+
+    /// The test nodule's `#net` requests, through the page's `fetch` to the host script's HTTPS
+    /// fixture at `net_host:net_port`.
+    async fn exercise_net(
+        &self,
+        cartridge_id: &CartridgeId,
+        net_host: &str,
+        net_port: u16,
+    ) -> Result<(), JsError> {
+        // A browser-workable permbind reaches HTTPS only, so this is the form its requests take.
+        let net_origin = format!("https://{net_host}:{net_port}");
+        let thing = format!("{net_origin}/thing");
+        // A `#net` request is the node's to allow: declared but ungranted it is the cartridge's
+        // `MissingAuthority`, and nothing leaves the worker for it.
+        let (code, body) = self.fetch(&thing, "GET", json!({})).await?;
+        if code != 403 || body["error"] != "MissingAuthority" {
+            return Err(failure(format!(
+                "an ungranted #net request answered {code}: {body}"
+            )));
+        }
+        self.nodules
+            .call(
+                RequestContext::root(),
+                SetCartridgeGrant {
+                    cartridge_id: cartridge_id.clone(),
+                    grant: GrantKey::Net(
+                        NetTarget::new(net_host, Some(net_port))
+                            .map_err(|error| failure(format!("{error:?}")))?,
+                    ),
+                    value: Some(GrantBody::present()),
+                },
+            )
+            .await
+            .map_err(failure)?;
+
+        // Granted, the worker's `fetch` performs it: the destination sees the guest's own
+        // header and never the routine's capability, which is the node's.
+        let (code, body) = self
+            .fetch(&thing, "GET", json!({ "x-trace": "from-the-guest" }))
+            .await?;
+        if code != 200
+            || body["path"] != "/thing"
+            || body["seen"]["x-trace"] != "from-the-guest"
+            || !body["seen"]["x-nodule-capability"].is_null()
+            || !body["seen"]["cookie"].is_null()
+        {
+            return Err(failure(format!(
+                "a granted #net request answered {code}: {body}"
+            )));
+        }
+        // A redirect is followed by the browser, never shown to the guest, and each place it
+        // lands is authorized: the same host answers, another one is refused.
+        let (code, body) = self
+            .fetch(&format!("{net_origin}/redirect"), "GET", json!({}))
+            .await?;
+        if code != 200 || body["path"] != "/thing" || body["search"] != "?followed=yes" {
+            return Err(failure(format!(
+                "a followed #net redirect answered {code}: {body}"
+            )));
+        }
+        for (url, why) in [
+            (
+                format!("{net_origin}/elsewhere"),
+                "a redirect to another host",
+            ),
+            (thing.replace("https://", "http://"), "plain HTTP"),
+        ] {
+            let (code, body) = self.fetch(&url, "GET", json!({})).await?;
+            if code != 403 || body["error"] != "Denied" {
+                return Err(failure(format!("{why} answered {code}: {body}")));
+            }
+        }
+        let (code, body) = self
+            .fetch(&thing, "GET", json!({ "cookie": "session=the-page's" }))
+            .await?;
+        if code != 403 || body["error"] != "Denied" {
+            return Err(failure(format!(
+                "a forbidden header answered {code}: {body}"
+            )));
+        }
+        Ok(())
     }
 
     async fn exercise_nodules(
@@ -739,11 +867,15 @@ impl PortClients {
 
 /// Runs the page's scenario against the node at the other end of `port` and returns the steps it
 /// passed as a JSON array of strings: node info, document write/read, blob put/read, core `micros`
-/// nodule invocation, and publishing/installing/enabling/invoking `test_nodule_guest.wasm`.
+/// nodule invocation, publishing/installing/enabling/invoking `test_nodule_guest.wasm`, and its
+/// `#net` requests through the page's `fetch` to `net_host:net_port` (the HTTPS fixture the host
+/// script serves).
 #[wasm_bindgen]
 pub async fn page_scenario(
     port: web_sys::MessagePort,
     test_guest: Vec<u8>,
+    net_host: String,
+    net_port: u16,
 ) -> Result<String, JsError> {
     let clients = PortClients::open(port);
     let mut steps = Vec::new();
@@ -779,9 +911,17 @@ pub async fn page_scenario(
         .publish_peer_echo(&publisher, &version, components.clone())
         .await?;
     let cartridge_id = clients
-        .publish_test_cartridge(&publisher, &version, components)
+        .publish_test_cartridge(&publisher, &version, components, &net_host, net_port)
         .await?;
     clients.exercise_nodules(&cartridge_id, &mut steps).await?;
+    clients
+        .exercise_net(&cartridge_id, &net_host, net_port)
+        .await?;
+    steps.push(
+        "the test nodule reached #net through the page's fetch once granted, followed a redirect, \
+         and was refused another host, plain HTTP and a forbidden header"
+            .to_owned(),
+    );
 
     Ok(serde_json::to_string(&steps).expect("strings serialize"))
 }
