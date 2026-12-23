@@ -216,6 +216,18 @@ pub enum DialError {
     Net(#[from] NetError),
 }
 
+/// Wire for additional XRPC services on an existing authenticated relationship.
+/// Opening an HTTP stream does not establish the required Hive session.
+pub fn session_http(
+    endpoint: Endpoint,
+    addr: EndpointAddr,
+    ours: Identifier,
+    theirs: Identifier,
+    max_response: usize,
+) -> IrohHttp {
+    IrohHttp::new(endpoint, addr, max_response).stamped(route::stamp(ours, theirs))
+}
+
 /// One connection of an [`IrohHive`] to a peer: the hive's [`big_hive::Connection`] and the QUIC
 /// connection of the subduction ALPN underneath it. Either ends it.
 #[derive(Debug, Clone)]
@@ -413,6 +425,16 @@ impl<D: SqliteDb> IrohHive<D> {
     /// answers requests for it, and it can [`dial`](Self::dial). Adding an individual twice is an
     /// embedder bug and panics.
     pub fn add(&self, serving: Arc<ServingNode<D>>) {
+        self.add_with_services(serving, |_| {});
+    }
+
+    /// Mount extra methods on just this principal's router. The same live-pair
+    /// dispatch runs before any method, including those installed by the embedder.
+    pub fn add_with_services(
+        &self,
+        serving: Arc<ServingNode<D>>,
+        mount: impl FnOnce(&mut XrpcRouter),
+    ) {
         let individual = Identifier::from(serving.individual()).to_bytes();
         let (replay, rpc_stop) = boot(serving.part_store(), requester);
         let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
@@ -426,6 +448,7 @@ impl<D: SqliteDb> IrohHive<D> {
             SyncRpcBinding::new(Arc::clone(&replay.host)),
         )
         .expect("mount the sync rpc protocol");
+        mount(&mut xrpc);
         let mut hosted = self
             .shared
             .hosted

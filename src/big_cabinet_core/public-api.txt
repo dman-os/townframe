@@ -140,6 +140,8 @@ pub const big_cabinet_core::invite::PAIRING_INVITE_DOMAIN: & [u8]
 pub const big_cabinet_core::reference::CANONICAL_REFERENCE_UNICODE_VERSION: (u64 , u64 , u64)
 pub const big_cabinet_core::reference::REFERENCE_SCHEME: & str
 pub const big_cabinet_core::reference::SELF_DOC: & str
+pub enum big_cabinet_core::anchoring::AnchoringError { # [error (transparent)] Context (# [from] method_core :: ContextError), # [error ("not authorized")] Denied, # [error ("hosting capacity unavailable")] Capacity, # [error ("conflicting request")] Conflict, # [error ("unsupported terms")] Terms, # [error ("hosting service unavailable")] Unavailable }
+pub enum big_cabinet_core::anchoring::Outcome { Pending, Blocked, Expired, Withdrawn, Active { id : [u8 ; 16] , version : i64 , terms : RequestAnchoring , service : crate :: DocId , } }
 pub enum big_cabinet_core::authority::AuthorityServiceError { # [error ("request context failed: {0}")] Context (# [from] ContextError), # [error ("capability is unknown, retracted, or descends from a retracted capability")] InvalidCapability, # [error ("capability lacks the right this operation needs")] Unauthorized, # [error ("the request asks for more than the presented capability holds")] Escalation, # [error ("AuthorityActors did not associate this capability with an actor")] UnrecognizedActor, # [error ("actor path is not its parent's path plus one segment")] InvalidActorPath, # [error ("actor is not registered")] ActorNotFound, # [error ("authority state is corrupt: {0}")] StateCorrupt (String), # [error ("authority storage failed: {0}")] Storage (String), # [error ("claim is invalid or could not be signed: {0}")] Claim (String) }
 pub enum big_cabinet_core::authority::CapabilityStatus { Live, Retracted }
 pub enum big_cabinet_core::datum::operation::OperationKind { Query, Procedure, Subscription }
@@ -364,8 +366,10 @@ pub mod big_cabinet_core::reference
 pub mod big_cabinet_core::reference::head_list
 pub mod big_cabinet_core::schema_compat
 pub struct big_cabinet_core::anchoring::AnchorService  { drawer: crate :: drawer :: GroupKey, proxy: crate :: drawer :: GroupKey, device_card: String, routes: Vec < String >, service: String, expires_at_ms: i64, extra: crate :: datum :: Extra }
+pub struct big_cabinet_core::anchoring::CompleteAnchoring  { id: [u8 ; 16] }
 pub struct big_cabinet_core::anchoring::Limits  { bytes: u64, objects: u32, concurrent: u32 }
 pub struct big_cabinet_core::anchoring::RequestAnchoring  { allowance: [u8 ; 16], request: [u8 ; 16], reference: DrawerRef, introducer: [u8 ; 32], expires_at_ms: i64, limits: Limits }
+pub struct big_cabinet_core::anchoring::Reservation  { id: [u8 ; 16], terms: RequestAnchoring, deadline: i64, offer: Option < crate :: drawer :: service :: PreparedAdmission >, outcome: Outcome }
 pub struct big_cabinet_core::authority::Actor  { actor_id: Uuid7, url: String, public_key: MultibaseKey, certificate: Bytes, parent_actor_id: Option < Uuid7 > }
 pub struct big_cabinet_core::authority::AttenuateCapability  { capability: CapId, rights: Rights, subject: Option < Uuid7 > }
 pub struct big_cabinet_core::authority::Authorization  { authority: CapId, signer: CapId }

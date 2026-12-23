@@ -442,6 +442,34 @@ mod tests {
     const REMOTE: [u8; 32] = [9; 32];
     const LONG: Duration = Duration::from_secs(30);
 
+    #[tokio::test]
+    async fn dispatch_requires_the_exact_live_endpoint_and_both_principals() {
+        let routes = Arc::new(Routes {
+            routers: Mutex::new(BTreeMap::from([(
+                id(2).to_bytes(),
+                axum::Router::new().fallback(|| async { StatusCode::OK }),
+            )])),
+            sessions: Default::default(),
+            limits: Default::default(),
+        });
+        let send = async |endpoint: [u8; 32], from: u8, to: u8| {
+            let mut request = Request::new(axum::body::Body::empty());
+            *request.headers_mut() = stamp(id(from), id(to));
+            request.extensions_mut().insert(TransportContext::Iroh {
+                endpoint: service_utils_rs::EndpointId::from_bytes(endpoint),
+            });
+            dispatch(State(routes.clone()), request).await.status()
+        };
+        let mut link = routes.sessions.pending(REMOTE, id(1), id(2));
+        link.live();
+        assert_eq!(send(REMOTE, 1, 2).await, StatusCode::OK);
+        assert_eq!(send([7; 32], 1, 2).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(REMOTE, 3, 2).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(REMOTE, 1, 3).await, StatusCode::FORBIDDEN);
+        drop(link);
+        assert_eq!(send(REMOTE, 1, 2).await, StatusCode::FORBIDDEN);
+    }
+
     fn pair(theirs: u8, ours: u8) -> Pair {
         (REMOTE, id(theirs).to_bytes(), id(ours).to_bytes())
     }

@@ -167,8 +167,9 @@ async fn pump_dialer(
     dialer: &mut Dialer,
     attempts: &mut JoinSet<(String, u64, Result<(), String>)>,
 ) -> Result<(), HostError> {
-    let demands = invite_demands(drawers).await?;
+    let mut demands = invite_demands(drawers).await?;
     let now = Timestamp::now();
+    demands.extend(super::anchoring::demands(drawers, now).await?);
     dialer.reconcile(demands, now);
     for attempt in dialer.flush(now) {
         let net = Arc::clone(drawers.invite_net());

@@ -225,7 +225,7 @@ impl OpenDrawer {
     }
 
     /// The role's node, if `by` holds Admin over it.
-    async fn administered(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
+    pub(super) async fn administered(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
         let node = self.role(role.clone())?;
         let power = self
             .hive

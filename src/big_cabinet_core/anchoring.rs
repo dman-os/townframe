@@ -25,6 +25,70 @@ pub struct RequestAnchoring {
     pub limits: Limits,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reservation {
+    pub id: [u8; 16],
+    pub terms: RequestAnchoring,
+    pub deadline: i64,
+    pub offer: Option<crate::drawer::service::PreparedAdmission>,
+    pub outcome: Outcome,
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteAnchoring {
+    pub id: [u8; 16],
+}
+
+/// Agreement state only. Neither this nor the service document attests to holdings.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Pending,
+    Blocked,
+    Expired,
+    Withdrawn,
+    Active {
+        id: [u8; 16],
+        version: i64,
+        terms: RequestAnchoring,
+        service: crate::DocId,
+    },
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum AnchoringError {
+    #[error(transparent)]
+    Context(#[from] method_core::ContextError),
+    #[error("not authorized")]
+    Denied,
+    #[error("hosting capacity unavailable")]
+    Capacity,
+    #[error("conflicting request")]
+    Conflict,
+    #[error("unsupported terms")]
+    Terms,
+    #[error("hosting service unavailable")]
+    Unavailable,
+}
+
+method_core::methods! {
+    error = AnchoringError, nsid_prefix = "org.example.daybook.anchoring.";
+    RequestAnchoring => Reservation, procedure, "requestAnchoring";
+    CompleteAnchoring => Outcome, procedure, "completeAnchoring";
+}
+service_core_rs::declare_service_protocol! {
+    pub enum AnchoringProtocol => AnchoringMessage {
+        unary {RequestAnchoring(RequestAnchoring),CompleteAnchoring(CompleteAnchoring)}
+        stream {}
+    }
+}
+
 /// Published by a single drawer proxy. No enrollment, administrative principal or
 /// allowance belongs in this document. A route is not an endorsement or a receipt.
 #[macros::datum(authority = "org.example.daybook", name = "anchorService")]
