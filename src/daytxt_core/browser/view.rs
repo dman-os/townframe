@@ -10,8 +10,10 @@ use crate::browser::Coverage;
 use crate::browser::document::DocumentRead;
 use crate::browser::document::note_text;
 use crate::browser::micro::Browser;
+use crate::browser::people;
 use crate::browser::route::Destination;
 use crate::browser::state::Board;
+use crate::browser::state::ContextTab;
 use crate::browser::state::Draft;
 use crate::browser::state::DraftId;
 use crate::browser::state::Event;
@@ -36,6 +38,7 @@ use big_cabinet_core::drawer::views::Standing;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonSize;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Chip;
 use clay_dioxus_kit::ListRow;
@@ -70,7 +73,7 @@ pub(super) fn context(browser: Browser) -> Element {
 }
 
 /// The browser's state at this render; the calling component re-renders when it changes.
-fn use_state(browser: &Browser) -> State {
+pub(super) fn use_state(browser: &Browser) -> State {
     let mut tick = use_signal(|| 0_u64);
     let changes = use_hook(|| browser.changes());
     use_future(move || {
@@ -106,11 +109,11 @@ fn use_place(browser: &Browser) -> (State, Opened) {
 }
 
 /// An id as a person can compare it at a glance. The whole of it is in the context.
-fn short(id: impl Display) -> String {
+pub(super) fn short(id: impl Display) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-fn drawer_name(view: Option<&DrawerView>, drawer: &DrawerRef) -> String {
+pub(super) fn drawer_name(view: Option<&DrawerView>, drawer: &DrawerRef) -> String {
     if view.is_some_and(|view| view.realm_default) {
         "Default drawer".to_owned()
     } else {
@@ -162,7 +165,7 @@ fn row_text(text: RowText, row: &NoteRow) -> String {
     }
 }
 
-fn plural(count: usize, one: &str) -> String {
+pub(super) fn plural(count: usize, one: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -196,7 +199,7 @@ fn Problem(browser: Browser, error: BrowseError) -> Element {
 }
 
 #[component]
-fn Shell(
+pub(super) fn Shell(
     state: &'static str,
     title: String,
     trailing: Option<Element>,
@@ -236,20 +239,47 @@ fn List(browser: Browser) -> Element {
         let browser = browser.clone();
         move |()| browser.dispatch(Event::CreateDrawer)
     };
+    let open_join = {
+        let browser = browser.clone();
+        move |()| browser.dispatch(Event::OpenJoinSheet)
+    };
+    let pending_total = state.total_pending_requests();
     rsx! {
         Shell {
             state: "drawers",
             title: "Drawers",
             trailing: rsx! {
-                Button {
-                    variant: ButtonVariant::Outline,
-                    disabled: state.creating_drawer,
-                    onclick: create,
-                    if state.creating_drawer { "Creating…" } else { "New drawer" }
+                div { "part": "drawers-actions",
+                    Button {
+                        variant: ButtonVariant::Ghost,
+                        onclick: open_join,
+                        "Join"
+                    }
+                    Button {
+                        variant: ButtonVariant::Outline,
+                        disabled: state.creating_drawer,
+                        onclick: create,
+                        if state.creating_drawer { "Creating…" } else { "New drawer" }
+                    }
                 }
             },
             if let Some(error) = &state.drawer_problem {
                 Alert { status: Status::Danger, title: "The drawer wasn't created", "{error}" }
+            }
+            if pending_total > 0 {
+                div { "part": "people-banner", role: "status",
+                    span { {people::requests_summary(pending_total)} }
+                    Button {
+                        variant: ButtonVariant::Outline,
+                        size: ButtonSize::Sm,
+                        label: "Review join requests",
+                        onclick: {
+                            let browser = browser.clone();
+                            move |()| browser.dispatch(Event::OpenRequestsSheet)
+                        },
+                        "Review"
+                    }
+                }
             }
             match &state.drawers {
                 Load::Loading => rsx! { p { role: "status", "Reading this device's drawers…" } },
@@ -264,6 +294,7 @@ fn List(browser: Browser) -> Element {
                                 key: "{view.drawer.drawer}",
                                 token: browser.token(&Destination::Drawer(view.drawer.clone())),
                                 view: view.clone(),
+                                pending_requests: state.pending_count_for(view.drawer.drawer),
                             }
                         }
                     }
@@ -274,7 +305,7 @@ fn List(browser: Browser) -> Element {
 }
 
 #[component]
-fn DrawerRow(token: String, view: DrawerView) -> Element {
+fn DrawerRow(token: String, view: DrawerView, pending_requests: usize) -> Element {
     let name = drawer_name(Some(&view), &view.drawer);
     let lapsed = matches!(view.standing, Standing::Lapsed);
     let detail = if lapsed {
@@ -287,9 +318,17 @@ fn DrawerRow(token: String, view: DrawerView) -> Element {
             div { "part": "drawers-row",
                 div { "part": "drawers-row-line",
                     span { "{name}" }
-                    Chip {
-                        label: standing_name(view.standing),
-                        status: lapsed.then_some(Status::Warning),
+                    div { "part": "drawers-actions",
+                        if pending_requests > 0 && !lapsed {
+                            Chip {
+                                label: plural(pending_requests, "request"),
+                                status: Some(Status::Info),
+                            }
+                        }
+                        Chip {
+                            label: standing_name(view.standing),
+                            status: lapsed.then_some(Status::Warning),
+                        }
                     }
                 }
                 span { "part": "drawers-detail", "{detail}" }
@@ -477,21 +516,63 @@ fn OpenPage(browser: Browser) -> Element {
     };
     let view = state.drawer(at.drawer()).cloned();
     match &at {
-        Destination::Drawer(drawer) => rsx! {
-            Shell {
-                state: "drawer",
-                title: drawer_name(view.as_ref(), drawer),
-                trailing: context,
-                div { "part": "drawers-actions",
-                    if writable(view.as_ref()) {
-                        NewNote { browser: browser.clone(), drawer: drawer.clone() }
-                    } else if let Some(view) = &view {
-                        Chip { label: standing_name(view.standing) }
+        Destination::Drawer(drawer) => {
+            let lapsed = view
+                .as_ref()
+                .is_some_and(|view| matches!(view.standing, Standing::Lapsed));
+            let pending = state.pending_count_for(drawer.drawer);
+            let drawer_id = drawer.drawer;
+            rsx! {
+                Shell {
+                    state: "drawer",
+                    title: drawer_name(view.as_ref(), drawer),
+                    trailing: context,
+                    if lapsed {
+                        Alert { status: Status::Warning, title: "Your access to this drawer ended",
+                            p { "Its contents are no longer shown on this device." }
+                            if let Some(error) = &state.dismiss_error {
+                                p { "{error}" }
+                            }
+                            Button {
+                                variant: ButtonVariant::Outline,
+                                disabled: state.dismissing == Some(drawer_id),
+                                onclick: {
+                                    let browser = browser.clone();
+                                    move |()| browser.dispatch(Event::DismissDrawer(drawer_id))
+                                },
+                                if state.dismissing == Some(drawer_id) {
+                                    "Removing…"
+                                } else {
+                                    "Remove from list"
+                                }
+                            }
+                        }
+                    } else {
+                        div { "part": "drawers-actions",
+                            if writable(view.as_ref()) {
+                                NewNote { browser: browser.clone(), drawer: drawer.clone() }
+                            } else if let Some(view) = &view {
+                                Chip { label: standing_name(view.standing) }
+                            }
+                            Button {
+                                variant: ButtonVariant::Outline,
+                                label: "Open People",
+                                onclick: {
+                                    let browser = browser.clone();
+                                    move |()| browser.dispatch(Event::ShowPeople)
+                                },
+                                if pending > 0 {
+                                    "People ({pending})"
+                                } else {
+                                    "People"
+                                }
+                            }
+                        }
+                        Contents { browser, state: state.clone(), drawer: drawer.clone() }
                     }
                 }
-                Contents { browser, state: state.clone(), drawer: drawer.clone() }
             }
-        },
+        }
         Destination::Document { doc, .. } => rsx! {
             Shell { state: "document", title: format!("Document {}", short(doc)), trailing: context,
                 match content(&state, &at) {
@@ -768,41 +849,60 @@ fn Editor(browser: Browser, id: DraftId, draft: Draft, found: Option<String>) ->
     }
 }
 
-/// The context of the page that is open: exactly what it is, and what else its document holds.
+/// The context of the page that is open: its details, what else its document holds, and People.
 #[component]
 fn PageContext(browser: Browser) -> Element {
     let state = use_state(&browser);
-    let mut tab = use_signal(|| "details".to_owned());
     let Opened::At(at) = state.opened.clone() else {
         return rsx! { p { role: "status", "Nothing is open." } };
     };
     let holds = matches!(at, Destination::Document { .. } | Destination::Datum { .. });
+    let active_tab = match (holds, state.context_tab) {
+        (false, ContextTab::Contents) => ContextTab::Details,
+        (_, tab) => tab,
+    };
+    let items = if holds {
+        vec![
+            TabItem::new("details", "Details"),
+            TabItem::new("contents", "Contents"),
+            TabItem::new("people", "People"),
+        ]
+    } else {
+        vec![
+            TabItem::new("details", "Details"),
+            TabItem::new("people", "People"),
+        ]
+    };
+    let drawer = at.drawer().clone();
     let details = rsx! { Facts { browser: browser.clone(), state: state.clone(), at: at.clone() } };
     rsx! {
         Shell {
             state: "context",
             title: if holds { "This document" } else { "This drawer" },
-            if holds {
-                Tabs {
-                    label: "Context",
-                    items: vec![
-                        TabItem::new("details", "Details"),
-                        TabItem::new("contents", "Contents"),
-                    ],
-                    value: tab,
-                    on_value_change: move |value| tab.set(value),
-                    renderer: use_renderer(),
-                    TabPanel { value: "details", {details} }
+            Tabs {
+                label: "Context",
+                items,
+                value: active_tab.as_str().to_owned(),
+                on_value_change: {
+                    let browser = browser.clone();
+                    move |value: String| {
+                        browser.dispatch(Event::SelectContextTab(ContextTab::from_str(&value)));
+                    }
+                },
+                renderer: use_renderer(),
+                TabPanel { value: "details", {details} }
+                if holds {
                     TabPanel { value: "contents",
                         match content(&state, &at) {
                             Load::Loading => rsx! { p { role: "status", "Reading the document…" } },
-                            Load::Failed(error) => rsx! { Problem { browser, error } },
-                            Load::Ready(read) => rsx! { Holds { browser, at: at.clone(), read } },
+                            Load::Failed(error) => rsx! { Problem { browser: browser.clone(), error } },
+                            Load::Ready(read) => rsx! { Holds { browser: browser.clone(), at: at.clone(), read } },
                         }
                     }
                 }
-            } else {
-                {details}
+                TabPanel { value: "people",
+                    people::PeopleTab { browser, state, drawer }
+                }
             }
         }
     }

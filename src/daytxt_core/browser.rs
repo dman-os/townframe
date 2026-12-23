@@ -15,6 +15,7 @@
 mod document;
 mod feed;
 mod micro;
+mod people;
 mod route;
 mod session;
 mod state;
@@ -27,6 +28,8 @@ mod tests;
 
 pub use feed::BoardRows;
 pub use feed::Coverage;
+pub use micro::BrowserHost;
+pub use micro::ID;
 pub use micro::micro;
 pub use session::BrowseError;
 pub use session::Session;

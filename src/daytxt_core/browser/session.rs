@@ -2,11 +2,16 @@
 
 use crate::browser::document::note_kind;
 use crate::browser::feed::BoardRows;
+use crate::browser::feed::DrawerRows;
+use crate::browser::feed::InviteRows;
+use crate::browser::feed::MemberRows;
 use crate::browser::feed::NodeDocs;
+use crate::browser::feed::NodeDrawers;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -14,9 +19,15 @@ use big_cabinet_core::drawer::views::Standing;
 use clay_cabinet::Authority;
 use clay_cabinet::BootstrapCeiling;
 use clay_cabinet::CabinetDocs;
+use clay_cabinet::CabinetDrawers;
 use clay_cabinet::DatumFeeds;
 use clay_cabinet::DatumSelector;
+use clay_cabinet::DrawerAuthority;
+use clay_cabinet::DrawerFeeds;
 use clay_cabinet::FeedError;
+use clay_cabinet::InviteFeeds;
+use clay_cabinet::MemberFeeds;
+use clay_cabinet::Sleep;
 use clay_cabinet::Spawn;
 use clay_node::Operator;
 use daytxt_views::Query;
@@ -26,6 +37,13 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Authority id used for host-side operator drawer/member/invite feeds.
+const OPERATOR_AUTHORITY: &str = "dayframe.browser.operator";
+/// Cadence for host-side snapshot feeds (drawers, members, invites). Local mutations wake feeds
+/// immediately via `invalidate`, so this only governs how quickly remote peer updates surface.
+const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(1_500);
 
 /// The page size a board's polls ask for.
 const PAGE_LIMIT: u32 = 256;
@@ -72,6 +90,13 @@ pub enum BrowseError {
     Node(String),
 }
 
+/// Host-side deduplicated snapshot feeds for drawers, members, and invites.
+struct DrawerRegistries {
+    drawers: DrawerFeeds,
+    members: MemberFeeds,
+    invites: InviteFeeds,
+}
+
 /// The shell's browsing of one node, through the operator's port. Clones share one generation
 /// count, so every clone agrees on which visit is current. It lives on one thread, like the
 /// operator's own calls.
@@ -79,6 +104,8 @@ pub enum BrowseError {
 pub struct Session {
     operator: Operator,
     node: Arc<NodeDocs>,
+    drawers_node: Arc<NodeDrawers>,
+    registries: Rc<DrawerRegistries>,
     spawn: Spawn,
     page_limit: u32,
     hold_ms: u32,
@@ -87,22 +114,30 @@ pub struct Session {
 }
 
 impl Session {
-    /// A session whose feeds run as `spawn` starts them: a host task on native, the worker's own
-    /// executor in a browser.
-    pub fn new(operator: Operator, spawn: Spawn) -> Self {
-        Self::with_policy(operator, spawn, PAGE_LIMIT, HOLD_MS, CEILING)
+    /// A session whose feeds run as `spawn` and `sleep` drive them: a host task and timer on
+    /// native, the page's executor and `setTimeout` in a browser.
+    pub fn new(operator: Operator, spawn: Spawn, sleep: Sleep) -> Self {
+        Self::with_policy(operator, spawn, sleep, PAGE_LIMIT, HOLD_MS, CEILING)
     }
 
     /// A session with its own page size, hold and bootstrap ceiling.
     pub fn with_policy(
         operator: Operator,
         spawn: Spawn,
+        sleep: Sleep,
         page_limit: u32,
         hold_ms: u32,
         ceiling: BootstrapCeiling,
     ) -> Self {
+        let registries = Rc::new(DrawerRegistries {
+            drawers: DrawerFeeds::new(Arc::clone(&spawn), Arc::clone(&sleep), SNAPSHOT_INTERVAL),
+            members: MemberFeeds::new(Arc::clone(&spawn), Arc::clone(&sleep), SNAPSHOT_INTERVAL),
+            invites: InviteFeeds::new(Arc::clone(&spawn), sleep, SNAPSHOT_INTERVAL),
+        });
         Self {
             node: Arc::new(NodeDocs::new(operator.clone())),
+            drawers_node: Arc::new(NodeDrawers::new(operator.clone())),
+            registries,
             operator,
             spawn,
             page_limit,
@@ -114,6 +149,68 @@ impl Session {
 
     pub(super) fn operator(&self) -> &Operator {
         &self.operator
+    }
+
+    fn drawer_authority(&self) -> DrawerAuthority {
+        DrawerAuthority {
+            id: OPERATOR_AUTHORITY.to_owned(),
+            node: Arc::clone(&self.drawers_node) as Arc<dyn CabinetDrawers>,
+        }
+    }
+
+    /// Leases the host-side live drawer listing feed and applies its initial bootstrap snapshot.
+    pub(crate) async fn drawers_feed(&self) -> Result<DrawerRows, BrowseError> {
+        let lease = self
+            .registries
+            .drawers
+            .acquire(&self.drawer_authority())
+            .await
+            .map_err(feed_error)?;
+        let mut rows = DrawerRows::new(lease);
+        rows.follow().await?;
+        Ok(rows)
+    }
+
+    /// Leases the host-side live member roster feed for `drawer` and applies its initial snapshot.
+    pub(crate) async fn members_feed(&self, drawer: &DrawerRef) -> Result<MemberRows, BrowseError> {
+        let lease = self
+            .registries
+            .members
+            .acquire(&self.drawer_authority(), drawer.clone())
+            .await
+            .map_err(feed_error)?;
+        let mut rows = MemberRows::new(lease);
+        rows.follow().await?;
+        Ok(rows)
+    }
+
+    /// Leases the host-side live invites feed for `drawer` and applies its initial snapshot.
+    pub(crate) async fn invites_feed(&self, drawer: &DrawerRef) -> Result<InviteRows, BrowseError> {
+        let lease = self
+            .registries
+            .invites
+            .acquire(&self.drawer_authority(), drawer.clone())
+            .await
+            .map_err(feed_error)?;
+        let mut rows = InviteRows::new(lease);
+        rows.follow().await?;
+        Ok(rows)
+    }
+
+    pub(crate) fn invalidate_drawers(&self) {
+        self.registries.drawers.invalidate(OPERATOR_AUTHORITY);
+    }
+
+    pub(crate) fn invalidate_members(&self, drawer: DrawerId) {
+        self.registries
+            .members
+            .invalidate(OPERATOR_AUTHORITY, drawer);
+    }
+
+    pub(crate) fn invalidate_invites(&self, drawer: DrawerId) {
+        self.registries
+            .invites
+            .invalidate(OPERATOR_AUTHORITY, drawer);
     }
 
     /// The visit the session is on: the generation every current board must carry.
@@ -235,30 +332,34 @@ impl Visit {
             .feeds
             .acquire(&authority, DatumSelector { predicate, datums })
             .await
-            .map_err(|error| match error {
-                FeedError::Denied => BrowseError::Denied,
-                FeedError::Node(error) => BrowseError::Node(error),
-                FeedError::TooLarge { pages, rows } => BrowseError::Unavailable(format!(
-                    "more than {rows} rows or {pages} pages before the drawer was replayed"
-                )),
-                FeedError::Closed => BrowseError::Superseded,
-                FeedError::Acquire(acquire) => match acquire {
-                    clay_collection::AcquireError::Revoked => BrowseError::Denied,
-                    clay_collection::AcquireError::SourceUnavailable => {
-                        BrowseError::Unavailable("the feed ended".to_owned())
-                    }
-                    clay_collection::AcquireError::ResetRequired
-                    | clay_collection::AcquireError::InvalidSelector
-                    | clay_collection::AcquireError::UnauthorizedSelector => {
-                        BrowseError::Unavailable(format!("the feed refused the lease: {acquire:?}"))
-                    }
-                },
-            })?;
+            .map_err(feed_error)?;
         let mut board = BoardRows::new(self.session.clone(), self.generation, lease);
         // The lease's first read is of what the feed published in catching up, and answers at
         // once. A visit replaced while this one waited is caught here, before any row is applied.
         board.follow().await?;
         Ok(board)
+    }
+}
+
+fn feed_error(error: FeedError) -> BrowseError {
+    match error {
+        FeedError::Denied => BrowseError::Denied,
+        FeedError::Node(error) => BrowseError::Node(error),
+        FeedError::TooLarge { pages, rows } => BrowseError::Unavailable(format!(
+            "more than {rows} rows or {pages} pages before the drawer was replayed"
+        )),
+        FeedError::Closed => BrowseError::Superseded,
+        FeedError::Acquire(acquire) => match acquire {
+            clay_collection::AcquireError::Revoked => BrowseError::Denied,
+            clay_collection::AcquireError::SourceUnavailable => {
+                BrowseError::Unavailable("the feed ended".to_owned())
+            }
+            clay_collection::AcquireError::ResetRequired
+            | clay_collection::AcquireError::InvalidSelector
+            | clay_collection::AcquireError::UnauthorizedSelector => {
+                BrowseError::Unavailable(format!("the feed refused the lease: {acquire:?}"))
+            }
+        },
     }
 }
 

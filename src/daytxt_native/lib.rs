@@ -531,9 +531,14 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     let mut package_errors = package_errors;
     package_errors.extend(hosted.cartridge_errors.iter().cloned());
     let node = &hosted.node;
-    let drawers = daytxt_core::browser::micro(node.operator(), |task| {
-        tokio::spawn(task);
-    });
+    let mut browser_host = daytxt_core::browser::BrowserHost::new(
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+        Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+    );
+    browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
+    let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
     native_runtime(
         store,
         vec![drawers],
@@ -986,9 +991,13 @@ mod tests {
     async fn the_node_stores_the_shells_query_and_presentations() {
         use big_cabinet_core::DatumKey;
         use big_cabinet_core::DatumTag;
+        use big_cabinet_core::DocId;
         use big_cabinet_core::authority::Rights;
         use big_cabinet_core::datum::DatumMember;
+        use big_cabinet_core::dmeta::Uuid7;
         use big_cabinet_core::doc::At;
+        use big_cabinet_core::doc::CommandId;
+        use big_cabinet_core::doc::CreateDoc;
         use big_cabinet_core::doc::DatumKinds;
         use big_cabinet_core::doc::DatumRead;
         use big_cabinet_core::doc::DocScope;
@@ -996,10 +1005,6 @@ mod tests {
         use big_cabinet_core::doc::ReadDatums;
         use big_cabinet_core::doc::WriteDatums;
         use big_cabinet_core::doc::WriteMode;
-        use big_cabinet_core::DocId;
-        use big_cabinet_core::dmeta::Uuid7;
-        use big_cabinet_core::doc::CommandId;
-        use big_cabinet_core::doc::CreateDoc;
         use big_cabinet_core::drawer::service::CreateDrawer;
         use daytxt_views::Presentation;
         use daytxt_views::Query;

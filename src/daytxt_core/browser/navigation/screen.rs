@@ -158,7 +158,11 @@ impl Screen<'_> {
     }
 
     async fn type_note(&mut self, text: &str) {
-        let element = self.control("Note text", "input").await;
+        self.type_into("Note text", text).await;
+    }
+
+    async fn type_into(&mut self, name: &str, text: &str) {
+        let element = self.control(name, "input").await;
         self.dispatch(
             element,
             "input",
@@ -198,9 +202,15 @@ impl Screen<'_> {
 /// Runs `scenario` in a window `width` wide whose shell has the browser of `rig`'s node.
 async fn on_screen(rig: &Rig, width: f64, scenario: impl AsyncFnOnce(&mut Screen<'_>)) {
     dioxus_html::set_event_converter(Box::new(dioxus_html::SerializedHtmlEventConverter));
-    let browser = crate::browser::micro(rig.operator.clone(), |task| {
-        tokio::spawn(task);
-    });
+    let browser = crate::browser::micro(
+        rig.operator.clone(),
+        crate::browser::BrowserHost::new(
+            Arc::new(|task| {
+                tokio::spawn(task);
+            }),
+            Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+        ),
+    );
     let runtime = CompositionRuntime::new(
         Arc::new(clay_store::MemoryStore::new()),
         vec![shell_micro(), browser],
@@ -379,8 +389,12 @@ async fn a_fabricated_row_opens_nothing_and_asks_the_node_for_nothing() {
             screen.shows("Nothing is open here").await;
         }
         let methods = rig.wire.read().methods[before..].to_vec();
+        // Background host-side drawer/invite feeds for the operator's own listed drawers may tick,
+        // but nothing is ever asked of the node for the forged row tokens.
         assert!(
-            methods.iter().all(|method| method.ends_with("listDrawers")),
+            methods
+                .iter()
+                .all(|method| method.ends_with("listDrawers") || method.ends_with("listInvites")),
             "{methods:?}"
         );
     })
@@ -519,6 +533,44 @@ async fn a_stopped_browser_comes_back_to_its_place_and_its_draft() {
             );
         }
         screen.shows("half a thought").await;
+    })
+    .await;
+    rig.stop().await;
+}
+
+/// People opens in the context sheet, lists members live, creates and closes reusable invite links
+/// without any manual refresh control, and Join surfaces invalid links as warnings.
+#[tokio::test]
+async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() {
+    let rig = Rig::boot().await;
+    let Fixture { a, .. } = fixture(&rig).await;
+    on_screen(&rig, WIDE, async |screen| {
+        screen.press("Join").await;
+        screen.shows("Join a drawer").await;
+        screen.type_into("Invite link", "not-a-valid-invite").await;
+        screen.press("Open link").await;
+        screen.shows("Couldn't open invite").await;
+        assert!(screen.back().await);
+
+        screen.press(&open_drawer(&a)).await;
+        screen.press("Open People").await;
+        screen.shows("Members").await;
+        screen.shows("Owner").await;
+        screen.press("Invite someone").await;
+        screen.shows("Create an invite link").await;
+        screen.press("Create invite link").await;
+        screen.shows("Shareable link").await;
+        screen.shows("0 admitted").await;
+
+        let invites = rig.operator.list_invites(a.clone()).await.unwrap();
+        assert_eq!(invites.invites.len(), 1);
+        let invite_drawer = invites.invites[0].invite_drawer.drawer;
+        screen
+            .press(&format!("Close invite {}", short(invite_drawer)))
+            .await;
+        screen.shows("Closed links").await;
+        screen.press("Back to People").await;
+        screen.shows("Members").await;
     })
     .await;
     rig.stop().await;

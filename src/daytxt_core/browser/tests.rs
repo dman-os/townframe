@@ -205,6 +205,7 @@ impl Rig {
             Arc::new(|task| {
                 tokio::spawn(task);
             }),
+            Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
         )
     }
 
@@ -829,6 +830,7 @@ async fn an_empty_board_is_the_drawers_own_emptiness_and_nothing_else() {
     let small = Session::with_policy(
         rig.operator.clone(),
         spawn(),
+        Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
         1,
         10_000,
         BootstrapCeiling { pages: 1, rows: 1 },

@@ -13,9 +13,19 @@ use daytxt_core::InstalledMicro;
 use daytxt_core::Renderer;
 use dioxus::prelude::*;
 use serde::Deserialize;
+use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::task::Context;
+use std::task::Poll;
+use std::task::Waker;
+use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
@@ -316,6 +326,152 @@ struct NodeWorker {
 
 thread_local! {
     static NODE: RefCell<Option<NodeWorker>> = const { RefCell::new(None) };
+    static INITIAL_INVITE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static OPENED_FROM_INVITE: Cell<bool> = const { Cell::new(false) };
+    static WEB_TIMERS: RefCell<BTreeMap<i32, Closure<dyn FnMut()>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Captures an invite bearer token from `/invite-unstable#u…` on page load and immediately scrubs
+/// the path and fragment from `location.href` and browser history via `history.replaceState`.
+fn capture_and_scrub_initial_invite() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let pathname = location.pathname().unwrap_or_default();
+    let hash = location.hash().unwrap_or_default();
+    let is_invite_path = pathname == "/invite-unstable";
+    let has_invite_fragment = hash.starts_with("#u") && hash.len() > 2;
+    if !is_invite_path && !has_invite_fragment {
+        return;
+    }
+    if has_invite_fragment {
+        INITIAL_INVITE.with_borrow_mut(|slot| {
+            *slot = Some(hash.trim_start_matches('#').to_owned());
+        });
+        OPENED_FROM_INVITE.set(true);
+    }
+    let search = location.search().unwrap_or_default();
+    let clean = format!("/{search}");
+    if let Ok(history) = window.history() {
+        drop(history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&clean)));
+    }
+}
+
+fn invite_base_url() -> Option<String> {
+    let origin = web_sys::window()?.location().origin().ok()?;
+    Some(format!("{origin}/invite-unstable"))
+}
+
+/// Portable `Send + 'static` sleep over the browser's `setTimeout`, cancelling the timer cleanly
+/// if the future is dropped early (for example when `invalidate()` wakes a feed).
+fn web_sleep(duration: Duration) -> futures::future::BoxFuture<'static, ()> {
+    struct SleepState {
+        fired: bool,
+        waker: Option<Waker>,
+    }
+
+    struct WebSleep {
+        state: Arc<Mutex<SleepState>>,
+        handle: Option<i32>,
+    }
+
+    impl Future for WebSleep {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let mut state = self.state.lock().expect("sleep mutex poisoned");
+            if state.fired {
+                Poll::Ready(())
+            } else {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    impl Drop for WebSleep {
+        fn drop(&mut self) {
+            let Some(handle) = self.handle.take() else {
+                return;
+            };
+            let fired = self.state.lock().expect("sleep mutex poisoned").fired;
+            if !fired {
+                if let Some(window) = web_sys::window() {
+                    window.clear_timeout_with_handle(handle);
+                }
+            }
+            WEB_TIMERS.with_borrow_mut(|timers| {
+                timers.remove(&handle);
+            });
+        }
+    }
+
+    let Some(window) = web_sys::window() else {
+        return Box::pin(futures::future::ready(()));
+    };
+    let millis = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
+    let state = Arc::new(Mutex::new(SleepState {
+        fired: false,
+        waker: None,
+    }));
+    let callback_state = Arc::clone(&state);
+    let callback = Closure::once(move || {
+        let waker = {
+            let mut guard = callback_state.lock().expect("sleep mutex poisoned");
+            guard.fired = true;
+            guard.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    });
+    let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        millis,
+    ) else {
+        return Box::pin(futures::future::ready(()));
+    };
+    WEB_TIMERS.with_borrow_mut(|timers| {
+        timers.insert(handle, callback);
+    });
+    Box::pin(WebSleep {
+        state,
+        handle: Some(handle),
+    })
+}
+
+/// Best-effort clipboard write via `navigator.clipboard.writeText`, swallowing permission errors
+/// cleanly so the UI never produces unhandled promise rejections.
+fn copy_to_clipboard(text: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(navigator) =
+        js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("navigator"))
+    else {
+        return;
+    };
+    let Ok(clipboard) =
+        js_sys::Reflect::get(&navigator, &wasm_bindgen::JsValue::from_str("clipboard"))
+    else {
+        return;
+    };
+    let Ok(write_fn) =
+        js_sys::Reflect::get(&clipboard, &wasm_bindgen::JsValue::from_str("writeText"))
+    else {
+        return;
+    };
+    let Ok(write_fn) = write_fn.dyn_into::<js_sys::Function>() else {
+        return;
+    };
+    if let Ok(result) = write_fn.call1(&clipboard, &wasm_bindgen::JsValue::from_str(text)) {
+        if let Ok(promise) = result.dyn_into::<js_sys::Promise>() {
+            wasm_bindgen_futures::spawn_local(async move {
+                drop(JsFuture::from(promise).await);
+            });
+        }
+    }
 }
 
 fn doc_capability(cartridge: &str) -> Option<big_cabinet_core::authority::CapId> {
@@ -586,10 +742,14 @@ async fn node_catalog(
             }
         })
         .collect();
-    catalog.push(daytxt_core::browser::micro(
-        operator.clone(),
-        wasm_bindgen_futures::spawn_local,
-    ));
+    let mut browser_host = daytxt_core::browser::BrowserHost::new(
+        Arc::new(wasm_bindgen_futures::spawn_local),
+        Arc::new(web_sleep),
+    );
+    browser_host.invite_base_url = invite_base_url();
+    browser_host.initial_invite = INITIAL_INVITE.with_borrow_mut(Option::take);
+    browser_host.copy_text = Some(Arc::new(copy_to_clipboard));
+    catalog.push(daytxt_core::browser::micro(operator.clone(), browser_host));
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);
@@ -685,6 +845,7 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
 
 pub fn main() {
     console_error_panic_hook::set_once();
+    capture_and_scrub_initial_invite();
     dioxus::launch(App);
 }
 
@@ -789,7 +950,11 @@ fn use_host_inputs() -> HostInputs {
         platform_back,
         can_back,
         renderer: Renderer::Browser,
-        start: page_query().get("open"),
+        start: page_query().get("open").or_else(|| {
+            OPENED_FROM_INVITE
+                .get()
+                .then(|| daytxt_core::browser::ID.to_owned())
+        }),
     }
 }
 

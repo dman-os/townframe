@@ -13,7 +13,8 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-4);
   /* The body scrolls, and what scrolls clips: the space above keeps a focus ring whole. */
-  padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4) var(--ct-dimension-spacing-8);
+  padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4)
+    var(--ct-dimension-spacing-8);
 }
 
 .ct-drawers [part~="tabs-panel"][data-state="active"] {
@@ -95,7 +96,8 @@
   width: 100%;
   min-height: 14rem;
   padding: var(--ct-dimension-spacing-3) var(--ct-dimension-spacing-4);
-  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border-strong);
+  border: var(--ct-dimension-border-width-thin) solid
+    var(--ct-color-border-strong);
   border-radius: var(--ct-dimension-radius-md);
   background: var(--ct-color-surface);
   color: var(--ct-color-text);
@@ -122,4 +124,147 @@
 .ct-drawers [part~="drawers-facts"] dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="people-section"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="people-section-head"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-2);
+  font-size: var(--ct-dimension-font-size-sm);
+  font-weight: 600;
+  color: var(--ct-color-text-muted);
+  margin: 0;
+}
+
+.ct-drawers [part~="people-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="people-row"] {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
+  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface);
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-row-button"] {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-3);
+  width: 100%;
+  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
+  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface);
+  color: var(--ct-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-row-button"]:hover {
+  background: var(--ct-color-surface-raised);
+}
+
+.ct-drawers [part~="people-row-button"]:focus-visible {
+  outline: var(--ct-dimension-border-width-thick) solid var(--ct-color-focus);
+}
+
+.ct-drawers [part~="people-glyph"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--ct-dimension-radius-full, 9999px);
+  background: var(--ct-color-surface-raised);
+  color: var(--ct-color-text-muted);
+}
+
+.ct-drawers [part~="people-glyph"][data-kind="did-web"],
+.ct-drawers [part~="people-glyph"][data-kind="did-plc"] {
+  background: var(--ct-color-primary-container);
+  color: var(--ct-color-on-primary-container);
+}
+
+.ct-drawers [part~="people-main"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-name"] {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="people-card"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-3);
+  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface);
+}
+
+.ct-drawers [part~="people-banner"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-3);
+  border: var(--ct-dimension-border-width-thin) solid
+    var(--ct-color-border-strong);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-info-container);
+  color: var(--ct-color-on-info-container);
+}
+
+.ct-drawers [part~="people-input"] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
+  border: var(--ct-dimension-border-width-thin) solid
+    var(--ct-color-border-strong);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface);
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+}
+
+.ct-drawers [part~="people-input"][data-kind="mono"] {
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="people-input"]:focus-visible {
+  outline: var(--ct-dimension-border-width-thick) solid var(--ct-color-focus);
+}
+
+.ct-drawers [part~="people-field-label"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--ct-color-text-muted);
 }

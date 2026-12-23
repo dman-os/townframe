@@ -1,0 +1,391 @@
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, type Page, test } from "@playwright/test";
+import { watchFailures } from "./shell";
+
+// Invite links are transferable secrets. Do not retain action arguments or DOM snapshots.
+test.use({ trace: "off" });
+
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+
+async function assertNoBearerLeak(page: Page) {
+  const leaked = await page.evaluate(() => {
+    const bearer =
+      /Bearer\s+[0-9a-f-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{8}-[0-9a-f]{4}-|capability=/i;
+    const hits: string[] = [];
+    if (bearer.test(location.href)) hits.push("url");
+    const walk = (root: Element | ShadowRoot) => {
+      if (bearer.test(root.innerHTML)) hits.push("dom");
+      for (const element of root.querySelectorAll("*")) {
+        if (
+          (element instanceof HTMLInputElement ||
+            element instanceof HTMLTextAreaElement) &&
+          bearer.test(element.value)
+        ) {
+          hits.push(element.tagName);
+        }
+        if (element.shadowRoot) walk(element.shadowRoot);
+      }
+    };
+    walk(document.documentElement);
+    return hits;
+  });
+  expect(leaked).toEqual([]);
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("could not allocate a free loopback port"));
+        return;
+      }
+      const { port } = address;
+      server.close((error) => (error ? reject(error) : resolvePort(port)));
+    });
+    server.on("error", reject);
+  });
+}
+
+async function waitForHttpOk(url: string, timeoutMs = 30_000) {
+  const deadline = performance.now() + timeoutMs;
+  let lastError = "no response";
+  while (performance.now() < deadline) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+      lastError = `HTTP ${response.status}`;
+    } catch (error) {
+      lastError = String(error);
+    }
+    await delay(200);
+  }
+  throw new Error(`${url} did not answer within ${timeoutMs}ms: ${lastError}`);
+}
+
+type ExtraOriginServer = {
+  origin: string;
+  close: () => Promise<void>;
+};
+
+async function ensureExtraOrigin(
+  configured: string | undefined,
+  relayUrl: string,
+): Promise<ExtraOriginServer> {
+  if (configured) {
+    await waitForHttpOk(`${configured}/fixture.json`);
+    return { origin: configured, close: async () => {} };
+  }
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const child = spawn(
+    "deno",
+    ["run", "--allow-all", "x/daytxt-web.ts", "--serve-only"],
+    {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        HOST: "127.0.0.1",
+        PORT: String(port),
+        RELAY_URL: relayUrl,
+      },
+      stdio: "ignore",
+    },
+  );
+  try {
+    await waitForHttpOk(`${origin}/fixture.json`);
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw error;
+  }
+  return {
+    origin,
+    close: async () => {
+      if (child.exitCode !== null) return;
+      child.kill("SIGTERM");
+      await new Promise<void>((done) => {
+        child.once("exit", () => done());
+        setTimeout(() => {
+          if (child.exitCode === null) child.kill("SIGKILL");
+          done();
+        }, 3_000);
+      });
+    },
+  };
+}
+
+// End-to-end live People & Sharing across two isolated browser origins sharing only the local Iroh
+// relay, driven purely through the built-in Drawers shell with zero Refresh buttons.
+test("two isolated origins invite via /invite-unstable#u, admit live, sync notes both ways, remove and dismiss lapsed", async ({
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(360_000);
+  if (!baseURL) throw new Error("playwright baseURL is required");
+  const ownerOrigin = new URL(baseURL).origin;
+  const fixture = (await (
+    await fetch(`${ownerOrigin}/fixture.json`)
+  ).json()) as {
+    relay_url?: string;
+  };
+  if (!fixture.relay_url) {
+    throw new Error(
+      `${ownerOrigin}/fixture.json did not advertise a relay_url`,
+    );
+  }
+
+  const peerServer = await ensureExtraOrigin(
+    process.env.DAYTXT_WEB_ORIGIN_2,
+    fixture.relay_url,
+  );
+
+  const ownerContext = await browser.newContext({ baseURL: ownerOrigin });
+  const peerContext = await browser.newContext({ baseURL: peerServer.origin });
+  const ownerPage = await ownerContext.newPage();
+  const peerPage = await peerContext.newPage();
+  const ownerFailures = watchFailures(ownerPage);
+  const peerFailures = watchFailures(peerPage);
+
+  try {
+    // 1. Owner opens the built-in Drawers browser, creates a drawer, writes a note, and issues a
+    //    Curator ("Can edit") invite URL suffixed with /invite-unstable#u….
+    await ownerPage.goto("/?open=dayframe.drawers");
+    await expect(
+      ownerPage.locator(
+        "html[data-daytxt-node='connected'][data-daytxt-ready]",
+      ),
+    ).toHaveCount(1, { timeout: 120_000 });
+    await expect(
+      ownerPage.getByRole("button", {
+        name: "Open Default drawer",
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 30_000 });
+
+    // No manual refresh button exists in the Drawers shell.
+    await expect(
+      ownerPage.getByRole("button", { name: /refresh/i }),
+    ).toHaveCount(0);
+
+    await ownerPage
+      .getByRole("button", { name: "New drawer", exact: true })
+      .click();
+    const createdDrawerRow = ownerPage.getByRole("button", {
+      name: /^Open Drawer /,
+    });
+    await expect(createdDrawerRow).toHaveCount(1, { timeout: 30_000 });
+    const sharedDrawerRowLabel = (
+      (await createdDrawerRow.getAttribute("aria-label")) ??
+      (await createdDrawerRow.textContent()) ??
+      ""
+    ).trim();
+    const sharedDrawerName = sharedDrawerRowLabel.replace(/^Open /, "");
+    expect(sharedDrawerName).toMatch(/^Drawer /);
+
+    await ownerPage
+      .getByRole("button", { name: "New note", exact: true })
+      .click();
+    await ownerPage
+      .getByRole("textbox", { name: "Note text", exact: true })
+      .fill("owner note before invite");
+    await ownerPage.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      ownerPage.getByRole("button", { name: "Edit", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(
+      ownerPage.getByText("owner note before invite", { exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+
+    // Return to the drawer page and record the owner's note row label, then open People.
+    await ownerPage.getByRole("button", { name: "Back", exact: true }).click();
+    const ownerNoteRows = ownerPage.getByRole("button", {
+      name: /^Open note /,
+    });
+    await expect(ownerNoteRows).toHaveCount(1, { timeout: 30_000 });
+    const ownerFirstNoteLabel = (
+      (await ownerNoteRows.first().getAttribute("aria-label")) ?? ""
+    ).trim();
+    expect(ownerFirstNoteLabel).toMatch(/^Open note /);
+
+    await ownerPage
+      .getByRole("button", { name: "Open People", exact: true })
+      .click();
+    const ownerDialog = ownerPage.getByRole("dialog", {
+      name: "Context",
+      exact: true,
+    });
+    await expect(ownerDialog).toBeVisible({ timeout: 30_000 });
+    await expect(ownerDialog.getByText("Owner", { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(ownerDialog.getByText(/self-reported/i)).toHaveCount(0);
+
+    await ownerDialog
+      .getByRole("button", { name: "Invite someone", exact: true })
+      .click();
+    await ownerDialog
+      .getByRole("button", { name: "Create invite link", exact: true })
+      .click();
+    const inviteInput = ownerDialog.getByRole("textbox", {
+      name: "Generated invite link",
+      exact: true,
+    });
+    await expect(inviteInput).toHaveValue(/\/invite-unstable#u/, {
+      timeout: 30_000,
+    });
+    const issuedUrl = await inviteInput.inputValue();
+    const parsed = new URL(issuedUrl);
+    expect(parsed.pathname).toBe("/invite-unstable");
+    expect(parsed.hash).toMatch(/^#u/);
+    const peerInviteUrl = `${peerServer.origin}${parsed.pathname}${parsed.hash}`;
+
+    await ownerDialog
+      .getByRole("button", { name: "Back to People", exact: true })
+      .click();
+    await assertNoBearerLeak(ownerPage);
+
+    // 2. Peer opens /invite-unstable#u… directly: URL & history are scrubbed immediately, Join
+    //    sheet previews the invite without auto-submitting, and Bob submits his request manually.
+    await peerPage.goto(peerInviteUrl);
+    await expect(
+      peerPage.locator("html[data-daytxt-node='connected'][data-daytxt-ready]"),
+    ).toHaveCount(1, { timeout: 120_000 });
+
+    const scrubbedUrl = new URL(peerPage.url());
+    expect(scrubbedUrl.pathname).toBe("/");
+    expect(scrubbedUrl.hash).toBe("");
+
+    const joinDialog = peerPage.getByRole("dialog", {
+      name: "Join a drawer",
+      exact: true,
+    });
+    await expect(joinDialog).toBeVisible({ timeout: 30_000 });
+    await expect(
+      joinDialog.getByText("Invitation preview", { exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
+    // Opening the link must never auto-submit a join request.
+    await expect(
+      joinDialog.getByText("Request sent", { exact: true }),
+    ).toHaveCount(0);
+
+    await joinDialog
+      .getByRole("textbox", { name: "Your name", exact: true })
+      .fill("Bob");
+    await joinDialog
+      .getByRole("button", { name: "Request to join", exact: true })
+      .click();
+    await expect(
+      joinDialog.getByText("Request sent", { exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
+    await assertNoBearerLeak(peerPage);
+
+    // 3. Owner sees Bob's pending request appear live without any Refresh button, and admits Bob.
+    const admitBob = ownerDialog.getByRole("button", {
+      name: "Admit Bob",
+      exact: true,
+    });
+    await expect(admitBob).toBeVisible({ timeout: 60_000 });
+    await admitBob.click();
+    const viewBob = ownerDialog.getByRole("button", {
+      name: "View Bob",
+      exact: true,
+    });
+    await expect(viewBob).toBeVisible({ timeout: 60_000 });
+    await expect(viewBob).toContainText("Can edit");
+
+    // 4. Bob dismisses the Join sheet, sees the shared drawer appear live, reads owner's note, and
+    //    writes a new note as Curator that syncs back to Owner live.
+    await peerPage
+      .getByRole("button", { name: "Dismiss Join a drawer", exact: true })
+      .click();
+    const peerSharedDrawer = peerPage.getByRole("button", {
+      name: `Open ${sharedDrawerName}`,
+      exact: true,
+    });
+    await expect(peerSharedDrawer).toBeVisible({ timeout: 60_000 });
+    await peerSharedDrawer.click();
+
+    const peerOwnerNoteRow = peerPage.getByRole("button", {
+      name: ownerFirstNoteLabel,
+      exact: true,
+    });
+    await expect(peerOwnerNoteRow).toBeVisible({ timeout: 60_000 });
+    await peerOwnerNoteRow.click();
+    await expect(
+      peerPage.getByText("owner note before invite", { exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await peerPage.getByRole("button", { name: "Back", exact: true }).click();
+
+    await peerPage
+      .getByRole("button", { name: "New note", exact: true })
+      .click();
+    await peerPage
+      .getByRole("textbox", { name: "Note text", exact: true })
+      .fill("curator note from bob");
+    await peerPage.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      peerPage.getByRole("button", { name: "Edit", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(
+      peerPage.getByText("curator note from bob", { exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await peerPage.getByRole("button", { name: "Back", exact: true }).click();
+
+    // Owner dismisses Context sheet and sees Bob's note appear live on the drawer's Notes board.
+    await ownerPage
+      .getByRole("button", { name: "Dismiss Context", exact: true })
+      .click();
+    await expect(ownerNoteRows).toHaveCount(2, { timeout: 60_000 });
+    let bobNoteIndex = -1;
+    for (let i = 0; i < 2; i += 1) {
+      const label = (
+        (await ownerNoteRows.nth(i).getAttribute("aria-label")) ?? ""
+      ).trim();
+      if (label !== ownerFirstNoteLabel) {
+        bobNoteIndex = i;
+        break;
+      }
+    }
+    expect(bobNoteIndex).toBeGreaterThanOrEqual(0);
+    await ownerNoteRows.nth(bobNoteIndex).click();
+    await expect(
+      ownerPage.getByText("curator note from bob", { exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await ownerPage.getByRole("button", { name: "Back", exact: true }).click();
+
+    // 5. Owner removes Bob from the drawer; Bob's view transitions to Lapsed and Bob dismisses it.
+    await ownerPage
+      .getByRole("button", { name: "Open People", exact: true })
+      .click();
+    await ownerDialog
+      .getByRole("button", { name: "View Bob", exact: true })
+      .click();
+    await ownerDialog
+      .getByRole("button", { name: "Remove from drawer", exact: true })
+      .click();
+    await expect(viewBob).toContainText("Removed", { timeout: 30_000 });
+
+    // Bob is on the drawer view; access lapses live and Bob removes it from his list.
+    const removeFromList = peerPage.getByRole("button", {
+      name: "Remove from list",
+      exact: true,
+    });
+    await expect(removeFromList).toBeVisible({ timeout: 60_000 });
+    await removeFromList.click();
+    await expect(peerSharedDrawer).toHaveCount(0, { timeout: 30_000 });
+
+    await assertNoBearerLeak(ownerPage);
+    await assertNoBearerLeak(peerPage);
+    expect(ownerFailures).toEqual([]);
+    expect(peerFailures).toEqual([]);
+  } finally {
+    await ownerContext.close();
+    await peerContext.close();
+    await peerServer.close();
+  }
+});

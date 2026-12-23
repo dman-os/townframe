@@ -199,6 +199,36 @@ impl Held {
                 note.1 = set[&main_note()]["value"].as_str().unwrap().to_owned();
                 return Some(json!({}));
             }
+            "listMembers" => {
+                serde_json::to_value(big_cabinet_core::drawer::service::DrawerMembers {
+                    drawer: drawer(1).drawer,
+                    members: vec![big_cabinet_core::drawer::service::MemberEntry {
+                        proxy: GroupKey([1; 32]),
+                        role: big_cabinet_core::anchoring::MemberRole::Owner,
+                        standing: big_cabinet_core::drawer::service::MemberStanding::Owner,
+                        removed_at: None,
+                        profile_ref: None,
+                        display_name: Some("Storm Owner".to_owned()),
+                        identity_ref: None,
+                        identity_did: None,
+                    }],
+                })
+            }
+            "listInvites" => {
+                serde_json::to_value(big_cabinet_core::drawer::service::DrawerInvites {
+                    invites: Vec::new(),
+                })
+            }
+            "issueInvite" => {
+                serde_json::to_value(big_cabinet_core::drawer::service::IssuedInvite {
+                    invite_drawer: drawer(9),
+                    invite_doc: DocId::new([9; 32]),
+                    invite_link: "u-storm-link".to_owned(),
+                    invite_url: Some("daytxt-unstable://invite#u-storm-link".to_owned()),
+                })
+            }
+            "openInvite" | "submitInviteBid" => return None,
+            "manageInvite" | "changeMembers" | "dismissDrawer" => return Some(json!({})),
             other => panic!("the browser called {other}"),
         };
         Some(answer.unwrap())
@@ -257,9 +287,14 @@ fn app(port: Port) -> Element {
             tokio::task::LocalSet::new()
                 .run_until(async move {
                     let node = clay_node::RemoteComposition::open(port.clone(), port);
-                    let browser = crate::browser::micro(node.operator(), |task| {
-                        tokio::spawn(task);
-                    });
+                    let mut host = crate::browser::BrowserHost::new(
+                        Arc::new(|task| {
+                            tokio::spawn(task);
+                        }),
+                        Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+                    );
+                    host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
+                    let browser = crate::browser::micro(node.operator(), host);
                     let runtime = CompositionRuntime::new(
                         Arc::new(clay_store::MemoryStore::new()),
                         vec![shell_micro(), browser],

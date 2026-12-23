@@ -4,13 +4,27 @@ use crate::browser::BrowseError;
 use crate::browser::Session;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::PollDatums;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMembers;
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::InviteView;
+use big_cabinet_core::drawer::service::MemberEntry;
+use big_cabinet_core::drawer::service::PrincipalKey;
+use big_cabinet_core::drawer::views::DrawerView;
 use clay_cabinet::CabinetDocs;
+use clay_cabinet::CabinetDrawers;
 use clay_cabinet::DatumLease;
 use clay_cabinet::DatumRow;
+use clay_cabinet::DrawerLease;
+use clay_cabinet::InviteLease;
+use clay_cabinet::MemberLease;
 use clay_cabinet::PollFailure;
 use clay_cabinet::RowKey;
 use clay_collection::Change;
 use clay_collection::Cursor;
+use clay_collection::ProjectionLease;
 use clay_collection::ReadError;
 use clay_collection::ReadLimits;
 use clay_node::Operator;
@@ -48,6 +62,49 @@ impl CabinetDocs for NodeDocs {
                 }
             }
         })
+    }
+}
+
+/// The node's drawer/member/invite observation methods over the operator's port.
+pub(crate) struct NodeDrawers {
+    operator: Operator,
+}
+
+impl NodeDrawers {
+    pub(crate) fn new(operator: Operator) -> Self {
+        Self { operator }
+    }
+}
+
+fn drawer_poll_error(
+    error: ClientError<big_cabinet_core::drawer::service::DrawersError>,
+) -> PollFailure {
+    match error {
+        ClientError::Method(error) => PollFailure::from(error),
+        ClientError::Transport { message, .. } => PollFailure::Unavailable(message),
+    }
+}
+
+impl CabinetDrawers for NodeDrawers {
+    fn list_drawers(&self) -> BoxFuture<'static, Result<DrawerViews, PollFailure>> {
+        let call = self.operator.list_drawers();
+        Box::pin(async move { call.await.map_err(drawer_poll_error) })
+    }
+
+    fn list_members(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>> {
+        let call = self.operator.list_members(drawer);
+        Box::pin(async move { call.await.map_err(drawer_poll_error) })
+    }
+
+    fn list_invites(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>> {
+        let call = self.operator.list_invites(drawer);
+        Box::pin(async move { call.await.map_err(drawer_poll_error) })
     }
 }
 
@@ -155,5 +212,120 @@ impl BoardRows {
             self.coverage = Coverage::Replayed;
         }
         Ok(())
+    }
+}
+
+/// Shared row-mirror helper for snapshot-backed `clay_cabinet` leases (drawers, members, invites).
+struct SnapshotMirror<K, V> {
+    committed: Option<Cursor>,
+    rows: BTreeMap<K, V>,
+}
+
+impl<K: Ord + Clone, V: Clone> SnapshotMirror<K, V> {
+    fn new() -> Self {
+        Self {
+            committed: None,
+            rows: BTreeMap::new(),
+        }
+    }
+
+    async fn follow(&mut self, lease: &mut ProjectionLease<K, V>) -> Result<(), BrowseError> {
+        let page = lease
+            .read(self.committed.clone(), ReadLimits::default())
+            .await
+            .map_err(|error| match error {
+                ReadError::ResetRequired => BrowseError::Reset,
+                ReadError::SourceUnavailable => {
+                    BrowseError::Unavailable("the feed ended".to_owned())
+                }
+                ReadError::Revoked => BrowseError::Denied,
+            })?;
+        for transaction in page.transactions {
+            for change in transaction.changes {
+                match change {
+                    Change::Upsert { key, value, .. } => {
+                        self.rows.insert(key, value);
+                    }
+                    Change::Remove { key, .. } => {
+                        self.rows.remove(&key);
+                    }
+                }
+            }
+        }
+        self.committed = Some(page.through);
+        Ok(())
+    }
+
+    fn values(&self) -> Vec<V> {
+        self.rows.values().cloned().collect()
+    }
+}
+
+/// Live mirror of the operator's drawers from [`clay_cabinet::DrawerFeeds`].
+pub(crate) struct DrawerRows {
+    lease: DrawerLease,
+    mirror: SnapshotMirror<DrawerId, DrawerView>,
+}
+
+impl DrawerRows {
+    pub(crate) fn new(lease: DrawerLease) -> Self {
+        Self {
+            lease,
+            mirror: SnapshotMirror::new(),
+        }
+    }
+
+    pub(crate) async fn follow(&mut self) -> Result<(), BrowseError> {
+        self.mirror.follow(&mut self.lease.lease).await
+    }
+
+    pub(crate) fn rows(&self) -> Vec<DrawerView> {
+        self.mirror.values()
+    }
+}
+
+/// Live mirror of one drawer's member roster from [`clay_cabinet::MemberFeeds`].
+pub(crate) struct MemberRows {
+    lease: MemberLease,
+    mirror: SnapshotMirror<PrincipalKey, MemberEntry>,
+}
+
+impl MemberRows {
+    pub(crate) fn new(lease: MemberLease) -> Self {
+        Self {
+            lease,
+            mirror: SnapshotMirror::new(),
+        }
+    }
+
+    pub(crate) async fn follow(&mut self) -> Result<(), BrowseError> {
+        self.mirror.follow(&mut self.lease.lease).await
+    }
+
+    pub(crate) fn rows(&self) -> Vec<MemberEntry> {
+        self.mirror.values()
+    }
+}
+
+/// Live mirror of one drawer's invites and pending join requests from [`clay_cabinet::InviteFeeds`].
+pub(crate) struct InviteRows {
+    lease: InviteLease,
+    mirror: SnapshotMirror<DrawerId, InviteView>,
+}
+
+impl InviteRows {
+    pub(crate) fn new(lease: InviteLease) -> Self {
+        Self {
+            lease,
+            mirror: SnapshotMirror::new(),
+        }
+    }
+
+    pub(crate) async fn follow(&mut self) -> Result<(), BrowseError> {
+        self.mirror.follow(&mut self.lease.lease).await
+    }
+
+    pub(crate) fn rows(&self) -> Vec<InviteView> {
+        self.mirror.values()
     }
 }

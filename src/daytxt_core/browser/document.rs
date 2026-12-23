@@ -27,8 +27,28 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DismissDrawer;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::IssueInvite;
+use big_cabinet_core::drawer::service::IssuedInvite;
+use big_cabinet_core::drawer::service::ManageInvite;
+use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::service::MemberStanding;
+use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::OpenInvite;
+use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::PrincipalKey;
+use big_cabinet_core::drawer::service::SubmitInviteBid;
+use big_cabinet_core::drawer::service::SubmittedInviteBid;
+use big_cabinet_core::invite::InviteNotice;
+use big_cabinet_core::invite::InviteNoticeTier;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use daytxt_views::Note;
 use serde_json::Value;
 use service_core_rs::ClientError;
@@ -153,14 +173,17 @@ impl Session {
 
     /// Founds a drawer that takes every kind of document.
     pub async fn create_drawer(&self) -> Result<DrawerRef, BrowseError> {
-        self.operator()
+        let created = self
+            .operator()
             .call(CreateDrawer {
                 capability: None,
                 command: fresh_command("drawer"),
                 accepts: None,
             })
             .await
-            .map_err(node)
+            .map_err(drawers_err)?;
+        self.invalidate_drawers();
+        Ok(created)
     }
 
     /// Creates a new, empty owned document in `drawer`.
@@ -189,6 +212,7 @@ impl Session {
             })
             .await
             .map_err(docs)?;
+        self.invalidate_drawers();
         Ok(receipt.doc_id)
     }
 
@@ -230,6 +254,159 @@ impl Session {
             .map_err(docs)?;
         Ok(())
     }
+
+    /// A drawer-service handle narrowed to one drawer and one access level.
+    async fn host_handle(
+        &self,
+        drawer: DrawerId,
+        access: DrawerAccess,
+    ) -> Result<CapId, BrowseError> {
+        let handle = self
+            .operator()
+            .call(MintHostCapability {
+                capability: None,
+                subject: None,
+                rights: Rights::USE,
+                scope: HostScope {
+                    drawers: [(drawer, access)].into(),
+                    create: false,
+                    drawer_steward: false,
+                },
+            })
+            .await
+            .map_err(drawers_err)?;
+        Ok(handle.capability_id)
+    }
+
+    /// Dismisses a drawer the operator no longer stands in.
+    pub async fn dismiss_drawer(&self, drawer: DrawerId) -> Result<(), BrowseError> {
+        let capability = self.host_handle(drawer, DrawerAccess::Write).await?;
+        self.operator()
+            .call(DismissDrawer { capability, drawer })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_drawers();
+        Ok(())
+    }
+
+    /// Removes `who` from the Keyline role matching their current `standing` in `drawer`.
+    pub async fn remove_member(
+        &self,
+        drawer: &DrawerRef,
+        who: PrincipalKey,
+        standing: MemberStanding,
+    ) -> Result<(), BrowseError> {
+        let change = match standing {
+            MemberStanding::MemberRead | MemberStanding::MemberEdit => {
+                MemberChange::RemoveMember { who }
+            }
+            MemberStanding::Curator => MemberChange::RemoveCurator { who },
+            MemberStanding::MemberManager => MemberChange::RemoveMemberManager { who },
+            MemberStanding::Relay => MemberChange::RemoveRelay { who },
+            MemberStanding::Owner | MemberStanding::None => return Err(BrowseError::Denied),
+        };
+        let capability = self.host_handle(drawer.drawer, DrawerAccess::Admin).await?;
+        self.operator()
+            .call(ChangeMembers {
+                capability,
+                drawer: drawer.clone(),
+                change,
+            })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_members(drawer.drawer);
+        self.invalidate_drawers();
+        Ok(())
+    }
+
+    /// Issues a reusable invite link for `drawer`.
+    pub async fn issue_invite(
+        &self,
+        drawer: &DrawerRef,
+        grant_role: KnownInviteGrantRole,
+        title: Option<String>,
+        summary: Option<String>,
+        base_url: Option<String>,
+    ) -> Result<IssuedInvite, BrowseError> {
+        let tier = if summary.is_some() {
+            InviteNoticeTier::Detailed
+        } else if title.is_some() {
+            InviteNoticeTier::Titled
+        } else {
+            InviteNoticeTier::Minimal
+        };
+        let issued = self
+            .operator()
+            .call(IssueInvite {
+                capability: None,
+                drawer: drawer.clone(),
+                grant_role,
+                notice: InviteNotice {
+                    tier,
+                    title,
+                    summary,
+                    extra: Default::default(),
+                },
+                expires_at: None,
+                base_url,
+                host: None,
+            })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_invites(drawer.drawer);
+        Ok(issued)
+    }
+
+    /// Fetches the read-only preview of an invite link without submitting a bid.
+    pub async fn open_invite(&self, invite_link: String) -> Result<OpenedInvite, BrowseError> {
+        self.operator()
+            .call(OpenInvite {
+                capability: None,
+                invite_link,
+            })
+            .await
+            .map_err(drawers_err)
+    }
+
+    /// Submits a join request (bid) for an invite link.
+    pub async fn submit_invite_bid(
+        &self,
+        invite_link: String,
+        display_name: Option<String>,
+    ) -> Result<SubmittedInviteBid, BrowseError> {
+        let submitted = self
+            .operator()
+            .call(SubmitInviteBid {
+                capability: None,
+                invite_link,
+                display_name,
+                identity: None,
+            })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_drawers();
+        Ok(submitted)
+    }
+
+    /// Admits or declines a pending bid, or closes an invite link.
+    pub async fn manage_invite(
+        &self,
+        drawer: &DrawerRef,
+        action: InviteAction,
+    ) -> Result<(), BrowseError> {
+        self.operator()
+            .call(ManageInvite {
+                capability: None,
+                drawer: drawer.clone(),
+                action,
+            })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_invites(drawer.drawer);
+        self.invalidate_members(drawer.drawer);
+        self.invalidate_drawers();
+        Ok(())
+    }
 }
 
 fn fresh_command(prefix: &str) -> CommandId {
@@ -243,6 +420,15 @@ fn docs(error: ClientError<DocsError>) -> BrowseError {
         ClientError::Method(DocsError::Denied) => BrowseError::Denied,
         ClientError::Method(DocsError::DocNotFound { .. }) => BrowseError::NotHere,
         ClientError::Method(DocsError::Conflict { .. }) => BrowseError::Conflict,
+        other => node(other),
+    }
+}
+
+/// The drawers service's refusals mapped to browser errors.
+pub(super) fn drawers_err(error: ClientError<DrawersError>) -> BrowseError {
+    match error {
+        ClientError::Method(DrawersError::Denied) => BrowseError::Denied,
+        ClientError::Method(DrawersError::UnknownDrawer(_)) => BrowseError::UnknownDrawer,
         other => node(other),
     }
 }

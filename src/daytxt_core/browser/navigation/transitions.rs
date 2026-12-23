@@ -8,22 +8,42 @@ use crate::browser::document::note_value;
 use crate::browser::route::Destination;
 use crate::browser::route::Routes;
 use crate::browser::state::Board;
+use crate::browser::state::ContextTab;
 use crate::browser::state::DraftId;
 use crate::browser::state::Effect;
 use crate::browser::state::Event;
+use crate::browser::state::InvitesLoad;
 use crate::browser::state::Load;
 use crate::browser::state::NoteRow;
 use crate::browser::state::Opened;
+use crate::browser::state::PeopleView;
 use crate::browser::state::State;
+use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
+use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteBidView;
+use big_cabinet_core::drawer::service::InviteView;
+use big_cabinet_core::drawer::service::IssuedInvite;
+use big_cabinet_core::drawer::service::MemberStanding;
+use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::Invite;
+use big_cabinet_core::invite::InviteDocStatus;
+use big_cabinet_core::invite::InviteGrantRole;
+use big_cabinet_core::invite::InviteKind;
+use big_cabinet_core::invite::InviteNotice;
+use big_cabinet_core::invite::InviteNoticeTier;
+use big_cabinet_core::invite::InviteRecordStatus;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use std::rc::Rc;
 
 fn drawer(name: u8) -> DrawerRef {
@@ -414,4 +434,228 @@ fn the_default_drawer_is_listed_first() {
         .map(|view| view.drawer.clone())
         .collect();
     assert_eq!(listed, [3, 1, 2, 4].map(drawer));
+}
+
+/// Opening an invite URL at launch previews it in the Join sheet without ever submitting a bid
+/// automatically; only an explicit `SubmitJoinBid` submits the request.
+#[test]
+fn initial_invite_previews_without_auto_submitting_a_bid() {
+    let mut reader = Reader::default();
+    let effects = reader.on(Event::OpenInitialInvite("u-test-token".to_owned()));
+    assert!(effects.contains(&Effect::ShowJoin));
+    let open_gen = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::OpenInvite { generation, link } => {
+                assert_eq!(link, "u-test-token");
+                Some(*generation)
+            }
+            _ => None,
+        })
+        .expect("opening an initial invite previews it");
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SubmitInviteBid { .. })),
+        "initial invite must never auto-submit a bid: {effects:?}"
+    );
+    assert!(reader.state.join.opening);
+
+    let opened = OpenedInvite {
+        invite_drawer: drawer(9),
+        invite_doc: doc(9),
+        invite: Invite {
+            kind: InviteKind::DrawerInvite,
+            status: InviteDocStatus::Open,
+            notice: InviteNotice {
+                tier: InviteNoticeTier::Detailed,
+                title: Some("Demo notes".to_owned()),
+                summary: Some("Editable drawer".to_owned()),
+                extra: Default::default(),
+            },
+            usher: DatumReference::new(ReferenceDocId::Concrete(doc(9)), main_note()),
+            inbox_group: None,
+            bid_at: Vec::new(),
+            collect_at: Vec::new(),
+            expires_at: None,
+            nonce: "nonce".to_owned(),
+            target_commitment: "commitment".to_owned(),
+            extra: Default::default(),
+        },
+    };
+    reader.on(Event::InviteOpened {
+        generation: open_gen,
+        result: Ok(Box::new(opened)),
+    });
+    assert!(!reader.state.join.opening);
+    assert!(reader.state.join.preview.as_ref().unwrap().is_ok());
+
+    reader.on(Event::JoinNameTyped("Bob".to_owned()));
+    let effects = reader.on(Event::SubmitJoinBid);
+    assert_eq!(
+        effects,
+        vec![Effect::SubmitInviteBid {
+            link: "u-test-token".to_owned(),
+            display_name: Some("Bob".to_owned()),
+        }]
+    );
+    reader.on(Event::JoinBidSubmitted(Ok(SubmittedInviteBid {
+        invite_drawer: drawer(9),
+        invite_realm: drawer(10),
+        bid_doc: doc(10),
+        offered_group: GroupKey([10; 32]),
+    })));
+    assert!(reader.state.join.submitted.is_some());
+    assert!(!reader.state.join.submitting);
+
+    reader.on(Event::ResetJoin);
+    assert!(reader.state.join.link.is_empty());
+    assert!(reader.state.join.submitted.is_none());
+}
+
+/// Pending join requests across every managed drawer are watched and aggregated, and admitting or
+/// declining clears the busy flag and returns from `BidDetail` to `Overview`.
+#[test]
+fn pending_join_requests_aggregate_across_managed_drawers() {
+    let mut reader = Reader::default();
+    let d1 = drawer(1);
+    let d2 = drawer(2);
+    let effects = reader.on(Event::Shown(Opened::Nothing));
+    let [Effect::ListDrawers { generation }] = effects[..] else {
+        panic!("expected ListDrawers: {effects:?}");
+    };
+    let effects = reader.on(Event::DrawersListed {
+        generation,
+        result: Ok(vec![
+            DrawerView {
+                drawer: d1.clone(),
+                standing: Standing::Owner,
+                realm_default: true,
+                docs: Vec::new(),
+            },
+            DrawerView {
+                drawer: d2.clone(),
+                standing: Standing::Owner,
+                realm_default: false,
+                docs: Vec::new(),
+            },
+        ]),
+    });
+    assert!(effects.contains(&Effect::WatchInvites(vec![d1.clone(), d2.clone()])));
+
+    let invite = InviteView {
+        invite_drawer: drawer(9),
+        invite_doc: doc(9),
+        kind: InviteKind::DrawerInvite,
+        grant_role: InviteGrantRole::Curator,
+        status: InviteRecordStatus::Open,
+        created_by: GroupKey([1; 32]),
+        created_at: serde_json::from_value(serde_json::json!("1970-01-01T00:00:00Z")).unwrap(),
+        expires_at: None,
+        admitted_count: 0,
+        pending_bids: vec![InviteBidView {
+            invite_realm: drawer(11),
+            bid_doc: doc(11),
+            offered_group: GroupKey([11; 32]),
+            display_name: Some("Alice".to_owned()),
+            identity: None,
+        }],
+        admissions: Vec::new(),
+    };
+    reader.on(Event::InvitesUpdated {
+        drawer: d2.drawer,
+        result: Ok(vec![invite]),
+    });
+    assert_eq!(reader.state.total_pending_requests(), 1);
+    assert_eq!(reader.state.pending_count_for(d2.drawer), 1);
+    assert_eq!(reader.state.pending_count_for(d1.drawer), 0);
+    assert!(matches!(
+        reader.state.invites_for(d2.drawer),
+        InvitesLoad::Ready(_)
+    ));
+
+    reader.on(Event::ShowPeople);
+    assert_eq!(reader.state.context_tab, ContextTab::People);
+    reader.on(Event::PeopleOpenBid {
+        invite_drawer: drawer(9).drawer,
+        invite_realm: drawer(11).drawer,
+    });
+    assert!(matches!(
+        reader.state.people.view,
+        PeopleView::BidDetail { .. }
+    ));
+
+    let effects = reader.on(Event::ManageInvite {
+        drawer: d2.clone(),
+        action: InviteAction::AdmitBid {
+            invite_drawer: drawer(9).drawer,
+            invite_realm: drawer(11).drawer,
+            grant_role: None,
+        },
+    });
+    assert!(reader.state.people.busy);
+    assert!(matches!(effects[..], [Effect::ManageInvite { .. }]));
+    reader.on(Event::InviteManaged(Ok(())));
+    assert!(!reader.state.people.busy);
+    assert_eq!(reader.state.people.view, PeopleView::Overview);
+}
+
+/// Creating an invite link defaults to `Curator`, copies its URL on request, and removing a member
+/// or dismissing a lapsed drawer updates state cleanly.
+#[test]
+fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
+    let mut reader = Reader::default();
+    let d1 = drawer(1);
+    let effects = reader.on(Event::CreateInvite {
+        drawer: d1.clone(),
+        title: Some("Team".to_owned()),
+    });
+    assert!(matches!(
+        effects[..],
+        [Effect::IssueInvite {
+            grant_role: KnownInviteGrantRole::Curator,
+            ..
+        }]
+    ));
+    reader.on(Event::InviteCreated(Ok(IssuedInvite {
+        invite_drawer: drawer(8),
+        invite_doc: doc(8),
+        invite_link: "u-bare".to_owned(),
+        invite_url: Some("https://demo.example/invite-unstable#u-bare".to_owned()),
+    })));
+    let effects = reader.on(Event::CopyInviteLink);
+    assert_eq!(
+        effects,
+        vec![Effect::CopyText(
+            "https://demo.example/invite-unstable#u-bare".to_owned()
+        )]
+    );
+    assert!(reader.state.people.copied_invite);
+
+    let who = GroupKey([7; 32]);
+    reader.on(Event::PeopleOpenMember(who));
+    let effects = reader.on(Event::RemoveMember {
+        drawer: d1.clone(),
+        who,
+        standing: MemberStanding::Curator,
+    });
+    assert_eq!(
+        effects,
+        vec![Effect::RemoveMember {
+            drawer: d1.clone(),
+            who,
+            standing: MemberStanding::Curator,
+        }]
+    );
+    reader.on(Event::MemberRemoved(Ok(())));
+    assert_eq!(reader.state.people.view, PeopleView::Overview);
+
+    // Dismissing the currently opened lapsed drawer returns to the drawer list.
+    reader.on(Event::Shown(Opened::At(Destination::Drawer(d1.clone()))));
+    let effects = reader.on(Event::DismissDrawer(d1.drawer));
+    assert_eq!(effects, vec![Effect::DismissDrawer(d1.drawer)]);
+    assert_eq!(reader.state.dismissing, Some(d1.drawer));
+    let effects = reader.on(Event::DrawerDismissed(d1.drawer, Ok(())));
+    assert_eq!(reader.state.dismissing, None);
+    assert_eq!(effects, vec![Effect::ShowList]);
 }
