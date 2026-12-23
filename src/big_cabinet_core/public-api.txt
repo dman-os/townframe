@@ -341,6 +341,7 @@ pub impl big_cabinet_core::reference::Location::fn reference (& self) -> & Datum
 pub impl big_cabinet_core::reference::ReferenceDocId::fn resolve (& self , containing_document : & DocId) -> DocId
 pub impl big_cabinet_core::schema_compat::SchemaBundle::fn new (root : Value) -> Self
 pub impl big_cabinet_core::schema_compat::SchemaBundle::fn with_definitions (root : Value , definitions : impl IntoIterator < Item = (String , Value) > ,) -> Self
+pub mod big_cabinet_core::anchoring
 pub mod big_cabinet_core::authority
 pub mod big_cabinet_core::datum
 pub mod big_cabinet_core::datum::lexicon
@@ -362,6 +363,8 @@ pub mod big_cabinet_core::query
 pub mod big_cabinet_core::reference
 pub mod big_cabinet_core::reference::head_list
 pub mod big_cabinet_core::schema_compat
+pub struct big_cabinet_core::anchoring::Limits  { bytes: u64, objects: u32, concurrent: u32 }
+pub struct big_cabinet_core::anchoring::RequestAnchoring  { allowance: [u8 ; 16], request: [u8 ; 16], reference: DrawerRef, introducer: [u8 ; 32], expires_at_ms: i64, limits: Limits }
 pub struct big_cabinet_core::authority::Actor  { actor_id: Uuid7, url: String, public_key: MultibaseKey, certificate: Bytes, parent_actor_id: Option < Uuid7 > }
 pub struct big_cabinet_core::authority::AttenuateCapability  { capability: CapId, rights: Rights, subject: Option < Uuid7 > }
 pub struct big_cabinet_core::authority::Authorization  { authority: CapId, signer: CapId }
