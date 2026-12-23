@@ -116,6 +116,33 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
     hive.shutdown().await;
 }
 
+/// Unlike a membership plan, an ordinary edit has no prefetched key material.
+/// Looking up a sibling through the embedder must not nest a read snapshot.
+#[tokio::test]
+async fn an_ordinary_edit_adopts_sibling_keys_on_a_single_connection() {
+    use super::super::hub_keyhive::TestEmbedder;
+    use super::super::nodes::Node;
+
+    let embedder = TestEmbedder::strict_with_db_keks().await;
+    let [owner, writer] = [1, 2].map(|seed| embedder.individual(seed));
+    let hive = BigHive::open(embedder, Node::config()).await;
+    for who in [owner, writer] {
+        hive.register_individual(who).await.unwrap();
+    }
+    introduce(&hive, owner, writer).await;
+    let doc = hive.create_doc(owner, NewDoc::default()).await.unwrap();
+    hive.grant_doc_access(owner, doc, writer.into(), Power::Edit)
+        .await
+        .unwrap();
+    let handle = open(&hive, doc).await;
+    handle.edit(writer, put("first", "sibling")).await.unwrap();
+    handle.edit(owner, put("next", "owner")).await.unwrap();
+    assert_eq!(read(&hive, doc, "first").await.as_deref(), Some("sibling"));
+    assert_eq!(read(&hive, doc, "next").await.as_deref(), Some("owner"));
+    drop(handle);
+    hive.shutdown().await;
+}
+
 /// A sibling's write is the plan's predecessor. The embedder resolves sibling KEKs through a
 /// database snapshot, which must not be opened while the membership plan owns the writer.
 #[tokio::test]

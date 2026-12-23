@@ -66,14 +66,14 @@ where
     if !power.is_some_and(|power| power >= Power::Read) {
         return Ok(found);
     }
-    // A browser's single-connection database cannot open a snapshot inside a membership plan.
-    let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
+    // The embedder may resolve a KEK through this same database. Never keep a
+    // reader across that lookup: even on native, two concurrent misses can
+    // occupy both readers and prevent the epoch that opens them from landing.
+    // Membership plans already prefetched the sources before taking the writer.
     let siblings = if let Some(keks) = keks {
         keks.keys().copied().collect()
     } else {
-        inst.store
-            .session(&reader)
-            .registered_individuals()
+        keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::registered_individuals(&hive.db)
             .await
             .map_err(fault)?
     };
@@ -89,11 +89,11 @@ where
             },
         };
         let store = inst.store.for_individual(sibling, kek);
-        let missing: Vec<&Ref> = refs
-            .iter()
-            .filter(|content_ref| !found.contains_key(*content_ref))
-            .collect();
-        for content_ref in missing {
+        let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
+        for content_ref in refs {
+            if found.contains_key(content_ref) {
+                continue;
+            }
             let session = store.session(&reader);
             let kept = if learned {
                 session.get_learned_content_key(doc, content_ref).await
@@ -105,8 +105,8 @@ where
                 found.insert(*content_ref, key);
             }
         }
+        reader.end().await.map_err(fault)?;
     }
-    reader.end().await.map_err(fault)?;
     Ok(found)
 }
 
