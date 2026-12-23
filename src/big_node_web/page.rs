@@ -1030,6 +1030,72 @@ impl PageClient {
             .map_err(failure)
     }
 
+    pub async fn list_members(&self, reference: &str) -> Result<String, JsError> {
+        let request = big_cabinet_core::drawer::service::ListMembers {
+            capability: None,
+            drawer: serde_json::from_str(reference).map_err(failure)?,
+        };
+        let roster = self
+            .0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&roster).map_err(failure)
+    }
+
+    pub async fn request_anchoring(&self, body_json: &str) -> Result<String, JsError> {
+        let input: Value = serde_json::from_str(body_json).map_err(failure)?;
+        let out = self
+            .0
+            .call_procedure_json(big_node_core::REQUEST_ANCHORING, input)
+            .await?;
+        serde_json::to_string(&out).map_err(failure)
+    }
+
+    pub async fn get_anchorship(&self, body_json: &str) -> Result<String, JsError> {
+        let input: Value = serde_json::from_str(body_json).map_err(failure)?;
+        let out = self
+            .0
+            .call_procedure_json(big_node_core::GET_ANCHORSHIP, input)
+            .await?;
+        serde_json::to_string(&out).map_err(failure)
+    }
+
+    pub async fn list_anchorships(&self) -> Result<String, JsError> {
+        let response = self
+            .0
+            .transport
+            .send(XrpcRequest {
+                method: http::Method::GET,
+                path: format!("xrpc/{}", big_node_core::LIST_ANCHORSHIPS),
+                headers: {
+                    let mut headers = http::HeaderMap::new();
+                    write_context_headers(
+                        &mut headers,
+                        &RequestContext::root(),
+                        &HttpMetadata::default(),
+                    )
+                    .map_err(failure)?;
+                    headers
+                },
+                body: XrpcBody::json(Vec::new()),
+            })
+            .await
+            .map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure("listAnchorships answered with a byte body"));
+        };
+        if !response.status.is_success() {
+            return Err(failure(format!(
+                "listAnchorships answered {}: {}",
+                response.status,
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        String::from_utf8(body).map_err(failure)
+    }
+
     pub async fn prepare_drawer_admission(&self, drawer_ref_json: &str) -> Result<String, JsError> {
         let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
         let prepared = self

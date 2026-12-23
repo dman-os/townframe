@@ -198,6 +198,7 @@ test("a relay-backed node seals its endpoint key in the WebCrypto secret store a
 
 type PeerNodeInfo = {
   nodeId: string;
+  realms: Array<{ drawer: string; group: string; device: string }>;
   peers: {
     address: string;
     connected: string[];
@@ -226,6 +227,24 @@ declare global {
   }
 }
 
+type MemberEntry = {
+  proxy: string;
+  role: string;
+  standing: string;
+  removedAt?: string;
+};
+
+type AnchorshipEntry = {
+  id: number[];
+  anchorship: {
+    side: string;
+    status: string;
+    counterparty: string;
+    drawer: DrawerRefJson;
+    deviceCard?: string | null;
+  };
+};
+
 type PeerBridge = {
   issueInvite: (drawer: DrawerRefJson) => Promise<string>;
   openInvite: () => Promise<string>;
@@ -236,6 +255,22 @@ type PeerBridge = {
     invite: string,
     realm: string,
   ) => Promise<void>;
+  listMembers: (
+    drawer: DrawerRefJson,
+  ) => Promise<{ drawer: string; members: MemberEntry[] }>;
+  requestAnchoring: (body: {
+    ticket: string;
+    request: number[];
+    reference: DrawerRefJson;
+    introducer?: string;
+    expiresAtMs: number;
+    limits: { bytes: number; objects: number; concurrent: number };
+  }) => Promise<AnchorshipEntry>;
+  getAnchorship: (body: {
+    host: string;
+    id: number[];
+  }) => Promise<{ anchorship: AnchorshipEntry["anchorship"] | null }>;
+  listAnchorships: () => Promise<{ anchorships: AnchorshipEntry[] }>;
   nodeInfo: () => Promise<PeerNodeInfo>;
   introduceTicket: (ticket: string) => Promise<null>;
   connectTicket: (ticket: string) => Promise<null>;
@@ -522,4 +557,203 @@ test("two browser contexts connect through the relay, share a drawer through the
   expect(b.failures).toEqual([]);
   await a.context.close();
   await b.context.close();
+});
+
+test("a reader browser recovers an unseen edit from a ciphertext host after the writer browser closes", async ({
+  browser,
+}) => {
+  test.setTimeout(360_000);
+  const alice = await openPeerContext(browser);
+  const bob = await openPeerContext(browser);
+
+  const fixture = (await alice.page.evaluate(async () => {
+    const response = await fetch("/fixture.json");
+    return await response.json();
+  })) as { relay_url: string; host_ticket: string; host_node_id: string };
+  expect(fixture.host_ticket).toContain("~");
+
+  const infoA = await alice.page.evaluate(() => window.peerNode.nodeInfo());
+  const infoB = await bob.page.evaluate(() => window.peerNode.nodeInfo());
+  const ticketA = infoA.peers?.address ?? "";
+  const ticketB = infoB.peers?.address ?? "";
+
+  await bob.page.evaluate(
+    (ticket) => window.peerNode.introduceTicket(ticket),
+    ticketA,
+  );
+  await alice.page.evaluate(
+    (ticket) => window.peerNode.connectTicket(ticket),
+    ticketB,
+  );
+
+  const drawerRef = await alice.page.evaluate(() =>
+    window.peerNode.createDrawer(),
+  );
+  const note1 = await alice.page.evaluate(
+    (drawer) =>
+      window.peerNode.createNote(drawer, "before-offline", "before offline"),
+    drawerRef.drawer,
+  );
+  if (!note1) throw new Error("owner cannot create note before offline");
+
+  // Request ciphertext hosting on the separate native host via the node XRPC surface.
+  const requestId = Array.from({ length: 16 }, (_, i) => i + 1);
+  const requested = await alice.page.evaluate(
+    (args) =>
+      window.peerNode.requestAnchoring({
+        ticket: args.hostTicket,
+        request: args.requestId,
+        reference: args.drawerRef,
+        expiresAtMs: Date.now() + 600_000,
+        limits: { bytes: 256 * 1024, objects: 32, concurrent: 1 },
+      }),
+    { hostTicket: fixture.host_ticket, requestId, drawerRef },
+  );
+  expect(requested.anchorship.status).toBe("requested");
+  const hostKey = requested.anchorship.counterparty;
+
+  await expect
+    .poll(
+      async () => {
+        const res = await alice.page.evaluate(
+          (args) =>
+            window.peerNode.getAnchorship({ host: args.hostKey, id: args.id }),
+          { hostKey, id: requestId },
+        );
+        return res.anchorship?.status;
+      },
+      { timeout: 120_000 },
+    )
+    .toBe("active");
+
+  const listed = await alice.page.evaluate(() =>
+    window.peerNode.listAnchorships(),
+  );
+  expect(
+    listed.anchorships.some(
+      (entry) =>
+        entry.anchorship.counterparty === hostKey &&
+        entry.anchorship.status === "active",
+    ),
+  ).toBe(true);
+
+  // Admit Bob and confirm both roster visibility and initial sync.
+  const ownerRealmCard = await alice.page.evaluate(
+    (drawer) => window.peerNode.realmCard(drawer),
+    drawerRef.drawer,
+  );
+  const prepared = await bob.page.evaluate(
+    (ref) => window.peerNode.prepareAdmission(ref),
+    drawerRef,
+  );
+  await bob.page.evaluate(
+    (card) => window.peerNode.introduceRealm(card),
+    ownerRealmCard,
+  );
+  await alice.page.evaluate(
+    (args) =>
+      window.peerNode.welcomeRealm(args.drawer, args.ticket, args.prepared),
+    { drawer: drawerRef.drawer, ticket: ticketB, prepared },
+  );
+  await expect
+    .poll(
+      () =>
+        alice.page.evaluate(
+          (args) => window.peerNode.admitMember(args.drawerRef, args.group),
+          { drawerRef, group: prepared.group },
+        ),
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+
+  await expect
+    .poll(
+      () =>
+        bob.page.evaluate(
+          (drawer) => window.peerNode.holdsDrawer(drawer),
+          drawerRef.drawer,
+        ),
+      { timeout: 120_000 },
+    )
+    .toBe(true);
+  await expect
+    .poll(
+      () =>
+        bob.page.evaluate((docId) => window.peerNode.readNote(docId), note1),
+      {
+        timeout: 120_000,
+      },
+    )
+    .toBe("before offline");
+
+  const roster = await alice.page.evaluate(
+    (ref) => window.peerNode.listMembers(ref),
+    drawerRef,
+  );
+  expect(roster.members.map((m) => m.standing).sort()).toEqual([
+    "memberEdit",
+    "owner",
+    "relay",
+  ]);
+
+  // Stop Bob's worker and close its page while retaining Bob's OPFS browser context.
+  await bob.page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(bob.page, "ok");
+  await bob.page.close();
+
+  // Alice writes a new note while Bob is completely offline.
+  const note2 = await alice.page.evaluate(
+    (drawer) =>
+      window.peerNode.createNote(
+        drawer,
+        "while-reader-offline",
+        "written while reader was offline",
+      ),
+    drawerRef.drawer,
+  );
+  if (!note2) throw new Error("owner cannot create note while reader offline");
+
+  // Confirm the blind ciphertext host holds note2 before Alice closes.
+  await expect
+    .poll(
+      async () => {
+        const res = await alice.page.evaluate(async (docId) => {
+          const response = await fetch(
+            `/host/holds?doc=${encodeURIComponent(docId)}`,
+          );
+          return ((await response.json()) as { answer: string }).answer;
+        }, note2);
+        return res;
+      },
+      { timeout: 120_000 },
+    )
+    .toBe("yes");
+
+  // Close Alice completely before Bob reopens.
+  await alice.page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(alice.page, "ok");
+  await alice.context.close();
+
+  // Reopen Bob from OPFS storage with Alice gone; Bob recovers note2 from the host.
+  const reopened = await bob.context.newPage();
+  const bobReopenFailures = watchFailures(reopened);
+  await reopened.goto("/?relay&peer");
+  await waitForStatus(reopened, "ready");
+  expect(
+    await reopened.evaluate((docId) => window.peerNode.readNote(docId), note1),
+  ).toBe("before offline");
+  await expect
+    .poll(
+      () =>
+        reopened.evaluate((docId) => window.peerNode.readNote(docId), note2),
+      { timeout: 120_000 },
+    )
+    .toBe("written while reader was offline");
+
+  await reopened.evaluate(() => window.peerNode.stop());
+  await waitForStatus(reopened, "ok");
+  await bob.context.close();
+  expect([...alice.failures, ...bob.failures, ...bobReopenFailures]).toEqual(
+    [],
+  );
 });
