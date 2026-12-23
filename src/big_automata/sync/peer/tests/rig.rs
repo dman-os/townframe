@@ -33,6 +33,7 @@ pub(super) fn config() -> Config {
             live_limit: 1,
             bulk_batch: 1,
             bulk_linger: Duration::from_secs(1),
+            regroup: Duration::from_millis(100),
             min_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(4),
         },

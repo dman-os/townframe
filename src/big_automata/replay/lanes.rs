@@ -46,6 +46,16 @@
 //!    route the client dropped) frees its lane at once, with its backoff and gate unchanged.
 //! 8. **A reset session clears both lanes.** Routes re-enter by law 1 once acknowledged
 //!    again.
+//! 10. **A route joining `Live` does not wait out a held round.** The round in flight does not
+//!     name it, and with nothing to report it is held for all of `Config::hold_ms`. So once that
+//!     round has been out for `Config::regroup` it is abandoned and the next one, naming both,
+//!     goes out in the same flush. The routes it named keep their cursors, so an answer lost this
+//!     way is asked for again. Each round abandoned without an answer in between doubles the
+//!     wait, up to the hold: on a link slower than `regroup`, routes that keep joining would
+//!     otherwise abandon every round before its answer arrives. A route dropped and acknowledged
+//!     again has a new target the round does not name either, so it counts as joining, and so does
+//!     a `Bulk` one, which law 2 keeps out of its own lane's round meanwhile. `Bulk` rounds never
+//!     wait, so they are never abandoned.
 //!
 //! # What the simulation checks on top
 //!
@@ -56,7 +66,8 @@
 //! # Costs
 //!
 //! `acked`, `dropped` and the answer to a route are O(log routes). `flush` is O(routes) per
-//! lane that is due, and nothing for a lane in flight or backing off.
+//! lane that is due, and nothing for a lane in flight or backing off, except when a joined route
+//! has waited long enough to abandon the `Live` round (law 10).
 
 use crate::interlude::*;
 
@@ -94,6 +105,8 @@ pub(crate) struct Config {
     /// The rows a `Bulk` round waits for, up to `bulk_linger` (law 9).
     pub bulk_batch: usize,
     pub bulk_linger: Duration,
+    /// How long a `Live` round is left to answer while a route that joined since waits (law 10).
+    pub regroup: Duration,
     pub min_backoff: Duration,
     pub max_backoff: Duration,
 }
@@ -114,6 +127,8 @@ pub(crate) enum LanesCommand {
         lane: Lane,
         page: PageSession,
     },
+    /// Cancel round `call` (law 10). It is no longer in flight: nothing about it is reported.
+    Abandon { call: CallId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +145,11 @@ struct Flight {
     /// The routes the round named. Moving or re-acknowledging a route does not touch this: the
     /// round carries what it was built with (law 5).
     routes: BTreeSet<Route>,
+    /// What the server was asked about. A route acknowledged again since has another target.
+    targets: BTreeSet<TargetId>,
     /// The rows the round asked for, held against the window until it ends (law 6).
     limit: usize,
+    sent: Instant,
 }
 
 #[derive(Debug)]
@@ -193,6 +211,10 @@ pub(crate) struct Lanes {
     last_flush: Option<Instant>,
     /// Since when `Bulk` has had a round to send with fewer than `bulk_batch` rows (law 9).
     bulk_waiting: Option<Instant>,
+    /// A route may be waiting for the `Live` round in flight, which does not name it (law 10).
+    live_joined: bool,
+    /// `Live` rounds abandoned since the last one answered (law 10).
+    abandoned: u32,
 }
 
 impl Lanes {
@@ -205,6 +227,8 @@ impl Lanes {
             next_call: 0,
             last_flush: None,
             bulk_waiting: None,
+            live_joined: false,
+            abandoned: 0,
         }
     }
 
@@ -229,7 +253,12 @@ impl Lanes {
             Route::Object { .. } => Lane::Live,
             Route::Part { .. } => Lane::Bulk,
         };
-        self.routes.entry(route).or_insert(lane);
+        let in_live = |flight: &Flight| flight.routes.contains(&route);
+        if !self.routes.contains_key(&route) {
+            self.live_joined |=
+                lane == Lane::Live || self.live.flight.as_ref().is_some_and(in_live);
+            self.routes.insert(route, lane);
+        }
     }
 
     /// `route` is no longer acknowledged (unwanted, or refused). A round already naming it
@@ -246,6 +275,8 @@ impl Lanes {
         self.live = default();
         self.bulk = default();
         self.bulk_waiting = None;
+        self.live_joined = false;
+        self.abandoned = 0;
     }
 
     /// Take the answer to round `call`. An answer for a call that is not in flight (failed,
@@ -257,6 +288,9 @@ impl Lanes {
             return;
         };
         self.state_mut(lane).succeed();
+        if lane == Lane::Live {
+            self.abandoned = 0;
+        }
         for (_, route, outcome) in outcomes {
             match (route, outcome) {
                 (_, TargetOutcome::Refused | TargetOutcome::GenerationChanged) => {
@@ -265,6 +299,7 @@ impl Lanes {
                 (Route::Object { .. }, TargetOutcome::Advance { .. }) => {}
                 (Route::Part { .. }, TargetOutcome::Advance { drained, .. }) => {
                     if let Some(current) = self.routes.get_mut(route) {
+                        self.live_joined |= *drained && *current == Lane::Bulk;
                         *current = if *drained { Lane::Live } else { Lane::Bulk };
                     }
                 }
@@ -299,6 +334,51 @@ impl Lanes {
         })
     }
 
+    /// When the `Live` round in flight may be abandoned for a route that joined (law 10).
+    fn regroup_at(&self) -> Option<Instant> {
+        let flight = self.live.flight.as_ref().filter(|_| self.live_joined)?;
+        let hold = Duration::from_millis(self.config.hold_ms.into());
+        let wait = 2u32
+            .checked_pow(self.abandoned)
+            .and_then(|times| self.config.regroup.checked_mul(times))
+            .map_or(hold, |wait| wait.min(hold));
+        Some(flight.sent + wait)
+    }
+
+    /// Law 10: abandon the held `Live` round when a route the next one would name waits for it.
+    fn regroup(
+        &mut self,
+        now: Instant,
+        client: &ReplayClient,
+        window: usize,
+        cursor_of: &mut impl FnMut(&Route) -> Option<Cursor<LogKey>>,
+        out: &mut Vec<LanesCommand>,
+    ) {
+        if self.regroup_at().is_none_or(|at| at > now) {
+            return;
+        }
+        let bulk = self.bulk.flight.as_ref();
+        if window <= bulk.map_or(0, |flight| flight.limit) {
+            return;
+        }
+        let live = self.live.flight.as_ref().expect(ERROR_IMPOSSIBLE);
+        let waits = client.acked().any(|(target, route)| {
+            let held_out = match self.routes.get(route) {
+                Some(Lane::Live) => !live.targets.contains(&target),
+                Some(Lane::Bulk) => live.routes.contains(route),
+                None => false,
+            };
+            held_out
+                && !bulk.is_some_and(|flight| flight.routes.contains(route))
+                && cursor_of(route).is_some()
+        });
+        if waits {
+            out.push(LanesCommand::Abandon { call: live.call });
+            self.live.flight = None;
+            self.abandoned += 1;
+        }
+    }
+
     /// Emit at most one round per due lane, `Live` first. `window` is the parent's receive
     /// window; rounds in flight hold their limits against it, and a new round asks for at most
     /// what is left (law 6).
@@ -318,6 +398,7 @@ impl Lanes {
                 lane.gate = Gate::Until(now + lane.backoff);
             }
         }
+        self.regroup(now, client, window, &mut cursor_of, out);
         let in_flight: usize = [&self.live, &self.bulk]
             .into_iter()
             .filter_map(|lane| lane.flight.as_ref())
@@ -347,16 +428,19 @@ impl Lanes {
             };
             // A route in the other lane's round in flight waits for it (law 2), whichever
             // lane it is in now.
+            let mut left_out = false;
             let page = client.round(
                 |route| {
                     let named_elsewhere = other
                         .flight
                         .as_ref()
                         .is_some_and(|flight| flight.routes.contains(route));
-                    if self.routes.get(route) != Some(&lane) || named_elsewhere {
+                    if self.routes.get(route) != Some(&lane) {
                         return None;
                     }
-                    cursor_of(route)
+                    let cursor = cursor_of(route).filter(|_| !named_elsewhere);
+                    left_out |= cursor.is_none();
+                    cursor
                 },
                 u32::try_from(limit).unwrap_or(u32::MAX),
                 hold_ms,
@@ -390,17 +474,22 @@ impl Lanes {
                 })
                 .collect();
             available -= limit;
+            if lane == Lane::Live {
+                self.live_joined = left_out;
+            }
             self.state_mut(lane).flight = Some(Flight {
                 call,
                 routes,
+                targets: page.targets.iter().map(|cursor| cursor.target).collect(),
                 limit,
+                sent: now,
             });
             out.push(LanesCommand::Round { call, lane, page });
         }
     }
 
-    /// The earliest backoff deadline after the last flush of an idle lane that has routes, or
-    /// the end of `Bulk`'s linger (law 9).
+    /// The earliest backoff deadline after the last flush of an idle lane that has routes, the
+    /// end of `Bulk`'s linger (law 9), or when the `Live` round may be abandoned (law 10).
     pub fn next_due(&self) -> Option<Instant> {
         let last = self.last_flush?;
         let linger = self
@@ -418,6 +507,7 @@ impl Lanes {
                 _ => None,
             })
             .chain(linger)
+            .chain(self.regroup_at().filter(|at| *at > last))
             .min()
     }
 
