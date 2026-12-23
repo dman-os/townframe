@@ -12,6 +12,7 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::work::GitCommitEntry;
 use intxt_core::work::GitCommitResult;
+use intxt_core::work::SessionEntry;
 
 /// The deliberately public inputs to an association. The capture selector, source location and
 /// local Git verification never enter this type.
@@ -65,6 +66,7 @@ pub struct Association {
 pub enum Entry {
     GitRange(GitCommitEntry),
     GitResult(GitCommitResult),
+    Session(SessionEntry),
     Unknown,
 }
 
@@ -80,13 +82,19 @@ impl<H: HttpTransport + Clone> Native<H> {
             return Ok(Vec::new());
         }
         let reader = self
-            .association_reader(drawer, [GitCommitEntry::ID, GitCommitResult::ID])
+            .association_reader(
+                drawer,
+                [GitCommitEntry::ID, GitCommitResult::ID, SessionEntry::ID],
+            )
             .await?;
         let client = self.client();
         let mut entries = Vec::with_capacity(body.order.len());
         for reference in &body.order {
             let tag = reference.key().tag().as_str();
-            if !matches!(tag, GitCommitEntry::ID | GitCommitResult::ID) {
+            if !matches!(
+                tag,
+                GitCommitEntry::ID | GitCommitResult::ID | SessionEntry::ID
+            ) {
                 entries.push(Entry::Unknown);
                 continue;
             }
@@ -113,6 +121,7 @@ impl<H: HttpTransport + Clone> Native<H> {
             let entry = match tag {
                 GitCommitEntry::ID => serde_json::from_value(value).map(Entry::GitRange),
                 GitCommitResult::ID => serde_json::from_value(value).map(Entry::GitResult),
+                SessionEntry::ID => serde_json::from_value(value).map(Entry::Session),
                 _ => unreachable!(),
             }
             .map_err(|error| IntxtError::Invalid(error.to_string()))?;
@@ -386,7 +395,10 @@ impl<H: HttpTransport + Clone> Native<H> {
         Ok((source.drawer, entries))
     }
 
-    async fn association_write(&self, request: WriteDatums) -> Result<WriteReceipt, Error> {
+    pub(super) async fn association_write(
+        &self,
+        request: WriteDatums,
+    ) -> Result<WriteReceipt, Error> {
         let client = self.client();
         match client.call(RequestContext::root(), request.clone()).await {
             Err(ClientError::Transport {
@@ -401,7 +413,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         }
     }
 
-    async fn association_writer<const N: usize>(
+    pub(super) async fn association_writer<const N: usize>(
         &self,
         doc: &DocId,
         tags: [&'static str; N],
@@ -413,7 +425,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         .await
     }
 
-    async fn association_reader<const N: usize>(
+    pub(super) async fn association_reader<const N: usize>(
         &self,
         drawer: DrawerId,
         tags: [&'static str; N],
@@ -433,7 +445,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         .await
     }
 
-    async fn association_scope(&self, scope: DocScope) -> Result<CapId, Error> {
+    pub(super) async fn association_scope(&self, scope: DocScope) -> Result<CapId, Error> {
         Ok(self
             .client()
             .call(

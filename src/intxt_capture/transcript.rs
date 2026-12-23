@@ -23,13 +23,22 @@
 //! record descends from, so rewinds and branches show as a tree.
 //!
 //! Tool calls take the ACP vocabulary. The output the harness showed the model is stored whole in
-//! the call's `output` (D37).
+//! the call's `output` (D37), and what the tool was called with is its `input`.
+//!
+//! An intent line in the agent's text becomes a message of its own ([`crate::intent`]). A turn's
+//! `models` counts each API message once: its records repeat its usage, and the last one is final.
 
+use crate::intent;
+use crate::intent::Piece;
+use crate::turn::count;
+use crate::turn::message_to_extend;
+use crate::turn::next_message_id;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::datum::Extra;
 use intxt_core::work::AgentSession;
 use intxt_core::work::Message;
 use intxt_core::work::MessageKind;
+use intxt_core::work::ModelUse;
 use intxt_core::work::Plan;
 use intxt_core::work::PlanEntry;
 use intxt_core::work::Priority;
@@ -133,6 +142,9 @@ pub struct TranscriptImporter {
     turn_of: BTreeMap<String, Option<String>>,
     /// Tool calls issued and not yet answered.
     pending: BTreeMap<String, Pending>,
+    /// The API message whose usage was counted last.
+    #[serde(default)]
+    counting: Option<Counting>,
     #[serde(skip)]
     dirty: BTreeSet<String>,
     #[serde(skip)]
@@ -145,6 +157,15 @@ struct Pending {
     /// The tool name and input of an edit call, from which its diffs are built when the result
     /// arrives.
     edit: Option<(String, Value)>,
+}
+
+/// The API message being counted. Its usage comes again with each of its records, so each one is
+/// counted from what the turn's models had used `before` it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Counting {
+    message: String,
+    turn: String,
+    before: Vec<ModelUse>,
 }
 
 // ---- the transcript's records --------------------------------------------------------------
@@ -174,9 +195,23 @@ struct Record {
 #[derive(Deserialize)]
 struct ApiMessage {
     id: Option<String>,
+    model: Option<String>,
+    usage: Option<ApiUsage>,
     content: Option<Content>,
     stop_reason: Option<StopReason>,
 }
+
+/// The API's counts: `input_tokens` leaves out what was read from and written to the cache.
+#[derive(Deserialize)]
+struct ApiUsage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+}
+
+/// The model Claude Code names on the messages it writes itself, such as an API error.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -342,6 +377,9 @@ impl TranscriptImporter {
                 } else {
                     self.assistant(&record, uuid, at)?;
                 }
+                if let Some(turn) = self.current_turn.clone() {
+                    self.turn_mut(&turn).ended_at = Some(at);
+                }
                 self.turn_of
                     .insert(uuid.to_owned(), self.current_turn.clone());
             }
@@ -396,6 +434,7 @@ impl TranscriptImporter {
             cwd,
             additional_directories: Vec::new(),
             parent: self.parent.clone(),
+            withheld: Vec::new(),
             extra: Extra::default(),
         });
         Ok(())
@@ -407,10 +446,13 @@ impl TranscriptImporter {
         let turn = PromptTurn {
             seq: self.turn_count,
             at,
+            ended_at: None,
             parent_turn,
             stop_reason: None,
+            models: Vec::new(),
             messages: Vec::new(),
             tool_calls: Vec::new(),
+            withheld: Vec::new(),
             extra: Extra::default(),
         };
         self.turn_count += 1;
@@ -493,7 +535,7 @@ impl TranscriptImporter {
                 None
             };
             for (call_id, content, is_error) in results {
-                self.tool_result(uuid, call_id, content, is_error, structured)?;
+                self.tool_result(uuid, at, call_id, content, is_error, structured)?;
             }
             return Ok(());
         }
@@ -549,6 +591,7 @@ impl TranscriptImporter {
     fn tool_result(
         &mut self,
         uuid: &str,
+        at: Timestamp,
         call_id: &str,
         content: &Value,
         is_error: bool,
@@ -582,6 +625,7 @@ impl TranscriptImporter {
         } else {
             ToolStatus::Completed
         };
+        call.ended_at = Some(at);
         call.diffs = diffs;
         call.output = Some(output);
         if let Some(agent) = structured
@@ -606,19 +650,18 @@ impl TranscriptImporter {
         {
             self.turn_mut(&turn).stop_reason = Some(reason.clone());
         }
+        self.count_usage(&turn, message_id, message);
         let blocks = match &message.content {
             Some(Content::Blocks(blocks)) => blocks.as_slice(),
             Some(Content::Text(text)) => {
-                self.append_text(&turn, message_id, at, MessageKind::AgentMessage, text);
+                self.agent_text(&turn, message_id, at, text);
                 return Ok(());
             }
             None => return Ok(()),
         };
         for block in blocks {
             match block {
-                Block::Text { text } => {
-                    self.append_text(&turn, message_id, at, MessageKind::AgentMessage, text)
-                }
+                Block::Text { text } => self.agent_text(&turn, message_id, at, text),
                 Block::Thinking { thinking } if self.record_thinking => self.append_text(
                     &turn,
                     &format!("{message_id}.thought"),
@@ -627,7 +670,7 @@ impl TranscriptImporter {
                     thinking,
                 ),
                 Block::ToolUse { id, name, input } => {
-                    self.tool_use(record, uuid, &turn, id, name, input)?
+                    self.tool_use(record, uuid, at, &turn, id, name, input)?
                 }
                 Block::Thinking { .. } | Block::ToolResult { .. } | Block::Other => {}
             }
@@ -635,29 +678,92 @@ impl TranscriptImporter {
         Ok(())
     }
 
-    /// Add `text` to the message `id` of `turn`, creating it, or appending a paragraph when
-    /// another record of the same API message already made it.
+    fn count_usage(&mut self, turn: &str, message_id: &str, message: &ApiMessage) {
+        let Some(model) = message
+            .model
+            .as_deref()
+            .filter(|model| *model != SYNTHETIC_MODEL)
+        else {
+            return;
+        };
+        let mut used = ModelUse {
+            model: Some(model.to_owned()),
+            ..ModelUse::default()
+        };
+        if let Some(usage) = &message.usage {
+            let cached = [
+                usage.cache_read_input_tokens,
+                usage.cache_creation_input_tokens,
+            ];
+            used.input_tokens = usage
+                .input_tokens
+                .map(|uncached| uncached + cached.iter().flatten().sum::<u64>());
+            used.output_tokens = usage.output_tokens;
+            [used.cached_read_tokens, used.cached_write_tokens] = cached;
+        }
+        let before = match self.counting.take() {
+            Some(counting) if counting.message == message_id && counting.turn == turn => {
+                counting.before
+            }
+            _ => self.turn_mut(turn).models.clone(),
+        };
+        let mut models = before.clone();
+        count(&mut models, used);
+        self.turn_mut(turn).models = models;
+        self.counting = Some(Counting {
+            message: message_id.to_owned(),
+            turn: turn.to_owned(),
+            before,
+        });
+    }
+
+    /// Record text the agent wrote, its intent lines as messages of their own.
+    fn agent_text(&mut self, turn: &str, id: &str, at: Timestamp, text: &str) {
+        for piece in intent::split(text) {
+            match piece {
+                Piece::Text(text) => {
+                    self.append_text(turn, id, at, MessageKind::AgentMessage, &text)
+                }
+                Piece::Intent(intent) => {
+                    self.push_piece(turn, id, at, MessageKind::Intent, intent);
+                }
+            }
+        }
+    }
+
+    fn push_piece(&mut self, turn: &str, id: &str, at: Timestamp, kind: MessageKind, text: String) {
+        let held = self.turn_mut(turn);
+        let seq = (held.messages.len() + held.tool_calls.len()) as u64;
+        let id = next_message_id(held, id, seq);
+        self.push_message(turn, &id, at, kind, text);
+    }
+
+    /// Add `text` to the message `id` of `turn`: a new paragraph of it when another record of the
+    /// same API message already made it and nothing happened since, else a message of its own.
     fn append_text(&mut self, turn: &str, id: &str, at: Timestamp, kind: MessageKind, text: &str) {
         if text.trim().is_empty() {
             return;
         }
-        if let Some(message) = self
-            .turn_mut(turn)
-            .messages
-            .iter_mut()
-            .find(|message| message.id == id)
-        {
-            message.text.push_str("\n\n");
-            message.text.push_str(text);
-        } else {
-            self.push_message(turn, id, at, kind, text.to_owned());
+        let held = self.turn_mut(turn);
+        match message_to_extend(held, id).filter(|index| held.messages[*index].kind == kind) {
+            Some(index) => {
+                let message = &mut held.messages[index];
+                message.text.push_str("\n\n");
+                message.text.push_str(text);
+            }
+            None => self.push_piece(turn, id, at, kind, text.to_owned()),
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the block's three fields, and where in the transcript it was"
+    )]
     fn tool_use(
         &mut self,
         record: &Record,
         uuid: &str,
+        at: Timestamp,
         turn: &str,
         id: &str,
         name: &str,
@@ -751,13 +857,18 @@ impl TranscriptImporter {
         at_turn.tool_calls.push(ToolCall {
             id: id.to_owned(),
             seq,
+            at: Some(at),
+            ended_at: None,
             title,
+            name: Some(name.to_owned()),
             kind,
             status: ToolStatus::Pending,
+            input: Some(input.to_string()),
             cwd,
             locations,
             diffs: Vec::new(),
             output: None,
+            withheld: Vec::new(),
             extra: Extra::default(),
         });
         Ok(())
@@ -802,8 +913,8 @@ impl TranscriptImporter {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        // Without file context every old line is removed and every new line added, and the
-        // line numbers are unknown, so they read 1.
+        // Without file context every old line is removed and every new line added, and where in
+        // the file they are is unknown: the numbers count from 1 and `lines_unknown` says so.
         let replace = |old: &str, new: &str| {
             let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
             let mut patch = format!("@@ -1,{} +1,{} @@", old.len(), new.len());
@@ -817,6 +928,7 @@ impl TranscriptImporter {
             }
             patch
         };
+        let lines_unknown = hunks.is_empty() && name != "Write";
         let patches = match name {
             "Write" => {
                 let created = structured
@@ -856,6 +968,7 @@ impl TranscriptImporter {
             .map(|patch| ToolDiff {
                 path: path.clone(),
                 patch,
+                lines_unknown,
                 extra: Extra::default(),
             })
             .collect())

@@ -7,9 +7,10 @@
 //! it that names one intxt on this node is accepted.
 
 mod associate;
+mod associate_session;
 mod capture;
 mod follow;
-mod record;
+pub(crate) mod record;
 
 use crate::client::NodeXrpc;
 use crate::interlude::*;
@@ -69,6 +70,12 @@ pub enum IntxtCommands {
     /// Shares only the Git object IDs, the repository label and the optional result you give it.
     /// Fixed unless `--follow` is given. Readers need independent access to the Git objects.
     Associate(associate::Associate),
+    /// Publish selected turns of a captured agent session into an intxt
+    ///
+    /// Reads one private session document, keeps only the named turns and explicitly selected
+    /// tool outputs/diffs, remaps local identifiers and paths, and optionally publishes one
+    /// commit range with its patch and metadata. The private capture is never shared.
+    AssociateSession(Box<associate_session::AssociateSession>),
     /// Stop future updates to one association without withdrawing previously shared revisions
     Unfollow {
         /// The intxt's id, or a prefix that names one intxt
@@ -212,6 +219,9 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
                         result.text.escape_debug(),
                         result.revision.location()
                     )?,
+                    Entry::Session(session) => {
+                        writeln!(out, "session {}  {reference}", session.session)?
+                    }
                     Entry::Unknown => {
                         writeln!(out, "entry  {}", serde_json::to_string(reference)?)?
                     }
@@ -219,6 +229,7 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
             }
         }
         IntxtCommands::Associate(args) => args.run(&native).await?,
+        IntxtCommands::AssociateSession(args) => args.run(&native).await?,
         IntxtCommands::Unfollow { intxt, entry } => {
             follow::unfollow(&native, &intxt, &entry).await?
         }

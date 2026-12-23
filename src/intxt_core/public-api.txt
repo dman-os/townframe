@@ -8,9 +8,13 @@ pub enum intxt_core::capture::ChangeKind { # [serde (rename = "added")] Added, #
 pub enum intxt_core::client::IntxtError { # [error ("drawer membership has ended")] Lapsed, # [error ("the index is missing an accepted record")] Incomplete, # [error ("more than one owned intxt index")] Ambiguous, # [error ("invalid index record: {0}")] Invalid (String), # [error ("capture inventory: {0}")] Capture (String), # [error ("Cabinet: {0}")] Cabinet (# [from] ClientError < DocsError >) }
 pub impl intxt_core::capture::Batch::fn is_empty (& self) -> bool
 pub impl intxt_core::capture::Imported::fn is_empty (& self) -> bool
+pub impl intxt_core::cartridge::RecordSchemas::fn new (records : & Universe) -> Self
+pub impl intxt_core::cartridge::RecordSchemas::fn version (& self) -> String
 pub impl intxt_core::client::Caller < H >::async fn open (& self , root : & DrawerView) -> Result < Option < (DocId , Index) > , IntxtError >
 pub impl intxt_core::client::Caller < H >::fn new (transport : H , capability : CapId) -> Self
+pub intxt_core::cartridge::fn record_schemas () -> RecordSchemas
 pub mod intxt_core::capture
+pub mod intxt_core::cartridge
 pub mod intxt_core::client
 pub mod intxt_core::generic
 pub mod intxt_core::work
@@ -29,6 +33,7 @@ pub struct intxt_core::capture::SubagentBatch  { agent_id: String, doc: Option <
 pub struct intxt_core::capture::WorktreeBatch  { identity: WorktreeIdentity, docs: WorktreeDocs, next_seq: u64, ops: Vec < Op >, commits: BTreeMap < String , GitCommit >, refs: BTreeMap < String , GitRef >, reflog_gap: bool, rewrites: Vec < RewritePair >, cause_backfills: Vec < CauseBackfill >, extra: Extra }
 pub struct intxt_core::capture::WorktreeDocs  { worktree: Option < String >, clone: Option < String >, repo: Option < String >, extra: Extra }
 pub struct intxt_core::capture::WorktreeIdentity  { root: String, clone_path: String, clone_id: String, worktree_id: String, remotes: Vec < String >, roots: Vec < String >, extra: Extra }
+pub struct intxt_core::cartridge::RecordSchemas  { lexicons: BTreeMap < Nsid , Value >, sidecars: BTreeMap < Nsid , Value >, build: String }
 pub struct intxt_core::client::Caller< H >  {  }
 pub struct intxt_core::client::Index  { title: Title, body: Body }
 pub struct intxt_core::generic::Body  { order: Vec < DatumReference >, extra: Extra }
@@ -36,6 +41,8 @@ pub struct intxt_core::generic::Intxt  { empty: Option < bool >, extra: Extra }
 pub struct intxt_core::generic::Title  { title: String, description: Option < String >, extra: Extra }
 pub use intxt_core::client::recent :: Activity
 pub use intxt_core::client::record :: Recorder
+pub use intxt_core::client::session :: SessionHeader
+pub use intxt_core::client::session :: TurnRecord
 pub use intxt_core::work::entry :: Commits
 pub use intxt_core::work::entry :: GitCommitEntry
 pub use intxt_core::work::entry :: GitCommitResult
@@ -70,6 +77,7 @@ pub use intxt_core::work::rewrite :: RewrittenFrom
 pub use intxt_core::work::session :: AgentSession
 pub use intxt_core::work::session :: Message
 pub use intxt_core::work::session :: MessageKind
+pub use intxt_core::work::session :: ModelUse
 pub use intxt_core::work::session :: Plan
 pub use intxt_core::work::session :: PlanEntry
 pub use intxt_core::work::session :: Priority
@@ -81,3 +89,4 @@ pub use intxt_core::work::session :: ToolDiff
 pub use intxt_core::work::session :: ToolKind
 pub use intxt_core::work::session :: ToolLocation
 pub use intxt_core::work::session :: ToolStatus
+pub use intxt_core::work::session :: Withheld

@@ -989,11 +989,12 @@ pub fn prepare(hook: &Hook, session_path: &Path) -> Result<Prepared, Error> {
     })
 }
 
-/// Observe the worktrees of an ACP session for one [`Window`] of its recording: a session start
+/// Observe the worktrees for one [`Window`] of an ACP session: a session start
 /// or the end of a prompt turn (`Boundary`), or a tool call's opening or closing. `session` is
 /// what the ACP recorder made of the window; the worktrees are those holding `cwd`, those the
 /// session's tool calls (or the window's) name and `known`, the roots earlier windows of the
-/// connection found ([`Prepared::worktree_roots`]).
+/// connection found ([`Prepared::worktree_roots`]). A `Plan` window records only the session
+/// batch: it observes no worktree and leaves open tool call pre-snapshots in place.
 ///
 /// The session has a state file of its own in `sessions_dir` (see [`acp_state_path`]), a
 /// [`Resume`] that outlives the connection: the windows that record session content (`Boundary`)
@@ -1011,8 +1012,9 @@ pub fn prepare_acp(
     known: &BTreeSet<PathBuf>,
     window: &Window,
 ) -> Result<Prepared, Error> {
-    // The session's lock before the worktrees', as for a hook.
-    let acp = if matches!(window, Window::Boundary) {
+    // The session's lock before the worktrees', as for a hook. A plan window holds the session
+    // lock too, so its write to the session document stays ordered with the turn boundaries.
+    let acp = if matches!(window, Window::Boundary | Window::Plan) {
         let path = acp_state_path(sessions_dir, &session.session_id);
         let mut lock_path: OsString = path.as_os_str().to_owned();
         lock_path.push(".lock");
@@ -1040,6 +1042,20 @@ pub fn prepare_acp(
     );
     let (event, cause) = match window {
         Window::Boundary => (Event::Stop, None),
+        Window::Plan => {
+            return Ok(Prepared {
+                batch: Batch {
+                    session,
+                    worktrees: Vec::new(),
+                    uncaused_tool_calls: 0,
+                    extra: Default::default(),
+                },
+                session: None,
+                acp,
+                worktrees: Vec::new(),
+                finished_tool: None,
+            });
+        }
         Window::Open(tool) => {
             candidates.extend(tool.paths.iter().cloned());
             (Event::PreToolUse, Some(&tool.cause))

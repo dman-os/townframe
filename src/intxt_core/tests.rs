@@ -395,23 +395,34 @@ fn the_work_examples_are_valid_datums() {
         "sessionId": "eb26ecaa",
         "title": "intxt design",
         "cwd": "/run/media/p3N/townframe-p3N-3",
+        "withheld": ["turns", "aPartNamedLater"],
         "parent": "dtxt:datum:z11111111111111111111111111111111/org.example.intxt.work.agentSession/main"
     }));
     codec_round_trip::<work::PromptTurn>(json!({
         "seq": 41,
         "at": "2026-11-10T21:04:00Z",
+        "endedAt": "2026-11-10T21:05:00Z",
         "parentTurn": "t40",
         "stopReason": "end_turn",
+        "models": [{
+            "model": "model-1", "inputTokens": 120, "outputTokens": 8,
+            "cachedReadTokens": 100, "cachedWriteTokens": 20, "thoughtTokens": 3
+        }],
+        "withheld": ["parentTurn"],
         "messages": [
             {"id": "m1", "seq": 0, "at": "2026-11-10T21:04:00Z", "kind": "userMessage", "text": "Rename the scheme."},
-            {"id": "m2", "seq": 2, "at": "2026-11-10T21:04:30Z", "kind": "agentMessage", "text": "Done."}
+            {"id": "m2", "seq": 2, "at": "2026-11-10T21:04:30Z", "kind": "agentMessage", "text": "Done."},
+            {"id": "m3", "seq": 3, "at": "2026-11-10T21:04:31Z", "kind": "intent", "text": "Check it."}
         ],
         "toolCalls": [{
             "id": "toolu_01", "seq": 1, "title": "Edit reference.rs", "kind": "edit", "status": "completed",
             "cwd": "/run/media/p3N/townframe-p3N-3/src",
             "locations": [{"path": "/run/media/p3N/townframe-p3N-3/src/reference.rs", "line": 120}],
-            "diffs": [{"path": "src/reference.rs", "patch": "@@ -120 +120 @@\n-a\n+b\n"}],
-            "output": "updated"
+            "at": "2026-11-10T21:04:10Z", "endedAt": "2026-11-10T21:04:12Z",
+            "name": "Edit", "input": "{\"replace_all\":false}",
+            "diffs": [{"path": "src/reference.rs", "patch": "@@ -120 +120 @@\n-a\n+b\n", "linesUnknown": true}],
+            "output": "updated",
+            "withheld": ["diffs"]
         }]
     }));
     codec_round_trip::<work::Plan>(json!({"entries": [

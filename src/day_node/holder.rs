@@ -794,6 +794,29 @@ mod tests {
         secrets.stop().await.unwrap();
     }
 
+    /// `relays` is a peers setting, parsed by the same config builder as bootstrap tickets:
+    /// named URLs reach the endpoint's relay list, and a malformed one is refused on read.
+    #[test]
+    fn peer_settings_carry_relay_urls_and_refuse_a_bad_one() {
+        let config = crate::PeerSettings {
+            relays: vec!["http://127.0.0.1:4100/".into()],
+            ..default()
+        }
+        .peers_config()
+        .unwrap();
+        assert_eq!(config.relays.len(), 1);
+        assert_eq!(
+            crate::PeerSettings {
+                relays: vec!["not a url".into()],
+                ..default()
+            }
+            .peers_config()
+            .unwrap_err()
+            .to_string(),
+            "`not a url` is not a relay URL"
+        );
+    }
+
     /// Updating the settings of a version 1 node moves its seed first, so the rewritten file
     /// does not strand the identity.
     #[tokio::test]

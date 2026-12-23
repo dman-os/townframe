@@ -165,6 +165,11 @@ pub struct PeerSettings {
     /// node that others dial by its ticket sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    /// The relays the endpoint connects through (see `big_node::peers::PeersConfig::relays`).
+    /// Empty leaves relays off: public relays are off by default, and a browser node or a
+    /// relay-backed node names its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
 }
 
 impl PeerSettings {
@@ -189,9 +194,9 @@ impl PeerSettings {
         Ok(true)
     }
 
-    /// The peers config a node boots with: dial the bootstrap list. What a peer is served is
-    /// keyhive standing, so a relay differs from a user node by what it is delegated, not by how
-    /// it connects.
+    /// The peers config a node boots with: dial the bootstrap list, and connect through the
+    /// configured relays. What a peer is served is keyhive standing, so a relay differs from a
+    /// user node by what it is delegated, not by how it connects.
     pub fn peers_config(&self) -> Res<big_node_core::peers::PeersConfig> {
         let dial = self
             .bootstrap
@@ -201,9 +206,15 @@ impl PeerSettings {
                     .map(big_node_core::peers::DialTarget::from)
             })
             .collect::<Res<Vec<_>>>()?;
+        let relays = self
+            .relays
+            .iter()
+            .map(|url| big_node_core::peers::parse_relay_url(url))
+            .collect::<Res<Vec<_>>>()?;
         Ok(big_node_core::peers::PeersConfig {
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
+            relays,
             dial,
             ..default()
         })
@@ -382,7 +393,7 @@ impl NodeSettings {
             // happens to boot it.
             peers
                 .peers_config()
-                .wrap_err_with(|| format!("{}: bootstrap list", path.display()))?;
+                .wrap_err_with(|| format!("{}: peers settings", path.display()))?;
         }
         Ok(settings)
     }

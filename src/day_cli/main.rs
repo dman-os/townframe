@@ -194,6 +194,17 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
         return cmds::init::run(dir.clone(), *relay, *json).await;
     }
 
+    // Printed into a repository's instructions file, often before there is any node.
+    if let StaticCommands::Intxt {
+        command:
+            cmds::intxt::IntxtCommands::Record {
+                command: cmds::intxt::record::RecordCommands::Intents,
+            },
+    } = &cli.command
+    {
+        return cmds::intxt::record::intents();
+    }
+
     #[cfg(feature = "docs")]
     if let StaticCommands::Docs { command } = cli.command {
         return cmds::docs::run(command);

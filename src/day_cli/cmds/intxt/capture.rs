@@ -16,6 +16,7 @@ use crate::interlude::*;
 use crate::out::out;
 
 use big_cabinet_core::ActorUrl;
+use big_cabinet_core::DocId;
 use big_cabinet_core::authority::ResolveActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::DocScope;
@@ -73,6 +74,26 @@ pub(crate) enum CaptureCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List recorded agent session documents and their headers
+    ///
+    /// Prints each private document id, harness, harness session id and title. The document id
+    /// names the session for `day intxt capture turns` and `day intxt associate-session`.
+    Sessions {
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the turns of one recorded agent session document
+    ///
+    /// Reads the private session's turn records, printing their ids and a summary. The turn ids
+    /// are the explicit `--turn` selections of `day intxt associate-session`.
+    Turns {
+        /// The private session document id from `day intxt capture sessions`
+        session: String,
+        /// Print the complete private turn values as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Record an observation after a Git commit (called by the managed post-commit hook)
     GitCommit,
     /// Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per
@@ -99,6 +120,8 @@ impl CaptureCommands {
             Self::Disable => disable(),
             Self::Status => status(),
             Self::Recent { limit, json } => recent(limit, json).await,
+            Self::Sessions { json } => sessions(json).await,
+            Self::Turns { session, json } => turns(&session, json).await,
             Self::GitCommit => observe_git(None, verbose).await,
             Self::GitRewrite { kind } => observe_git(Some(kind), verbose).await,
         };
@@ -244,6 +267,125 @@ async fn recent(limit: u32, json: bool) -> Res<()> {
         }
     }
     Ok(())
+}
+
+async fn sessions(json: bool) -> Res<()> {
+    let node_dir = lazy::config().await?.node_dir.clone();
+    let mut out = out();
+    let Some(capture) = load_capture_node(node_dir.root())? else {
+        if json {
+            writeln!(out, "[]")?;
+        } else {
+            writeln!(out, "No recorded sessions.")?;
+        }
+        return Ok(());
+    };
+    let rows = Native::new(NodeXrpc(lazy::node().await?))
+        .sessions(capture.drawer)
+        .await?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?;
+        return Ok(());
+    }
+    if rows.is_empty() {
+        writeln!(out, "No recorded sessions.")?;
+    }
+    for row in rows {
+        writeln!(
+            out,
+            "{}  {}  {}  {}",
+            row.doc,
+            row.session.harness.escape_debug(),
+            row.session.session_id.escape_debug(),
+            row.session
+                .title
+                .as_deref()
+                .unwrap_or("(untitled)")
+                .escape_debug()
+        )?;
+    }
+    Ok(())
+}
+
+async fn turns(session: &str, json: bool) -> Res<()> {
+    let node_dir = lazy::config().await?.node_dir.clone();
+    let capture = load_capture_node(node_dir.root())?
+        .ok_or_else(|| eyre::eyre!("no private capture on this node"))?
+        .drawer;
+    let doc: DocId = session
+        .parse()
+        .map_err(|error| eyre::eyre!("`{session}` is not a session document id: {error}"))?;
+    let rows = Native::new(NodeXrpc(lazy::node().await?))
+        .turns(capture, &doc)
+        .await?;
+    let mut out = out();
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?;
+        return Ok(());
+    }
+    if rows.is_empty() {
+        writeln!(out, "The session has no recorded turns.")?;
+    }
+    for row in rows {
+        let turn = &row.turn;
+        writeln!(
+            out,
+            "{}  seq={}  at={}  messages={}  tools={}",
+            row.id.escape_debug(),
+            turn.seq,
+            turn.at,
+            turn.messages.len(),
+            turn.tool_calls.len()
+        )?;
+        for message in &turn.messages {
+            let kind = serde_json::to_value(&message.kind).expect("a message kind serializes");
+            let kind = kind.as_str().unwrap_or("message");
+            writeln!(
+                out,
+                "  {kind} {}  {}",
+                message.id.escape_debug(),
+                preview(&message.text)
+            )?;
+        }
+        for call in &turn.tool_calls {
+            let kind = serde_json::to_value(&call.kind).expect("a tool kind serializes");
+            let kind = kind.as_str().unwrap_or("tool");
+            let status = serde_json::to_value(&call.status).expect("a tool status serializes");
+            let status = status.as_str().unwrap_or("unknown");
+            let output = call
+                .output
+                .as_deref()
+                .map(|text| format!("output={} bytes", text.len()))
+                .unwrap_or_else(|| "no output".to_owned());
+            writeln!(
+                out,
+                "  tool {}  {kind} {status}  {output}  diffs={}  {}",
+                call.id.escape_debug(),
+                call.diffs.len(),
+                call.title.escape_debug()
+            )?;
+            // What `--input` would publish, which the title may not show.
+            if let Some(input) = &call.input {
+                writeln!(
+                    out,
+                    "    {} input={} bytes  {}",
+                    call.name.as_deref().unwrap_or("tool").escape_debug(),
+                    input.len(),
+                    preview(input)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn preview(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("");
+    let mut cut = first.chars().take(120).collect::<String>();
+    if first.chars().count() > 120 || text.lines().count() > 1 {
+        cut.push('…');
+    }
+    cut.escape_debug().to_string()
 }
 
 /// Observe the checkout Git ran the hook in. On amend, `post-commit` reports the move and the
