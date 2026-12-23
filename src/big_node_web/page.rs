@@ -100,10 +100,13 @@ use serde_json::json;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_client_core_rs::xrpc::HttpTransport as _;
+use service_client_core_rs::xrpc::Xrpc;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::encode_request;
 use service_client_core_rs::xrpc::write_context_headers;
+use service_core_rs::Body;
+use service_core_rs::Envelope;
 use service_core_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use wasm_bindgen::JsError;
@@ -362,32 +365,21 @@ impl PortClients {
             .await
             .map_err(failure)?
             .capability_id;
-        let mut put_request = encode_request(
-            <PutBlob as Method>::XRPC,
-            &RequestContext::root(),
-            &HttpMetadata::default(),
-            &PutBlob {
-                capability: put_cap,
-            },
-        )
-        .map_err(failure)?;
-        put_request.headers.insert(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("application/octet-stream"),
-        );
-        put_request.body = XrpcBody::Bytes(ByteBody::from_bytes(test_guest.to_vec()));
-        let put_response = self.transport.send(put_request).await.map_err(failure)?;
-        let XrpcBody::Json(put_body) = put_response.body else {
-            return Err(failure("blobs.put answered with a byte body"));
-        };
-        if !put_response.status.is_success() {
-            return Err(failure(format!(
-                "blobs.put answered {}: {}",
-                put_response.status,
-                String::from_utf8_lossy(&put_body)
-            )));
-        }
-        let uploaded: BlobInfo = serde_json::from_slice(&put_body).map_err(failure)?;
+        // A byte-input call has no request without its stream, so it travels as the envelope
+        // that carries one through the generic HTTP adapter; the `Transport` wrapper refuses it.
+        let uploaded: BlobInfo = service_client_core_rs::Client::new(Xrpc(self.transport.clone()))
+            .call_with_metadata(
+                Envelope::new(
+                    RequestContext::root(),
+                    PutBlob {
+                        capability: put_cap,
+                    },
+                )
+                .with_body(Body::Bytes(ByteBody::from_bytes(test_guest.to_vec()))),
+            )
+            .await
+            .map_err(failure)?
+            .output;
         if uploaded.length_octets != test_guest.len() as u64 {
             return Err(failure(format!(
                 "uploaded blob length {} != {}",
@@ -1154,15 +1146,32 @@ pub async fn guest_port_scenario(
     let authorized = guest
         .0
         .xrpc_status(
-            encode_request(
-                <ImportFile as Method>::XRPC,
-                &RequestContext::root(),
-                &Authorization::identity(dispatch_capability).metadata(),
-                &ImportFile {
-                    capability: blobs_capability,
+            // The typed encoder refuses a descriptor-input call over HTTP, so the probe writes
+            // the request itself: the guest port must refuse it before anything reads its body.
+            XrpcRequest {
+                method: http::Method::POST,
+                path: format!("xrpc/{}", <ImportFile as Method>::XRPC.nsid),
+                headers: {
+                    let mut headers = http::HeaderMap::new();
+                    write_context_headers(
+                        &mut headers,
+                        &RequestContext::root(),
+                        &Authorization::identity(dispatch_capability).metadata(),
+                    )
+                    .map_err(failure)?;
+                    headers.insert(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static("application/json"),
+                    );
+                    headers
                 },
-            )
-            .map_err(failure)?,
+                body: XrpcBody::json(
+                    serde_json::to_vec(&ImportFile {
+                        capability: blobs_capability,
+                    })
+                    .map_err(failure)?,
+                ),
+            },
         )
         .await?;
     Ok(json!({
