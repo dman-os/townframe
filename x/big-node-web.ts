@@ -273,9 +273,9 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
-                issueInvite: (drawer) => client.issue_invite(JSON.stringify({
+                issueInvite: (drawer, grantRole) => client.issue_invite(JSON.stringify({
                   drawer,
-                  grantRole: "memberEdit",
+                  grantRole,
                   notice: { tier: "titled", title: "Field Notes" },
                   baseUrl: location.origin + location.pathname + location.search,
                 })),
