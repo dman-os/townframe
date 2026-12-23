@@ -251,6 +251,36 @@ impl Decisions {
 }
 
 impl Listing {
+    /// A hosted realm does not install a human listing. Use the same live
+    /// curator and delisting decisions without tracking it or following children.
+    pub(in crate::keyline_drawers) async fn hosted_documents(
+        &self,
+        descriptor: &big_cabinet_core::drawer::node::DrawerDescriptor,
+    ) -> Option<Vec<Identifier>> {
+        let role = |kind| Identifier::from_bytes(descriptor.role(&kind)?.0).ok();
+        let roles = Roles {
+            drawer: Identifier::from_bytes(descriptor.drawer.0).ok()?,
+            curators: role(RoleKind::Curators)?,
+            shared: Some(role(RoleKind::Shared)?),
+            delisted: Some(role(RoleKind::Delisted)?),
+        };
+        let mut docs = roles.supplies(&self.hive).await;
+        for entry in &descriptor.roles {
+            docs.remove(&Identifier::from_bytes(entry.node.0).ok()?);
+        }
+        Some(
+            roles
+                .observe(&self.hive, docs)
+                .await
+                .into_iter()
+                .filter(|d| {
+                    !d.positives.is_empty() && d.hides.iter().all(|h| !h.reversed_by.is_empty())
+                })
+                .map(|d| d.doc)
+                .collect(),
+        )
+    }
+
     /// A lapsed row records neither a surviving route nor a delisting that outlived
     /// the route. Add decides what to sign from both, so ask the graph directly.
     pub(in crate::keyline_drawers) async fn judge(

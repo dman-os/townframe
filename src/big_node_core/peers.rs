@@ -512,6 +512,9 @@ pub(crate) async fn boot(
     let initial_realms = node.realms.attach(peers.clone()).await;
     let local = Identifier::from(node.serving.individual());
     let mut served = HashSet::from([local]);
+    let iroh = Arc::new(iroh);
+    let (stop, tasks) = service_utils_rs::StopToken::new();
+    let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
     let serving_stop = if config.accept_anchoring {
         Some(crate::anchoring::mount(&iroh, &node, &peers))
     } else {
@@ -523,9 +526,6 @@ pub(crate) async fn boot(
             iroh.add(serving);
         }
     }
-    let iroh = Arc::new(iroh);
-    let (stop, tasks) = service_utils_rs::StopToken::new();
-    let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
     let router = iroh
         .register(iroh::protocol::Router::builder(endpoint.clone()))
         .accept(
@@ -654,21 +654,18 @@ impl Actor {
 
     /// Updates blob session state and emits [`PeersEvent::Disconnected`] once the last session to
     /// `peer` across all local individuals has ended.
-    async fn settle_peer_after_disconnect(&mut self, peer: Identifier, reason: String) {
-        let surviving = self.slots.iter().find_map(|((_, candidate), slot)| {
-            if *candidate == peer
-                && let Slot::Connected(conn) = slot
-            {
-                Some(conn.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(other) = surviving {
-            let addr = self.endpoint_addr_of(other.remote()).await;
-            self.blob.connected(peer, other.ours(), addr);
-        } else {
-            self.blob.disconnected(peer);
+    async fn settle_peer_after_disconnect(
+        &mut self,
+        ours: Identifier,
+        peer: Identifier,
+        reason: String,
+    ) {
+        self.blob.disconnected(peer, ours);
+        if !self
+            .slots
+            .iter()
+            .any(|((_, candidate), slot)| *candidate == peer && matches!(slot, Slot::Connected(_)))
+        {
             self.emit(PeersEvent::Disconnected { peer, reason });
         }
     }
@@ -792,6 +789,7 @@ impl Actor {
                             // resolves `ours` while still hosted and frees the peer's session slot.
                             self.iroh.close(&conn).await;
                             self.settle_peer_after_disconnect(
+                                ours,
                                 key.1,
                                 "local individual unserved".to_owned(),
                             )
@@ -978,7 +976,7 @@ impl Actor {
                         },
                     );
                 }
-                self.settle_peer_after_disconnect(peer, reason).await;
+                self.settle_peer_after_disconnect(ours, peer, reason).await;
             }
         }
     }
@@ -996,7 +994,7 @@ impl Actor {
             pairs.insert((ours, peer), (direction, conn.hive().clone()));
         });
         let addr = self.endpoint_addr_of(conn.remote()).await;
-        self.blob.connected(peer, ours, addr);
+        self.blob.connected(conn.hive().clone(), ours, addr);
         self.hive.index_group_parts(&[peer]).await;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();

@@ -10,6 +10,8 @@
 //! interval. A failed attempt backs off exponentially. Removing and re-adding the same reason
 //! cannot defeat a backoff already in force.
 
+pub mod hosting;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 

@@ -299,6 +299,23 @@ async fn controlled_realm_starts_with_no_content_routes() {
         .interest(host.who[0], crate::Subject::Document(note))
         .await
         .unwrap();
+    // A real response bigger than the entire reservation must not publish
+    // even its first commit, nor mark the missing note as covered.
+    let mut exhausted = host.nodes[0]
+        .replication_budget(&[descriptor, note], 1)
+        .await;
+    assert!(
+        host.nodes[0]
+            .select_replication(&incoming, &[descriptor])
+            .await
+    );
+    exhausted.wait_for(|blocked| *blocked).await.unwrap();
+    assert!(!host.reads(descriptor, "before").await);
+    assert!(host.nodes[0].select_replication(&incoming, &[]).await);
+    let raised = host.nodes[0]
+        .replication_budget(&[descriptor, note], 4_194_304)
+        .await;
+    assert!(!*raised.borrow());
     assert!(
         host.nodes[0]
             .select_replication(&incoming, &[descriptor])

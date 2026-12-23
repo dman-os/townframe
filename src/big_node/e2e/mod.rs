@@ -27,6 +27,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+mod anchoring;
 mod blob_caps;
 mod blobs;
 mod boot;
@@ -43,7 +44,6 @@ mod many_nodes;
 mod micros;
 mod network;
 mod nodule_wasm;
-mod anchoring;
 mod peers;
 mod realms;
 mod relay;
@@ -186,7 +186,10 @@ fn operator(node: &BigNode) -> Authorization {
 }
 
 async fn create(node: &BigNode, command: &str, value: Value) -> WriteReceipt {
-    let placement = placement(node).await;
+    create_at(node, placement(node).await, command, value).await
+}
+
+async fn create_at(node: &BigNode, placement: String, command: &str, value: Value) -> WriteReceipt {
     let capability = capability(
         node,
         DocScope {

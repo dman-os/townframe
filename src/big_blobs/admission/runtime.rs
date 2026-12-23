@@ -170,19 +170,30 @@ impl InventoryMirrors {
         if !available
             && transfers.len() < 8
             && let Some(transport) = transport
+            && let Some(length) = self.admission.length(inventory, digest).await?
         {
-            let peers = transport.addresses.keys().cloned().collect();
+            let mut peers = std::collections::BTreeSet::new();
+            for key in transport.addresses.keys() {
+                if transport
+                    .permits(
+                        &self.projection.hive,
+                        key,
+                        inventory,
+                        Some((digest, length)),
+                    )
+                    .await
+                {
+                    peers.insert(key.clone());
+                }
+            }
             if let Some(attempt) = self.admission.begin_from(inventory, digest, peers).await? {
-                let length = self
-                    .admission
-                    .length(inventory, digest)
-                    .await?
-                    .expect("a fetch attempt has a pin length");
                 tracing::info!(target: "instr", ?attempt, length, "INSTR inventory byte transfer begins"); // INSTR
                 transfers.push(transport.fetch(
                     self.projection.service.store().clone(),
                     attempt,
                     length,
+                    self.downloads.subscribe(),
+                    self.projection.hive.clone(),
                 ));
             }
         }
@@ -203,6 +214,8 @@ impl InventoryMirrors {
             Ok(guards) => {
                 self.refresh_authorization(&attempt.inventory).await?;
                 let authorized = self.projection.readable(&attempt.inventory).await?;
+                // Reproject physical bytes even for a retired generation: retention
+                // follows current claims, not the old attempt's eligibility.
                 self.admission.complete(&attempt, authorized).await?;
                 self.admission
                     .available(&attempt.inventory, attempt.digest, true)

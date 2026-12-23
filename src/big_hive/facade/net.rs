@@ -1148,6 +1148,8 @@ impl<D: SqliteDb> Peers<D> {
             Identifier::from(me),
         );
         let selection = policy.selection.clone();
+        let mut trees = trees;
+        trees.selection = selection.clone();
         let protocol = Arc::new(subduction_keyhive::KeyhiveProtocol::new(
             // The one async mutex that stays: the fork's `KeyhiveProtocol::new` takes its access as
             // an `Arc<async_lock::Mutex<_>>`. The fork takes the guard to copy the handle out (it is
@@ -1502,6 +1504,7 @@ impl<D: SqliteDb> Peers<D> {
         if let Err(error) = self.node.disconnect_all().await {
             tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
         }
+        self.content.selection.drain().await;
         self.node.shutdown();
         for task in tasks.tasks {
             task.await.expect("a node task ended cleanly");
@@ -2231,6 +2234,32 @@ impl<D: SqliteDb> ServingNode<D> {
     /// Keyhive handshakes and grant exchange continue independently of content selection.
     pub fn restrict_replication(&mut self) {
         self.peers.content.selection.restrict();
+    }
+
+    /// Blob imports and history pulls share the same in-flight reservation.
+    pub fn replication_slot(&self) -> Arc<tokio::sync::Semaphore> {
+        self.peers.content.selection.slot()
+    }
+
+    /// Install a single retained signed-history ceiling across all incoming
+    /// sources of this identity. An exhausted scope parks pulls until replaced.
+    pub async fn replication_budget(
+        &self,
+        documents: &[DocumentId],
+        bytes: u64,
+    ) -> tokio::sync::watch::Receiver<bool> {
+        self.peers
+            .content
+            .selection
+            .budget(
+                &self.hive.db,
+                documents
+                    .iter()
+                    .map(|d| super::directory::names_of(*d).tree)
+                    .collect(),
+                bytes,
+            )
+            .await
     }
 
     /// Replace the exact documents eligible on this restricted connection. Returns false

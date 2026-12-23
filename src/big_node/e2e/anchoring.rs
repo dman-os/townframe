@@ -42,6 +42,21 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
     let b = bob.core.peers.as_ref().unwrap();
     let drawer = alice.core.drawers.drawers.default_drawer().await.unwrap();
     let deadline = big_node_core::anchoring::now_ms() + 600_000;
+    let note = create(
+        &alice,
+        "prior-to-sponsorship",
+        json!({"$type":NOTE,"value":"unseen history"}),
+    )
+    .await
+    .doc_id;
+    let owned = create_at(
+        &alice,
+        format!("owned {}", drawer.drawer),
+        "owned-before-sponsorship",
+        json!({"$type":NOTE,"value":"owned history"}),
+    )
+    .await
+    .doc_id;
     let limits = Limits {
         bytes: 4_194_304,
         objects: 16,
@@ -131,6 +146,30 @@ async fn only_the_authorized_administrative_pair_can_enroll() {
     assert_eq!(
         a.anchor_complete(r.node_ticket(), id).await.unwrap(),
         accepted
+    );
+    let mut moved = relay.core.hive.moves();
+    for doc in [&owned, &note] {
+        while !super::relay::holds(&relay, doc).await {
+            moved.changed().await.unwrap();
+        }
+    }
+    assert!(
+        try_mint_capability(
+            &relay,
+            Authorization::identity(relay.core.drawers_actor.capability),
+            DocScope {
+                read: DocScope::read_all([note]),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        r.live_pairs()
+            .borrow()
+            .values()
+            .all(|(direction, _)| *direction == big_node_core::peers::Direction::Incoming)
     );
     let admin = a.node_ticket().card.id().into();
     shutdown(alice, a_stop).await;
