@@ -1,7 +1,8 @@
 # ADR 080: Voluntary anchors and drawer reachability
 
-**Status:** Accepted direction (operator review, 2026-12-15; §2 replaced 2026-12-22). Not an implementation report.
-The code still follows the earlier §2, in which the descriptor endorsed each anchor.
+**Status:** Accepted direction (operator review, 2026-12-15; §2 replaced 2026-12-22). The code follows
+the revised §2: a host publishes an expiring announcement in its own document, and followers make the checks there
+before dialing. The rest is direction, not an implementation report.
 
 **Amends:** [ADR 056](056-node-relationships-drawer-roles-and-the-default-topology.md) §§3–5 and their consequences.
 Keep the relationship vocabulary, the distinction between relationship and machine profile, and K1–K6.

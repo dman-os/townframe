@@ -1,8 +1,9 @@
 # ADR 087: Anchor enrollment and sponsorship
 
 **Status:** Accepted direction (operator review, 2026-12-21; records and open admission added 2026-12-22). The hosting
-agreement between two nodes, not a deployed service. The first implementation keeps this state in SQLite, requires a
-preconfigured allowance and has the descriptor endorse the host; §6 and §7 replace all three.
+agreement between two nodes, not a deployed service. The implementation follows §6 and §7: each side keeps its own
+private records, and a host that opts in accepts any caller within its limits. SQLite holds only the offered proxy's
+local slot, its frozen proof and rebuildable indexes.
 
 **Builds on:** [ADR 080: voluntary anchors](080-voluntary-anchors-and-drawer-reachability.md),
 [ADR 081: delivery progress](081-realm-scoped-dialing-and-delivery-progress.md),
@@ -161,6 +162,10 @@ required encrypted history and pinned ciphertext blobs. Do not promise recursive
 the host cannot resolve. Explicitly surface unsupported dependencies. Bound reservations, graph growth,
 object counts, bytes and transfer work at admission **and as the drawer grows**. A small first sync is not
 a lifetime quota check. Concurrent requests must not each spend the last available capacity.
+
+The selection is what the drawer lists, plus its own metadata. A document that a plain editor adds is granted to the
+drawer but not listed until a curator signs it, so R does not carry it, and it reaches others only when the devices
+overlap. Invite somebody who is to add documents as a curator.
 
 R submits replication demand to its own Dialer. Alice can initiate the relationship while R pulls.
 Reconcile existing content on acceptance even if nobody edits again. Resume on a new eligible connection;
