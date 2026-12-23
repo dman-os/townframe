@@ -105,9 +105,12 @@ pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
         .map_err(|e| e.to_string())
 }
 
+/// A document's datums of one type, each with the slot it is stored under.
+type BySlot<D> = Vec<(String, D)>;
+
 pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
-) -> Result<Vec<(String, T)>, String> {
+) -> Result<BySlot<T>, String> {
     read_each_datum(doc)?
         .into_iter()
         .map(|(slot, datum)| Ok((slot, datum?)))
@@ -118,7 +121,7 @@ pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOw
 /// still count when somebody wrote a bad one.
 pub(in crate::keyline_drawers) fn read_each_datum<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
-) -> Result<Vec<(String, Result<T, String>)>, String> {
+) -> Result<BySlot<Result<T, String>>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
         doc.get(ROOT, "datums").map_err(|e| e.to_string())?
     else {
