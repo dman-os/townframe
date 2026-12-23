@@ -21,6 +21,15 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMembers;
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::reference::DatumKey;
 use big_cabinet_core::reference::DatumPin;
 use big_cabinet_core::reference::DatumReference;
@@ -130,13 +139,17 @@ pub struct Operator {
     /// The same port as the typed docs client drives it. It answers a `Send` future, which is
     /// what a poll loop running beside the operator's own calls needs.
     docs: Client<Transport<DocsProtocol>>,
+    /// The same port as the typed drawers client drives it, for host-side drawer/member/invite
+    /// observation loops.
+    drawers: Client<Transport<DrawersProtocol>>,
 }
 
 impl Operator {
     pub(crate) fn over(port: Arc<dyn RemoteXrpc>) -> Self {
         Self {
             calls: Client::new(Xrpc(Port(Arc::clone(&port)))),
-            docs: Client::new(Transport::Remote(port)),
+            docs: Client::new(Transport::Remote(Arc::clone(&port))),
+            drawers: Client::new(Transport::Remote(port)),
         }
     }
 
@@ -160,6 +173,56 @@ impl Operator {
     ) -> BoxFuture<'static, Result<DatumPage, ClientError<DocsError>>> {
         let docs = self.docs.clone();
         Box::pin(async move { docs.call(RequestContext::root(), request).await })
+    }
+
+    /// `listDrawers` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_drawers(
+        &self,
+    ) -> BoxFuture<'static, Result<DrawerViews, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(RequestContext::root(), ListDrawers { capability: None })
+                .await
+        })
+    }
+
+    /// `listMembers` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_members(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerMembers, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(
+                    RequestContext::root(),
+                    ListMembers {
+                        capability: None,
+                        drawer,
+                    },
+                )
+                .await
+        })
+    }
+
+    /// `listInvites` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_invites(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerInvites, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(
+                    RequestContext::root(),
+                    ListInvites {
+                        capability: None,
+                        drawer,
+                    },
+                )
+                .await
+        })
     }
 
     /// The version of the cartridge named `name` installed on this node, or `None` when it is

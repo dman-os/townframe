@@ -14,6 +14,7 @@
 //! hydrates a document.
 
 mod datums;
+mod drawers;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
@@ -23,8 +24,14 @@ mod tests;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::PollDatums;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMembers;
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::DrawersError;
 use futures::future::BoxFuture;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use datums::Authority;
 pub use datums::BootstrapCeiling;
@@ -34,6 +41,13 @@ pub use datums::DatumRow;
 pub use datums::DatumSelector;
 pub use datums::FeedError;
 pub use datums::RowKey;
+pub use drawers::DrawerAuthority;
+pub use drawers::DrawerFeeds;
+pub use drawers::DrawerLease;
+pub use drawers::InviteFeeds;
+pub use drawers::InviteLease;
+pub use drawers::MemberFeeds;
+pub use drawers::MemberLease;
 
 /// Why a poll did not answer with a page. A feed keeps the two apart: losing what the query
 /// needs ends it for good, while a node that could not answer leaves it to be started again.
@@ -56,6 +70,15 @@ impl From<DocsError> for PollFailure {
     }
 }
 
+impl From<DrawersError> for PollFailure {
+    fn from(error: DrawersError) -> Self {
+        match error {
+            DrawersError::Denied => Self::Denied,
+            other => Self::Unavailable(other.to_string()),
+        }
+    }
+}
+
 /// The node's document methods, as one authority reaches them.
 ///
 /// The real implementation dispatches over XRPC, signed as the actor the capability in each
@@ -67,5 +90,27 @@ pub trait CabinetDocs: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<DatumPage, PollFailure>>;
 }
 
+/// The node's drawer observation methods, as one authority reaches them.
+///
+/// The real implementation dispatches over XRPC under the authority's credential or capability.
+/// Tests answer from memory.
+pub trait CabinetDrawers: Send + Sync + 'static {
+    fn list_drawers(&self) -> BoxFuture<'static, Result<DrawerViews, PollFailure>>;
+
+    fn list_members(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>>;
+
+    fn list_invites(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>>;
+}
+
 /// Starts a host task. The host chooses the executor; a feed's loop is one such task.
 pub type Spawn = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
+
+/// Waits for a duration on the host's clock. Snapshot-polled feeds take this rather than
+/// `tokio::time` so `clay_cabinet` stays portable across native and wasm hosts.
+pub type Sleep = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
