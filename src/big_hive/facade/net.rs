@@ -1993,6 +1993,7 @@ async fn node_pump<D: SqliteDb>(
     };
     let mut stopped = stopped.fuse();
     let mut facts = node.peers.content.facts().subscribe();
+    let selection = node.peers.content.selection.clone();
     loop {
         // Biased: what the keyhive moved, then connection lifecycle, then the stop. Any order
         // is one the unbiased `select!` could have taken; it picks by a counter that two runs of
@@ -2025,6 +2026,7 @@ async fn node_pump<D: SqliteDb>(
                 Event::Reevaluate(docs) => node.peers.reevaluate(&docs).await,
                 Event::Notified(session) => node.peers.notified(&node.hub, session),
             },
+            _ = selection.budget_changed().fuse() => node.drivers.budget_changed().await,
             // a part's sync fact moved: whoever waits on a subject looks again
             _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
@@ -2264,8 +2266,11 @@ impl<D: SqliteDb> ServingNode<D> {
             .await
     }
 
-    /// Replace the exact documents eligible on this restricted connection. Returns false
-    /// for a stale session or an ordinary (uncontrolled) realm. Keyline still applies.
+    /// Replace the live selection on this restricted connection. Both principals still
+    /// need effective standing. Keep selecting agreed documents during a quota block:
+    /// their held history remains readable, but only funded documents are pulled.
+    /// Remove expired or withdrawn selections even if their budget is already blocked.
+    /// Returns false for a stale session or an ordinary (uncontrolled) realm.
     pub async fn select_replication(
         &self,
         connection: &Connection,
