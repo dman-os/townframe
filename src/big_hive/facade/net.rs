@@ -317,6 +317,12 @@ pub(super) enum Command {
     /// the peer started): what a peer stands over, in our Keyline, may have moved, so the
     /// subjects the node's individual wants are judged again ([`Waits`]).
     Ingested,
+    Select {
+        peer: PeerId,
+        id: SessionId,
+        docs: std::collections::BTreeSet<[u8; 32]>,
+        done: oneshot::Sender<bool>,
+    },
     /// Make a handshaken connection a session ([`ServingNode::connect`], [`ServingNode::accept`]).
     Establish(Box<Establish>),
     /// Close one connection ([`ServingNode::close_connection`]); answered once its end is applied.
@@ -1141,6 +1147,7 @@ impl<D: SqliteDb> Peers<D> {
             directory.clone(),
             Identifier::from(me),
         );
+        let selection = policy.selection.clone();
         let protocol = Arc::new(subduction_keyhive::KeyhiveProtocol::new(
             // The one async mutex that stays: the fork's `KeyhiveProtocol::new` takes its access as
             // an `Arc<async_lock::Mutex<_>>`. The fork takes the guard to copy the handle out (it is
@@ -1242,6 +1249,7 @@ impl<D: SqliteDb> Peers<D> {
             PartKey::new(us.as_bytes()),
             keyhive.clone(),
             hub,
+            selection,
             backoff,
         );
         let rounds = NetRounds {
@@ -1754,7 +1762,19 @@ impl<D: SqliteDb> BigHive<D> {
         let principal = PeerId::new(Identifier::from(by).to_bytes());
         self.slot
             .content(principal)
-            .map(|content| content.object_routes_of(&PeerId::new(peer.to_bytes())))
+            .map(|content| {
+                let peer = PeerId::new(peer.to_bytes());
+                if content.selection.restricted() {
+                    content
+                        .selection
+                        .selected(peer)
+                        .iter()
+                        .map(|doc| ObjKey::new(doc))
+                        .collect()
+                } else {
+                    content.object_routes_of(&peer)
+                }
+            })
             .unwrap_or_default()
     }
 }
@@ -1981,6 +2001,8 @@ async fn node_pump<D: SqliteDb>(
                     node.peers.standing_subjects(&node.hub).await;
                 }
                 Event::Subjects => node.peers.standing_subjects(&node.hub).await,
+                Event::Route { .. } | Event::ObjectRoute { .. } | Event::Verify { .. }
+                    if node.peers.content.selection.restricted() => {},
                 Event::Route { peer, part, wanted } => {
                     node.drivers.route(peer, part, wanted).await;
                 }
@@ -2003,6 +2025,10 @@ async fn node_pump<D: SqliteDb>(
             // a part's sync fact moved: whoever waits on a subject looks again
             _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
+                Command::Select { peer, id, docs, done } => {
+                    let applied = node.drivers.select(peer, id, docs).await;
+                    let _ = done.send(applied); // caller may have cancelled its wait
+                }
                 Command::Lost(id, why) => node.ended(id, Ended::Transport(why)).await,
                 Command::PeerLost(session) => node.lost(session).await,
                 Command::Ingested => node.peers.standing_subjects(&node.hub).await,
@@ -2201,6 +2227,37 @@ pub struct ServingNode<D: SqliteDb> {
 }
 
 impl<D: SqliteDb> ServingNode<D> {
+    /// Opt a new serving identity out of all implicit replication before publishing it.
+    /// Keyhive handshakes and grant exchange continue independently of content selection.
+    pub fn restrict_replication(&mut self) {
+        self.peers.content.selection.restrict();
+    }
+
+    /// Replace the exact documents eligible on this restricted connection. Returns false
+    /// for a stale session or an ordinary (uncontrolled) realm. Keyline still applies.
+    pub async fn select_replication(
+        &self,
+        connection: &Connection,
+        documents: &[DocumentId],
+    ) -> bool {
+        let (done, result) = oneshot::channel();
+        let docs = documents
+            .iter()
+            .map(|doc| Identifier::from(*doc).to_bytes())
+            .collect();
+        self.peers
+            .commands
+            .send(Command::Select {
+                peer: PeerId::new(connection.peer.to_bytes()),
+                id: connection.id,
+                docs,
+                done,
+            })
+            .await
+            .expect("a serving node owns its pump");
+        result.await.expect("the pump applies each selection")
+    }
+
     /// The individual the node serves as.
     pub fn individual(&self) -> IndividualId {
         self.peers.me

@@ -208,16 +208,26 @@ pub fn parse_relay_url(url: &str) -> Res<iroh::RelayUrl> {
         .wrap_err_with(|| format!("`{url}` is not a relay URL"))
 }
 
+/// Live authenticated pairs, keyed by (local individual, remote individual). A connection
+/// is its own generation token; two sessions at the same endpoint are independent.
+pub type LivePairs = HashMap<(Identifier, Identifier), (Direction, big_hive::Connection)>;
+
 /// The handle to a running peers service.
 #[derive(Clone)]
 pub struct Peers {
     endpoint: iroh::Endpoint,
     card: ContactCard,
+    pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
 impl Peers {
+    /// Snapshot and subsequent changes, including losing one local identity while another stays.
+    pub fn live_pairs(&self) -> tokio::sync::watch::Receiver<LivePairs> {
+        self.pairs.subscribe()
+    }
+
     /// This node's address: its key and the sockets it is reachable on. Handing it to another
     /// node's dial list (or [`Peers::connect`]) is how two nodes meet.
     pub fn addr(&self) -> iroh::EndpointAddr {
@@ -490,6 +500,7 @@ pub(crate) async fn boot(
     let peers = Peers {
         endpoint: endpoint.clone(),
         card: node.serving.contact_card().clone(),
+        pairs: tokio::sync::watch::Sender::default(),
         events: events.clone(),
         commands: commands_tx,
     };
@@ -527,6 +538,7 @@ pub(crate) async fn boot(
         internal_tx,
         tasks: tasks.clone(),
         served,
+        pairs: peers.pairs.clone(),
         slots: HashMap::new(),
         redial: HashMap::new(),
         targets: config.dial,
@@ -591,6 +603,7 @@ struct Actor {
     blob: BlobTransfer,
     local: Identifier,
     individual: IndividualId,
+    pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
     internal_tx: mpsc::UnboundedSender<Internal>,
     tasks: service_utils_rs::Spawner,
@@ -676,6 +689,7 @@ impl Actor {
         }
         // Close every standing connection before removing served individuals from `iroh`, because
         // `IrohHive::close` requires `conn.ours()` to still be hosted in `iroh`.
+        self.pairs.send_modify(HashMap::clear);
         for (_, slot) in std::mem::take(&mut self.slots) {
             if let Slot::Connected(conn) = slot {
                 self.iroh.close(&conn).await;
@@ -758,6 +772,9 @@ impl Actor {
                         .collect();
                     for key in keys {
                         if let Some(Slot::Connected(conn)) = self.slots.remove(&key) {
+                            self.pairs.send_modify(|pairs| {
+                                pairs.remove(&key);
+                            });
                             // Must close `conn` before `iroh.remove(ours)` so `IrohHive::close`
                             // resolves `ours` while still hosted and frees the peer's session slot.
                             self.iroh.close(&conn).await;
@@ -898,7 +915,10 @@ impl Actor {
                     }
                     Err(error) => {
                         tracing::warn!(?error, "dialing the peer failed");
-                        self.slots.remove(&(ours, peer));
+                        // An inbound handshake may have replaced Dialing while this dial ran.
+                        if matches!(self.slots.get(&(ours, peer)), Some(Slot::Dialing)) {
+                            self.slots.remove(&(ours, peer));
+                        }
                         if ours == self.local {
                             let (initial, max) = self.backoff;
                             let state = self.redial.entry(peer).or_insert(Redial {
@@ -933,6 +953,9 @@ impl Actor {
                 }
                 tracing::info!(%reason, "connection ended");
                 self.slots.remove(&key);
+                self.pairs.send_modify(|pairs| {
+                    pairs.remove(&key);
+                });
                 if ours == self.local && self.targets.iter().any(|target| peer_of(target) == peer) {
                     self.redial.insert(
                         peer,
@@ -956,6 +979,9 @@ impl Actor {
         let peer = conn.peer();
         self.slots
             .insert((ours, peer), Slot::Connected(conn.clone()));
+        self.pairs.send_modify(|pairs| {
+            pairs.insert((ours, peer), (direction, conn.hive().clone()));
+        });
         let addr = self.endpoint_addr_of(conn.remote()).await;
         self.blob.connected(peer, ours, addr);
         self.hive.index_group_parts(&[peer]).await;
