@@ -477,8 +477,11 @@ async fn bind_endpoint(
         }
     }
     let endpoint = builder.bind().await?;
-    #[cfg(target_arch = "wasm32")]
-    endpoint.online().await;
+    // When relays are configured, wait for the home relay so `addr()` / `ticket()` carry it
+    // right after boot (browsers can only dial through a relay URL, not raw UDP addresses).
+    if !config.loopback_only && !config.relays.is_empty() {
+        endpoint.online().await;
+    }
     Ok(endpoint)
 }
 

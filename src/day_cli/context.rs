@@ -211,6 +211,14 @@ pub struct PeerSettings {
     /// node that others dial by its ticket sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
+    /// Relay URLs the endpoint connects through (see `big_node_core::peers::PeersConfig::relays`).
+    /// Empty leaves relays off. Ignored when `loopback_only` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<String>,
+    /// Mount the opt-in ciphertext-hosting enrollment RPCs on the node principal
+    /// (see `big_node_core::peers::PeersConfig::accept_anchoring`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_anchoring: bool,
 }
 
 impl PeerSettings {
@@ -244,9 +252,16 @@ impl PeerSettings {
             .iter()
             .map(|ticket| big_node_core::peers::parse_ticket(ticket))
             .collect::<Res<Vec<_>>>()?;
+        let relays = self
+            .relays
+            .iter()
+            .map(|url| big_node_core::peers::parse_relay_url(url))
+            .collect::<Res<Vec<_>>>()?;
         Ok(big_node_core::peers::PeersConfig {
+            accept_anchoring: self.accept_anchoring,
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
+            relays,
             dial,
             ..default()
         })
