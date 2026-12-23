@@ -25,6 +25,7 @@ use n0_future::task::JoinSet;
 use sqlite_rs::Database;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::dialer::DialAttempt;
 use super::dialer::Dialer;
 use super::dialer::DialerPolicy;
 use super::host::HostError;
@@ -318,7 +319,7 @@ async fn pump_dialer(
     drawers: &Arc<KeylineDrawers>,
     dialer: &mut Dialer,
     refresh_metadata: bool,
-    attempts: &mut JoinSet<(String, u64, Result<(), String>)>,
+    attempts: &mut JoinSet<(DialAttempt, Result<(), String>)>,
 ) -> Result<(), HostError> {
     if refresh_metadata {
         dialer.reconcile(invite_demands(drawers).await?, Timestamp::now());
@@ -336,7 +337,7 @@ async fn pump_dialer(
                 net.connect_individual(&contact.addresses, attempt.local, &contact.card)
                     .await
             };
-            (attempt.id, attempt.incarnation, result)
+            (attempt, result)
         });
     }
     Ok(())
@@ -368,6 +369,9 @@ async fn drive(
     let wake = Arc::clone(&drawers.dialer_wake);
     let mut dialer = Dialer::new(DialerPolicy::default());
     let mut attempts = JoinSet::new();
+    // One watch per connected pair, however many demands and later checks share it.
+    let mut sessions = JoinSet::new();
+    let mut watched = BTreeSet::new();
     let mut refresh = true;
     following.reconcile().await?;
     loop {
@@ -406,22 +410,40 @@ async fn drive(
             biased;
             () = &mut cancelled => {
                 attempts.abort_all();
+                sessions.abort_all();
                 while attempts.join_next().await.is_some() {}
+                while sessions.join_next().await.is_some() {}
                 return Ok(());
             }
             () = drawers.anchor_demands.wake.notified() => {}
             () = wake.notified() => refresh = true,
             Some(outcome) = attempts.join_next(), if !attempts.is_empty() => match outcome {
-                Ok((id, incarnation, result)) => {
+                Ok((DialAttempt { id, incarnation, local, contact, .. }, result)) => {
                     if let Err(error) = &result {
                         tracing::debug!(%id, %error, "invite dial failed; backing off");
                     }
                     if !dialer.complete(&id, incarnation, Timestamp::now(), result.is_ok()) {
                         tracing::trace!(%id, "ignoring stale invite dial outcome");
                     }
+                    if result.is_ok() && watched.insert((local, contact.card.clone())) {
+                        let net = Arc::clone(drawers.invite_net());
+                        sessions.spawn(async move {
+                            net.session_ended(local, &contact.card).await;
+                            (local, contact.card)
+                        });
+                    }
                 }
                 Err(error) => std::panic::resume_unwind(
                     error.try_into_panic().expect("dial tasks are not aborted while the follower runs"),
+                ),
+            },
+            Some(ended) = sessions.join_next(), if !sessions.is_empty() => match ended {
+                Ok(pair) => {
+                    dialer.disconnected(pair.0, &pair.1, Timestamp::now());
+                    watched.remove(&pair);
+                }
+                Err(error) => std::panic::resume_unwind(
+                    error.try_into_panic().expect("session watches are not aborted while the follower runs"),
                 ),
             },
             batch = moves.recv() => { refresh = true; match batch {
