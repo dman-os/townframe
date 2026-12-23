@@ -31,14 +31,16 @@ use crate::hive::Hive;
 #[cfg(test)]
 mod tests;
 
+const MAX_DIALS: usize = 8;
+
 struct Following {
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
     /// The hive syncs as a particular individual. Two drawers listing the same doc
     /// need independent leases, even though the local document machine is shared.
     held: BTreeMap<(DrawerId, IndividualId), DrawerInterests>,
-    /// Manager metadata docs, invite drawers, and incoming usher bid documents.
-    invites: BTreeMap<(IndividualId, DocId), Interest<Database>>,
+    /// Public member lists, manager metadata, invite drawers and usher bids.
+    metadata: BTreeMap<(IndividualId, DocId), Interest<Database>>,
 }
 
 struct DrawerInterests {
@@ -59,7 +61,7 @@ impl Following {
             drawers,
             hive,
             held: BTreeMap::new(),
-            invites: BTreeMap::new(),
+            metadata: BTreeMap::new(),
         }
     }
 
@@ -73,12 +75,16 @@ impl Following {
             .collect())
     }
 
-    async fn refresh_invites(&mut self) -> Result<(), HostError> {
-        let wanted: BTreeSet<(IndividualId, DocId)> =
-            self.drawers.invite_interests().await?.into_iter().collect();
-        self.invites.retain(|key, _| wanted.contains(key));
+    async fn refresh_metadata(&mut self) -> Result<(), HostError> {
+        let wanted: BTreeSet<(IndividualId, DocId)> = self
+            .drawers
+            .metadata_interests()
+            .await?
+            .into_iter()
+            .collect();
+        self.metadata.retain(|key, _| wanted.contains(key));
         for key in wanted {
-            if let Entry::Vacant(slot) = self.invites.entry(key) {
+            if let Entry::Vacant(slot) = self.metadata.entry(key) {
                 let (who, doc) = slot.key();
                 let interest = want(&self.hive, *who, doc).await;
                 slot.insert(interest);
@@ -124,7 +130,7 @@ impl Following {
             }
         }
         self.held.retain(|key, _| held.contains(key));
-        self.refresh_invites().await
+        self.refresh_metadata().await
     }
 
     /// Settles the docs a commit of the listing named.
@@ -156,7 +162,7 @@ impl Following {
                 }
             }
         }
-        self.refresh_invites().await
+        self.refresh_metadata().await
     }
 }
 
@@ -165,15 +171,15 @@ impl Following {
 async fn pump_dialer(
     drawers: &Arc<KeylineDrawers>,
     dialer: &mut Dialer,
-    discovery: &mut super::anchoring::Discovery,
+    refresh_metadata: bool,
     attempts: &mut JoinSet<(String, u64, Result<(), String>)>,
 ) -> Result<(), HostError> {
-    let mut demands = invite_demands(drawers).await?;
+    if refresh_metadata {
+        dialer.reconcile(invite_demands(drawers).await?, Timestamp::now());
+    }
     let now = Timestamp::now();
-    demands.extend(super::anchoring::demands(drawers, now).await?);
-    demands.extend(discovery.demands(drawers, now).await?);
-    dialer.reconcile(demands, now);
-    for attempt in dialer.flush(now) {
+    drawers.anchor_demands.drain(dialer, now);
+    for attempt in dialer.flush_up_to(now, MAX_DIALS.saturating_sub(attempts.len())) {
         let net = Arc::clone(drawers.invite_net());
         attempts.spawn(async move {
             let result = net
@@ -195,6 +201,19 @@ pub async fn follow(
     hive: Arc<Hive>,
     cancelled: impl Future<Output = ()>,
 ) -> Result<(), HostError> {
+    tokio::select! {
+        result = super::anchoring::discover(Arc::clone(&drawers), std::future::pending()) => result,
+        result = drive(Arc::clone(&drawers), hive, cancelled) => result,
+    }
+}
+
+// Discovery has its own reader. Keep polling it even while the listing driver
+// is queued for a database lease that the reader may currently hold.
+async fn drive(
+    drawers: Arc<KeylineDrawers>,
+    hive: Arc<Hive>,
+    cancelled: impl Future<Output = ()>,
+) -> Result<(), HostError> {
     tokio::pin!(cancelled);
     let mut moves = drawers.listing().subscribe_moves();
     let mut hive_moves = hive.moves();
@@ -202,13 +221,20 @@ pub async fn follow(
     let wake = Arc::clone(&drawers.dialer_wake);
     let mut dialer = Dialer::new(DialerPolicy::default());
     let mut attempts = JoinSet::new();
-    let mut discovery = super::anchoring::Discovery::default();
+    let mut refresh = true;
     following.everything().await?;
     loop {
-        pump_dialer(&drawers, &mut dialer, &mut discovery, &mut attempts).await?;
+        pump_dialer(&drawers, &mut dialer, refresh, &mut attempts).await?;
+        refresh = false;
         // Wait for input or the next policy deadline; with no deadline only a fact change, dial
         // outcome or owner wake can move the Dialer.
-        let deadline = dialer.next_deadline(Timestamp::now());
+        // At capacity the next completion is the wake. An overdue reason
+        // waiting for a slot must not turn the timer into a busy loop.
+        let deadline = if attempts.len() < MAX_DIALS {
+            dialer.next_deadline(Timestamp::now())
+        } else {
+            None
+        };
         let sleep = async move {
             match deadline {
                 Some(at) => {
@@ -232,7 +258,8 @@ pub async fn follow(
                 while attempts.join_next().await.is_some() {}
                 return Ok(());
             }
-            () = wake.notified() => {}
+            () = drawers.anchor_demands.wake.notified() => {}
+            () = wake.notified() => refresh = true,
             Some(outcome) = attempts.join_next(), if !attempts.is_empty() => match outcome {
                 Ok((id, incarnation, result)) => {
                     if let Err(error) = &result {
@@ -247,12 +274,13 @@ pub async fn follow(
                     unreachable!("dial tasks are not aborted while the follower runs: {error}")
                 }
             },
-            batch = moves.recv() => match batch {
+            batch = moves.recv() => { refresh = true; match batch {
                 Ok(moved) => following.moved(&moved).await?,
                 Err(RecvError::Lagged(_)) => following.everything().await?,
                 Err(RecvError::Closed) => unreachable!("the listing outlives the follower"),
-            },
+            }},
             changed = hive_moves.changed() => {
+                refresh = true;
                 changed.expect("the hive outlives the follower");
                 drawers.listing().catch_up().await?;
                 drawers.follow_admitted().await?;

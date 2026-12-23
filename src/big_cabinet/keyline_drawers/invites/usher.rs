@@ -77,9 +77,11 @@ impl KeylineDrawers {
         Ok((usher, owner_steward, owner_device))
     }
 
-    /// Document interests required for manager metadata, active invite drawers, and incoming usher
-    /// bid realms across every drawer this node manages.
-    pub async fn invite_interests(&self) -> Result<Vec<(IndividualId, DocId)>, HostError> {
+    /// Every participant follows the member list. Only managers also follow
+    /// private invite metadata, active invite drawers and incoming usher bids.
+    pub(in crate::keyline_drawers) async fn metadata_interests(
+        &self,
+    ) -> Result<Vec<(IndividualId, DocId)>, HostError> {
         let mut wanted = Vec::new();
         for reference in self.held_drawers().await? {
             let open = match self.get(reference).await {
@@ -91,6 +93,7 @@ impl KeylineDrawers {
                 ) => continue,
                 Err(err) => return Err(err),
             };
+            wanted.push((open.acting().device, open.descriptor().member_list.clone()));
             match open.require_manager().await {
                 Ok(_) => {}
                 Err(DrawerError::Denied { .. }) => continue,

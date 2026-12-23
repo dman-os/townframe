@@ -1,9 +1,18 @@
-//! Private enrollment messages and the separate public offer. The only supported selection is
-//! this drawer's encrypted history and main inventory, served to authorized peers.
+//! Private enrollment and participant records, separate from a drawer's public anchor announcement.
+use crate::DatumReference;
+use crate::datum::Extra;
+use crate::drawer::Drawer;
+use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerRef;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
+#[cfg(test)]
+pub(crate) mod tests;
+
+// Limits are the same closed, fixed-width terms accepted by the enrollment protocol.
+#[macros::datum(closed)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,7 +26,6 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestAnchoring {
-    pub allowance: [u8; 16],
     pub request: [u8; 16],
     pub reference: DrawerRef,
     pub introducer: [u8; 32],
@@ -89,19 +97,195 @@ service_core_rs::declare_service_protocol! {
     }
 }
 
-/// Published by a single drawer proxy. No enrollment, administrative principal or
-/// allowance belongs in this document. A route is not an endorsement or a receipt.
-#[macros::datum(authority = "org.example.daybook", name = "anchorService")]
+/// Published by a single drawer proxy. A route is not an endorsement or a receipt.
+#[macros::datum(authority = Drawer::ID, name = "anchor")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnchorService {
-    pub drawer: crate::drawer::GroupKey,
-    pub proxy: crate::drawer::GroupKey,
-    pub device_card: String,
-    pub routes: Vec<String>,
-    pub service: String,
-    pub expires_at_ms: i64,
+pub struct DrawerAnchor {
+    pub drawer: GroupKey,
+    pub member: GroupKey,
+    pub nodes: Vec<DatumReference>,
+    pub expires_at: Timestamp,
     #[serde(flatten)]
-    pub extra: crate::datum::Extra,
+    pub extra: Extra,
+}
+
+/// The key a node answers as here and its addresses in preference order.
+#[macros::datum(authority = "org.example.daybook")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeAddress {
+    pub contact_card: String,
+    pub addresses: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[macros::datum(open_string)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Side {
+    Requester,
+    Host,
+    #[datum(other)]
+    Unknown(String),
+}
+
+#[macros::datum(open_string)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Requested,
+    Active,
+    Ended,
+    #[datum(other)]
+    Unknown(String),
+}
+
+#[macros::datum(open_string)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accepts {
+    Anyone,
+    #[datum(other)]
+    Unknown(String),
+}
+
+// DrawerRef is a single Cabinet identifier (drawer key plus descriptor id), not a
+// reference to a datum. The pair has the same wire form as in the enrollment request.
+impl crate::datum::DatumShape for DrawerRef {
+    const SHAPE: crate::datum::Shape = crate::datum::Shape::Value;
+}
+
+// Keep the reference annotation on the non-null branch. It must be the only semantic
+// keyword at its position for the Lexicon to publish a ref to the node's datumRef def.
+#[cfg(feature = "schemars")]
+fn nullable_reference(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use schemars::JsonSchema;
+    schemars::json_schema!({"anyOf": [DatumReference::json_schema(generator), {"type": "null"}]})
+}
+
+// An enrollment operation must understand every requested limit. Storage instead
+// carries unknown fields: a Lexicon cannot close ordinary objects. Reuse the exact
+// widths and required fields without changing the protocol's strict schema.
+#[cfg(feature = "schemars")]
+fn stored_limits(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use schemars::JsonSchema;
+    let mut schema = Limits::json_schema(generator);
+    schema.remove("additionalProperties");
+    schema
+}
+
+/// Each party keeps its own private copy. Only `counterparty` authenticates the other party;
+/// changing the contact or nodes does not transfer the agreement.
+#[macros::datum(authority = "org.example.daybook")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Anchorship {
+    pub side: Side,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub contact: Option<DatumReference>,
+    pub nodes: Vec<DatumReference>,
+    pub counterparty: GroupKey,
+    pub drawer: DrawerRef,
+    pub member: Option<GroupKey>,
+    pub status: Status,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "stored_limits"))]
+    pub limits: Limits,
+    pub requested_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub introducer: GroupKey,
+    pub device_card: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A user's private petname and links, never referenced by a shared drawer.
+#[macros::datum(authority = "org.example.daybook")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contact {
+    pub petname: String,
+    pub identities: Vec<DatumReference>,
+    pub nodes: Vec<DatumReference>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Where one may ask for hosting, not a reservation or a grant.
+#[macros::datum(authority = "org.example.daybook")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchorOffer {
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub contact: Option<DatumReference>,
+    pub nodes: Vec<DatumReference>,
+    pub accepts: Accepts,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "stored_limits"))]
+    pub limits: Limits,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[macros::datum(authority = "org.example.daybook")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub method: IdentityMethod,
+    /// Unverified aliases, not grants or authenticated links.
+    pub also_known_as: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum IdentityMethod {
+    Did(Did),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+
+#[macros::datum(authority = Identity::ID)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Did {
+    pub did: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[macros::datum(open_string)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberRole {
+    MemberRead,
+    MemberEdit,
+    Curator,
+    MemberManager,
+    Owner,
+    Relay,
+    #[datum(other)]
+    Unknown(String),
+}
+
+/// A record keyed by realm proxy, not a grant. Removal merges independently of role changes.
+#[macros::datum(authority = Drawer::ID, name = "member")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerMember {
+    pub role: MemberRole,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub identity: Option<DatumReference>,
+    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
+    pub profile: Option<DatumReference>,
+    pub removed_at: Option<Timestamp>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }

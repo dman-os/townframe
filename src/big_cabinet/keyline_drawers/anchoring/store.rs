@@ -1,222 +1,217 @@
-use super::Allowance;
+//! Host admission and transitions over the same private datums the requester uses.
+//! Only the drawer's local key slot lives in SQL; it never implies an agreement.
+mod configuration;
+mod document;
+
 use super::Enrollment;
 use super::Error;
-use super::Intent;
 use super::Phase;
+use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::listing::sqlite;
+use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::RequestAnchoring;
+use big_cabinet_core::anchoring::Side;
+use big_cabinet_core::anchoring::Status;
+use big_cabinet_core::drawer::GroupKey;
+use jiff::Timestamp;
+use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
-use sqlite_rs::QueryExecutor;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Store {
     pub(super) db: Database,
-    changes: tokio::sync::watch::Sender<()>,
+    pub(super) drawers: Arc<KeylineDrawers>,
 }
 
-impl From<sqlite::AnchorEnrollmentRow> for Enrollment {
-    fn from(row: sqlite::AnchorEnrollmentRow) -> Self {
-        Self {
-            id: row.id.try_into().unwrap(),
-            realm: row.realm.try_into().unwrap(),
-            request: serde_json::from_str(&row.request).unwrap(),
-            version: row.version,
-            deadline: row.deadline,
-            phase: match row.phase.as_str() {
-                "reserved" => Phase::Reserved,
-                "preparing" => Phase::Preparing,
-                "active" => Phase::Active,
-                "expired" => Phase::Expired,
-                "withdrawn" => Phase::Withdrawn,
-                _ => unreachable!("phase constrained in SQLite"),
-            },
+// Experimental open-host defaults. No principal-specific budget: an actor can
+// generate arbitrarily many keys. Pending offers reserve their entire charge.
+const MAX_TERM_MS: i64 = 30 * 86_400_000;
+const RESERVATION_MS: i64 = 300_000;
+const MAX_RESERVATIONS: usize = 8;
+const REQUESTS_PER_MINUTE: usize = 12;
+const PER_AGREEMENT: Limits = Limits {
+    bytes: 4 * 1024 * 1024,
+    objects: 1000,
+    concurrent: 4,
+};
+const TOTAL: Limits = Limits {
+    bytes: 16 * 1024 * 1024,
+    objects: 4000,
+    concurrent: 32,
+};
+
+fn terms(caller: [u8; 32], req: &RequestAnchoring, now: i64) -> Result<Anchorship, Error> {
+    let limits = req.limits;
+    if req.expires_at_ms <= now
+        || req.expires_at_ms > now.saturating_add(MAX_TERM_MS)
+        || !(1..=PER_AGREEMENT.bytes).contains(&limits.bytes)
+        || !(1..=PER_AGREEMENT.objects).contains(&limits.objects)
+        || !(1..=PER_AGREEMENT.concurrent).contains(&limits.concurrent)
+        || crate::hive::document_id(&req.reference.descriptor).is_err()
+        || Identifier::from_bytes(req.reference.drawer.node().0).is_err()
+        || Identifier::from_bytes(req.introducer).is_err()
+    {
+        return Err(Error::Terms);
+    }
+    Ok(Anchorship {
+        side: Side::Host,
+        contact: None,
+        nodes: Vec::new(),
+        counterparty: GroupKey(caller),
+        drawer: req.reference.clone(),
+        member: None,
+        status: Status::Requested,
+        limits,
+        requested_at: Timestamp::from_millisecond(now).map_err(|_| Error::Terms)?,
+        expires_at: Timestamp::from_millisecond(req.expires_at_ms).map_err(|_| Error::Terms)?,
+        introducer: GroupKey(req.introducer),
+        device_card: None,
+        extra: Default::default(),
+    })
+}
+
+// Expiry is a projection, not a background write that admission must race.
+// Binding and activation are each monotone, so the version follows from the
+// signed value and requires neither another datum nor a SQL compare-and-swap.
+fn state(record: &Anchorship, now: i64) -> Result<(Phase, i64, i64), Error> {
+    let expires = record.expires_at.as_millisecond();
+    let (phase, deadline, version) = match record.status {
+        Status::Requested => (
+            Phase::Reserved,
+            expires.min(record.requested_at.as_millisecond() + RESERVATION_MS),
+            if record.member.is_some() { 2 } else { 1 },
+        ),
+        Status::Active if record.member.is_some() => (Phase::Active, expires, 3),
+        Status::Ended => {
+            let ended = record
+                .extra
+                .get("withdrawnAtMs")
+                .and_then(serde_json::Value::as_i64);
+            return Ok((Phase::Withdrawn, ended.unwrap_or(expires), 4));
         }
-    }
-}
-
-fn valid(limits: Limits) -> bool {
-    limits.objects > 0
-        && limits.concurrent > 0
-        && limits.bytes > 0
-        && i64::try_from(limits.bytes).is_ok()
-}
-
-async fn policy(db: &impl QueryExecutor, id: [u8; 16], now: i64) -> Result<Allowance, Error> {
-    let policy = sqlite::anchor_allowance(db, id.to_vec())
-        .await?
-        .ok_or(Error::Denied)?;
-    let policy: Allowance = serde_json::from_str(&policy).unwrap();
-    if policy.enabled && policy.expires_at_ms > now {
-        Ok(policy)
+        _ => return Err(Error::Terms),
+    };
+    if deadline <= now {
+        Ok((Phase::Expired, deadline, version + 1))
     } else {
-        Err(Error::Denied)
+        Ok((phase, deadline, version))
     }
 }
 
-async fn authorized(
-    db: &impl QueryExecutor,
-    caller: [u8; 32],
-    id: [u8; 16],
-    now: i64,
-) -> Result<Allowance, Error> {
-    let policy = policy(db, id, now).await?;
-    if policy.principal == caller {
-        Ok(policy)
-    } else {
-        Err(Error::Denied)
+fn admit(records: &[([u8; 16], Anchorship)], limits: Limits, now: i64) -> Result<(), Error> {
+    let mut remaining = TOTAL;
+    let mut reservations = 0;
+    let mut recent = 0;
+    for (_, record) in records {
+        if record.side != Side::Host {
+            continue;
+        }
+        // Withdrawals and short terms must not bypass the rate limit. Count
+        // durable admissions, not replayed calls or refused requests.
+        if record.requested_at.as_millisecond() > now.saturating_sub(60_000) {
+            recent += 1;
+        }
+        match state(record, now)?.0 {
+            Phase::Expired | Phase::Withdrawn => continue,
+            Phase::Reserved => reservations += 1,
+            Phase::Active => (),
+        }
+        remaining.bytes = remaining.bytes.saturating_sub(record.limits.bytes);
+        remaining.objects = remaining.objects.saturating_sub(record.limits.objects);
+        remaining.concurrent = remaining
+            .concurrent
+            .saturating_sub(record.limits.concurrent);
     }
-}
-
-async fn get(db: &impl QueryExecutor, id: Vec<u8>) -> Result<Enrollment, Error> {
-    sqlite::anchor_enrollment(db, id)
-        .await?
-        .map(Into::into)
-        .ok_or(Error::Denied)
+    if recent >= REQUESTS_PER_MINUTE
+        || reservations >= MAX_RESERVATIONS
+        || limits.bytes > remaining.bytes
+        || limits.objects > remaining.objects
+        || limits.concurrent > remaining.concurrent
+    {
+        return Err(Error::Capacity);
+    }
+    Ok(())
 }
 
 impl Store {
-    pub fn for_drawers(drawers: &crate::keyline_drawers::host::KeylineDrawers) -> Self {
+    pub fn for_drawers(drawers: &Arc<KeylineDrawers>) -> Self {
         Self {
             db: drawers.realms().db.clone(),
-            changes: drawers.hosting_changes.clone(),
+            drawers: Arc::clone(drawers),
         }
     }
 
-    /// Subscribe before reading the durable snapshot. The changes include local
-    /// withdrawal and activation, neither of which needs to move a Hive document.
-    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.changes.subscribe()
-    }
-
-    /// The listing migrations must already be installed on the node database.
-    pub fn new(db: Database) -> Self {
-        Self {
-            db,
-            changes: tokio::sync::watch::channel(()).0,
-        }
-    }
-
-    pub async fn remember(&self, intent: &Intent) -> Result<(), Error> {
-        let req = &intent.request;
-        let host = intent.host.to_vec();
-        let allowance = req.allowance.to_vec();
-        let key = req.request.to_vec();
-        let encoded = serde_json::to_string(intent).unwrap();
-        let tx = self.db.begin_write().await?;
-        sqlite::put_anchor_intent(
-            &tx,
-            host.clone(),
-            allowance.clone(),
-            key.clone(),
-            encoded.clone(),
-        )
-        .await?;
-        if sqlite::anchor_intent(&tx, host, allowance, key).await? != Some(encoded) {
-            return Err(Error::Conflict);
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    pub async fn intents(&self) -> Result<Vec<Intent>, Error> {
-        Ok(sqlite::anchor_intents(&self.db)
+    async fn project(
+        &self,
+        id: [u8; 16],
+        record: &Anchorship,
+        now: i64,
+    ) -> Result<Enrollment, Error> {
+        let (phase, deadline, version) = state(record, now)?;
+        let slot = sqlite::anchor_realm(&self.db, record.drawer.drawer.node().0.to_vec())
             .await?
-            .into_iter()
-            .map(|json| serde_json::from_str(&json).unwrap())
-            .collect())
-    }
-
-    pub async fn configure(&self, policy: Allowance) -> Result<(), Error> {
-        if !valid(policy.capacity) || policy.slots == 0 || policy.reservation_ms == 0 {
-            return Err(Error::Terms);
-        }
-        let result = sqlite::put_anchor_allowance(
-            &self.db,
-            policy.id.to_vec(),
-            policy.principal.to_vec(),
-            serde_json::to_string(&policy).unwrap(),
-        )
-        .await?;
-        if result.rows_affected == 0 {
+            .ok_or(Error::Conflict)?;
+        if slot.descriptor != record.drawer.descriptor.as_bytes()
+            || record
+                .member
+                .is_some_and(|member| slot.proxy.as_deref() != Some(member.0.as_slice()))
+        {
             return Err(Error::Conflict);
         }
-        self.changes.send_replace(());
-        Ok(())
+        Ok(Enrollment {
+            id,
+            caller: record.counterparty.0,
+            realm: slot
+                .realm
+                .try_into()
+                .expect("a local realm slot is 16 bytes"),
+            phase,
+            deadline,
+            version,
+            request: RequestAnchoring {
+                request: id,
+                reference: record.drawer.clone(),
+                introducer: record.introducer.0,
+                expires_at_ms: record.expires_at.as_millisecond(),
+                limits: record.limits,
+            },
+        })
     }
 
-    /// `caller` is the authenticated administrative principal, not the drawer introducer.
-    /// Hold the single writer from the policy read through the capacity debit. No key
-    /// generation, proof import or network work runs inside this critical section.
+    /// `caller` is the authenticated administrative principal, never the drawer
+    /// introducer. Hold the node's writer from the first read through the signed
+    /// charge. Do not hold a SQLite transaction across a Hive commit.
     pub async fn reserve(
         &self,
         caller: [u8; 32],
         req: &RequestAnchoring,
         now: i64,
     ) -> Result<Enrollment, Error> {
-        let tx = self.db.begin_write().await?;
-        let policy = authorized(&tx, caller, req.allowance, now).await?;
-        sqlite::expire_anchors(&tx, now).await?;
-        if let Some(id) =
-            sqlite::anchor_retry(&tx, req.allowance.to_vec(), req.request.to_vec()).await?
-        {
-            let previous = get(&tx, id).await?;
-            tx.commit().await?;
-            if &previous.request != req {
-                return Err(Error::Conflict);
-            }
-            return Ok(previous);
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let id = req.request;
+        if let Some(record) = self.get(id, caller, Side::Host).await? {
+            let previous = self.project(id, &record, now).await?;
+            return if &previous.request == req {
+                Ok(previous)
+            } else {
+                Err(Error::Conflict)
+            };
         }
-        let limits = req.limits;
-        if req.expires_at_ms <= now
-            || jiff::Timestamp::from_millisecond(req.expires_at_ms).is_err()
-            || req.expires_at_ms > policy.expires_at_ms
-            || !valid(limits)
-            || req.reference.descriptor.as_bytes().len() != 32
-        {
-            return Err(Error::Terms);
-        }
-        let used = sqlite::anchor_capacity(&tx, req.allowance.to_vec()).await?;
-        if used.slots >= i64::from(policy.slots)
-            || used.bytes as u64 + limits.bytes > policy.capacity.bytes
-            || used.objects + i64::from(limits.objects) > i64::from(policy.capacity.objects)
-            || used.concurrent + i64::from(limits.concurrent)
-                > i64::from(policy.capacity.concurrent)
-        {
-            return Err(Error::Capacity);
-        }
-        let drawer = req.reference.drawer.node().0.to_vec();
-        let descriptor = req.reference.descriptor.as_bytes();
+        let record = terms(caller, req, now)?;
+        admit(&self.records().await?, req.limits, now)?;
+        // The slot is idempotent across sponsors and a crash before the datum
+        // commit. Creating it neither mints keys nor starts serving a device.
         sqlite::reserve_anchor_realm(
-            &tx,
-            drawer.clone(),
-            descriptor.to_vec(),
+            &self.db,
+            req.reference.drawer.node().0.to_vec(),
+            req.reference.descriptor.as_bytes().to_vec(),
             rand08::random::<[u8; 16]>().to_vec(),
         )
         .await?;
-        let slot = sqlite::anchor_realm(&tx, drawer).await?.unwrap();
-        if slot.descriptor != descriptor {
-            return Err(Error::Conflict);
-        }
-        let deadline = req
-            .expires_at_ms
-            .min(now.saturating_add(i64::from(policy.reservation_ms)));
-        let id = rand08::random::<[u8; 16]>();
-        sqlite::reserve_anchor(
-            &tx,
-            id.to_vec(),
-            req.allowance.to_vec(),
-            req.request.to_vec(),
-            serde_json::to_string(req).unwrap(),
-            slot.realm,
-            deadline,
-            limits.bytes as i64,
-            limits.objects.into(),
-            limits.concurrent.into(),
-        )
-        .await?;
-        let row = get(&tx, id.to_vec()).await?;
-        tx.commit().await?;
+        let row = self.project(id, &record, now).await?;
+        self.put_locked(id, &record).await?;
         Ok(row)
     }
 
@@ -226,93 +221,110 @@ impl Store {
         id: [u8; 16],
         now: i64,
     ) -> Result<Enrollment, Error> {
-        let tx = self.db.begin_write().await?;
-        sqlite::expire_anchors(&tx, now).await?;
-        let row = get(&tx, id.to_vec()).await?;
-        authorized(&tx, caller, row.request.allowance, now).await?;
-        tx.commit().await?;
-        Ok(row)
+        let record = self
+            .get(id, caller, Side::Host)
+            .await?
+            .ok_or(Error::Denied)?;
+        self.project(id, &record, now).await
     }
 
-    /// Ordered by the next change; recovery must also resume incomplete reservations.
+    /// Includes interrupted reservations, ordered by the next change.
     pub async fn live(&self, now: i64) -> Result<Vec<Enrollment>, Error> {
-        let tx = self.db.begin_write().await?;
-        sqlite::expire_anchors(&tx, now).await?;
-        let rows = sqlite::live_anchors(&tx).await?;
-        tx.commit().await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        let mut rows = Vec::new();
+        for (id, record) in self.records().await? {
+            if record.side == Side::Host
+                && matches!(state(&record, now)?.0, Phase::Reserved | Phase::Active)
+            {
+                rows.push(self.project(id, &record, now).await?);
+            }
+        }
+        rows.sort_unstable_by_key(|row| (row.deadline, row.caller, row.id));
+        Ok(rows)
     }
 
-    pub(in crate::keyline_drawers) async fn prepare(
+    pub async fn bind(
         &self,
         row: &Enrollment,
+        member: GroupKey,
         now: i64,
     ) -> Result<Enrollment, Error> {
-        self.transition(row, Phase::Preparing, now).await
+        self.transition(row, Transition::Bind(member), || now).await
     }
-    pub(super) async fn activate(&self, row: &Enrollment, now: i64) -> Result<Enrollment, Error> {
-        self.transition(row, Phase::Active, now).await
+
+    pub(super) async fn activate(
+        &self,
+        row: &Enrollment,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Enrollment, Error> {
+        self.transition(row, Transition::Activate, clock).await
     }
+
     pub async fn withdraw(&self, row: &Enrollment, now: i64) -> Result<Enrollment, Error> {
-        self.transition(row, Phase::Withdrawn, now).await
+        self.transition(row, Transition::Withdraw, || now).await
     }
 
     async fn transition(
         &self,
         expected: &Enrollment,
-        next: Phase,
-        now: i64,
+        change: Transition,
+        clock: impl FnOnce() -> i64,
     ) -> Result<Enrollment, Error> {
-        use Phase::*;
-        let tx = self.db.begin_write().await?;
-        sqlite::expire_anchors(&tx, now).await?;
-        let current = get(&tx, expected.id.to_vec()).await?;
-        if current.phase == next
-            && (current == *expected || expected.version.checked_add(1) == Some(current.version))
-        {
-            tx.commit().await?;
-            return Ok(current);
-        }
-        if current != *expected {
-            tx.commit().await?;
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let mut record = self
+            .get(expected.id, expected.caller, Side::Host)
+            .await?
+            .ok_or(Error::Denied)?;
+        // Activation may have waited behind publication and the writer. The
+        // reservation must still be live now, not just when verification began.
+        let now = clock();
+        let current = self.project(expected.id, &record, now).await?;
+        if current.realm != expected.realm || current.request != expected.request {
             return Err(Error::Conflict);
         }
-        let (phase, deadline) = match (current.phase, next) {
-            (Reserved, Preparing) => ("preparing", current.deadline),
-            (Preparing, Active) => ("active", current.request.expires_at_ms),
-            (Reserved | Preparing | Active, Withdrawn) => ("withdrawn", now),
-            _ => return Err(Error::Conflict),
-        };
-        // Revoking permission to spend blocks a new charge, not an already accepted
-        // obligation. Withdrawal remains possible regardless of the allowance.
-        if next != Withdrawn {
-            let allowance = current.request.allowance;
-            let policy = policy(&tx, allowance, now).await?;
-            let used = sqlite::anchor_capacity(&tx, allowance.to_vec()).await?;
-            if current.request.expires_at_ms > policy.expires_at_ms
-                || used.slots > i64::from(policy.slots)
-                || used.bytes as u64 > policy.capacity.bytes
-                || used.objects > i64::from(policy.capacity.objects)
-                || used.concurrent > i64::from(policy.capacity.concurrent)
+        match change {
+            Transition::Bind(member)
+                if matches!(current.phase, Phase::Reserved | Phase::Active) =>
             {
-                return Err(Error::Capacity);
+                if record.member == Some(member) {
+                    return Ok(current);
+                }
+                if record.member.is_some() || current != *expected {
+                    return Err(Error::Conflict);
+                }
+                record.member = Some(member);
             }
+            Transition::Activate if record.member.is_some() => {
+                if current.phase == Phase::Active
+                    && (current == *expected
+                        || (expected.phase == Phase::Reserved && expected.version == 2))
+                {
+                    return Ok(current);
+                }
+                if current.phase != Phase::Reserved || current != *expected {
+                    return Err(Error::Conflict);
+                }
+                record.status = Status::Active;
+            }
+            Transition::Withdraw => {
+                if current.phase == Phase::Withdrawn {
+                    return Ok(current);
+                }
+                if current.phase == Phase::Expired || current != *expected {
+                    return Err(Error::Conflict);
+                }
+                record.status = Status::Ended;
+                record.extra.insert("withdrawnAtMs".into(), now.into());
+            }
+            _ => return Err(Error::Conflict),
         }
-        let moved = sqlite::transition_anchor(
-            &tx,
-            phase.to_owned(),
-            deadline,
-            current.id.to_vec(),
-            current.version,
-        )
-        .await?;
-        assert_eq!(
-            moved.rows_affected, 1,
-            "single writer owns the checked version"
-        );
-        let row = get(&tx, current.id.to_vec()).await?;
-        tx.commit().await?;
-        self.changes.send_replace(());
-        Ok(row)
+        let next = self.project(expected.id, &record, now).await?;
+        self.put_locked(expected.id, &record).await?;
+        Ok(next)
     }
+}
+
+enum Transition {
+    Bind(GroupKey),
+    Activate,
+    Withdraw,
 }

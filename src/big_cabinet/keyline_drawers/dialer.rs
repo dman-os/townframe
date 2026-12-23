@@ -86,6 +86,33 @@ struct Forgotten {
     until: Timestamp,
 }
 
+/// Single-consumer mailbox. A reason has one owner, and intermediate replacements
+/// can be coalesced even while the follower is blocked on a listing read.
+#[derive(Default)]
+pub(super) struct Updates {
+    pending: std::sync::Mutex<BTreeMap<String, Option<Demand>>>,
+    pub wake: tokio::sync::Notify,
+}
+
+impl Updates {
+    pub fn replace(&self, reason: String, demand: Option<Demand>) {
+        assert!(demand.as_ref().is_none_or(|d| d.id == reason));
+        self.pending.lock().unwrap().insert(reason, demand);
+        self.wake.notify_one();
+    }
+
+    pub fn drain(&self, dialer: &mut Dialer, now: Timestamp) {
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        for (id, demand) in pending {
+            if let Some(demand) = demand {
+                dialer.upsert(id, demand, now);
+            } else {
+                dialer.remove(id, now);
+            }
+        }
+    }
+}
+
 /// The sans-IO Dialer: reconcile demand facts, flush due attempts, report their outcomes.
 pub(super) struct Dialer {
     policy: DialerPolicy,
@@ -93,6 +120,7 @@ pub(super) struct Dialer {
     /// Failure counts and still-held backoff windows of withdrawn demands, so removing and
     /// re-adding the same reason cannot defeat backoff (ADR 083 §2).
     forgotten: BTreeMap<String, Forgotten>,
+    snapshots: std::collections::BTreeSet<String>,
     next_incarnation: u64,
 }
 
@@ -102,93 +130,98 @@ impl Dialer {
             policy,
             entries: BTreeMap::new(),
             forgotten: BTreeMap::new(),
+            snapshots: Default::default(),
             next_incarnation: 0,
         }
     }
 
-    /// Replace the active demand set with `demands`. An unchanged demand keeps its attempt state
-    /// and failure history; a changed local principal or contact is a new incarnation whose late
-    /// outcomes are ignored. Expiry alone only narrows the same demand.
+    /// Replace only the snapshot owner's reasons. Keyed publishers use Updates.
     pub(super) fn reconcile(&mut self, demands: Vec<Demand>, now: Timestamp) {
-        let mut incoming = BTreeMap::new();
+        let mut previous = std::mem::take(&mut self.snapshots);
         for demand in demands {
-            let previous = incoming.insert(demand.id.clone(), demand);
-            assert!(
-                previous.is_none(),
-                "demand IDs are stable and unique per owner"
-            );
+            let id = demand.id.clone();
+            assert!(self.snapshots.insert(id.clone()));
+            previous.remove(&id);
+            self.upsert(id, demand, now);
         }
-        let removed: Vec<String> = self
-            .entries
-            .keys()
-            .filter(|id| !incoming.contains_key(*id))
-            .cloned()
-            .collect();
-        for id in removed {
-            let entry = self
-                .entries
-                .remove(&id)
-                .expect("the entry key came from it");
-            if entry.failures > 0 {
-                let until = match entry.state {
-                    State::Waiting { until } => until,
-                    State::Ready | State::Dialing => now,
-                };
-                self.forgotten.insert(
-                    id,
-                    Forgotten {
-                        failures: entry.failures,
-                        until,
-                    },
-                );
-            } else {
-                self.forgotten.remove(&id);
-            }
+        for id in previous {
+            self.remove(id, now);
         }
-        for (id, demand) in incoming {
-            if let Some(entry) = self.entries.get_mut(&id) {
-                let replaced =
-                    entry.demand.local != demand.local || entry.demand.contact != demand.contact;
-                entry.demand = demand;
-                if replaced {
-                    self.next_incarnation += 1;
-                    entry.incarnation = self.next_incarnation;
-                    entry.state = State::Ready;
-                    entry.failures = 0;
-                }
-                continue;
-            }
-            self.next_incarnation += 1;
-            let (failures, state) = match self.forgotten.remove(&id) {
-                Some(forgotten) => {
-                    let state = if forgotten.until > now {
-                        State::Waiting {
-                            until: forgotten.until,
-                        }
-                    } else {
-                        State::Ready
-                    };
-                    (forgotten.failures, state)
-                }
-                None => (0, State::Ready),
+    }
+
+    fn remove(&mut self, id: String, now: Timestamp) {
+        let Some(entry) = self.entries.remove(&id) else {
+            return;
+        };
+        if entry.failures > 0 {
+            let until = match entry.state {
+                State::Waiting { until } => until,
+                State::Ready | State::Dialing => now,
             };
-            self.entries.insert(
+            self.forgotten.insert(
                 id,
-                Entry {
-                    demand,
-                    incarnation: self.next_incarnation,
-                    state,
-                    failures,
+                Forgotten {
+                    failures: entry.failures,
+                    until,
                 },
             );
+        } else {
+            self.forgotten.remove(&id);
         }
+    }
+    fn upsert(&mut self, id: String, demand: Demand, now: Timestamp) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            let replaced =
+                entry.demand.local != demand.local || entry.demand.contact != demand.contact;
+            entry.demand = demand;
+            if replaced {
+                self.next_incarnation += 1;
+                entry.incarnation = self.next_incarnation;
+                entry.state = State::Ready;
+                entry.failures = 0;
+            }
+            return;
+        }
+        self.next_incarnation += 1;
+        let (failures, state) = match self.forgotten.remove(&id) {
+            Some(forgotten) => {
+                let state = if forgotten.until > now {
+                    State::Waiting {
+                        until: forgotten.until,
+                    }
+                } else {
+                    State::Ready
+                };
+                (forgotten.failures, state)
+            }
+            None => (0, State::Ready),
+        };
+        self.entries.insert(
+            id,
+            Entry {
+                demand,
+                incarnation: self.next_incarnation,
+                state,
+                failures,
+            },
+        );
     }
 
     /// Emit the attempts due at `now` and move them to dialing. An unchanged plan emits nothing
     /// until a dial completes or its backoff is due.
-    pub(super) fn flush(&mut self, now: Timestamp) -> Vec<DialAttempt> {
+    #[cfg(test)]
+    fn flush(&mut self, now: Timestamp) -> Vec<DialAttempt> {
+        self.flush_up_to(now, usize::MAX)
+    }
+
+    /// Leave excess reasons ready. The next completion releases a slot and
+    /// wakes the driver, which then applies the latest contacts, not stale ones.
+    pub(super) fn flush_up_to(&mut self, now: Timestamp, slots: usize) -> Vec<DialAttempt> {
         let mut attempts = Vec::new();
         for entry in self.entries.values_mut() {
+            if attempts.len() == slots {
+                break;
+            }
             if entry
                 .demand
                 .expires_at
@@ -317,6 +350,36 @@ mod tests {
             initial_backoff: Duration::from_millis(100),
             max_backoff: Duration::from_millis(1000),
         }
+    }
+
+    #[test]
+    fn a_full_attempt_window_leaves_the_rest_ready() {
+        let mut dialer = Dialer::new(DialerPolicy::default());
+        dialer.reconcile(vec![demand("first", 1), demand("second", 2)], ts(0));
+        let first = dialer.flush_up_to(ts(0), 1);
+        assert_eq!(first.len(), 1);
+        assert!(dialer.flush_up_to(ts(0), 0).is_empty());
+        let second = dialer.flush_up_to(ts(0), 1);
+        assert_eq!(second.len(), 1);
+        assert_ne!(first[0].id, second[0].id);
+    }
+
+    #[test]
+    fn scoped_updates_do_not_erase_another_owners_reasons() {
+        let now = ts(1000);
+        let mut dialer = Dialer::new(DialerPolicy::default());
+        let changes = Updates::default();
+        changes.replace("host".into(), Some(demand("host", 1)));
+        changes.replace("host".into(), Some(demand("host", 2)));
+        changes.drain(&mut dialer, now);
+        dialer.reconcile(vec![demand("invite", 2)], now);
+        let attempts = dialer.flush(now);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].contact, demand("host", 2).contact);
+        changes.replace("host".into(), None);
+        changes.drain(&mut dialer, now);
+        assert!(!dialer.complete("host", attempts[0].incarnation, now, true));
+        assert!(dialer.complete("invite", attempts[1].incarnation, now, true));
     }
 
     #[test]

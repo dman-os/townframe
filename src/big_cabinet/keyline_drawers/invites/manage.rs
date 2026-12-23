@@ -5,6 +5,13 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use automerge::ChangeHash;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::anchoring::Did;
+use big_cabinet_core::anchoring::Identity;
+use big_cabinet_core::anchoring::IdentityMethod;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -26,28 +33,29 @@ use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::profile::Profile;
-use big_hive::MembershipBatch;
-use big_hive::NewDoc;
+use big_hive::Plan;
 use big_hive::Principal;
+use big_hive::coordinator::PlanError;
+use big_hive::document::Rejected;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::InviteHostError;
-use super::doc_ops::commit_admission_edit;
 use super::doc_ops::edit_hydrated;
 use super::doc_ops::read_all_datums;
 use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
-use super::doc_ops::stage_datum;
 use super::doc_ops::write_datum;
 use super::usher::DiscoveredBid;
 use crate::hive::Founding;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::members::Change;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
+use crate::keyline_drawers::signed;
 
 fn decode_admitted_bid(
     bid: &InviteBid,
@@ -73,34 +81,138 @@ fn admission_slot(invite_drawer: DrawerId, invite_realm: DrawerId) -> String {
 
 async fn commit_admission(
     open: &OpenDrawer,
-    batch: MembershipBatch,
-    founding: Option<NewDoc<'_>>,
+    role: KnownInviteGrantRole,
     heads: Vec<ChangeHash>,
     expires_at: Option<Timestamp>,
+    mut admission: InviteAdmission,
+) -> Result<(), HostError> {
+    let device = open.acting().device;
+    let steward = open.acting().steward;
+    let who = Identifier::from_bytes(admission.offered_group.0).expect("validated bid proxy");
+    let (mut batch, role) = open.prepare_grant(who, role).await?;
+    // Found the placeholder ourselves, never grant Edit over a bidder-supplied ID.
+    // The drawer root, curator attestation and direct grant make it reachable
+    // immediately and editable even while the admitting manager is offline.
+    let reservation = open.hive().reserve_doc();
+    let profile = crate::hive::doc_id(reservation.id());
+    let details = Profile {
+        display_name: admission.display_name.clone(),
+        extra: Default::default(),
+    };
+    let mut values = vec![(
+        DatumKey::from_text(Profile::ID, "main").unwrap(),
+        serde_json::to_value(details).unwrap(),
+    )];
+    if let Some(did) = &admission.did_claim {
+        let identity = Identity {
+            method: IdentityMethod::Did(Did {
+                did: did.clone(),
+                proof: None,
+                extra: Default::default(),
+            }),
+            also_known_as: Vec::new(),
+            extra: Default::default(),
+        };
+        values.push((
+            DatumKey::from_text(Identity::ID, "main").unwrap(),
+            serde_json::to_value(identity).unwrap(),
+        ));
+    }
+    let history = signed::stage(open.hive(), device, &profile, values)
+        .await
+        .map_err(InviteHostError::Failed)?;
+    let drawer =
+        Identifier::from_bytes(open.reference().drawer.node().0).expect("valid drawer key");
+    let founding = Founding::new()
+        .rooted(vec![(Principal::Id(drawer), Power::Edit)])
+        .with_history(history)
+        .reserved(&reservation);
+    let mut plan = Plan::<_, InviteHostError>::new(open.hive());
+    let document = plan
+        .found(steward, founding.into_new_doc())
+        .map_err(|e| InviteHostError::Failed(format!("profile founding: {e}")))?;
+    batch
+        .add(who, document, Power::Edit)
+        .add(drawer, document, Power::Relay);
+    admission.profile_doc = Some(profile.clone());
+    let reference = |tag| {
+        DatumReference::new(
+            ReferenceDocId::Concrete(profile.clone()),
+            DatumKey::from_text(tag, "main").unwrap(),
+        )
+    };
+    open.record_change(
+        &mut plan,
+        who,
+        Change::Admission {
+            role,
+            profile: reference(Profile::ID),
+            identity: admission
+                .did_claim
+                .as_ref()
+                .map(|_| reference(Identity::ID)),
+        },
+    )
+    .await?;
+    plan.memberships(steward, batch);
+    if let Some(expiry) = expires_at {
+        // Proof import, signing and the plan itself may run past the deadline.
+        // Check again inside the commit transaction, rolling back every write.
+        plan.with_rows(move |_| {
+            Box::pin(async move {
+                if Timestamp::now() >= expiry {
+                    Err(InviteHostError::Expired)
+                } else {
+                    Ok(())
+                }
+            })
+        });
+    }
+    commit_decision(open, plan, steward, heads, admission).await
+}
+
+/// A rejection racing an admission must not erase the only manager record
+/// naming the direct placeholder grant that removal will have to revoke.
+async fn commit_decision(
+    open: &OpenDrawer,
+    mut plan: Plan<sqlite_rs::Database, InviteHostError>,
+    writer: keyhive_core::principal::individual::id::IndividualId,
+    heads: Vec<ChangeHash>,
     mut admission: InviteAdmission,
 ) -> Result<(), HostError> {
     let slot = admission_slot(
         DrawerId::new(admission.invite_drawer),
         DrawerId::new(admission.invite_realm),
     );
-    commit_admission_edit(
+    admission.decided_at = Some(Timestamp::now());
+    let decision = (
+        DatumKey::from_text(InviteAdmission::ID, &slot).unwrap(),
+        serde_json::to_value(admission).unwrap(),
+    );
+    let (handle, edit) = signed::prepare_as(
         open.hive(),
+        open.acting().device,
+        writer,
         open.manager_meta_doc(),
-        open.acting().steward,
-        batch,
-        founding,
-        heads,
-        move |tx| {
-            // Proof import and document preparation can take time after the snapshot read.
-            let now = Timestamp::now();
-            if expires_at.is_some_and(|expiry| now >= expiry) {
-                return Err(InviteHostError::Expired);
-            }
-            admission.decided_at = Some(now);
-            write_datum(tx, &slot, &admission).map_err(InviteHostError::Failed)
-        },
+        vec![decision],
     )
     .await
+    .map_err(InviteHostError::Failed)?
+    .ok_or(InviteHostError::DuplicateBid)?;
+    // Compare with the original review snapshot, not the later signing snapshot.
+    plan.edit(&handle, writer, edit.if_heads(heads));
+    match open.hive().write_docs(plan).await {
+        Ok(_) => Ok(()),
+        Err(PlanError::Rows(error)) => Err(error.into()),
+        Err(PlanError::Refused {
+            why: Rejected::HeadsMoved { .. },
+            ..
+        }) => Err(InviteHostError::Failed(
+            "invite state changed; refresh invites and retry admission".into(),
+        )
+        .into()),
+        Err(error) => Err(InviteHostError::Failed(format!("admission plan: {error:?}")).into()),
+    }
 }
 
 impl KeylineDrawers {
@@ -349,49 +461,16 @@ impl KeylineDrawers {
                     record.grant_role.as_str()
                 ))
             })?;
-        let (role, power) = match role {
-            KnownInviteGrantRole::MemberRead => (RoleKind::Members, Power::Read),
-            KnownInviteGrantRole::MemberEdit => (RoleKind::Members, Power::Edit),
-            KnownInviteGrantRole::Curator => (RoleKind::Curators, Power::Edit),
-            KnownInviteGrantRole::MemberManager => (RoleKind::MemberManagers, Power::Admin),
-        };
-        let mut batch = open.prepare_grant(group_id, role, power).await?;
-
-        // Provisional placeholder profile (ADR 086 §4, ADR 085 §7): an ordinary drawer-owned
-        // document rooted in the Drawer node, attested by this curator, with Edit for the offered
-        // realm proxy. Rooting it in the Drawer makes it reachable with the admission; granting
-        // the proxy Edit lets the participant maintain it while no manager is online.
-        let profile_reservation = self.hive().reserve_doc();
-        let profile_doc = crate::hive::doc_id(profile_reservation.id());
-        let profile_document = profile_reservation.id();
-        let profile = Profile {
-            display_name: bid.display_name.clone(),
-            did_claim: bid.did_claim.clone(),
-            extra: Default::default(),
-        };
-        let profile_history = stage_datum("main", &profile).map_err(InviteHostError::Failed)?;
-        let drawer_node = Identifier::from_bytes(open.reference().drawer.node().0)
-            .expect("a drawer key is a valid key");
-        batch.add(group_id, profile_document, Power::Edit).add(
-            drawer_node,
-            profile_document,
-            Power::Relay,
-        );
-        let founding = Founding::new()
-            .rooted(vec![(Principal::Id(drawer_node), Power::Edit)])
-            .with_history(profile_history)
-            .reserved(&profile_reservation);
-
         let admission = InviteAdmission {
             invite_drawer: invite_drawer.node(),
             invite_realm: bid_realm_ref.drawer.node(),
             invite_realm_descriptor: bid_realm_ref.descriptor,
             bid_doc,
             offered_group: bid.offered_group,
-            profile_doc: Some(profile_doc),
+            profile_doc: None,
             device_card: bid.device_card,
             proof: bid.proof,
-            invitee_addresses: bid.invitee_addresses.clone(),
+            invitee_addresses: bid.invitee_addresses,
             display_name: bid.display_name,
             did_claim: bid.did_claim,
             status: InviteAdmissionStatus::Admitted,
@@ -399,15 +478,7 @@ impl KeylineDrawers {
             decided_at: None,
             extra: Default::default(),
         };
-        commit_admission(
-            open,
-            batch,
-            Some(founding.into_new_doc()),
-            heads,
-            record.expires_at,
-            admission,
-        )
-        .await?;
+        commit_admission(open, role, heads, record.expires_at, admission).await?;
 
         // Delivery of the committed grant to the offered `D''` is an owed demand derived from the
         // admission record and grant, retried by the follow Dialer while authorized and unexpired
@@ -424,11 +495,12 @@ impl KeylineDrawers {
     ) -> Result<(), HostError> {
         let record = self.load_record(open, invite_drawer).await?;
         let slot = admission_slot(invite_drawer, invite_realm);
-        if let Some(Some(existing)) = read_hydrated(self.hive(), open.manager_meta_doc(), {
-            let slot = slot.clone();
-            move |doc| read_datum::<InviteAdmission>(doc, &slot)
+        let (existing, heads) = read_hydrated(self.hive(), open.manager_meta_doc(), move |doc| {
+            Ok((read_datum::<InviteAdmission>(doc, &slot)?, doc.get_heads()))
         })
         .await?
+        .ok_or(InviteHostError::NotFound(invite_drawer))?;
+        if let Some(existing) = existing
             && matches!(
                 existing.status.known(),
                 Some(KnownInviteAdmissionStatus::Admitted | KnownInviteAdmissionStatus::Rejected)
@@ -465,14 +537,15 @@ impl KeylineDrawers {
             did_claim: bid.did_claim,
             status: InviteAdmissionStatus::Rejected,
             decided_by: Some(open.acting().group),
-            decided_at: Some(Timestamp::now()),
+            decided_at: None,
             extra: Default::default(),
         };
-        edit_hydrated(
-            self.hive(),
-            open.manager_meta_doc(),
+        commit_decision(
+            open,
+            Plan::new(self.hive()),
             open.acting().device,
-            move |tx| write_datum(tx, &slot, &admission),
+            heads,
+            admission,
         )
         .await
     }
@@ -555,6 +628,26 @@ mod tests {
     use crate::keyline_drawers::found::found_drawer;
     use crate::keyline_drawers::test_hive::people;
 
+    fn admission(drawer: &DrawerRef, manager: Realm, bid: Realm) -> InviteAdmission {
+        InviteAdmission {
+            invite_drawer: drawer.drawer.node(),
+            invite_realm: bid.group,
+            invite_realm_descriptor: drawer.descriptor.clone(),
+            bid_doc: drawer.descriptor.clone(),
+            offered_group: bid.group,
+            profile_doc: None,
+            device_card: String::new(),
+            proof: Vec::new(),
+            invitee_addresses: Vec::new(),
+            display_name: Some("Alice".into()),
+            did_claim: Some("did:plc:alice".into()),
+            status: InviteAdmissionStatus::Admitted,
+            decided_by: Some(manager.group),
+            decided_at: None,
+            extra: Default::default(),
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
         let (hive, persons) = people(4).await;
@@ -582,23 +675,7 @@ mod tests {
         let as_manager = OpenDrawer::open(&hive, manager, founded.reference.clone())
             .await
             .unwrap();
-        let make_admission = |bid: Realm| InviteAdmission {
-            invite_drawer: owner.drawer.node(),
-            invite_realm: bid.group,
-            invite_realm_descriptor: founded.reference.descriptor.clone(),
-            bid_doc: founded.reference.descriptor.clone(),
-            offered_group: bid.group,
-            profile_doc: None,
-            device_card: String::new(),
-            proof: Vec::new(),
-            invitee_addresses: Vec::new(),
-            display_name: None,
-            did_claim: None,
-            status: InviteAdmissionStatus::Admitted,
-            decided_by: Some(manager.group),
-            decided_at: None,
-            extra: Default::default(),
-        };
+        let make_admission = |bid| admission(&founded.reference, manager, bid);
         let first = make_admission(persons[2].invitee(&hive, owner.drawer).await);
         let second = make_admission(persons[3].invitee(&hive, owner.drawer).await);
         let first_group = Identifier::from_bytes(first.offered_group.0).unwrap();
@@ -611,26 +688,32 @@ mod tests {
             .unwrap()
             .unwrap();
         let members = Identifier::from_bytes(open.role_node(RoleKind::Members).unwrap().0).unwrap();
-        let first_batch = as_manager
-            .prepare_grant(first_group, RoleKind::Members, Power::Read)
-            .await
-            .unwrap();
-        let second_batch = as_manager
-            .prepare_grant(second_group, RoleKind::Members, Power::Read)
-            .await
-            .unwrap();
-        commit_admission(
-            &as_manager,
-            first_batch,
-            None,
-            heads.clone(),
-            None,
-            first.clone(),
-        )
-        .await
-        .unwrap();
+        let role = KnownInviteGrantRole::MemberRead;
+        // An expiry discovered at commit rolls back even the freshly founded
+        // placeholder, the public entry and the membership certificate.
         assert!(matches!(
-            commit_admission(&as_manager, second_batch, None, heads, None, second).await,
+            commit_admission(
+                &as_manager,
+                role,
+                heads.clone(),
+                Some(Timestamp::now()),
+                second.clone()
+            )
+            .await,
+            Err(HostError::Invite(InviteHostError::Expired))
+        ));
+        assert_eq!(hive.agent_access_on(second_group, members).await, None);
+        commit_admission(&as_manager, role, heads.clone(), None, first.clone())
+            .await
+            .unwrap();
+        let mut rejected = first.clone();
+        rejected.status = InviteAdmissionStatus::Rejected;
+        assert!(matches!(
+            commit_decision(&as_manager, Plan::new(&hive), manager.device, heads.clone(), rejected).await,
+            Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
+        ));
+        assert!(matches!(
+            commit_admission(&as_manager, role, heads, None, second).await,
             Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
         ));
         let mut recorded = read_hydrated(&hive, open.manager_meta_doc(), |doc| {
@@ -642,12 +725,75 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         let (_, mut decision) = recorded.pop().unwrap();
         assert!(decision.decided_at.take().is_some());
+        let profile = decision.profile_doc.take().unwrap();
         assert_eq!(decision, first);
         assert_eq!(
             hive.agent_access_on(first_group, members).await,
             Some(Power::Read)
         );
         assert_eq!(hive.agent_access_on(second_group, members).await, None);
+        let entries = read_hydrated(&hive, &open.descriptor().member_list, |doc| {
+            read_all_datums::<big_cabinet_core::anchoring::DrawerMember>(doc)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let (_, seat) = entries
+            .iter()
+            .find(|(slot, _)| slot == &first.offered_group.to_string())
+            .unwrap();
+        let seat = serde_json::to_value(seat).unwrap();
+        assert_eq!(seat["role"], "memberRead");
+        assert_eq!(
+            seat["profile"],
+            format!("dtxt:datum:{profile}/org.example.daybook.profile/main")
+        );
+        assert_eq!(
+            seat["identity"],
+            format!("dtxt:datum:{profile}/org.example.daybook.identity/main")
+        );
+        let identity = read_hydrated(&hive, &profile, |doc| read_datum::<Identity>(doc, "main"))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(identity.method, IdentityMethod::Did(did) if did.did == "did:plc:alice"));
+        assert!(
+            !entries
+                .iter()
+                .any(|(slot, _)| slot == &GroupKey(second_group.to_bytes()).to_string())
+        );
+        let profile_id = Identifier::from(crate::hive::document_id(&profile).unwrap());
+        assert_eq!(
+            hive.agent_access_on(first_group, profile_id).await,
+            Some(Power::Edit)
+        );
+        as_manager.remove_member(first_group).await.unwrap();
+        assert_eq!(hive.agent_access_on(first_group, profile_id).await, None);
+        let removed = read_hydrated(&hive, &open.descriptor().member_list, move |doc| {
+            read_datum::<big_cabinet_core::anchoring::DrawerMember>(
+                doc,
+                &first.offered_group.to_string(),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert!(removed.removed_at.is_some());
+        assert_eq!(
+            serde_json::to_value(removed).unwrap()["profile"],
+            seat["profile"]
+        );
+        as_manager
+            .add_member(
+                first_group,
+                big_cabinet_core::drawer::views::MemberLevel::Read,
+            )
+            .await
+            .unwrap();
+        as_manager.remove_member(first_group).await.unwrap();
+        assert_eq!(hive.agent_access_on(first_group, profile_id).await, None);
         drop((open, as_manager));
         hive.shutdown().await;
     }

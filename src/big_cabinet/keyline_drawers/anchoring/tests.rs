@@ -1,22 +1,52 @@
-use super::*;
-use crate::keyline_drawers::listing::sqlite;
+use super::Error;
+use super::Phase;
+use super::Store;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::test_hive;
+use crate::keyline_drawers::test_hive::TestNode;
 use big_cabinet_core::DocId;
+use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::RequestAnchoring;
+use big_cabinet_core::anchoring::Side;
+use big_cabinet_core::anchoring::Status;
+use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerRef;
-use sqlite_rs::SqliteRuntime;
+use jiff::Timestamp;
+use keyhive_crypto::identifier::Identifier;
+use std::sync::Arc;
+
+async fn open(node: &TestNode) -> Arc<KeylineDrawers> {
+    Arc::new(
+        KeylineDrawers::open(
+            &node.hive,
+            node.db.clone(),
+            test_hive::index(&node.db).await,
+            Arc::clone(&node.secrets),
+            test_hive::NODE,
+            Arc::new(NoopInviteNetwork),
+        )
+        .await
+        .unwrap(),
+    )
+}
 
 fn request(byte: u8) -> RequestAnchoring {
+    let key = |seed| {
+        ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+            .verifying_key()
+            .to_bytes()
+    };
     RequestAnchoring {
-        allowance: [byte; 16],
-        request: [8; 16],
+        request: [byte; 16],
         reference: DrawerRef {
-            drawer: GroupKey([12; 32]).into(),
-            descriptor: DocId::new([13; 32]),
+            drawer: GroupKey(key(12)).into(),
+            descriptor: DocId::new(key(13)),
         },
-        introducer: [24; 32],
-        expires_at_ms: 100,
+        introducer: key(24),
+        expires_at_ms: 600_000,
         limits: Limits {
             bytes: 1024,
             objects: 8,
@@ -24,168 +54,610 @@ fn request(byte: u8) -> RequestAnchoring {
         },
     }
 }
-fn allowance(byte: u8) -> Allowance {
-    Allowance {
-        principal: [byte; 32],
-        id: [byte; 16],
-        capacity: request(byte).limits,
-        slots: 1,
-        expires_at_ms: 200,
-        reservation_ms: 10,
-        enabled: true,
-    }
+
+// Stop at the durable boundary between accepting the offer and granting the seat.
+async fn offered(
+    drawers: &Arc<KeylineDrawers>,
+    reference: &DrawerRef,
+) -> (Store, [u8; 16], Anchorship) {
+    let store = Store::for_drawers(drawers);
+    let now = Timestamp::now().as_millisecond();
+    let realm = drawers.realm(reference.drawer).await.unwrap();
+    let req = RequestAnchoring {
+        reference: reference.clone(),
+        introducer: realm.device.to_bytes(),
+        expires_at_ms: now + 600_000,
+        ..request(1)
+    };
+    let id = req.request;
+    let row = store.reserve([1; 32], &req, now).await.unwrap();
+    let mut hosting = super::Hosting::new(Arc::clone(drawers));
+    let offer = hosting.offer(&row, now).await.unwrap();
+    let bound = store.bind(&row, offer.group, now).await.unwrap();
+    let host = offer.card.id().to_bytes();
+    store
+        .request(&offer.card, DnodeAddress::iroh("host").unwrap(), req)
+        .await
+        .unwrap();
+    let read = async || store.get(id, host, Side::Requester).await.unwrap().unwrap();
+    let pending = read().await;
+    assert!(matches!(
+        store
+            .advance(id, &pending, Status::Requested, Some((&offer, now - 1)))
+            .await,
+        Err(Error::Standing)
+    ));
+    assert_eq!(read().await, pending);
+    store
+        .advance(
+            id,
+            &pending,
+            Status::Requested,
+            Some((&offer, bound.deadline)),
+        )
+        .await
+        .unwrap();
+    let saved = read().await;
+    let deadline = saved.extra["reservationDeadline"]
+        .as_str()
+        .unwrap()
+        .parse::<Timestamp>()
+        .unwrap();
+    assert_eq!(deadline.as_millisecond(), bound.deadline);
+    assert!(deadline < saved.expires_at);
+    (store, id, saved)
 }
 
-#[tokio::test]
-async fn requester_records_the_exact_intent_before_transmission() {
-    let runtime = SqliteRuntime::new(Default::default());
-    let db = runtime.ephemeral(sqlite::MIGRATIONS).unwrap();
-    let intent = Intent {
-        host: [5; 32],
-        contact: "dial target".into(),
-        request: request(1),
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_after_publication_before_activation_reuses_the_document_without_completion() {
+    use crate::keyline_drawers::listing::sqlite;
+    use crate::keyline_drawers::members::OpenDrawer;
+    use crate::keyline_drawers::realm::realm_of;
+
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let reference = drawers.default_drawer().await.unwrap();
+    let (store, id, record) = offered(&drawers, &reference).await;
+    let now = || Timestamp::now().as_millisecond();
+    store
+        .place_request(id, &record, vec![DnodeAddress::iroh("host").unwrap()])
+        .await
+        .unwrap();
+    let reserved = store.status([1; 32], id, now()).await.unwrap();
+    let root = reference.drawer.node().0;
+    let slot = sqlite::anchor_realm(&node.db, root.to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    let realm = realm_of(
+        &root,
+        &slot.proxy.unwrap(),
+        &slot.steward.unwrap(),
+        &slot.device.unwrap(),
+    );
+    let drawer = OpenDrawer::open(&node.hive, realm, reference)
+        .await
+        .unwrap();
+    // Stop exactly between the public founding plan and the private activation
+    // edit. Neither the grant nor the publication alone is an acceptance.
+    let routes = vec!["dnode:iroh:host".to_string()];
+    let published = super::discovery::announce_hosted(
+        &drawer,
+        None,
+        routes.clone(),
+        record.expires_at,
+        reserved.realm,
+    )
+    .await
+    .unwrap();
+    drop((drawer, store, drawers));
+
+    let drawers = open(&node).await;
+    let store = Store::for_drawers(&drawers);
+    let replay = store.live(now()).await.unwrap();
+    assert_eq!(replay, [reserved]);
+    assert_eq!(replay[0].phase, Phase::Reserved);
+    let mut hosting = super::Hosting::new(drawers);
+    assert_eq!(
+        hosting
+            .reconcile(
+                &replay[0],
+                &routes,
+                now(),
+                record.expires_at.as_millisecond()
+            )
+            .await
+            .unwrap(),
+        Some(published)
+    );
+    let active = store.live(now()).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].phase, Phase::Active);
+    assert_eq!(active[0].realm, replay[0].realm);
+    drop((hosting, store));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one() {
+    use keyline::power::Power;
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let reference = drawers.default_drawer().await.unwrap();
+    let (store, id, offered) = offered(&drawers, &reference).await;
+    let proxy = Identifier::from_bytes(offered.member.unwrap().0).unwrap();
+    let root = Identifier::from_bytes(reference.drawer.node().0).unwrap();
+    let place = async |record: &Anchorship| {
+        store
+            .place_request(id, record, vec![DnodeAddress::iroh("host").unwrap()])
+            .await
     };
-    Store::new(db.clone()).remember(&intent).await.unwrap();
-    let store = Store::new(db);
-    store.remember(&intent).await.unwrap();
-    let mut changed = intent.clone();
-    changed.request.limits.bytes += 1;
+    // The agreement term is still live. Simulate recovery from a lapsed
+    // reservation or a legacy binding with no usable reservation deadline.
+    let mut stale = offered.clone();
+    for deadline in [Some("1970-01-01T00:00:00Z"), Some("invalid"), None] {
+        if let Some(deadline) = deadline {
+            stale
+                .extra
+                .insert("reservationDeadline".into(), deadline.into());
+        } else {
+            stale.extra.shift_remove("reservationDeadline");
+        }
+        store.put(id, stale.clone()).await.unwrap();
+        assert!(matches!(place(&stale).await, Err(Error::Standing)));
+        assert_eq!(node.hive.agent_access_on(proxy, root).await, None);
+    }
+    store.put(id, offered.clone()).await.unwrap();
+    place(&offered).await.unwrap();
+    assert_eq!(
+        node.hive.agent_access_on(proxy, root).await,
+        Some(Power::Relay)
+    );
+    drawers
+        .get(reference)
+        .await
+        .unwrap()
+        .remove_relay(proxy)
+        .await
+        .unwrap();
+    assert!(matches!(place(&offered).await, Err(Error::Standing)));
+    assert_eq!(node.hive.agent_access_on(proxy, root).await, None);
+    drop((store, drawers));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
+    use big_cabinet_core::drawer::views::MemberLevel;
+    use big_cabinet_core::invite::decode_b64url;
+    use keyhive_core::contact_card::ContactCard;
+
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let reference = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, &reference).await;
+    let routes = vec![DnodeAddress::iroh("host").unwrap()];
+    store
+        .place_request(id, &pending, routes.clone())
+        .await
+        .unwrap();
+    let bytes = decode_b64url(pending.device_card.as_deref().unwrap()).unwrap();
+    let device = ContactCard::from_bytes(&bytes).unwrap().id().into();
+    let drawer = drawers.get(reference).await.unwrap();
+    drawer.add_member(device, MemberLevel::Read).await.unwrap();
     assert!(matches!(
-        store.remember(&changed).await,
+        store.place_request(id, &pending, routes).await,
+        Err(Error::Standing)
+    ));
+    drop((drawer, store, drawers));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requester_accepts_withdrawal_after_activation_but_not_a_delayed_activation() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let reference = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, &reference).await;
+    let read = async || {
+        store
+            .get(id, pending.counterparty.0, Side::Requester)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    store
+        .advance(id, &pending, Status::Active, None)
+        .await
+        .unwrap();
+    let active = read().await;
+    store
+        .advance(id, &active, Status::Ended, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.advance(id, &pending, Status::Active, None).await,
         Err(Error::Conflict)
     ));
-    assert_eq!(store.intents().await.unwrap(), [intent]);
+    let ended = read().await;
+    assert_eq!(ended.status, Status::Ended);
+    assert_eq!(ended.member, pending.member);
+    drop((store, drawers));
+    node.hive.shutdown().await;
 }
 
-#[tokio::test]
-async fn retry_and_capacity_survive_reopen() {
-    let runtime = SqliteRuntime::new(Default::default());
-    let dir = tempfile::tempdir().unwrap();
-    let open = || {
-        Store::new(runtime.database(
-            dir.path().join("node.sqlite"),
-            sqlite::MIGRATIONS,
-            sqlite::MIGRATION_TABLE,
-        ))
-    };
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_owner_can_complete_with_a_standing_proxy_even_after_reservation_lapse() {
+    let (hive, _, drawers, owner) = crate::keyline_drawers::access::editor_fixture().await;
+    let (store, id, mut pending) = offered(&drawers, owner.reference()).await;
+    let proxy = Identifier::from_bytes(pending.member.unwrap().0).unwrap();
+    let routes = vec![DnodeAddress::iroh("host").unwrap()];
+    assert!(matches!(
+        store.place_request(id, &pending, routes.clone()).await,
+        Err(Error::Standing)
+    ));
+    owner.add_relay(proxy).await.unwrap();
+    store
+        .place_request(id, &pending, routes.clone())
+        .await
+        .unwrap();
+    pending
+        .extra
+        .insert("reservationDeadline".into(), "1970-01-01T00:00:00Z".into());
+    store.put(id, pending.clone()).await.unwrap();
+    let version = hive.certificate_version().await;
+    store
+        .place_request(id, &pending, routes.clone())
+        .await
+        .unwrap();
+    assert_eq!(hive.certificate_version().await, version);
+    // A binding saved before deadlines were recorded can also resume.
+    pending.extra.shift_remove("reservationDeadline");
+    store.put(id, pending.clone()).await.unwrap();
+    store.place_request(id, &pending, routes).await.unwrap();
+    store
+        .advance(id, &pending, Status::Active, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get(id, pending.counterparty.0, Side::Requester)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        Status::Active
+    );
+    drop((owner, store, drawers));
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
+    use big_hive::Reach;
+    use keyline::power::Power;
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let a = Store::for_drawers(&drawers);
+    let b = Store::for_drawers(&drawers);
+    let (first, second) = tokio::join!(a.document(), b.document());
+    let doc = first.unwrap();
+    assert_eq!(doc, second.unwrap());
+    assert!(a.records().await.unwrap().is_empty());
+    assert!(b.get([1; 16], [2; 32], Side::Host).await.unwrap().is_none());
+    assert!(drawers.realm_entries().await.unwrap().is_empty());
+    let devices = drawers.realms().invite_individuals().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|entry| !entry.served));
+    let subject = Identifier::from(crate::hive::document_id(&doc).unwrap());
+    let grants = node.hive.delegations_about(&[subject]).await;
+    let root = grants[&subject]
+        .iter()
+        .find(|edge| edge.issuer == subject && edge.conveys == Some(Power::Edit))
+        .unwrap()
+        .audience;
+    assert!(grants[&subject].iter().all(|edge| edge.audience == root));
+    assert!(
+        grants[&subject]
+            .iter()
+            .any(|edge| edge.power == Power::Relay)
+    );
+    let drawer = GroupKey(root.to_bytes()).into();
+    let descriptor = crate::keyline_drawers::found::descriptor_by_edge(&node.hive, drawer)
+        .await
+        .unwrap();
+    let descriptor = Identifier::from(crate::hive::document_id(&descriptor).unwrap());
+    let members = node
+        .hive
+        .members_of(&[subject, descriptor], Reach::Flattened)
+        .await;
+    for resource in [subject, descriptor] {
+        for local in &devices {
+            assert_eq!(
+                members[&resource].get(&Identifier::from(local.individual)),
+                Some(&Power::Edit)
+            );
+        }
+        for stranger in [node.people[0].steward, node.people[0].device] {
+            assert!(!members[&resource].contains_key(&Identifier::from(stranger)));
+        }
+    }
+    drawers
+        .realms()
+        .set_invite_individual_served(devices[0].individual, true)
+        .await
+        .unwrap();
+    drop((a, b, drawers));
+    let reopened = Store::for_drawers(&open(&node).await);
+    assert!(matches!(reopened.document().await, Err(Error::Standing)));
+    drop(reopened);
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let default = drawers.default_drawer().await.unwrap();
+    let store = Store::for_drawers(&drawers);
+    let req = request(1);
     let caller = [1; 32];
-    let store = open();
-    store.configure(allowance(1)).await.unwrap();
-    let a = request(1);
-    let b = RequestAnchoring {
-        request: [9; 16],
-        ..a.clone()
+    let (a, b) = tokio::join!(
+        store.reserve(caller, &req, 1),
+        store.reserve(caller, &req, 2)
+    );
+    let row = a.unwrap();
+    assert_eq!(row, b.unwrap());
+    assert_eq!(row.id, req.request);
+    assert_eq!(row.caller, caller);
+    let document = store.document().await.unwrap();
+    assert!(
+        !drawers
+            .listing()
+            .is_listed(default.drawer, &document)
+            .await
+            .unwrap()
+    );
+    let mut record = store
+        .get(row.id, caller, Side::Host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.status, Status::Requested);
+    assert!(record.member.is_none() && record.contact.is_none() && record.nodes.is_empty());
+    let key = Store::key(row.id, caller, Side::Host);
+    assert_eq!(Store::parse_key(&key), Some((row.id, caller, Side::Host)));
+    record.status = Status::Ended;
+    let decoy = drawers.create_owned(default.clone()).await.unwrap();
+    crate::keyline_drawers::signed::edit(
+        &node.hive,
+        drawers.realm(default.drawer).await.unwrap().device,
+        &decoy,
+        vec![(key, serde_json::to_value(&record).unwrap())],
+    )
+    .await
+    .unwrap();
+    record.side = Side::Requester;
+    store.put(row.id, record.clone()).await.unwrap();
+    drop(store);
+    drop(drawers);
+
+    let store = Store::for_drawers(&open(&node).await);
+    assert_eq!(store.document().await.unwrap(), document);
+    assert_eq!(
+        store.get(row.id, caller, Side::Requester).await.unwrap(),
+        Some(record)
+    );
+    assert_eq!(store.records().await.unwrap().len(), 2);
+    assert_eq!(store.reserve(caller, &req, 10).await.unwrap(), row);
+    let changed = RequestAnchoring {
+        introducer: [3; 32],
+        ..req
     };
-    let (one, two) = tokio::join!(store.reserve(caller, &a, 10), store.reserve(caller, &b, 10));
+    assert!(matches!(
+        store.reserve(caller, &changed, 11).await,
+        Err(Error::Conflict)
+    ));
+    let deadline = row.deadline;
+    assert!(deadline < row.request.expires_at_ms);
+    assert_eq!(
+        store
+            .reserve(caller, &row.request, deadline)
+            .await
+            .unwrap()
+            .phase,
+        Phase::Expired
+    );
+    assert!(matches!(
+        store.bind(&row, GroupKey([1; 32]), deadline).await,
+        Err(Error::Conflict)
+    ));
+    assert!(store.live(deadline).await.unwrap().is_empty());
+    drop(store);
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsigned_withdrawal_cannot_release_capacity_or_change_status() {
+    use crate::keyline_drawers::invites::doc_ops;
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let store = Store::for_drawers(&drawers);
+    let row = store.reserve([1; 32], &request(1), 1).await.unwrap();
+    let doc = store.document().await.unwrap();
+    let device = drawers.anchoring_configuration.get().unwrap().1;
+    let key = Store::key(row.id, row.caller, Side::Host);
+    let mut record = store
+        .get(row.id, row.caller, Side::Host)
+        .await
+        .unwrap()
+        .unwrap();
+    record.status = Status::Ended;
+    // A real Hive edit but no new datum signature. Neither point reads nor the
+    // capacity snapshot may take this value (or mistake rejection for absence).
+    doc_ops::edit_hydrated(&node.hive, &doc, device, move |tx| {
+        doc_ops::write_datum(tx, std::str::from_utf8(key.slot_bytes()).unwrap(), &record)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        store.status(row.caller, row.id, 2).await,
+        Err(Error::Host(_))
+    ));
+    assert!(matches!(
+        store.reserve([2; 32], &request(2), 3).await,
+        Err(Error::Host(_))
+    ));
+    drop((store, drawers));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_can_reuse_an_id_but_not_anothers_binding_or_authority() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let store = Store::for_drawers(&drawers);
+    let mut hosting = super::Hosting::new(drawers);
+    let req = request(1);
+    let one = store.reserve([1; 32], &req, 1).await.unwrap();
+    assert!(matches!(
+        store.status([2; 32], one.id, 1).await,
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.activate(&one, || 2).await,
+        Err(Error::Conflict)
+    ));
+    let two = store.reserve([2; 32], &req, 3).await.unwrap();
+    assert_eq!(one.realm, two.realm);
+    let proxy = hosting.offer(&one, 4).await.unwrap().group;
+    assert!(matches!(
+        store.bind(&one, GroupKey([5; 32]), 4).await,
+        Err(Error::Conflict)
+    ));
+    let bound = store.bind(&one, proxy, 4).await.unwrap();
+    assert_eq!(store.bind(&one, proxy, 5).await.unwrap(), bound);
+    assert!(matches!(
+        store.bind(&bound, GroupKey([5; 32]), 6).await,
+        Err(Error::Conflict)
+    ));
+    let active = store.activate(&bound, || 7).await.unwrap();
+    assert_eq!(store.activate(&bound, || 8).await.unwrap(), active);
+    assert_eq!(active.deadline, req.expires_at_ms);
+    assert!(matches!(
+        store.withdraw(&one, 9).await,
+        Err(Error::Conflict)
+    ));
+    let ended = store.withdraw(&active, 10).await.unwrap();
+    assert_eq!(ended.phase, Phase::Withdrawn);
+    assert_eq!(store.reserve(one.caller, &req, 11).await.unwrap(), ended);
+    assert!(matches!(
+        store.activate(&bound, || 12).await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(store.live(13).await.unwrap(), [two]);
+    let next = store.reserve(one.caller, &request(2), 14).await.unwrap();
+    let next = store.bind(&next, proxy, 15).await.unwrap();
+    let active = store.activate(&next, || 16).await.unwrap();
+    assert_eq!(store.status(one.caller, one.id, 17).await.unwrap(), ended);
+    assert_eq!(
+        store.status(one.caller, next.id, 300_014).await.unwrap(),
+        active
+    );
+    assert_eq!(
+        store
+            .status(one.caller, next.id, active.deadline)
+            .await
+            .unwrap()
+            .phase,
+        Phase::Expired
+    );
+    assert!(matches!(
+        store.activate(&next, || active.deadline).await,
+        Err(Error::Conflict)
+    ));
+    drop((hosting, store));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_handles_cannot_spend_the_last_global_bytes_twice() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let a = Store::for_drawers(&drawers);
+    let b = Store::for_drawers(&drawers);
+    let mut hosting = super::Hosting::new(drawers);
+    let mut req = request(1);
+    req.limits.bytes = 4 * 1024 * 1024;
+    for caller in 1..=3 {
+        let row = a.reserve([caller; 32], &req, 1).await.unwrap();
+        let proxy = hosting.offer(&row, 2).await.unwrap().group;
+        let bound = a.bind(&row, proxy, 2).await.unwrap();
+        a.activate(&bound, || 3).await.unwrap();
+    }
+    let (one, two) = tokio::join!(a.reserve([4; 32], &req, 10), b.reserve([5; 32], &req, 10));
     let (winner, loser) = match (one, two) {
-        (Ok(row), Err(Error::Capacity)) => (row, b),
-        (Err(Error::Capacity), Ok(row)) => (row, a),
+        (Ok(row), Err(Error::Capacity)) => (row, [5; 32]),
+        (Err(Error::Capacity), Ok(row)) => (row, [4; 32]),
         other => panic!("expected a single reservation: {other:?}"),
     };
-    drop(store);
-    let req = &winner.request;
-    assert_eq!(open().reserve(caller, req, 11).await.unwrap(), winner);
-    let changed = RequestAnchoring {
-        expires_at_ms: 99,
-        ..req.clone()
-    };
+    assert_eq!(b.reserve(winner.caller, &req, 11).await.unwrap(), winner);
+    assert_eq!(a.live(12).await.unwrap().len(), 4);
     assert!(matches!(
-        open().reserve(caller, &changed, 11).await,
-        Err(Error::Conflict)
+        a.reserve(loser, &req, 13).await,
+        Err(Error::Capacity)
     ));
-    let preparing = open().prepare(&winner, 12).await.unwrap();
-    assert_eq!(
-        open().status(caller, winner.id, 13).await.unwrap(),
-        preparing
-    );
-    let active = open().activate(&preparing, 14).await.unwrap();
-    assert_eq!(open().activate(&preparing, 15).await.unwrap(), active);
-    assert_eq!(open().status(caller, winner.id, 20).await.unwrap(), active);
+    b.withdraw(&winner, 14).await.unwrap();
+    a.reserve(loser, &req, 15).await.unwrap();
+    drop((hosting, a, b));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() {
+    let node = test_hive::node(1).await;
+    let store = Store::for_drawers(&open(&node).await);
+    let mut req = request(1);
+    req.expires_at_ms = i64::MAX;
     assert!(matches!(
-        open().withdraw(&winner, 20).await,
-        Err(Error::Conflict)
+        store.reserve([1; 32], &req, 1).await,
+        Err(Error::Terms)
     ));
-    assert_eq!(
-        open().live(20).await.unwrap(),
-        std::slice::from_ref(&active)
-    );
+    req.expires_at_ms = 31 * 86_400_000;
     assert!(matches!(
-        open().reserve(caller, &loser, 21).await,
+        store.reserve([1; 32], &req, 1).await,
+        Err(Error::Terms)
+    ));
+    req = request(1);
+    req.limits.objects = 1001;
+    assert!(matches!(
+        store.reserve([1; 32], &req, 1).await,
+        Err(Error::Terms)
+    ));
+    let req = request(1);
+    let mut rows = Vec::new();
+    for caller in 1..=8 {
+        rows.push(store.reserve([caller; 32], &req, 1).await.unwrap());
+    }
+    assert!(matches!(
+        store.reserve([9; 32], &req, 2).await,
+        Err(Error::Capacity)
+    ));
+    for row in rows {
+        store.withdraw(&row, 3).await.unwrap();
+    }
+    for caller in 9..=12 {
+        store.reserve([caller; 32], &req, 4).await.unwrap();
+    }
+    assert!(matches!(
+        store.reserve([13; 32], &req, 5).await,
         Err(Error::Capacity)
     ));
     assert_eq!(
-        open().reserve(caller, req, 100).await.unwrap().phase,
-        Phase::Expired
+        store.reserve([12; 32], &req, 6).await.unwrap().phase,
+        Phase::Reserved
     );
-    assert!(matches!(
-        open().activate(&preparing, 101).await,
-        Err(Error::Conflict)
-    ));
-    let next = RequestAnchoring {
-        expires_at_ms: 150,
-        ..loser
-    };
-    let last = open().reserve(caller, &next, 101).await.unwrap();
-    assert_ne!(winner.id, last.id);
-    assert_eq!(
-        open().reserve(caller, &next, 111).await.unwrap().phase,
-        Phase::Expired
-    );
-    assert!(open().live(111).await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn revoking_spend_during_preparation_prevents_a_new_charge() {
-    let runtime = SqliteRuntime::new(Default::default());
-    let store = Store::new(runtime.ephemeral(sqlite::MIGRATIONS).unwrap());
-    store.configure(allowance(1)).await.unwrap();
-    let row = store.reserve([1; 32], &request(1), 1).await.unwrap();
-    let preparing = store.prepare(&row, 2).await.unwrap();
-    store
-        .configure(Allowance {
-            enabled: false,
-            ..allowance(1)
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.activate(&preparing, 3).await,
-        Err(Error::Denied)
-    ));
-    assert_eq!(store.live(4).await.unwrap(), [preparing]);
-}
-
-#[tokio::test]
-async fn sponsors_share_a_realm_not_control_of_an_agreement() {
-    let runtime = SqliteRuntime::new(Default::default());
-    let store = Store::new(runtime.ephemeral(sqlite::MIGRATIONS).unwrap());
-    let mut active = Vec::new();
-    for byte in [1, 2] {
-        store.configure(allowance(byte)).await.unwrap();
-        let row = store.reserve([byte; 32], &request(byte), 1).await.unwrap();
-        let row = store.prepare(&row, 2).await.unwrap();
-        active.push(store.activate(&row, 3).await.unwrap());
-    }
-    assert_eq!(active[0].realm, active[1].realm);
-    assert_ne!(active[0].id, active[1].id);
-    assert!(matches!(
-        store.status([2; 32], active[0].id, 4).await,
-        Err(Error::Denied)
-    ));
-    store
-        .configure(Allowance {
-            enabled: false,
-            ..allowance(1)
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.status([1; 32], active[0].id, 4).await,
-        Err(Error::Denied)
-    ));
-    let ended = store.withdraw(&active[0], 5).await.unwrap();
-    assert_eq!(ended.phase, Phase::Withdrawn);
-    assert_eq!(store.live(5).await.unwrap(), active[1..]);
-    store.configure(allowance(1)).await.unwrap();
-    assert_eq!(store.reserve([1; 32], &request(1), 6).await.unwrap(), ended);
+    store.reserve([13; 32], &req, 60_001).await.unwrap();
+    drop(store);
+    node.hive.shutdown().await;
 }

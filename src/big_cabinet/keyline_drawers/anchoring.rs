@@ -1,57 +1,35 @@
-//! Local authority and durable commitments for directly sponsored drawers (ADR 087).
+//! Private anchorship agreements, public announcements and restricted hosting (ADR 087).
 pub use super::dialer::hosting;
 mod discovery;
-pub(super) use discovery::Discovery;
+pub use discovery::announce;
+pub(super) use discovery::discover;
 mod identity;
 pub use identity::Hosting;
 #[cfg(test)]
 pub(super) use identity::verify;
+mod observe;
+pub use observe::AgreementChange;
+pub use observe::observe_agreements;
 mod requester;
-pub use requester::Sponsorship;
-pub(super) use requester::demands;
 mod store;
 pub use store::Store;
 #[cfg(test)]
 mod tests;
 
-use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::RequestAnchoring;
-use serde::Deserialize;
-use serde::Serialize;
-
-/// Local configuration. An allowance id can be disabled but never reassigned to
-/// another caller (that would also transfer access to previous agreements).
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Allowance {
-    pub id: [u8; 16],
-    pub principal: [u8; 32],
-    pub expires_at_ms: i64,
-    pub reservation_ms: u32,
-    pub slots: u32,
-    pub capacity: Limits,
-    pub enabled: bool,
-}
-
-/// Requester's private record. Contact is the serialized administrative ticket.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Intent {
-    pub host: [u8; 32],
-    pub contact: String,
-    pub request: RequestAnchoring,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Reserved,
-    Preparing,
     Active,
     Expired,
     Withdrawn,
 }
 
-/// Private host record. Only active rows constitute replication obligations.
+/// Current host projection. Neither this view nor the local key slot is an agreement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Enrollment {
+    pub caller: [u8; 32],
     pub id: [u8; 16],
     pub realm: [u8; 16],
     pub request: RequestAnchoring,
@@ -62,9 +40,9 @@ pub struct Enrollment {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("not authorized for this hosting allowance")]
+    #[error("not authorized for this agreement")]
     Denied,
-    #[error("hosting allowance exhausted")]
+    #[error("hosting capacity exhausted")]
     Capacity,
     #[error("conflicting enrollment or stale transition")]
     Conflict,

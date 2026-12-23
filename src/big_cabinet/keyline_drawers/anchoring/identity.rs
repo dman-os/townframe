@@ -4,9 +4,6 @@ use super::Enrollment;
 use super::Error;
 use super::Phase;
 use super::Store;
-use crate::hive::Founding;
-use crate::hive::Hive;
-use crate::hive::doc_id;
 use crate::hive::document_id;
 use crate::keyline_drawers::found;
 use crate::keyline_drawers::host::Admission;
@@ -19,11 +16,8 @@ use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
 use crate::keyline_drawers::realm::realm_of;
 use big_cabinet_core::DocId;
-use big_cabinet_core::anchoring::AnchorService;
 use big_cabinet_core::drawer::node::RoleKind;
-use big_cabinet_core::invite::encode_b64url;
 use big_hive::Plan;
-use big_hive::Principal;
 use big_hive::Reach;
 use big_hive::coordinator::PlanError;
 use keyhive_crypto::identifier::Identifier;
@@ -53,18 +47,17 @@ impl Hosting {
     }
 
     async fn slot(&self, row: &Enrollment, now: i64) -> Result<sqlite::AnchorRealmRow, Error> {
-        let tx = self.store.db.begin_write().await?;
-        sqlite::expire_anchors(&tx, now).await?;
-        let current = sqlite::anchor_enrollment(&tx, row.id.to_vec())
-            .await?
-            .map(Enrollment::from);
-        let slot =
-            sqlite::anchor_realm(&tx, row.request.reference.drawer.node().0.to_vec()).await?;
-        tx.commit().await?;
-        if current.as_ref() != Some(row) || matches!(row.phase, Phase::Expired | Phase::Withdrawn) {
+        let current = self.store.status(row.caller, row.id, now).await?;
+        if &current != row || matches!(row.phase, Phase::Expired | Phase::Withdrawn) {
             return Err(Error::Conflict);
         }
-        Ok(slot.expect("a reserved enrollment references its realm"))
+        sqlite::anchor_realm(
+            &self.store.db,
+            row.request.reference.drawer.node().0.to_vec(),
+        )
+        .await?
+        .filter(|slot| slot.realm == row.realm)
+        .ok_or(Error::Conflict)
     }
 
     /// The caller publishes only this device, in restricted mode. Minting standalone
@@ -99,7 +92,7 @@ impl Hosting {
                 steward,
                 found::proxy_membership(&reservation, steward, device),
             );
-            let (realm, id, version) = (row.realm, row.id, row.version);
+            let realm = row.realm;
             plan.with_rows(move |tx| {
                 Box::pin(async move {
                     let changed = sqlite::found_anchor_proxy(
@@ -108,8 +101,6 @@ impl Hosting {
                         Identifier::from(steward).to_bytes().to_vec(),
                         Identifier::from(device).to_bytes().to_vec(),
                         realm.to_vec(),
-                        id.to_vec(),
-                        version,
                     )
                     .await?;
                     if changed.rows_affected != 1 {
@@ -149,6 +140,48 @@ impl Hosting {
         Ok(admission)
     }
 
+    /// A last withdrawal must shorten the announcement too. Check the signed
+    /// records under the writer lock: replay can deliver one party's ending
+    /// before another party's still-live reason for the very same proxy.
+    pub async fn retire(&mut self, realm: [u8; 16], now: i64) -> Result<(), Error> {
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::anchoring::DrawerAnchor;
+        use big_cabinet_core::datum::DatumMember;
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let Some(slot) = sqlite::anchor_publication(&self.store.db, realm.to_vec()).await? else {
+            return Ok(());
+        };
+        let doc = DocId::new(slot.service);
+        let Some(mut anchor) = doc_ops::read_hydrated(self.drawers.hive(), &doc, |history| {
+            doc_ops::read_datum::<DrawerAnchor>(history, "main")
+        })
+        .await
+        .map_err(Box::new)?
+        .flatten() else {
+            return Ok(());
+        };
+        if anchor.expires_at.as_millisecond() <= now
+            || self
+                .store
+                .live(now)
+                .await?
+                .iter()
+                .any(|row| row.realm == realm && row.phase == Phase::Active)
+        {
+            return Ok(());
+        }
+        anchor.expires_at = jiff::Timestamp::from_millisecond(now).map_err(|_| Error::Terms)?;
+        let key = DatumKey::from_text(DrawerAnchor::ID, "main").unwrap();
+        crate::keyline_drawers::signed::edit(
+            self.drawers.hive(),
+            crate::keyline_drawers::realm::individual_of(&slot.device),
+            &doc,
+            vec![(key, serde_json::to_value(anchor).unwrap())],
+        )
+        .await
+        .map_err(Error::Identity)
+    }
+
     /// Only take this drawer's listed entries, not everything reachable with Relay.
     /// The main inventory must be a direct metadata root, not just a readable ID.
     pub async fn history(
@@ -173,20 +206,28 @@ impl Hosting {
         }
         let main = descriptor.inventory(MAIN_INVENTORY).ok_or(Error::Terms)?;
         let mut documents = std::collections::BTreeSet::new();
-        for doc in [&reference.descriptor, service, main] {
+        for doc in [
+            &reference.descriptor,
+            service,
+            main,
+            &descriptor.member_list,
+        ] {
             let id = document_id(doc).map_err(|_| Error::Terms)?;
             documents.insert(id.to_bytes());
         }
         let meta = Identifier::from_bytes(descriptor.role(&RoleKind::Meta).ok_or(Error::Terms)?.0)
             .map_err(|_| Error::Terms)?;
-        let inventory = Identifier::from(document_id(main).map_err(|_| Error::Terms)?);
-        if !hive.supplies_into(meta).await.iter().any(|edge| {
-            edge.issuer == inventory
-                && edge.subject == inventory
-                && edge.conveys == Some(Power::Edit)
-        }) || hive.agent_access_on(device, inventory).await != Some(Power::Read)
-        {
-            return Err(Error::Standing);
+        let supplies = hive.supplies_into(meta).await;
+        for doc in [main, &descriptor.member_list] {
+            let resource = Identifier::from(document_id(doc).map_err(|_| Error::Terms)?);
+            if !supplies.iter().any(|edge| {
+                edge.issuer == resource
+                    && edge.subject == resource
+                    && edge.conveys == Some(Power::Edit)
+            }) || hive.agent_access_on(device, resource).await != Some(Power::Read)
+            {
+                return Err(Error::Standing);
+            }
         }
         for subject in self
             .drawers
@@ -198,13 +239,10 @@ impl Hosting {
             if hive.agent_access_on(device, subject).await != Some(Power::Relay) {
                 return Err(Error::Standing);
             }
+            // Return the verified read scope even over quota. The runtime
+            // compares its cardinality with each agreement before constructing
+            // a pull budget, including after restart without any cached scope.
             documents.insert(subject.to_bytes());
-            if documents.len() > row.request.limits.objects as usize {
-                return Err(Error::Capacity);
-            }
-        }
-        if documents.len() > row.request.limits.objects as usize {
-            return Err(Error::Capacity);
         }
         Ok((documents, main.clone()))
     }
@@ -216,6 +254,7 @@ impl Hosting {
         row: &Enrollment,
         routes: &[String],
         now: i64,
+        expires_at_ms: i64,
     ) -> Result<Option<DocId>, Error> {
         let slot = self.slot(row, now).await?;
         let Some(proxy) = slot.proxy else {
@@ -234,56 +273,24 @@ impl Hosting {
             Err(DrawerError::Absent | DrawerError::Unreadable) => return Ok(None),
             Err(e) => return Err(Error::Host(Box::new(e.into()))),
         };
-        let meta = verify(&drawer).await?;
+        verify(&drawer).await?;
         if routes.is_empty() || routes.iter().any(String::is_empty) {
             return Err(Error::Terms);
         }
-        let preparing = if row.phase == Phase::Reserved {
-            self.store.prepare(row, now).await?
-        } else {
-            row.clone()
-        };
-        let card = hive.local_keyhive_contact_card(realm.device).await;
-        let mut service = AnchorService {
-            drawer: realm.drawer.node(),
-            proxy: realm.group,
-            device_card: encode_b64url(&card.to_bytes()),
-            routes: routes.to_vec(),
-            service: "ciphertext".into(),
-            expires_at_ms: sqlite::anchor_service_deadline(
-                &self.store.db,
-                row.request.expires_at_ms,
-                row.realm.to_vec(),
-            )
-            .await?,
-            extra: Default::default(),
-        };
-        let doc = if let Some(doc) = slot.service {
-            let doc = DocId::new(doc);
-            let previous = doc_ops::read_hydrated(hive, &doc, |history| {
-                doc_ops::read_datum::<AnchorService>(history, "main")
-            })
-            .await
-            .map_err(Box::new)?
-            .flatten()
-            .ok_or(Error::Standing)?;
-            if previous.proxy != realm.group || previous.drawer != realm.drawer.node() {
-                return Err(Error::Standing);
-            }
-            service.extra = previous.extra.clone();
-            if previous != service {
-                doc_ops::edit_hydrated(hive, &doc, realm.device, move |tx| {
-                    doc_ops::write_datum(tx, "main", &service)
-                })
-                .await
-                .map_err(Box::new)?;
-            }
-            doc
-        } else {
-            found_service(hive, &preparing, realm, meta, &service).await?
-        };
-        if preparing.phase == Phase::Preparing {
-            self.store.activate(&preparing, now).await?;
+        let expires_at =
+            jiff::Timestamp::from_millisecond(expires_at_ms).map_err(|_| Error::Terms)?;
+        let doc = super::discovery::announce_hosted(
+            &drawer,
+            slot.service.map(DocId::new),
+            routes.to_vec(),
+            expires_at,
+            row.realm,
+        )
+        .await?;
+        if row.phase == Phase::Reserved {
+            self.store
+                .activate(row, || jiff::Timestamp::now().as_millisecond())
+                .await?;
         }
         Ok(Some(doc))
     }
@@ -293,6 +300,23 @@ impl Hosting {
 /// grant. Check the exact role edge and both local keys as well as the group.
 pub(in crate::keyline_drawers) async fn verify(drawer: &OpenDrawer) -> Result<Identifier, Error> {
     let realm = drawer.acting();
+    verify_relay(
+        drawer,
+        Identifier::from_bytes(realm.group.0).unwrap(),
+        realm.device.into(),
+        Some(realm.steward.into()),
+    )
+    .await
+}
+
+// Both parties must see the same restricted standing. Only the host knows
+// which of the proxy's administrators is its local steward.
+pub(super) async fn verify_relay(
+    drawer: &OpenDrawer,
+    proxy: Identifier,
+    device: Identifier,
+    steward: Option<Identifier>,
+) -> Result<Identifier, Error> {
     let hive = drawer.hive();
     let role = |kind| {
         drawer
@@ -301,17 +325,17 @@ pub(in crate::keyline_drawers) async fn verify(drawer: &OpenDrawer) -> Result<Id
             .and_then(|key| Identifier::from_bytes(key.0).ok())
             .ok_or(Error::Standing)
     };
-    let proxy = Identifier::from_bytes(realm.group.0).unwrap();
     let relays = role(RoleKind::Relays)?;
     let meta = role(RoleKind::Meta)?;
     let managers = role(RoleKind::ManagerMeta)?;
-    let root = Identifier::from_bytes(realm.drawer.node().0).map_err(|_| Error::Standing)?;
+    let root =
+        Identifier::from_bytes(drawer.reference().drawer.node().0).map_err(|_| Error::Standing)?;
     let descriptor =
         Identifier::from(document_id(&drawer.reference().descriptor).map_err(|_| Error::Standing)?);
     let custody =
         Identifier::from(document_id(drawer.manager_meta_doc()).map_err(|_| Error::Standing)?);
-    let device = Identifier::from(realm.device);
-    let steward = Identifier::from(realm.steward);
+    let mut principals = vec![proxy, device];
+    principals.extend(steward);
     let direct = hive
         .members_of(&[proxy, relays, root, meta], Reach::Direct)
         .await;
@@ -322,7 +346,7 @@ pub(in crate::keyline_drawers) async fn verify(drawer: &OpenDrawer) -> Result<Id
             .copied()
     };
     if edge(proxy, device) != Some(Power::Edit)
-        || edge(proxy, steward) != Some(Power::Admin)
+        || steward.is_some_and(|key| edge(proxy, key) != Some(Power::Admin))
         || edge(relays, proxy) != Some(Power::Read)
         || edge(root, relays) != Some(Power::Relay)
         || edge(root, descriptor) != Some(Power::Relay)
@@ -337,53 +361,14 @@ pub(in crate::keyline_drawers) async fn verify(drawer: &OpenDrawer) -> Result<Id
         (managers, None),
         (custody, None),
     ] {
-        for principal in [proxy, device, steward] {
-            if hive.agent_access_on(principal, resource).await != expected {
-                return Err(Error::Standing);
-            }
+        if hive
+            .standing(resource, &principals)
+            .await
+            .into_iter()
+            .any(|power| power != expected)
+        {
+            return Err(Error::Standing);
         }
     }
     Ok(meta)
-}
-
-async fn found_service(
-    hive: &Arc<Hive>,
-    row: &Enrollment,
-    realm: Realm,
-    meta: Identifier,
-    service: &AnchorService,
-) -> Result<DocId, Error> {
-    let reservation = hive.reserve_doc();
-    let doc = doc_id(reservation.id());
-    let proxy = Identifier::from_bytes(realm.group.0).unwrap();
-    let history = doc_ops::stage_datum("main", service).map_err(Error::Identity)?;
-    let mut plan = Plan::<_, Error>::new(hive);
-    plan.found(
-        realm.steward,
-        Founding::new()
-            .rooted(vec![
-                (Principal::Id(proxy), Power::Edit),
-                (Principal::Id(meta), Power::Read),
-            ])
-            .with_history(history)
-            .reserved(&reservation)
-            .into_new_doc(),
-    )
-    .map_err(|e| Error::Identity(e.to_string()))?;
-    let (slot, id, version) = (row.realm, row.id, row.version);
-    let bytes = doc.as_bytes().to_vec();
-    plan.with_rows(move |tx| {
-        let bytes = bytes.clone();
-        Box::pin(async move {
-            let changed =
-                sqlite::found_anchor_service(tx, bytes, slot.to_vec(), id.to_vec(), version)
-                    .await?;
-            if changed.rows_affected != 1 {
-                return Err(Error::Conflict);
-            }
-            Ok(())
-        })
-    });
-    hive.write_docs(plan).await.map_err(failed)?;
-    Ok(doc)
 }

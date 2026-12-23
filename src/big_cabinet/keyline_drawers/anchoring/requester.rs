@@ -1,250 +1,338 @@
-//! The private contact is recorded *before* granting. Keyline is the journal of
-//! the grant itself: a crash between commits cannot leave an untracked seat.
+//! Requester-side facts. The user write has no networking side effects. A
+//! binding is durable before we grant; Keyline itself journals the grant.
 use super::Error;
-use super::Intent;
 use super::Store;
-use crate::keyline_drawers::dialer::Contact;
+use crate::keyline_drawers::dialer::Contact as DialContact;
 use crate::keyline_drawers::dialer::Demand;
-use crate::keyline_drawers::host::HostError;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::listing::sqlite;
-use big_cabinet_core::anchoring::Outcome;
-use big_cabinet_core::anchoring::Reservation;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::anchoring::Accepts;
+use big_cabinet_core::anchoring::AnchorOffer;
+use big_cabinet_core::anchoring::Anchorship;
+use big_cabinet_core::anchoring::Contact;
+use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::RequestAnchoring;
+use big_cabinet_core::anchoring::Side;
+use big_cabinet_core::anchoring::Status;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::RoleKind;
-use big_hive::MembershipBatch;
+use big_cabinet_core::invite::decode_b64url;
+use big_cabinet_core::invite::encode_b64url;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
-use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use serde::Deserialize;
-use serde::Serialize;
+use serde_json::to_value;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sponsorship {
-    pub id: [u8; 16],
-    pub proxy: GroupKey,
-    relays: GroupKey,
-    card: Vec<u8>,
-    address: DnodeAddress,
-    pub outcome: Outcome,
-}
+const RESERVATION_DEADLINE: &str = "reservationDeadline";
 
-impl Sponsorship {
-    pub async fn load(drawers: &KeylineDrawers, intent: &Intent) -> Result<Option<Self>, Error> {
-        let req = &intent.request;
-        Ok(sqlite::anchor_binding(
-            &drawers.realms().db,
-            intent.host.to_vec(),
-            req.allowance.to_vec(),
-            req.request.to_vec(),
-        )
-        .await?
-        .map(|v| serde_json::from_str(&v).unwrap()))
-    }
-
-    /// Query independently of the remote outcome, including after a refusal.
-    pub async fn grant_stands(&self, drawers: &KeylineDrawers) -> bool {
-        let role = Identifier::from_bytes(self.relays.0).unwrap();
-        let proxy = Identifier::from_bytes(self.proxy.0).unwrap();
-        let hive = drawers.hive();
-        hive.agent_access_on(proxy, role).await == Some(Power::Read)
-            && hive.delegations_about(&[role]).await[&role]
-                .iter()
-                .any(|edge| {
-                    edge.audience == proxy
-                        && edge.power == Power::Read
-                        && edge.conveys == Some(Power::Read)
-                })
-    }
-
-    async fn save(
+impl Store {
+    pub async fn request(
         &self,
-        drawers: &KeylineDrawers,
-        intent: &Intent,
-        previous: Option<&Self>,
+        card: &ContactCard,
+        address: DnodeAddress,
+        request: RequestAnchoring,
     ) -> Result<(), Error> {
-        let req = &intent.request;
-        let until = match &self.outcome {
-            Outcome::Active {
-                id, terms, service, ..
-            } => {
-                if *id != self.id || terms != req || crate::hive::document_id(service).is_err() {
-                    return Err(Error::Conflict);
-                }
-                req.expires_at_ms
+        let host = card.id().to_bytes();
+        let id = request.request;
+        let now = Timestamp::now();
+        let expires_at =
+            Timestamp::from_millisecond(request.expires_at_ms).map_err(|_| Error::Terms)?;
+        if expires_at <= now {
+            return Err(Error::Terms);
+        }
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let slot = encode_b64url(&host);
+        let node_key = DatumKey::from_text(NodeAddress::ID, &slot).unwrap();
+        let contact_key = DatumKey::from_text(Contact::ID, &slot).unwrap();
+        let offer_key = DatumKey::from_text(AnchorOffer::ID, &slot).unwrap();
+        let contact = Some(DatumReference::new(
+            ReferenceDocId::SelfDoc,
+            contact_key.clone(),
+        ));
+        let nodes = vec![DatumReference::new(
+            ReferenceDocId::SelfDoc,
+            node_key.clone(),
+        )];
+        let mut values = Vec::new();
+        if let Some(existing) = self.get(id, host, Side::Requester).await? {
+            if existing.drawer != request.reference
+                || existing.expires_at != expires_at
+                || existing.limits != request.limits
+                || existing.introducer.0 != request.introducer
+            {
+                return Err(Error::Conflict);
             }
-            Outcome::Pending => req.expires_at_ms,
-            Outcome::Expired | Outcome::Withdrawn | Outcome::Blocked => 0,
-        };
-        if previous == Some(self) {
-            return Ok(());
+        } else {
+            let record = Anchorship {
+                side: Side::Requester,
+                contact: contact.clone(),
+                nodes: nodes.clone(),
+                counterparty: GroupKey(host),
+                drawer: request.reference,
+                member: None,
+                status: Status::Requested,
+                limits: request.limits,
+                requested_at: now,
+                expires_at,
+                introducer: GroupKey(request.introducer),
+                device_card: None,
+                extra: Default::default(),
+            };
+            values.push((
+                Store::key(id, host, Side::Requester),
+                to_value(record).unwrap(),
+            ));
         }
-        let result = sqlite::put_anchor_binding(
-            &drawers.realms().db,
-            serde_json::to_string(self).unwrap(),
-            until,
-            intent.host.to_vec(),
-            req.allowance.to_vec(),
-            req.request.to_vec(),
-            serde_json::to_string(intent).unwrap(),
-            previous.map(|old| serde_json::to_string(old).unwrap()),
-        )
-        .await?;
-        if result.rows_affected == 0 && Self::load(drawers, intent).await?.as_ref() != Some(self) {
-            return Err(Error::Conflict);
+        let mut node = self
+            .read::<NodeAddress>(&node_key)
+            .await?
+            .unwrap_or_else(|| NodeAddress {
+                contact_card: encode_b64url(&card.to_bytes()),
+                addresses: vec![],
+                extra: Default::default(),
+            });
+        let address = address.to_string();
+        node.contact_card = encode_b64url(&card.to_bytes());
+        node.addresses.retain(|old| old != &address);
+        node.addresses.insert(0, address);
+        node.addresses.truncate(8);
+        values.push((node_key, to_value(node).unwrap()));
+        if self.read::<Contact>(&contact_key).await?.is_none() {
+            let value = Contact {
+                petname: slot,
+                identities: vec![],
+                nodes: nodes.clone(),
+                extra: Default::default(),
+            };
+            values.push((contact_key, to_value(value).unwrap()));
         }
-        drawers.dialer_wake.notify_one();
-        Ok(())
+        if self.read::<AnchorOffer>(&offer_key).await?.is_none() {
+            let offer = AnchorOffer {
+                contact,
+                nodes,
+                accepts: Accepts::Anyone,
+                limits: request.limits,
+                extra: Default::default(),
+            };
+            values.push((offer_key, to_value(offer).unwrap()));
+        }
+        self.write_locked(values).await
     }
 
-    pub async fn observe(
+    /// Never follow arbitrary shared documents as private administrative input.
+    /// A moved address cannot replace the authenticated counterparty.
+    pub async fn addresses(
         &self,
-        drawers: &KeylineDrawers,
-        intent: &Intent,
-        outcome: Outcome,
+        record: &Anchorship,
+    ) -> Result<Vec<(ContactCard, DnodeAddress)>, Error> {
+        let private = self.document().await?;
+        let local =
+            |r: &DatumReference| r.heads().is_empty() && r.document().resolve(&private) == private;
+        let mut refs = record.nodes.clone();
+        if let Some(contact) = &record.contact
+            && local(contact)
+            && contact.key().tag().as_str() == Contact::ID
+            && let Some(contact) = self.read::<Contact>(contact.key()).await?
+        {
+            refs.extend(contact.nodes);
+        }
+        let mut result = vec![];
+        let mut visited = std::collections::BTreeSet::new();
+        for r in &refs {
+            if !local(r) || r.key().tag().as_str() != NodeAddress::ID || !visited.insert(r.key()) {
+                continue;
+            }
+            let Some(value) = self.read::<NodeAddress>(r.key()).await? else {
+                continue;
+            };
+            let Ok(bytes) = decode_b64url(&value.contact_card) else {
+                continue;
+            };
+            let Ok(card) = ContactCard::from_bytes(&bytes) else {
+                continue;
+            };
+            if card.id().to_bytes() == record.counterparty.0 {
+                result.extend(
+                    value
+                        .addresses
+                        .into_iter()
+                        .filter_map(|s| s.parse().ok())
+                        .map(|a| (card.clone(), a)),
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    /// Compare with the current signed value after every remote await. An old
+    /// reply cannot reopen an ended agreement or substitute a second proxy.
+    /// Bind the offered group and device with the host's reservation deadline (Unix ms).
+    pub async fn advance(
+        &self,
+        id: [u8; 16],
+        before: &Anchorship,
+        status: Status,
+        offer: Option<(&crate::keyline_drawers::host::Admission, i64)>,
     ) -> Result<(), Error> {
-        if matches!(self.outcome, Outcome::Expired | Outcome::Withdrawn) && outcome != self.outcome
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        if before.side != Side::Requester
+            || !matches!(
+                (&before.status, &status),
+                (
+                    Status::Requested,
+                    Status::Requested | Status::Active | Status::Ended
+                ) | (Status::Active, Status::Ended)
+            )
+            || (status == Status::Requested) != offer.is_some()
+            || self
+                .get(id, before.counterparty.0, Side::Requester)
+                .await?
+                .as_ref()
+                != Some(before)
         {
             return Err(Error::Conflict);
         }
-        if let Outcome::Active {
-            service, version, ..
-        } = &self.outcome
-        {
-            match &outcome {
-                Outcome::Pending => return Err(Error::Conflict),
-                Outcome::Active {
-                    service: new,
-                    version: v,
-                    ..
-                } if new != service || v < version => return Err(Error::Conflict),
-                _ => {}
+        let mut after = before.clone();
+        after.status = status;
+        if let Some((admission, deadline_ms)) = offer {
+            let deadline = Timestamp::from_millisecond(deadline_ms).map_err(|_| Error::Terms)?;
+            let member = admission.group;
+            let card = &admission.card;
+            let proxy = Identifier::from_bytes(member.0).map_err(|_| Error::Terms)?;
+            let drawer = self
+                .drawers
+                .get(before.drawer.clone())
+                .await
+                .map_err(Box::new)?;
+            let realm = drawer.acting();
+            if before.member.is_some()
+                || realm.device.to_bytes() != before.introducer.0
+                || before.expires_at.min(deadline) <= Timestamp::now()
+            {
+                return Err(Error::Standing);
             }
+            // Fence the proof import as well as the binding. A withdrawal can
+            // win during the RPC; only a current offer may change either graph.
+            let hive = drawer.hive();
+            for who in [realm.device, realm.steward] {
+                hive.welcome_keyhive_events(who, proxy, card.id().into(), &admission.proof)
+                    .await
+                    .map_err(|e| Error::Identity(e.to_string()))?;
+            }
+            if hive.agent_access_on(card.id().into(), proxy).await != Some(Power::Edit) {
+                return Err(Error::Standing);
+            }
+            after.member = Some(member);
+            after.device_card = Some(encode_b64url(&card.to_bytes()));
+            after
+                .extra
+                .insert(RESERVATION_DEADLINE.into(), deadline.to_string().into());
         }
-        Self {
-            outcome,
-            ..self.clone()
+        if after.status == Status::Active && after.member.is_none() {
+            return Err(Error::Conflict);
         }
-        .save(drawers, intent, Some(self))
+        self.write_locked(vec![(
+            Self::key(id, before.counterparty.0, Side::Requester),
+            to_value(after).unwrap(),
+        )])
         .await
     }
 
-    /// Called only after welcoming the offer's device proof. Recheck the binding
-    /// and owner authority here, and fence the final write at the observed version.
-    pub async fn admit(
-        drawers: &KeylineDrawers,
-        intent: &Intent,
-        reservation: &Reservation,
-        card: &ContactCard,
-        address: DnodeAddress,
-    ) -> Result<(), Error> {
-        let req = &intent.request;
-        let offer = reservation.offer.as_ref().ok_or(Error::Terms)?;
-        if reservation.terms != *req
-            || reservation.deadline <= Timestamp::now().as_millisecond()
-            || !matches!(
-                reservation.outcome,
-                Outcome::Pending | Outcome::Active { .. }
-            )
+    pub fn forget_request(&self, host: [u8; 32], id: [u8; 16]) {
+        self.drawers
+            .anchor_demands
+            .replace(Self::key(id, host, Side::Requester).to_string(), None);
+    }
+
+    pub fn reservation_deadline(record: &Anchorship) -> Option<Timestamp> {
+        record
+            .extra
+            .get(RESERVATION_DEADLINE)?
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
+    /// Establish the restricted grant once. On every later hint check it is
+    /// still live before projecting a realm-device dial reason.
+    pub async fn place_request(
+        &self,
+        id: [u8; 16],
+        record: &Anchorship,
+        addresses: Vec<DnodeAddress>,
+    ) -> Result<Identifier, Error> {
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let host = record.counterparty.0;
+        if self.get(id, host, Side::Requester).await?.as_ref() != Some(record)
+            || record.expires_at <= Timestamp::now()
+            || !matches!(record.status, Status::Requested | Status::Active)
         {
-            return Err(Error::Terms);
+            return Err(Error::Conflict);
         }
-        let drawer = drawers.get(req.reference.clone()).await.map_err(Box::new)?;
+        let proxy = Identifier::from_bytes(record.member.ok_or(Error::Terms)?.0)
+            .map_err(|_| Error::Terms)?;
+        let bytes = decode_b64url(record.device_card.as_deref().ok_or(Error::Terms)?)
+            .map_err(|_| Error::Terms)?;
+        let card = ContactCard::from_bytes(&bytes).map_err(|_| Error::Terms)?;
+        let drawer = self
+            .drawers
+            .get(record.drawer.clone())
+            .await
+            .map_err(Box::new)?;
         let hive = drawer.hive();
-        let proxy = Identifier::from_bytes(offer.group.0).map_err(|_| Error::Terms)?;
-        if drawer.acting().device.to_bytes() != req.introducer
+        if drawer.acting().device.to_bytes() != record.introducer.0
             || hive.agent_access_on(card.id().into(), proxy).await != Some(Power::Edit)
         {
             return Err(Error::Standing);
         }
-        let relays = drawer
-            .administered(RoleKind::Relays)
-            .await
-            .map_err(|_| Error::Denied)?;
-        let role = Identifier::from_bytes(relays.0).map_err(|_| Error::Terms)?;
-        let binding = Self {
-            id: reservation.id,
-            proxy: offer.group,
-            relays,
-            card: card.to_bytes().to_vec(),
-            address,
-            outcome: reservation.outcome.clone(),
+        let role = drawer
+            .role_node(RoleKind::Relays)
+            .map_err(|_| Error::Standing)?;
+        let role = Identifier::from_bytes(role.0).map_err(|_| Error::Terms)?;
+        let standing = async || {
+            hive.agent_access_on(proxy, role).await == Some(Power::Read)
+                && hive.delegations_about(&[role]).await[&role]
+                    .iter()
+                    .any(|edge| {
+                        edge.audience == proxy
+                            && edge.power == Power::Read
+                            && edge.conveys == Some(Power::Read)
+                    })
         };
-        Store::for_drawers(drawers).remember(intent).await?;
-        if let Some(old) = Self::load(drawers, intent).await? {
-            if old.id != binding.id
-                || old.proxy != binding.proxy
-                || old.relays != relays
-                || ContactCard::from_bytes(&old.card).unwrap().id() != card.id()
+        // A previous attempt or another sponsor may already have established the
+        // seat. Only creating it needs a live reservation and owner authority.
+        if !standing().await {
+            let deadline = Self::reservation_deadline(record).ok_or(Error::Standing)?;
+            if record.status != Status::Requested
+                || deadline.min(record.expires_at) <= Timestamp::now()
             {
-                return Err(Error::Conflict);
+                return Err(Error::Standing);
             }
-            old.observe(drawers, intent, binding.outcome.clone())
-                .await?;
-        } else {
-            binding.save(drawers, intent, None).await?;
+            // add_relay checks for revoked seats against the version it commits.
+            drawer.add_relay(proxy).await.map_err(|error| match error {
+                crate::keyline_drawers::members::DrawerError::Denied { .. } => Error::Standing,
+                other => Error::Host(Box::new(other.into())),
+            })?;
         }
-        let version = hive.certificate_version().await;
-        if binding.grant_stands(drawers).await {
-            return Ok(());
-        }
-        // Never turn a revoked or lapsed grant back on, even for a replay of
-        // the original Pending response or a concurrent change while signing.
-        if !matches!(binding.outcome, Outcome::Pending)
-            || hive.agent_access_on(proxy, role).await.is_some()
-            || hive.delegations_about(&[role]).await[&role]
-                .iter()
-                .any(|edge| edge.audience == proxy)
-        {
-            return Err(Error::Standing);
-        }
-        let mut batch = MembershipBatch::new();
-        batch
-            .add(proxy, GroupId::from(role), Power::Read)
-            .annotate_at(version, |_| Box::pin(async { Some(vec![]) }));
-        drawer
-            .commit(drawer.acting().steward, batch)
-            .await
-            .map_err(HostError::from)
-            .map_err(Box::new)?;
-        drawers.dialer_wake.notify_one();
-        Ok(())
+        let device = card.id().into();
+        super::identity::verify_relay(&drawer, proxy, device, None).await?;
+        let id = Self::key(id, host, Side::Requester).to_string();
+        self.drawers.anchor_demands.replace(
+            id.clone(),
+            Some(Demand {
+                id,
+                local: record.introducer,
+                contact: DialContact {
+                    addresses,
+                    card: bytes,
+                },
+                expires_at: Some(record.expires_at),
+            }),
+        );
+        Ok(device)
     }
-}
-
-pub(in crate::keyline_drawers) async fn demands(
-    drawers: &KeylineDrawers,
-    now: Timestamp,
-) -> Result<Vec<Demand>, HostError> {
-    let mut demands = Vec::new();
-    for row in sqlite::anchor_contacts(&drawers.realms().db, now.as_millisecond()).await? {
-        let intent: Intent = serde_json::from_str(&row.intent).unwrap();
-        let binding: Sponsorship = serde_json::from_str(&row.binding).unwrap();
-        let request = intent.request;
-        if !binding.grant_stands(drawers).await
-            || !drawers
-                .realms()
-                .get(request.reference.drawer)
-                .await?
-                .is_some_and(|realm| realm.device.to_bytes() == request.introducer)
-        {
-            continue;
-        }
-        demands.push(Demand {
-            id: format!(
-                "anchor:{:?}:{:?}:{:?}",
-                intent.host, request.allowance, request.request
-            ),
-            local: GroupKey(request.introducer),
-            contact: Contact {
-                addresses: vec![binding.address],
-                card: binding.card,
-            },
-            expires_at: Some(Timestamp::from_millisecond(request.expires_at_ms).unwrap()),
-        });
-    }
-    Ok(demands)
 }

@@ -142,7 +142,11 @@ pub struct KeylineDrawers {
         std::sync::Mutex<std::collections::BTreeMap<DrawerId, (RealmEntry, Interest<Database>)>>,
     /// Wakes the follow driver to reconcile newly-created or changed durable demands.
     pub(super) dialer_wake: Arc<tokio::sync::Notify>,
-    pub(super) hosting_changes: tokio::sync::watch::Sender<()>,
+    /// At most one private document writer per node. Capacity is reserved from
+    /// the current signed heads, never from a shared mutable counter.
+    pub(super) agreement_writer: tokio::sync::Semaphore,
+    pub(super) anchoring_configuration: tokio::sync::OnceCell<(DocId, IndividualId)>,
+    pub(super) anchor_demands: super::dialer::Updates,
     realms: Realms,
 }
 
@@ -260,7 +264,9 @@ impl KeylineDrawers {
             stewards: Default::default(),
             pending: Default::default(),
             dialer_wake: Arc::new(tokio::sync::Notify::new()),
-            hosting_changes: tokio::sync::watch::channel(()).0,
+            agreement_writer: tokio::sync::Semaphore::new(1),
+            anchoring_configuration: Default::default(),
+            anchor_demands: Default::default(),
             realms,
         };
         this.recover_drawers().await?;
