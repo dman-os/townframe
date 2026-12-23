@@ -83,8 +83,10 @@ pub type InviteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Transport adapter for dialing `dnode:` addresses as a specific local individual and reporting
 /// this node's reachable `dnode:` addresses.
 pub trait InviteNetwork: Send + Sync {
-    /// Reachable `dnode:` addresses peers can dial to reach this node's endpoint.
-    fn local_addresses(&self) -> Vec<DnodeAddress>;
+    /// The `dnode:` addresses peers can dial to reach this node's endpoint. They are written into
+    /// invites and bids that are dialed later, so this may wait briefly for the transport to learn
+    /// them, and answers none when the node cannot be reached now.
+    fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>>;
 
     /// Ask the host for the restricted devices available to this identity, then
     /// sync as that same identity. Direct-only transports have no host directory.
@@ -110,12 +112,14 @@ pub trait InviteNetwork: Send + Sync {
 pub struct NoopInviteNetwork;
 
 impl InviteNetwork for NoopInviteNetwork {
-    fn local_addresses(&self) -> Vec<DnodeAddress> {
-        vec![
-            "dnode:iroh:in-memory.local"
-                .parse()
-                .expect("static dnode address is valid"),
-        ]
+    fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>> {
+        Box::pin(async {
+            vec![
+                "dnode:iroh:in-memory.local"
+                    .parse()
+                    .expect("static dnode address is valid"),
+            ]
+        })
     }
 
     fn connect_individual<'a>(
@@ -264,7 +268,11 @@ impl KeylineDrawers {
             .map(document::contact)
             .transpose()
             .map_err(failed)?;
-        let local = self.invite_net().local_addresses();
+        // A hosted invite names its host's addresses, so it does not need this node reachable.
+        let local = match host {
+            Some(_) => Vec::new(),
+            None => self.invite_net().local_addresses().await,
+        };
         let addresses = host
             .as_ref()
             .map_or_else(|| local.clone(), |h| h.addresses.clone());
@@ -573,7 +581,7 @@ impl KeylineDrawers {
             .await;
         // Hosted bidders collect outbound only.
         let addresses = if routes.hosts.is_empty() {
-            self.invite_net().local_addresses()
+            self.invite_net().local_addresses().await
         } else {
             vec![]
         };

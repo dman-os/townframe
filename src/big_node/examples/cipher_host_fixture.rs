@@ -62,6 +62,8 @@ async fn main() {
 
     let (node, stop) = BigNode::boot(cfg).await.expect("boot cipher host");
     let peers = node.core.peers.as_ref().expect("peers attached");
+    // The ticket below is dialed by browsers, which need the relay URL in it.
+    peers.wait_online().await;
     println!(
         "{}",
         serde_json::json!({

@@ -228,8 +228,8 @@ impl RealmObserver for MeshEndpoint {
 }
 
 impl InviteNetwork for MeshEndpoint {
-    fn local_addresses(&self) -> Vec<DnodeAddress> {
-        vec![Self::addr(self.site)]
+    fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>> {
+        Box::pin(async { vec![Self::addr(self.site)] })
     }
 
     fn connect_individual<'a>(

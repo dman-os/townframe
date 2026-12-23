@@ -274,6 +274,14 @@ impl WebNode {
             .map(big_node_core::peers::Peers::endpoint_id)
     }
 
+    /// Resolves once other nodes can reach this one through its relay. Pends while the relay is
+    /// unreachable, and answers at once with no peers attached.
+    pub async fn wait_online(&self) {
+        if let Some(peers) = &self.core.peers {
+            peers.wait_online().await;
+        }
+    }
+
     /// Test-only cleartext secrets from the WebCrypto-sealed [`SecretStore`], so the e2e suite can
     /// scan every OPFS file and prove neither the identity seed nor the endpoint key is stored in
     /// the clear.
