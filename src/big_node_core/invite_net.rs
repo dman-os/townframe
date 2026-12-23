@@ -32,14 +32,20 @@ impl PeersInviteNetwork {
 }
 
 impl InviteNetwork for PeersInviteNetwork {
-    fn local_addresses(&self) -> Vec<DnodeAddress> {
-        let Some(peers) = self.peers.get() else {
-            return Vec::new();
-        };
-        let ticket = iroh_tickets::endpoint::EndpointTicket::from(peers.addr()).to_string();
-        vec![
-            DnodeAddress::iroh(ticket).expect("an iroh endpoint ticket formats as printable ASCII"),
-        ]
+    fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>> {
+        Box::pin(async move {
+            let Some(peers) = self.peers.get() else {
+                return Vec::new();
+            };
+            let Some(addr) = peers.reachable_addr().await else {
+                return Vec::new();
+            };
+            let ticket = iroh_tickets::endpoint::EndpointTicket::from(addr).to_string();
+            vec![
+                DnodeAddress::iroh(ticket)
+                    .expect("an iroh endpoint ticket formats as printable ASCII"),
+            ]
+        })
     }
 
     fn connect_individual<'a>(

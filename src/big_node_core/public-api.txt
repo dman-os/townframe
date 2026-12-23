@@ -43,10 +43,12 @@ pub impl big_node_core::peers::Peers::async fn connected (& self) -> Res < Vec <
 pub impl big_node_core::peers::Peers::async fn introduce (& self , card : ContactCard) -> Res < () >
 pub impl big_node_core::peers::Peers::async fn introduce_realm (& self , card : ContactCard) -> Res < () >
 pub impl big_node_core::peers::Peers::async fn wait_disconnected (& self , peer : & Identifier)
+pub impl big_node_core::peers::Peers::async fn wait_online (& self)
 pub impl big_node_core::peers::Peers::fn addr (& self) -> iroh :: EndpointAddr
 pub impl big_node_core::peers::Peers::fn endpoint_id (& self) -> String
 pub impl big_node_core::peers::Peers::fn live_pairs (& self) -> tokio :: sync :: watch :: Receiver < LivePairs >
 pub impl big_node_core::peers::Peers::fn node_ticket (& self) -> NodeTicket
+pub impl big_node_core::peers::Peers::fn online (& self) -> bool
 pub impl big_node_core::peers::Peers::fn subscribe (& self) -> broadcast :: Receiver < PeersEvent >
 pub impl big_node_core::peers::Peers::fn ticket (& self) -> String
 pub mod big_node_core::anchoring

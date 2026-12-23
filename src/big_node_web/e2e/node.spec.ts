@@ -1,4 +1,10 @@
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Page,
+  test,
+} from "@playwright/test";
 
 // The node booted in a dedicated worker, read from the steps the page lists. A Rust panic surfaces
 // as a worker error the page reports, and any page or console error fails the test.
@@ -232,6 +238,7 @@ type PeerNodeInfo = {
   realms: Array<{ drawer: string; group: string; device: string }>;
   peers: {
     address: string;
+    online: boolean;
     connected: string[];
   } | null;
 };
@@ -298,6 +305,10 @@ type SubmittedInviteBidJson = {
   bidDoc: string;
 };
 
+// An editor changes the notes a drawer lists. A note they add stays unlisted until a curator signs
+// it, and a host carries only what is listed, so somebody who is to add notes joins as a curator.
+type InviteRole = "memberEdit" | "curator";
+
 type PeerBridge = {
   submitBid: (displayName: string) => Promise<void>;
   listInvites: (drawer: DrawerRefJson) => Promise<InviteDecision[]>;
@@ -328,6 +339,7 @@ type PeerBridge = {
   createDrawer: () => Promise<DrawerRefJson>;
   issueInvite: (
     drawerRef: DrawerRefJson,
+    role: InviteRole,
     title: string,
   ) => Promise<IssuedInviteJson>;
   openInvite: (inviteLink?: string) => Promise<OpenedInviteJson>;
@@ -352,7 +364,7 @@ type PeerBridge = {
     command: string,
     text: string,
   ) => Promise<string | null>;
-  readNote: (docId: string) => Promise<string | null>;
+  readNote: (docId: string) => Promise<string | undefined>;
   stop: () => Promise<null>;
 };
 
@@ -362,6 +374,137 @@ const openPeerContext = async (browser: Browser) => {
   const failures = watchFailures(page);
   await page.goto("/?relay&peer");
   await waitForStatus(page, "ready");
+  await waitForRelay(page);
+  return { context, page, failures };
+};
+
+// A node boots without waiting for its relay, and its ticket names the relay only once connected.
+const waitForRelay = (page: Page) =>
+  expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => window.peerNode.nodeInfo())).peers?.online,
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+
+// Opens the node again in `context` with every relay connection refused. Port 9 (discard) refuses
+// them all: the page has its files, and the relay is gone. The browser logs each refusal as an
+// error, so only page errors count as failures here.
+const openWithoutRelay = async (context: BrowserContext) => {
+  await context.route("**/fixture.json", (route) =>
+    route.fulfill({ json: { relay_url: "http://127.0.0.1:9/" } }),
+  );
+  const page = await context.newPage();
+  const failures: string[] = [];
+  page.on("pageerror", (error) => failures.push(error.message));
+  await page.goto("/?relay&peer");
+  await waitForStatus(page, "ready");
+  expect(
+    (await page.evaluate(() => window.peerNode.nodeInfo())).peers?.online,
+  ).toBe(false);
+  return { page, failures };
+};
+
+// Stops the node and closes its page. The context keeps the node's OPFS files for a reopening.
+const closeNode = async (page: Page) => {
+  await page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(page);
+  await page.close();
+};
+
+const writeNote = async (
+  page: Page,
+  drawer: string,
+  command: string,
+  text: string,
+) => {
+  const doc = await page.evaluate(
+    (args) => window.peerNode.createNote(args.drawer, args.command, args.text),
+    { drawer, command, text },
+  );
+  if (!doc) throw new Error(`cannot create the note "${text}"`);
+  return doc;
+};
+
+const readNote = (page: Page, doc: string) =>
+  page.evaluate((id) => window.peerNode.readNote(id), doc);
+
+const expectNote = (page: Page, doc: string, text: string) =>
+  expect.poll(() => readNote(page, doc), { timeout: 120_000 }).toBe(text);
+
+test("a node reopens, reads and writes while its relay is unreachable", async ({
+  browser,
+}) => {
+  const { context, page, failures } = await openPeerContext(browser);
+  const { drawer } = await page.evaluate(() => window.peerNode.createDrawer());
+  const before = await writeNote(page, drawer, "with-relay", "written online");
+  await closeNode(page);
+
+  const offline = await openWithoutRelay(context);
+  expect(await readNote(offline.page, before)).toBe("written online");
+  const during = await writeNote(
+    offline.page,
+    drawer,
+    "without-relay",
+    "written offline",
+  );
+  expect(await readNote(offline.page, during)).toBe("written offline");
+
+  await closeNode(offline.page);
+  await context.close();
+  expect([...failures, ...offline.failures]).toEqual([]);
+});
+
+// Alice shares `drawer` by link, a new browser opens the link and asks to join, and Alice admits it.
+// The link is all the two exchange. Resolves once the invitee holds the drawer.
+const joinThroughInvite = async (
+  browser: Browser,
+  alice: Page,
+  drawer: DrawerRefJson,
+  role: InviteRole,
+) => {
+  const issued = await alice.evaluate(
+    (args) =>
+      window.peerNode.issueInvite(args.drawer, args.role, "Field Notes"),
+    { drawer, role },
+  );
+  const link = issued.inviteUrl;
+  if (!link) throw new Error("a base URL produces an invite URL");
+  expect(new URL(link).hash.startsWith("#u")).toBe(true);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const failures = watchFailures(page);
+  await page.goto(link);
+  await waitForStatus(page, "ready");
+  const opened = await page.evaluate(() => window.peerNode.openInvite());
+  expect(opened.inviteDoc).toEqual(issued.inviteDoc);
+  expect(opened.invite.notice.title).toBe("Field Notes");
+  const holds = () =>
+    page.evaluate((id) => window.peerNode.holdsDrawer(id), drawer.drawer);
+  expect(await holds()).toBe(false);
+  await page.evaluate(() => window.peerNode.submitBid("Bob"));
+  expect(new URL(page.url()).hash).toBe("");
+
+  const review = () =>
+    alice.evaluate((ref) => window.peerNode.listInvites(ref), drawer);
+  await expect
+    .poll(
+      async () => (await review())[0].pendingBids.map((bid) => bid.displayName),
+      { timeout: 60_000 },
+    )
+    .toEqual(["Bob"]);
+  const [invite] = await review();
+  await alice.evaluate(
+    ({ drawer, invite }) =>
+      window.peerNode.admitBid(
+        drawer,
+        invite.inviteDrawer.drawer,
+        invite.pendingBids[0].inviteRealm.drawer,
+      ),
+    { drawer, invite },
+  );
+  await expect.poll(holds, { timeout: 120_000 }).toBe(true);
   return { context, page, failures };
 };
 
@@ -372,76 +515,37 @@ test("a fragment invitation admits a browser without exchanging tickets and surv
   const drawer = await alice.page.evaluate(() =>
     window.peerNode.createDrawer(),
   );
-  const note = await alice.page.evaluate(
-    (id) => window.peerNode.createNote(id, "before-bid", "before admission"),
+  const note = await writeNote(
+    alice.page,
     drawer.drawer,
+    "before-bid",
+    "before admission",
   );
-  if (!note) throw new Error("owner cannot create a note");
-  const issued = await alice.page.evaluate(
-    (ref) => window.peerNode.issueInvite(ref, "Field Notes"),
+  const bob = await joinThroughInvite(
+    browser,
+    alice.page,
     drawer,
+    "memberEdit",
   );
-  const link = issued.inviteUrl;
-  if (!link) throw new Error("a base URL produces an invite URL");
-  expect(new URL(link).hash.startsWith("#u")).toBe(true);
-  const context = await browser.newContext();
-  const bob = await context.newPage();
-  const failures = watchFailures(bob);
-  await bob.goto(link);
-  await waitForStatus(bob, "ready");
-  const opened = await bob.evaluate(() => window.peerNode.openInvite());
-  expect(opened.inviteDoc).toEqual(issued.inviteDoc);
-  expect(opened.invite.notice.title).toBe("Field Notes");
-  expect(
-    await bob.evaluate((id) => window.peerNode.holdsDrawer(id), drawer.drawer),
-  ).toBe(false);
-  await bob.evaluate(() => window.peerNode.submitBid("Bob"));
-  expect(new URL(bob.url()).hash).toBe("");
-
-  const review = () =>
-    alice.page.evaluate((ref) => window.peerNode.listInvites(ref), drawer);
-  await expect
-    .poll(
-      async () => (await review())[0].pendingBids.map((bid) => bid.displayName),
-      { timeout: 60_000 },
-    )
-    .toEqual(["Bob"]);
-  const [invite] = await review();
-  await alice.page.evaluate(
-    ({ drawer, invite }) =>
-      window.peerNode.admitBid(
-        drawer,
-        invite.inviteDrawer.drawer,
-        invite.pendingBids[0].inviteRealm.drawer,
-      ),
-    { drawer, invite },
-  );
-  const read = (page: Page, doc: string) =>
-    page.evaluate((id) => window.peerNode.readNote(id), doc);
-  await expect
-    .poll(() => read(bob, note), { timeout: 120_000 })
-    .toBe("before admission");
-  const reply = await bob.evaluate(
-    (id) => window.peerNode.createNote(id, "after-admission", "from Bob"),
+  await expectNote(bob.page, note, "before admission");
+  const reply = await writeNote(
+    bob.page,
     drawer.drawer,
+    "after-admission",
+    "from Bob",
   );
-  if (!reply) throw new Error("admitted editor cannot reply");
-  await expect
-    .poll(() => read(alice.page, reply), { timeout: 120_000 })
-    .toBe("from Bob");
-  await alice.page.evaluate(() => window.peerNode.stop());
-  await waitForStatus(alice.page);
+  await expectNote(alice.page, reply, "from Bob");
+  await closeNode(alice.page);
   await alice.context.close();
-  await bob.evaluate(() => window.peerNode.stop());
-  await waitForStatus(bob);
-  await bob.reload();
-  await waitForStatus(bob, "ready");
-  expect(await read(bob, note)).toBe("before admission");
-  expect(await read(bob, reply)).toBe("from Bob");
-  await bob.evaluate(() => window.peerNode.stop());
-  await waitForStatus(bob);
-  await context.close();
-  expect([...alice.failures, ...failures]).toEqual([]);
+  await bob.page.evaluate(() => window.peerNode.stop());
+  await waitForStatus(bob.page);
+  await bob.page.reload();
+  await waitForStatus(bob.page, "ready");
+  expect(await readNote(bob.page, note)).toBe("before admission");
+  expect(await readNote(bob.page, reply)).toBe("from Bob");
+  await closeNode(bob.page);
+  await bob.context.close();
+  expect([...alice.failures, ...bob.failures]).toEqual([]);
 });
 
 test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", async ({
@@ -460,6 +564,7 @@ test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", 
       (drawerRef) =>
         (window as unknown as { peerNode: PeerBridge }).peerNode.issueInvite(
           drawerRef,
+          "memberEdit",
           "Browser invite",
         ),
       drawer,
@@ -679,201 +784,141 @@ test("two browser contexts connect through the relay, share a drawer through the
   await b.context.close();
 });
 
-test("a reader browser recovers an unseen edit from a ciphertext host after the writer browser closes", async ({
+// The whole path a visitor takes. Bob is invited to add notes, not only to change Alice's, so he joins
+// as a curator. After the invitation the two browsers are never open together, so
+// every edit that crosses between them went through a host that cannot read it.
+test("two people meet through a link, edit offline and exchange edits through a ciphertext host while never online together", async ({
   browser,
 }) => {
-  test.setTimeout(360_000);
+  test.setTimeout(10 * 60_000);
   const alice = await openPeerContext(browser);
-  const bob = await openPeerContext(browser);
-
-  const fixture = (await alice.page.evaluate(async () => {
-    const response = await fetch("/fixture.json");
-    return await response.json();
-  })) as { relay_url: string; host_ticket: string; host_node_id: string };
-  expect(fixture.host_ticket).toContain("~");
-
-  const infoA = await alice.page.evaluate(() => window.peerNode.nodeInfo());
-  const infoB = await bob.page.evaluate(() => window.peerNode.nodeInfo());
-  const ticketA = infoA.peers?.address ?? "";
-  const ticketB = infoB.peers?.address ?? "";
-
-  await bob.page.evaluate(
-    (ticket) => window.peerNode.introduceTicket(ticket),
-    ticketA,
-  );
-  await alice.page.evaluate(
-    (ticket) => window.peerNode.connectTicket(ticket),
-    ticketB,
-  );
-
-  const drawerRef = await alice.page.evaluate(() =>
+  const drawer = await alice.page.evaluate(() =>
     window.peerNode.createDrawer(),
   );
-  const note1 = await alice.page.evaluate(
-    (drawer) =>
-      window.peerNode.createNote(drawer, "before-offline", "before offline"),
-    drawerRef.drawer,
+  const shared = await writeNote(
+    alice.page,
+    drawer.drawer,
+    "shared",
+    "written before the invitation",
   );
-  if (!note1) throw new Error("owner cannot create note before offline");
 
-  // Request ciphertext hosting on the separate native host via the node XRPC surface.
-  const requestId = Array.from({ length: 16 }, (_, i) => i + 1);
+  const hostTicket = await alice.page.evaluate(async () => {
+    const response = await fetch("/fixture.json");
+    return ((await response.json()) as { host_ticket: string }).host_ticket;
+  });
+  const id = Array.from({ length: 16 }, (_, i) => i + 1);
   const requested = await alice.page.evaluate(
     (args) =>
       window.peerNode.requestAnchoring({
         ticket: args.hostTicket,
-        request: args.requestId,
-        reference: args.drawerRef,
-        expiresAtMs: Date.now() + 600_000,
+        request: args.id,
+        reference: args.drawer,
+        expiresAtMs: Date.now() + 20 * 60_000,
         limits: { bytes: 256 * 1024, objects: 32, concurrent: 1 },
       }),
-    { hostTicket: fixture.host_ticket, requestId, drawerRef },
+    { hostTicket, id, drawer },
   );
   expect(requested.anchorship.status).toBe("requested");
-  const hostKey = requested.anchorship.counterparty;
-
+  const host = requested.anchorship.counterparty;
   await expect
     .poll(
-      async () => {
-        const res = await alice.page.evaluate(
-          (args) =>
-            window.peerNode.getAnchorship({ host: args.hostKey, id: args.id }),
-          { hostKey, id: requestId },
-        );
-        return res.anchorship?.status;
-      },
+      async () =>
+        (
+          await alice.page.evaluate(
+            (args) => window.peerNode.getAnchorship(args),
+            { host, id },
+          )
+        ).anchorship?.status,
       { timeout: 120_000 },
     )
     .toBe("active");
-
   const listed = await alice.page.evaluate(() =>
     window.peerNode.listAnchorships(),
   );
   expect(
-    listed.anchorships.some(
-      (entry) =>
-        entry.anchorship.counterparty === hostKey &&
-        entry.anchorship.status === "active",
-    ),
-  ).toBe(true);
+    listed.anchorships.map(({ anchorship }) => [
+      anchorship.counterparty,
+      anchorship.status,
+    ]),
+  ).toEqual([[host, "active"]]);
 
-  // Admit Bob and confirm both roster visibility and initial sync.
-  const ownerRealmCard = await alice.page.evaluate(
-    (drawer) => window.peerNode.realmCard(drawer),
-    drawerRef.drawer,
-  );
-  const prepared = await bob.page.evaluate(
-    (ref) => window.peerNode.prepareAdmission(ref),
-    drawerRef,
-  );
-  await bob.page.evaluate(
-    (card) => window.peerNode.introduceRealm(card),
-    ownerRealmCard,
-  );
-  await alice.page.evaluate(
-    (args) =>
-      window.peerNode.welcomeRealm(args.drawer, args.ticket, args.prepared),
-    { drawer: drawerRef.drawer, ticket: ticketB, prepared },
-  );
-  await expect
-    .poll(
-      () =>
-        alice.page.evaluate(
-          (args) => window.peerNode.admitMember(args.drawerRef, args.group),
-          { drawerRef, group: prepared.group },
-        ),
-      { timeout: 60_000 },
-    )
-    .toBe(true);
-
-  await expect
-    .poll(
-      () =>
-        bob.page.evaluate(
-          (drawer) => window.peerNode.holdsDrawer(drawer),
-          drawerRef.drawer,
-        ),
-      { timeout: 120_000 },
-    )
-    .toBe(true);
-  await expect
-    .poll(
-      () =>
-        bob.page.evaluate((docId) => window.peerNode.readNote(docId), note1),
-      {
-        timeout: 120_000,
-      },
-    )
-    .toBe("before offline");
-
+  const bob = await joinThroughInvite(browser, alice.page, drawer, "curator");
+  await expectNote(bob.page, shared, "written before the invitation");
   const roster = await alice.page.evaluate(
     (ref) => window.peerNode.listMembers(ref),
-    drawerRef,
+    drawer,
   );
-  expect(roster.members.map((m) => m.standing).sort()).toEqual([
-    "memberEdit",
+  expect(roster.members.map((member) => member.standing).sort()).toEqual([
+    "curator",
     "owner",
     "relay",
   ]);
 
-  // Stop Bob's worker and close its page while retaining Bob's OPFS browser context.
-  await bob.page.evaluate(() => window.peerNode.stop());
-  await waitForStatus(bob.page, "ok");
-  await bob.page.close();
+  const expectHosted = (page: Page, doc: string) =>
+    expect
+      .poll(
+        () =>
+          page.evaluate(async (doc) => {
+            const response = await fetch(
+              `/host/holds?doc=${encodeURIComponent(doc)}`,
+            );
+            return ((await response.json()) as { answer: string }).answer;
+          }, doc),
+        { timeout: 120_000 },
+      )
+      .toBe("yes");
 
-  // Alice writes a new note while Bob is completely offline.
-  const note2 = await alice.page.evaluate(
-    (drawer) =>
-      window.peerNode.createNote(
-        drawer,
-        "while-reader-offline",
-        "written while reader was offline",
-      ),
-    drawerRef.drawer,
+  // Alice writes while Bob is closed, and leaves once the host has it.
+  await closeNode(bob.page);
+  const fromAlice = await writeNote(
+    alice.page,
+    drawer.drawer,
+    "from-alice",
+    "written while Bob was away",
   );
-  if (!note2) throw new Error("owner cannot create note while reader offline");
+  await expectHosted(alice.page, fromAlice);
+  await closeNode(alice.page);
 
-  // Confirm the blind ciphertext host holds note2 before Alice closes.
-  await expect
-    .poll(
-      async () => {
-        const res = await alice.page.evaluate(async (docId) => {
-          const response = await fetch(
-            `/host/holds?doc=${encodeURIComponent(docId)}`,
-          );
-          return ((await response.json()) as { answer: string }).answer;
-        }, note2);
-        return res;
-      },
-      { timeout: 120_000 },
-    )
-    .toBe("yes");
+  // Bob writes with no network at all.
+  const offline = await openWithoutRelay(bob.context);
+  expect(await readNote(offline.page, shared)).toBe(
+    "written before the invitation",
+  );
+  expect(await readNote(offline.page, fromAlice)).toBeUndefined();
+  const fromBob = await writeNote(
+    offline.page,
+    drawer.drawer,
+    "from-bob",
+    "written offline",
+  );
+  await closeNode(offline.page);
+  await bob.context.unroute("**/fixture.json");
 
-  // Close Alice completely before Bob reopens.
-  await alice.page.evaluate(() => window.peerNode.stop());
-  await waitForStatus(alice.page, "ok");
+  // Back online, he gets Alice's edit from the host and the host gets his.
+  const reopen = async (context: BrowserContext) => {
+    const page = await context.newPage();
+    const failures = watchFailures(page);
+    await page.goto("/?relay&peer");
+    await waitForStatus(page, "ready");
+    return { page, failures };
+  };
+  const bobAgain = await reopen(bob.context);
+  await expectNote(bobAgain.page, fromAlice, "written while Bob was away");
+  await expectHosted(bobAgain.page, fromBob);
+  await closeNode(bobAgain.page);
+
+  // Alice returns after Bob has gone and finds the edit he made offline.
+  const aliceAgain = await reopen(alice.context);
+  await expectNote(aliceAgain.page, fromBob, "written offline");
+  await closeNode(aliceAgain.page);
+
   await alice.context.close();
-
-  // Reopen Bob from OPFS storage with Alice gone; Bob recovers note2 from the host.
-  const reopened = await bob.context.newPage();
-  const bobReopenFailures = watchFailures(reopened);
-  await reopened.goto("/?relay&peer");
-  await waitForStatus(reopened, "ready");
-  expect(
-    await reopened.evaluate((docId) => window.peerNode.readNote(docId), note1),
-  ).toBe("before offline");
-  await expect
-    .poll(
-      () =>
-        reopened.evaluate((docId) => window.peerNode.readNote(docId), note2),
-      { timeout: 120_000 },
-    )
-    .toBe("written while reader was offline");
-
-  await reopened.evaluate(() => window.peerNode.stop());
-  await waitForStatus(reopened, "ok");
   await bob.context.close();
-  expect([...alice.failures, ...bob.failures, ...bobReopenFailures]).toEqual(
-    [],
-  );
+  expect([
+    ...alice.failures,
+    ...bob.failures,
+    ...offline.failures,
+    ...bobAgain.failures,
+    ...aliceAgain.failures,
+  ]).toEqual([]);
 });

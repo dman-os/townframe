@@ -455,3 +455,81 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
     assert!(!ports(&unpinned).contains(&0));
     shutdown(unpinned, stop).await;
 }
+
+/// A node whose relay is unreachable boots, serves its own documents and says it is not reachable.
+/// It issues no invite then, because the link would name an address nobody can dial, and becomes
+/// reachable on its own once the relay answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers() {
+    use big_cabinet_core::drawer::service::IssueInvite;
+    use big_cabinet_core::invite::InviteNotice;
+    use big_cabinet_core::invite::KnownInviteGrantRole;
+    use big_cabinet_core::invite::KnownInviteNoticeTier;
+    use iroh_relay::server::RelayConfig;
+    use iroh_relay::server::Server;
+    use iroh_relay::server::ServerConfig;
+    use std::net::Ipv4Addr;
+
+    utils_rs::testing::setup_tracing_once();
+    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+    // Hold the port only long enough to learn a free one: nothing listens there at boot.
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let relay_url =
+        big_node_core::peers::parse_relay_url(&format!("http://127.0.0.1:{port}")).unwrap();
+    let (node, stop) = node(
+        166,
+        secrets().await,
+        &runtime,
+        PeersConfig {
+            relays: vec![relay_url.clone()],
+            ..Default::default()
+        },
+    )
+    .await;
+    let peers = node.core.peers.as_ref().unwrap();
+    assert!(!peers.online());
+
+    let drawer = node.core.default_drawer.clone();
+    let issue = || {
+        node.core.drawers.client.call_with(
+            RequestContext::root(),
+            Authorization::identity(node.core.authority.root).metadata(),
+            IssueInvite {
+                host: None,
+                capability: None,
+                drawer: drawer.clone(),
+                grant_role: KnownInviteGrantRole::MemberEdit,
+                notice: InviteNotice {
+                    tier: KnownInviteNoticeTier::Detailed.into(),
+                    title: None,
+                    summary: None,
+                    extra: Default::default(),
+                },
+                expires_at: None,
+                base_url: None,
+            },
+        )
+    };
+    let refused = issue().await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no reachable invitation address"),
+        "{refused}"
+    );
+
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, port)));
+    let relay = Server::spawn(config).await.unwrap();
+    peers.wait_online().await;
+    assert!(peers.online());
+    assert!(peers.addr().relay_urls().any(|url| *url == relay_url));
+    issue().await.unwrap();
+
+    shutdown(node, stop).await;
+    relay.shutdown().await.unwrap();
+}

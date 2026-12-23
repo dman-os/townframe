@@ -38,6 +38,7 @@ use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
 use big_hive_iroh::IrohHive;
 use big_hive_iroh::RouteLimits;
+use iroh::Watcher;
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
 use keyhive_core::contact_card::ContactCard;
@@ -247,10 +248,16 @@ pub fn parse_relay_url(url: &str) -> Res<iroh::RelayUrl> {
 /// is its own generation token; two sessions at the same endpoint are independent.
 pub type LivePairs = HashMap<(Identifier, Identifier), (Direction, big_hive::Connection)>;
 
+/// How long [`Peers::reachable_addr`] waits for the relay: Iroh's own net report gives up after ten
+/// seconds, so a relay that is not connected by now did not answer.
+const RELAY_WAIT: Duration = Duration::from_secs(12);
+
 /// The handle to a running peers service.
 #[derive(Clone)]
 pub struct Peers {
     pub(crate) endpoint: iroh::Endpoint,
+    /// Others reach this node through a relay, so its address is incomplete until one is connected.
+    relayed: bool,
     card: ContactCard,
     pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
@@ -267,6 +274,35 @@ impl Peers {
     /// node's dial list (or [`Peers::connect`]) is how two nodes meet.
     pub fn addr(&self) -> iroh::EndpointAddr {
         self.endpoint.addr()
+    }
+
+    /// Whether other nodes can dial [`Peers::addr`] now: a relay is connected, or none is
+    /// configured.
+    pub fn online(&self) -> bool {
+        !self.relayed
+            || self
+                .endpoint
+                .home_relay_status()
+                .get()
+                .iter()
+                .any(iroh::endpoint::RelayStatus::is_connected)
+    }
+
+    /// Waits until [`Peers::online`]. Pends for as long as the relay is unreachable.
+    pub async fn wait_online(&self) {
+        if self.relayed {
+            self.endpoint.online().await;
+        }
+    }
+
+    /// The address to hand to someone who dials later, from anywhere. An address read before the
+    /// relay is connected lacks the relay URL, which is all a browser can dial, so this waits a
+    /// short while for it and answers `None` if the relay stays unreachable.
+    pub(crate) async fn reachable_addr(&self) -> Option<iroh::EndpointAddr> {
+        n0_future::time::timeout(RELAY_WAIT, self.wait_online())
+            .await
+            .ok()
+            .map(|()| self.addr())
     }
 
     /// The lowercase hex id of this node's endpoint: the public half of its endpoint key.
@@ -507,13 +543,9 @@ async fn bind_endpoint(
                 .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
         }
     }
-    let endpoint = builder.bind().await?;
-    // When relays are configured, wait for the home relay so `addr()` / `ticket()` carry it
-    // right after boot (browsers can only dial through a relay URL, not raw UDP addresses).
-    if !config.loopback_only && !config.relays.is_empty() {
-        endpoint.online().await;
-    }
-    Ok(endpoint)
+    // Boot never waits for a relay: a node reads and writes its own documents while the relay is
+    // unreachable. What hands this node's address out waits instead ([`Peers::reachable_addr`]).
+    Ok(builder.bind().await?)
 }
 
 pub(crate) async fn boot(
@@ -538,6 +570,7 @@ pub(crate) async fn boot(
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let peers = Peers {
         endpoint: endpoint.clone(),
+        relayed: !config.loopback_only && !config.relays.is_empty(),
         card: node.serving.contact_card().clone(),
         pairs: tokio::sync::watch::Sender::default(),
         events: events.clone(),

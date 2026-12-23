@@ -200,6 +200,7 @@ try {
     post({ step: "the node serves the page's port" });
     await next();
   } else {
+    await node.wait_online();
     const info = JSON.parse(await node.node_info());
     if (params.has("audit")) {
       post({ audit: JSON.parse(await node.audit_secrets()) });
@@ -305,10 +306,10 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
-                issueInvite: async (drawer, title) =>
+                issueInvite: async (drawer, grantRole, title) =>
                   JSON.parse(await client.issue_invite(JSON.stringify({
                     drawer,
-                    grantRole: "memberEdit",
+                    grantRole,
                     notice: { tier: "titled", title },
                     baseUrl: location.origin + location.pathname + location.search,
                   }))),

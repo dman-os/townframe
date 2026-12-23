@@ -78,6 +78,8 @@ tracing-subscriber.workspace = true
 
 #
 # misc
+# The offline-boot test starts a relay after the node.
+iroh-relay = { workspace = true, features = ["server"] }
 keyring-core = { version = "1.0", default-features = false }
 tempfile.workspace = true
 rand.workspace = true

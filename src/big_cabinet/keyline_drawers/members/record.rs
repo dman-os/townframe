@@ -6,9 +6,14 @@ use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::signed;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
+use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::anchoring::DrawerMember;
+use big_cabinet_core::anchoring::Identity;
+use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::profile::Profile;
 use jiff::Timestamp;
+use serde::de::DeserializeOwned;
 
 pub(in crate::keyline_drawers) enum Change {
     Grant(MemberRole),
@@ -171,10 +176,7 @@ impl OpenDrawer {
         MemberStanding::None
     }
 
-    async fn readable_by_realm(&self, doc_id: &big_cabinet_core::DocId) -> bool {
-        let Ok(document) = crate::hive::document_id(doc_id) else {
-            return false;
-        };
+    async fn readable_by_realm(&self, document: DocumentId) -> bool {
         let power = self
             .hive
             .standing(
@@ -185,42 +187,53 @@ impl OpenDrawer {
         power >= Some(Power::Read)
     }
 
-    async fn resolve_profile_name(&self, reference: &DatumReference) -> Option<String> {
-        let big_cabinet_core::ReferenceDocId::Concrete(doc_id) = reference.document() else {
-            return None;
+    /// Read the `T` that the member row at `slot` refers to. `None` if this realm may not read its
+    /// document, the document has not arrived, or it holds no such datum. The row and the datum
+    /// are other people's writes, so one that cannot be decoded is logged and is also `None`; only
+    /// a failure of our own hive to read is an error.
+    async fn read_reference<T: DatumMember + DeserializeOwned + Send + 'static>(
+        &self,
+        slot: &str,
+        reference: &DatumReference,
+    ) -> Result<Option<T>, DrawerError> {
+        let ReferenceDocId::Concrete(doc_id) = reference.document() else {
+            return Ok(None);
         };
-        if !self.readable_by_realm(doc_id).await {
-            return None;
+        let malformed = |error: &str| {
+            tracing::warn!(
+                drawer = ?self.reference.drawer,
+                member_list = %self.descriptor.member_list,
+                slot,
+                %reference,
+                error,
+                "ignoring a malformed drawer member reference"
+            );
+        };
+        let Ok(document) = crate::hive::document_id(doc_id) else {
+            malformed("the reference does not name a document");
+            return Ok(None);
+        };
+        let Ok(datum_slot) = std::str::from_utf8(reference.key().slot_bytes()) else {
+            malformed("the referenced slot is not text");
+            return Ok(None);
+        };
+        if !self.readable_by_realm(document).await {
+            return Ok(None);
         }
-        let slot = std::str::from_utf8(reference.key().slot_bytes())
-            .ok()?
-            .to_owned();
-        let profile = read_hydrated(&self.hive, doc_id, move |doc| {
-            read_datum::<big_cabinet_core::profile::Profile>(doc, &slot)
+        let datum_slot = datum_slot.to_owned();
+        // The decode result is the read's value, so it stays apart from a failure to read at all.
+        let decoded = read_hydrated(&self.hive, doc_id, move |doc| {
+            Ok(read_datum::<T>(doc, &datum_slot))
         })
         .await
-        .ok()??;
-        profile?.display_name
-    }
-
-    async fn resolve_identity_did(&self, reference: &DatumReference) -> Option<String> {
-        let big_cabinet_core::ReferenceDocId::Concrete(doc_id) = reference.document() else {
-            return None;
-        };
-        if !self.readable_by_realm(doc_id).await {
-            return None;
-        }
-        let slot = std::str::from_utf8(reference.key().slot_bytes())
-            .ok()?
-            .to_owned();
-        let identity = read_hydrated(&self.hive, doc_id, move |doc| {
-            read_datum::<big_cabinet_core::anchoring::Identity>(doc, &slot)
-        })
-        .await
-        .ok()??;
-        match identity?.method {
-            big_cabinet_core::anchoring::IdentityMethod::Did(did) => Some(did.did),
-            _ => None,
+        .map_err(|err| DrawerError::MemberList(format!("reading {reference}: {err}")))?;
+        match decoded {
+            None => Ok(None),
+            Some(Ok(value)) => Ok(value),
+            Some(Err(error)) => {
+                malformed(&error);
+                Ok(None)
+            }
         }
     }
 
@@ -229,33 +242,56 @@ impl OpenDrawer {
     pub async fn list_members(
         &self,
     ) -> Result<Vec<big_cabinet_core::drawer::service::MemberEntry>, DrawerError> {
-        use crate::keyline_drawers::invites::doc_ops::read_all_datums;
+        use crate::keyline_drawers::invites::doc_ops::read_each_datum;
         let list = &self.descriptor.member_list;
-        if !self.readable_by_realm(list).await {
+        let document = crate::hive::document_id(list).map_err(|_| DrawerError::NotADescriptor)?;
+        if !self.readable_by_realm(document).await {
             return Err(DrawerError::Unreadable);
         }
-        let entries = read_hydrated(&self.hive, list, read_all_datums::<DrawerMember>)
+        let entries = read_hydrated(&self.hive, list, read_each_datum::<DrawerMember>)
             .await
             .map_err(|err| DrawerError::MemberList(err.to_string()))?
             .unwrap_or_default();
         let mut members = Vec::with_capacity(entries.len());
         for (slot, record) in entries {
-            let Ok(proxy) = slot.parse::<GroupKey>() else {
-                continue;
-            };
-            let Ok(who) = Identifier::from_bytes(proxy.0) else {
-                continue;
+            // A row is any manager's write: one that names no key or does not decode describes no
+            // member, and must not hide the others.
+            let row = slot
+                .parse::<GroupKey>()
+                .ok()
+                .and_then(|proxy| Some((proxy, Identifier::from_bytes(proxy.0).ok()?)))
+                .ok_or_else(|| "the slot is not a key".to_owned())
+                .and_then(|(proxy, who)| Ok((proxy, who, record?)));
+            let (proxy, who, record) = match row {
+                Ok(row) => row,
+                Err(error) => {
+                    tracing::warn!(
+                        drawer = ?self.reference.drawer,
+                        member_list = %list,
+                        slot,
+                        error,
+                        "ignoring a malformed drawer member row"
+                    );
+                    continue;
+                }
             };
             let standing = self.resolve_standing(who).await;
             let profile_ref = record.profile.as_ref().map(ToString::to_string);
             let display_name = match &record.profile {
-                Some(r) => self.resolve_profile_name(r).await,
+                Some(reference) => self
+                    .read_reference::<Profile>(&slot, reference)
+                    .await?
+                    .and_then(|profile| profile.display_name),
                 None => None,
             };
             let identity_ref = record.identity.as_ref().map(ToString::to_string);
-            let identity_did = match &record.identity {
-                Some(r) => self.resolve_identity_did(r).await,
+            let identity = match &record.identity {
+                Some(reference) => self.read_reference::<Identity>(&slot, reference).await?,
                 None => None,
+            };
+            let identity_did = match identity.map(|identity| identity.method) {
+                Some(IdentityMethod::Did(did)) => Some(did.did),
+                _ => None,
             };
             members.push(big_cabinet_core::drawer::service::MemberEntry {
                 proxy,

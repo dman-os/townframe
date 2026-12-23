@@ -108,6 +108,17 @@ pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
 pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
 ) -> Result<Vec<(String, T)>, String> {
+    read_each_datum(doc)?
+        .into_iter()
+        .map(|(slot, datum)| Ok((slot, datum?)))
+        .collect()
+}
+
+/// Every `T` in `doc` by slot, each with its own decode result, for a document whose other rows
+/// still count when somebody wrote a bad one.
+pub(in crate::keyline_drawers) fn read_each_datum<T: DatumMember + DeserializeOwned>(
+    doc: &Automerge,
+) -> Result<Vec<(String, Result<T, String>)>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
         doc.get(ROOT, "datums").map_err(|e| e.to_string())?
     else {
@@ -122,10 +133,10 @@ pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOw
         };
         if parsed_key.tag().as_str() == T::ID {
             let slot = String::from_utf8_lossy(parsed_key.slot_bytes()).into_owned();
-            let value = hydrate_value(doc, &datums, key.as_str().into(), schema)
-                .map_err(|e| e.to_string())?;
-            let parsed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            out.push((slot, parsed));
+            let datum = hydrate_value(doc, &datums, key.as_str().into(), schema)
+                .map_err(|e| e.to_string())
+                .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()));
+            out.push((slot, datum));
         }
     }
     Ok(out)

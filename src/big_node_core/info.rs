@@ -8,6 +8,7 @@
 
 use crate::peers::Peers;
 use async_trait::async_trait;
+use big_cabinet::keyline_drawers::anchoring::Error as AnchoringStoreError;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::drawer::GroupKey;
@@ -141,8 +142,11 @@ pub struct RealmInfo {
 #[serde(rename_all = "camelCase")]
 pub struct PeersInfo {
     /// This node's dialable address as an `iroh_tickets` endpoint ticket: what another node
-    /// puts in its bootstrap list to dial this one.
+    /// puts in its bootstrap list to dial this one. Only complete while [`Self::online`].
     pub address: String,
+    /// Whether other nodes can reach this one now. False while a configured relay is not
+    /// connected; the node still serves its own documents then.
+    pub online: bool,
     /// The ids (lowercase hex) of the peers with a registered connection now, sorted.
     pub connected: Vec<String>,
 }
@@ -206,10 +210,22 @@ fn require_operator(caller: &Caller) -> Result<(), ProviderError> {
     Ok(())
 }
 
-fn anchoring_error(error: impl std::fmt::Display) -> ProviderError {
+/// The names are the hosting protocol's own ([`big_cabinet_core::anchoring::AnchoringError`]).
+/// `Terms`, `Conflict` and `Denied` need a different request or a change of standing; `Capacity`
+/// and `Unavailable` may pass on a plain retry.
+fn anchoring_error(error: AnchoringStoreError) -> ProviderError {
+    let (status, name) = match &error {
+        AnchoringStoreError::Terms => (400, "Terms"),
+        AnchoringStoreError::Conflict => (409, "Conflict"),
+        AnchoringStoreError::Denied | AnchoringStoreError::Standing => (403, "Denied"),
+        AnchoringStoreError::Capacity => (503, "Capacity"),
+        AnchoringStoreError::Identity(_)
+        | AnchoringStoreError::Host(_)
+        | AnchoringStoreError::Storage(_) => (500, "Unavailable"),
+    };
     ProviderError::Failed {
-        status: 500,
-        body: json!({ "error": "Unavailable", "message": error.to_string() }),
+        status,
+        body: json!({ "error": name, "message": error.to_string() }),
     }
 }
 
@@ -331,6 +347,7 @@ impl NodeInfoProvider {
                 connected.sort();
                 Some(PeersInfo {
                     address: peers.ticket(),
+                    online: peers.online(),
                     connected,
                 })
             }

@@ -1911,6 +1911,7 @@ dependencies = [
  "futures",
  "iroh",
  "iroh-blobs",
+ "iroh-relay",
  "iroh-tickets",
  "keyhive_core",
  "keyhive_crypto",
