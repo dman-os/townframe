@@ -6,6 +6,7 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_hive::KeyUnavailable;
 use big_hive::PrekeyBundle;
+use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use rand08::RngCore;
@@ -32,6 +33,18 @@ pub struct UnboundRealm {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
     pub bid_doc: DocId,
+    /// Bid destination addresses the invite advertised, kept so the bidder can resubmit or
+    /// collect later (ADR 085 §1).
+    pub bid_addresses: Vec<String>,
+    /// Contact card of the target-standing principal at that destination that serves the grant
+    /// to `D''` by ordinary Keyhive sync (empty when the invite named none).
+    pub collect_card: String,
+    /// The bid realm device that submits the bid to the invite usher (absent on legacy rows).
+    pub bid_device: Option<IndividualId>,
+    /// Contact card of the invite usher at the bid destination, used to (re)submit the bid.
+    pub bid_node_card: String,
+    /// Expiry of the invite that produced this pending attempt, if any.
+    pub expires_at: Option<Timestamp>,
     pub nonce: [u8; 32],
     pub invite_commitment: [u8; 32],
 }
@@ -94,6 +107,18 @@ fn unbound_of_row(row: sqlite::UnboundRealmRow) -> UnboundRealm {
         bid_doc: DocId::new(
             <[u8; 32]>::try_from(row.bid_doc).expect("a stored doc id is 32 bytes"),
         ),
+        bid_addresses: if row.bid_addresses.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&row.bid_addresses)
+                .expect("a stored bid address list is valid JSON")
+        },
+        collect_card: row.collect_card,
+        bid_device: row.bid_device.map(|bytes| individual_of(&bytes)),
+        bid_node_card: row.bid_node_card,
+        expires_at: row.expires_at_ms.map(|ms| {
+            Timestamp::from_millisecond(ms).expect("a stored attempt expiry is a valid timestamp")
+        }),
         nonce: row.nonce.try_into().expect("a stored nonce is 32 bytes"),
         invite_commitment: row
             .invite_commitment
@@ -177,12 +202,21 @@ impl Realms {
     }
 
     /// Mint a fresh unbound target realm proxy (`G''/S''/D''`) for an invite bid.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an unbound attempt persists its contacts, bid device and verification inputs together"
+    )]
     pub async fn mint_unbound(
         &self,
         group: GroupKey,
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
         bid_doc: &DocId,
+        bid_addresses: Vec<String>,
+        collect_card: String,
+        bid_device: Option<IndividualId>,
+        bid_node_card: String,
+        expires_at: Option<Timestamp>,
         nonce: [u8; 32],
         invite_commitment: [u8; 32],
     ) -> Result<UnboundRealm, RealmError> {
@@ -212,6 +246,11 @@ impl Realms {
             invite_drawer.node().0.to_vec(),
             invite_realm.node().0.to_vec(),
             bid_doc.to_bytes32().expect("a doc id is 32 bytes").to_vec(),
+            serde_json::to_string(&bid_addresses).expect("bid addresses serialize"),
+            collect_card.clone(),
+            bid_device.map(|id| Identifier::from(id).to_bytes().to_vec()),
+            bid_node_card.clone(),
+            expires_at.map(|ts| ts.as_millisecond()),
             nonce.to_vec(),
             invite_commitment.to_vec(),
         )
@@ -223,6 +262,11 @@ impl Realms {
             invite_drawer,
             invite_realm,
             bid_doc: bid_doc.clone(),
+            bid_addresses,
+            collect_card,
+            bid_device,
+            bid_node_card,
+            expires_at,
             nonce,
             invite_commitment,
         })

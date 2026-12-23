@@ -37,6 +37,7 @@ use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteRecord;
+use big_cabinet_core::profile::Profile;
 use big_cabinet_core::reference::node_type_libraries;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -77,6 +78,7 @@ static CORE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("invite record is a well-formed datum declaration"),
         Declaration::of::<InviteAdmission>()
             .expect("invite admission is a well-formed datum declaration"),
+        Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
     ])
 });
 

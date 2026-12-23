@@ -19,6 +19,7 @@ use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::datum::reconcile_json_in;
 use big_hive::DocEdit;
 use big_hive::MembershipBatch;
+use big_hive::NewDoc;
 use big_hive::OpenOptions;
 use big_hive::Plan;
 use big_hive::coordinator::PlanError;
@@ -190,12 +191,14 @@ pub(super) async fn edit_hydrated(
     Ok(())
 }
 
-/// Commit an admission grant and its decision together, only against the checked snapshot.
+/// Commit an admission grant, optional placeholder profile founding, and its decision together,
+/// only against the checked snapshot. The plan signs every founding and membership by `by`.
 pub(super) async fn commit_admission_edit(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     by: IndividualId,
     batch: MembershipBatch,
+    founding: Option<NewDoc<'_>>,
     heads: Vec<ChangeHash>,
     edit: impl FnOnce(&mut Transaction<'_>) -> Result<(), InviteHostError> + Send + 'static,
 ) -> Result<(), HostError> {
@@ -211,6 +214,10 @@ pub(super) async fn commit_admission_edit(
         by,
         DocEdit::new(move |tx| edit(tx).map_err(OpError::Typed)).if_heads(heads),
     );
+    if let Some(founding) = founding {
+        plan.found(by, founding)
+            .map_err(|error| InviteHostError::Failed(format!("profile founding: {error}")))?;
+    }
     plan.memberships(by, batch);
     match hive.write_docs(plan).await {
         Ok(_) => Ok(()),
