@@ -21,9 +21,9 @@ use big_hive::certificates::Touched;
 use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use n0_future::task::JoinSet;
 use sqlite_rs::Database;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::task::JoinSet;
 
 use super::dialer::Dialer;
 use super::dialer::DialerPolicy;
@@ -393,7 +393,7 @@ async fn drive(
                         .as_millisecond()
                         .saturating_sub(Timestamp::now().as_millisecond())
                         .max(0);
-                    tokio::time::sleep(Duration::from_millis(
+                    n0_future::time::sleep(Duration::from_millis(
                         u64::try_from(remaining).unwrap_or(u64::MAX),
                     ))
                     .await;
@@ -420,10 +420,9 @@ async fn drive(
                         tracing::trace!(%id, "ignoring stale invite dial outcome");
                     }
                 }
-                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                Err(error) => {
-                    unreachable!("dial tasks are not aborted while the follower runs: {error}")
-                }
+                Err(error) => std::panic::resume_unwind(
+                    error.try_into_panic().expect("dial tasks are not aborted while the follower runs"),
+                ),
             },
             batch = moves.recv() => { refresh = true; match batch {
                 Ok(moved) => following.moved(&moved).await?,

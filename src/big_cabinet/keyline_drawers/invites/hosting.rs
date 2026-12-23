@@ -85,7 +85,7 @@ impl Collection {
             let remaining = (expiry.expect("hosted term").as_millisecond()
                 - Timestamp::now().as_millisecond())
             .clamp(0, 60_000);
-            return tokio::time::timeout(Duration::from_millis(remaining as u64), async {
+            return n0_future::time::timeout(Duration::from_millis(remaining as u64), async {
                 loop {
                     let changed = self.changed.notified();
                     let nodes = self.nodes(target);
@@ -180,7 +180,7 @@ impl KeylineDrawers {
         let mut changes = self.hive().moves();
         let remaining =
             (expires.as_millisecond() - Timestamp::now().as_millisecond()).clamp(0, 60_000);
-        tokio::time::timeout(Duration::from_millis(remaining as u64), async {
+        n0_future::time::timeout(Duration::from_millis(remaining as u64), async {
             loop {
                 let record = store
                     .get(key.0, key.1, Side::Requester)

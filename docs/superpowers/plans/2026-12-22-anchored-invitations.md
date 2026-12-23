@@ -25,7 +25,20 @@ The [mesh test](../../../src/big_cabinet/keyline_drawers/invites/tests.rs) inter
 
 Collection reads the retained local bulletin. The issuer updates it when verified contacts change to another nonempty selection. It does not publish a withdrawal of the last route, or automatically reconnect a disconnected bearer reader to retrieve a newer bulletin. Neither activation nor successful dialing is a receipt. These tests say nothing about browser persistence, public service availability or retention after expiry.
 
-## Reproduction
+## Direct browser invitation (2026-12-23)
+
+The [Chromium suite](../../../src/big_node_web/e2e/node.spec.ts) passed **6/6** with the debug Wasm worker. In separate browser contexts Alice issues a fragment link and Bob previews the title without holding the target drawer. Bob submits a bid and clears the fragment. Alice sees the bid and approves it. Bob reads the earlier note and writes a reply that Alice reads. Alice closes and Bob reloads from OPFS and reads both notes. The test uses the drawer service over the page port, not a ticket or admission-proof exchange. The WebSocket relay transports traffic; it does not store the drawer. Both browsers are online for admission. This does **not** establish hosted browser pickup or delivery of a previously unseen edit after the writer exits.
+
+Two failures surfaced in the browser. Opening the link used a native-only clock; invitation waits and dial tasks now use `n0_future`. After bid attestation the follower repeatedly opened the retained bulletin without a network lease. Opening and closing the last handle toggled only `evictable`, yet each report notified the reader again, starving worker I/O. The hub still applies every status for shutdown but does not publish eviction-only changes. The [hub driver regression](../../../src/big_hive/e2e/hub_driver.rs) saw the move counter increase twice before the fix and stay steady after it; the hub selection passed **51/51**.
+
+```sh
+nix develop --offline -c env TMPDIR="$TMPDIR" BIG_NODE_WEB_DEV=1 pnpm -C src/big_node_web run e2e --workers=1
+nix develop --offline -c env TMPDIR="$TMPDIR" cargo nextest run --lib -p big_hive -E 'test(hub_driver::) | test(hub::tests::)'
+```
+
+After the browser fixes the strict SQLite rerun of the cabinet invitation, watch and dialer tests and all three hosted node cases passed **24/24** (521.746 s). The no-overlap and second-manager cases took 92.919 s and 152.933 s; isolation and revocation took 115.135 s.
+
+## Native reproduction
 
 Run from the repository root. Use one test slot to avoid counting laptop scheduler contention against the test timeouts.
 
