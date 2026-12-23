@@ -346,8 +346,8 @@ pub enum Peering<P, L> {
     Refused { subject: Subject, session: (P, L) },
     /// An open session was lost, not closed by us.
     SessionLost { peer: P, principal: L },
-    /// Something the [`Network`] answers for moved (a part became synced, a route was refused):
-    /// the callers that wait on a subject look again ([`HubHandle::moves`]).
+    /// Something the [`Network`] answers for moved (a part became synced, a route was refused, a
+    /// peer's certificates were ingested): the callers that wait on a subject look again ([`HubHandle::moves`]).
     NetworkMoved,
     /// The admitted head of the keyhive moved ([`Hub::admission_advanced`]).
     AdmissionAdvanced(u64),
