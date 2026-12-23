@@ -4,13 +4,21 @@
 //! in `ManagerMeta`.
 
 pub(super) mod doc_ops;
+mod document;
+mod hosting;
+pub(super) use hosting::Collection;
 mod manage;
 #[cfg(test)]
 mod tests;
 mod usher;
 
+use big_cabinet_core::anchoring::AnchorOffer;
+use big_cabinet_core::anchoring::NodeAddress;
+use document::Routes;
+use hosting::failed;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use big_cabinet_core::dnode::DnodeAddress;
@@ -77,6 +85,17 @@ pub type InviteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait InviteNetwork: Send + Sync {
     /// Reachable `dnode:` addresses peers can dial to reach this node's endpoint.
     fn local_addresses(&self) -> Vec<DnodeAddress>;
+
+    /// Ask the host for the restricted devices available to this identity, then
+    /// sync as that same identity. Direct-only transports have no host directory.
+    fn review<'a>(
+        &'a self,
+        _addresses: &'a [DnodeAddress],
+        _local: GroupKey,
+        _peer_card: &'a [u8],
+    ) -> InviteFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("hosted discovery unavailable".into()) })
+    }
 
     /// Dial the first reachable address in `addresses` as `local` against `peer_card`.
     fn connect_individual<'a>(
@@ -153,88 +172,17 @@ pub(super) async fn admitted_profile_docs(
         .collect())
 }
 
-/// Validated transport and verification inputs decoded from an opened invite for a bid attempt.
-struct SubmitTerms {
-    nonce: [u8; 32],
-    commitment: [u8; 32],
-    usher_card: ContactCard,
-    bid_node_card: Vec<u8>,
-    bid_addresses: Vec<DnodeAddress>,
-    collect_card: String,
-}
-
-fn decode_submit_terms(invite: &Invite) -> Result<SubmitTerms, InviteHostError> {
-    let nonce = decode_b64url_32(&invite.nonce)
-        .map_err(|e| InviteHostError::InvalidLink(format!("invite nonce: {e}")))?;
-    let commitment = decode_b64url_32(&invite.invite_commitment)
-        .map_err(|e| InviteHostError::InvalidLink(format!("invite commitment: {e}")))?;
-    let usher_card_bytes = decode_b64url(&invite.usher_card)
-        .map_err(|e| InviteHostError::InvalidLink(format!("usher card: {e}")))?;
-    let usher_card = ContactCard::from_bytes(&usher_card_bytes)
-        .map_err(|e| InviteHostError::InvalidLink(format!("usher card decode: {e}")))?;
-    let bid_node_card = decode_b64url(&invite.bid_node_card)
-        .map_err(|e| InviteHostError::InvalidLink(format!("bid node card: {e}")))?;
-    let bid_addresses: Vec<DnodeAddress> = invite
-        .bid_addresses
-        .iter()
-        .map(|raw| raw.parse())
-        .collect::<Result<_, _>>()
-        .map_err(|e| InviteHostError::InvalidLink(format!("bid address: {e}")))?;
-    let collect_card = match invite.collect_card.as_deref() {
-        Some(encoded) => {
-            let bytes = decode_b64url(encoded)
-                .map_err(|e| InviteHostError::InvalidLink(format!("collect card: {e}")))?;
-            ContactCard::from_bytes(&bytes)
-                .map_err(|e| InviteHostError::InvalidLink(format!("collect card decode: {e}")))?;
-            encoded.to_owned()
-        }
-        None => String::new(),
-    };
-    Ok(SubmitTerms {
-        nonce,
-        commitment,
-        usher_card,
-        bid_node_card,
-        bid_addresses,
-        collect_card,
-    })
-}
-
 impl KeylineDrawers {
-    /// Issue a shareable drawer invite link backed by a fresh throwaway invite drawer and isolated
-    /// invite usher, storing manager custody bundles in `ManagerMeta`.
-    pub async fn issue_invite(&self, params: IssueInvite) -> Result<IssuedInvite, HostError> {
-        let open = self.get(params.drawer.clone()).await?;
-        open.require_manager().await?;
-
-        let addresses = self.invite_net().local_addresses();
-        if addresses.is_empty() {
-            return Err(InviteHostError::Failed(
-                "this node has no reachable dnode addresses".into(),
-            )
-            .into());
-        }
-
-        let owner_steward_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
-        let owner_device_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
-        let reader_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
-        let usher_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
-
-        let owner_steward = self
-            .realms()
-            .import_invite_individual(self.hive(), &owner_steward_bundle, true, false)
-            .await?;
-        let owner_device = self
-            .realms()
-            .import_invite_individual(self.hive(), &owner_device_bundle, true, true)
-            .await?;
-        let usher = self
-            .realms()
-            .import_invite_individual(self.hive(), &usher_bundle, true, true)
-            .await?;
+    /// Both temporary drawers have a throwaway founder and one isolated reader.
+    /// Neither is a user drawer, even after the host acquires a restricted seat.
+    async fn found_temporary(
+        &self,
+        owner_steward: keyhive_core::principal::individual::id::IndividualId,
+        owner_device: keyhive_core::principal::individual::id::IndividualId,
+        reader_card: &ContactCard,
+    ) -> Result<OpenDrawer, HostError> {
         self.register_steward(owner_steward);
         self.serve_individual(owner_device).await;
-        self.serve_individual(usher).await;
 
         let reserved = Reserved::new(self.hive());
         let owner_realm = Realm {
@@ -257,50 +205,132 @@ impl KeylineDrawers {
         let invite_open =
             OpenDrawer::open(self.hive(), owner_realm, founded.reference.clone()).await?;
 
-        let reader_card = reader_bundle.contact_card();
         self.hive()
-            .receive_keyhive_contact_card(owner_steward, &reader_card)
+            .receive_keyhive_contact_card(owner_steward, reader_card)
             .await
             .map_err(|e| InviteHostError::Failed(format!("reader card: {e}")))?;
         invite_open
             .add_member(Identifier::from(reader_card.id()), MemberLevel::Read)
             .await?;
 
+        Ok(invite_open)
+    }
+
+    async fn publish_temporary(
+        self: &Arc<Self>,
+        open: &OpenDrawer,
+        host: Option<&Contact>,
+        local: &[DnodeAddress],
+        expiry: Option<Timestamp>,
+    ) -> Result<Vec<u8>, HostError> {
+        let node_card = if let Some(host) = host {
+            let expires = expiry.expect("checked hosted term");
+            let key = self
+                .host_temporary(*open.acting(), open.reference(), host, expires)
+                .await?;
+            self.link_card(key, expires).await?
+        } else {
+            super::anchoring::announce(
+                open,
+                None,
+                local.iter().map(ToString::to_string).collect(),
+                // Jiff's MAX includes a fractional second beyond the range of
+                // from_millisecond, which is how document dates are hydrated.
+                expiry
+                    .unwrap_or_else(|| Timestamp::from_second(Timestamp::MAX.as_second()).unwrap()),
+            )
+            .await
+            .map_err(failed)?;
+            self.hive()
+                .local_keyhive_contact_card(open.acting().device)
+                .await
+                .to_bytes()
+        };
+        Ok(node_card)
+    }
+
+    /// Issue a shareable drawer invite link backed by a fresh throwaway invite drawer and isolated
+    /// invite usher, storing manager custody bundles in `ManagerMeta`.
+    pub async fn issue_invite(
+        self: &Arc<Self>,
+        params: IssueInvite,
+    ) -> Result<IssuedInvite, HostError> {
+        let open = self.get(params.drawer.clone()).await?;
+        open.require_manager().await?;
+
+        let host = params
+            .host
+            .as_ref()
+            .map(document::contact)
+            .transpose()
+            .map_err(failed)?;
+        let local = self.invite_net().local_addresses();
+        let addresses = host
+            .as_ref()
+            .map_or_else(|| local.clone(), |h| h.addresses.clone());
+        if addresses.is_empty() {
+            return Err(failed("no reachable invitation address").into());
+        }
+        if host.is_some() && params.expires_at.is_none_or(|t| t <= Timestamp::now()) {
+            return Err(failed("a hosted invite needs a future expiry").into());
+        }
+        let collection = self
+            .collection
+            .initial(&open, host.as_ref(), &local, params.expires_at)
+            .await?;
+        let owner_steward_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
+        let owner_device_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
+        let reader_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
+        let usher_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
+
+        let owner_steward = self
+            .realms()
+            .import_invite_individual(self.hive(), &owner_steward_bundle, true, false)
+            .await?;
+        let owner_device = self
+            .realms()
+            .import_invite_individual(self.hive(), &owner_device_bundle, true, true)
+            .await?;
+        let usher = self
+            .realms()
+            .import_invite_individual(self.hive(), &usher_bundle, true, true)
+            .await?;
+        self.serve_individual(usher).await;
+        let reader_card = reader_bundle.contact_card();
+        let invite_open = self
+            .found_temporary(owner_steward, owner_device, &reader_card)
+            .await?;
+        let owner_realm = *invite_open.acting();
+        let reference = invite_open.reference();
         let mut nonce = [0u8; 32];
         rand08::rngs::OsRng.fill_bytes(&mut nonce);
         let commitment = drawer_invite_commitment(params.drawer.drawer, &nonce);
-        let usher_card_b64 = encode_b64url(&usher_bundle.contact_card().to_bytes());
-        let bid_addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
-        // Name the issuing manager's realm device as the target-standing principal the bidder
-        // can address as D'' at these addresses to collect an admission (ADR 085 §4). The usher
-        // remains read-only and holds no target drawer certificates.
-        let collect_card = encode_b64url(
-            &self
-                .hive()
-                .local_keyhive_contact_card(open.acting().device)
-                .await
-                .to_bytes(),
+        let usher_node = document::node(
+            &usher_bundle.contact_card().to_bytes(),
+            if host.is_some() { &[] } else { &local },
         );
-
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
             notice: params.notice,
-            usher_card: usher_card_b64.clone(),
+            usher: document::reference::<NodeAddress>("usher"),
             inbox_group: None,
-            bid_addresses: bid_addresses.clone(),
-            bid_node_card: usher_card_b64.clone(),
-            collect_card: Some(collect_card),
+            bid_at: host
+                .iter()
+                .map(|_| document::reference::<AnchorOffer>("bids"))
+                .collect(),
+            collect_at: document::collection_refs(&collection),
             expires_at: params.expires_at,
             nonce: encode_b64url(&nonce),
-            invite_commitment: encode_b64url(&commitment),
+            target_commitment: encode_b64url(&commitment),
             extra: Default::default(),
         };
-        let history = stage_datum("main", &invite_datum).map_err(InviteHostError::Failed)?;
+        let history = document::bulletin(&invite_datum, usher_node, host.as_ref(), &collection)
+            .map_err(failed)?;
         let invite_document = Founding::new()
             .rooted(vec![(
                 Principal::Id(
-                    Identifier::from_bytes(founded.reference.drawer.node().0)
+                    Identifier::from_bytes(reference.drawer.node().0)
                         .expect("invite drawer key is valid"),
                 ),
                 Power::Edit,
@@ -311,9 +341,12 @@ impl KeylineDrawers {
         invite_open.attest(invite_document).await?;
         let invite_doc = crate::hive::doc_id(invite_document);
 
+        let node_card = self
+            .publish_temporary(&invite_open, host.as_ref(), &local, params.expires_at)
+            .await?;
         let record = InviteRecord {
-            invite_drawer: founded.reference.drawer.node(),
-            invite_descriptor: founded.reference.descriptor.clone(),
+            invite_drawer: reference.drawer.node(),
+            invite_descriptor: reference.descriptor.clone(),
             invite_doc: invite_doc.clone(),
             kind: InviteKind::DrawerInvite,
             grant_role: params.grant_role.into(),
@@ -322,17 +355,19 @@ impl KeylineDrawers {
             created_at: Timestamp::now(),
             expires_at: params.expires_at,
             nonce: encode_b64url(&nonce),
-            invite_commitment: encode_b64url(&commitment),
+            target_commitment: encode_b64url(&commitment),
             usher_bundle: encode_b64url(usher_bundle.to_bytes().as_slice()),
             owner_group: owner_realm.group,
             owner_steward_bundle: encode_b64url(owner_steward_bundle.to_bytes().as_slice()),
             owner_device_bundle: encode_b64url(owner_device_bundle.to_bytes().as_slice()),
             reader_id: GroupKey(Identifier::from(reader_card.id()).to_bytes()),
-            bid_addresses,
-            bid_node_card: usher_card_b64,
+            bootstrap: host.as_ref().and_then(|host| {
+                self.collection
+                    .bootstrap(params.drawer.drawer, host, &node_card)
+            }),
             extra: Default::default(),
         };
-        let slot = founded.reference.drawer.to_string();
+        let slot = reference.drawer.to_string();
         edit_hydrated(
             self.hive(),
             open.manager_meta_doc(),
@@ -346,18 +381,18 @@ impl KeylineDrawers {
             .and_then(|ts| u64::try_from(ts.as_millisecond()).ok());
         let link = InviteLink::V1(InviteLinkV1 {
             kind: KnownInviteKind::DrawerInvite.link_kind().to_owned(),
-            invite_drawer: founded.reference.clone(),
+            invite_drawer: reference.clone(),
             invite_doc: invite_doc.clone(),
             reader_bundle: SecretBytes::from(reader_bundle.to_bytes().as_slice()),
             addresses,
-            node_card: owner_device_bundle.contact_card().to_bytes(),
+            node_card,
             expires_at_ms,
         });
         let invite_link = link.encode_bare();
         let invite_url = params.base_url.as_deref().map(|base| link.encode_url(base));
 
         Ok(IssuedInvite {
-            invite_drawer: founded.reference,
+            invite_drawer: reference.clone(),
             invite_doc,
             invite_link,
             invite_url,
@@ -457,7 +492,7 @@ impl KeylineDrawers {
     /// Found an isolated per-invitee bid drawer and fresh unbound target proxy `G''`, grant `Read`
     /// on the bid drawer to the invite usher, and publish the `InviteBid`.
     pub async fn submit_invite_bid(
-        &self,
+        self: &Arc<Self>,
         params: SubmitInviteBid,
     ) -> Result<SubmittedInviteBid, HostError> {
         let opened = self.open_invite(&params.invite_link).await?;
@@ -468,7 +503,16 @@ impl KeylineDrawers {
             ))
             .into());
         }
-        let terms = decode_submit_terms(&opened.invite)?;
+        let nonce = decode_b64url_32(&opened.invite.nonce).map_err(failed)?;
+        let commitment = decode_b64url_32(&opened.invite.target_commitment).map_err(failed)?;
+        let invite = opened.invite;
+        let expires_at = invite.expires_at;
+        let routes = read_hydrated(self.hive(), &opened.invite_doc, move |doc| {
+            Routes::read(doc, &invite)
+        })
+        .await?
+        .ok_or_else(|| failed("missing invitation"))?;
+        let usher_card = ContactCard::from_bytes(&routes.usher.card).map_err(failed)?;
 
         let bid_steward = self
             .realms()
@@ -478,37 +522,11 @@ impl KeylineDrawers {
             .realms()
             .mint_invite_individual(self.hive(), true)
             .await?;
-        self.register_steward(bid_steward);
-        self.serve_individual(bid_device).await;
-
-        let bid_reserved = Reserved::new(self.hive());
-        let bid_founder = Realm {
-            drawer: bid_reserved.drawer(),
-            group: bid_reserved.proxy(),
-            steward: bid_steward,
-            device: bid_device,
-        };
-        let founded_bid = found_drawer(
-            self.hive(),
-            bid_reserved,
-            &bid_founder,
-            NewDrawer {
-                realm_default: false,
-                accepts: vec![DocKind::Owned],
-            },
-            descriptor_doc::stage,
-        )
-        .await?;
-        let bid_open =
-            OpenDrawer::open(self.hive(), bid_founder, founded_bid.reference.clone()).await?;
-        self.hive()
-            .receive_keyhive_contact_card(bid_steward, &terms.usher_card)
-            .await
-            .map_err(|e| InviteHostError::Failed(format!("usher card ingest: {e}")))?;
-        bid_open
-            .add_member(Identifier::from(terms.usher_card.id()), MemberLevel::Read)
+        let bid_open = self
+            .found_temporary(bid_steward, bid_device, &usher_card)
             .await?;
-
+        let bid_founder = *bid_open.acting();
+        let reference = bid_open.reference();
         let proxy_reservation = self.hive().reserve_group();
         let offered_group = key(proxy_reservation.id());
         let bid_doc_reservation = self.hive().reserve_doc();
@@ -519,19 +537,13 @@ impl KeylineDrawers {
             .mint_unbound(
                 offered_group,
                 opened.invite_drawer.drawer,
-                founded_bid.reference.drawer,
+                reference.drawer,
                 &bid_doc,
-                terms
-                    .bid_addresses
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                terms.collect_card,
-                Some(bid_device),
-                encode_b64url(&terms.bid_node_card),
-                opened.invite.expires_at,
-                terms.nonce,
-                terms.commitment,
+                &opened.invite_doc,
+                bid_device,
+                expires_at,
+                nonce,
+                commitment,
             )
             .await?;
         for who in [unbound.steward, unbound.device] {
@@ -559,29 +571,25 @@ impl KeylineDrawers {
                 Identifier::from_bytes(offered_group.0).expect("offered group is a key"),
             )
             .await;
-        let invitee_addresses: Vec<String> = self
-            .invite_net()
-            .local_addresses()
-            .into_iter()
-            .map(|a| a.to_string())
-            .collect();
-
-        let bid_datum = InviteBid {
-            kind: InviteKind::DrawerInvite,
-            offered_group,
-            device_card: encode_b64url(&device_card.to_bytes()),
-            proof: proof.iter().map(|ev| encode_b64url(ev)).collect(),
-            invitee_addresses,
-            display_name: params.display_name,
-            did_claim: params.did_claim,
-            did_proof: params.did_proof,
-            extra: Default::default(),
+        // Hosted bidders collect outbound only.
+        let addresses = if routes.hosts.is_empty() {
+            self.invite_net().local_addresses()
+        } else {
+            vec![]
         };
-        let bid_history = stage_datum("main", &bid_datum).map_err(InviteHostError::Failed)?;
+        let bid_history = document::bid(
+            params,
+            offered_group,
+            device_card,
+            proof.iter().map(|ev| encode_b64url(ev)).collect(),
+            expires_at,
+            &addresses,
+        )
+        .map_err(failed)?;
         let bid_document = Founding::new()
             .rooted(vec![(
                 Principal::Id(
-                    Identifier::from_bytes(founded_bid.reference.drawer.node().0)
+                    Identifier::from_bytes(reference.drawer.node().0)
                         .expect("bid drawer key is valid"),
                 ),
                 Power::Edit,
@@ -591,6 +599,11 @@ impl KeylineDrawers {
             .found(self.hive(), bid_device)
             .await?;
         bid_open.attest(bid_document).await?;
+        if let Some(host) = routes.hosts.first() {
+            let expires = expires_at.expect("validated hosted invite");
+            self.host_temporary(bid_founder, reference, host, expires)
+                .await?;
+        }
 
         // Submission is an owed demand (ADR 083 §5, ADR 085 §3): the follow driver dials the
         // invite usher under this bid realm device, retrying the same bid from the persisted
@@ -599,169 +612,41 @@ impl KeylineDrawers {
 
         Ok(SubmittedInviteBid {
             invite_drawer: opened.invite_drawer,
-            invite_realm: founded_bid.reference,
+            invite_realm: reference.clone(),
             bid_doc,
             offered_group,
         })
     }
 }
 
-/// Durable communication demands invites owe (ADR 083 §5, ADR 085 §1-2): resubmit each
-/// pending bid attempt, collect its admission from the bid destination, and deliver each
-/// committed admission to the offered `D''` until it expires or its grant is revoked.
-pub(super) async fn invite_demands(drawers: &KeylineDrawers) -> Result<Vec<Demand>, HostError> {
-    let mut demands = Vec::new();
-    for attempt in drawers.realms().unbound_realms().await? {
-        let addresses: Vec<DnodeAddress> = attempt
-            .bid_addresses
-            .iter()
-            .filter_map(|raw| raw.parse().ok())
-            .collect();
-        if addresses.is_empty() {
-            continue;
-        }
-        if attempt.bid_device.is_some()
-            && !attempt.bid_node_card.is_empty()
-            && let Ok(card) = decode_b64url(&attempt.bid_node_card)
-        {
-            let bid_device = attempt.bid_device.expect("checked above");
-            demands.push(Demand {
-                id: format!("invite-submit:{}", attempt.group),
-                local: GroupKey(Identifier::from(bid_device).to_bytes()),
-                contact: Contact {
-                    addresses: addresses.clone(),
-                    card,
-                },
-                expires_at: attempt.expires_at,
-            });
-        }
-        // An invite issued before collection named no target-standing principal, and its
-        // attempts stored no card: nothing to collect with, so no demand.
-        if !attempt.collect_card.is_empty()
-            && let Ok(card) = decode_b64url(&attempt.collect_card)
-        {
-            demands.push(Demand {
-                id: format!("invite-collect:{}", attempt.group),
-                local: GroupKey(Identifier::from(attempt.device).to_bytes()),
-                contact: Contact { addresses, card },
-                expires_at: attempt.expires_at,
-            });
-        }
-    }
-
-    // Owed admissions are derived from committed ManagerMeta records, not from a separate
-    // queue that could diverge from the decision (ADR 085 §1).
-    let now = Timestamp::now();
-    for reference in drawers.held_drawers().await? {
-        let open = match drawers.get(reference.clone()).await {
-            Ok(open) => open,
-            Err(
-                HostError::NoRealm(_)
-                | HostError::Drawer(DrawerError::Absent | DrawerError::Unreadable),
-            ) => continue,
-            Err(err) => return Err(err),
-        };
-        match open.require_manager().await {
-            Ok(_) => {}
-            Err(DrawerError::Denied { .. }) => continue,
-            Err(err) => return Err(err.into()),
-        }
-        let manager_meta = open.manager_meta_doc().clone();
-        let records = read_hydrated(drawers.hive(), &manager_meta, |doc| {
-            read_all_datums::<InviteRecord>(doc)
-        })
-        .await?
-        .unwrap_or_default();
-        let admissions = read_hydrated(drawers.hive(), &manager_meta, |doc| {
-            read_all_datums::<InviteAdmission>(doc)
-        })
-        .await?
-        .unwrap_or_default();
-        let local = GroupKey(Identifier::from(open.acting().device).to_bytes());
-        let drawer_node = Identifier::from_bytes(reference.drawer.node().0)
-            .expect("a target drawer key is a valid key");
-        for (_, admission) in admissions {
-            if admission.status.known() != Some(KnownInviteAdmissionStatus::Admitted) {
-                continue;
-            }
-            let Some(record) = records
-                .iter()
-                .find(|(_, record)| record.invite_drawer == admission.invite_drawer)
-                .map(|(_, record)| record)
-            else {
-                continue;
-            };
-            if record.status.known() == Some(KnownInviteRecordStatus::Expired)
-                || record.expires_at.is_some_and(|exp| now >= exp)
-            {
-                continue;
-            }
-            // Revocation ends the delivery demand even though the decision record survives.
-            let group = Identifier::from_bytes(admission.offered_group.0)
-                .expect("an offered group is a key");
-            if drawers
-                .hive()
-                .agent_access_on(group, drawer_node)
-                .await
-                .is_none()
-            {
-                continue;
-            }
-            let addresses: Vec<DnodeAddress> = admission
-                .invitee_addresses
-                .iter()
-                .filter_map(|raw| raw.parse().ok())
-                .collect();
-            if addresses.is_empty() {
-                continue;
-            }
-            let Ok(card) = decode_b64url(&admission.device_card) else {
-                continue;
-            };
-            demands.push(Demand {
-                id: format!(
-                    "invite-deliver:{}:{}:{}",
-                    reference.drawer,
-                    DrawerId::new(admission.invite_drawer),
-                    DrawerId::new(admission.invite_realm)
-                ),
-                local,
-                contact: Contact { addresses, card },
-                expires_at: record.expires_at,
-            });
-        }
-    }
-    Ok(demands)
-}
 impl KeylineDrawers {
-    /// Collect pending admission grants from the bid destinations saved on unbound attempts
-    /// (ADR 085 §4(b)). Each attempt dials as its own `D''` to the target-standing principal the
-    /// invite named at that destination, so ordinary Keyhive sync can deliver the grant without
-    /// the manager returning or a reply document. Answers how many attempts had a destination to
-    /// dial; binding happens when the follower observes the commitment-verified grant.
+    /// Explicit checks use the same scoped contacts as automatic collection.
+    /// A successful dial is not a receipt; only the follower can bind the proxy.
     pub async fn collect_pending_admissions(&self) -> Result<usize, HostError> {
         let mut dialed = 0;
         for attempt in self.realms().unbound_realms().await? {
-            if attempt.bid_addresses.is_empty() || attempt.collect_card.is_empty() {
-                continue;
+            let mut error = None;
+            for d in demands::pending(self, &attempt, false).await? {
+                match self
+                    .invite_net()
+                    .connect_individual(&d.contact.addresses, d.local, &d.contact.card)
+                    .await
+                {
+                    Ok(()) => {
+                        dialed += 1;
+                        error = None;
+                        break;
+                    }
+                    Err(e) => error = Some(e),
+                }
             }
-            let addresses: Vec<DnodeAddress> = attempt
-                .bid_addresses
-                .iter()
-                .map(|raw| raw.parse())
-                .collect::<Result<_, _>>()
-                .map_err(|e| InviteHostError::Failed(format!("pending bid address: {e}")))?;
-            let card_bytes = decode_b64url(&attempt.collect_card)
-                .map_err(|e| InviteHostError::Failed(format!("pending collect card: {e}")))?;
-            ContactCard::from_bytes(&card_bytes)
-                .map_err(|e| InviteHostError::Failed(format!("pending collect card: {e}")))?;
-            let local = GroupKey(Identifier::from(attempt.device).to_bytes());
-            self.invite_net()
-                .connect_individual(&addresses, local, &card_bytes)
-                .await
-                .map_err(InviteHostError::Failed)?;
-            dialed += 1;
+            if let Some(e) = error {
+                return Err(failed(e).into());
+            }
         }
         Ok(dialed)
     }
 }
+
+mod demands;
+pub(super) use demands::invite_demands;

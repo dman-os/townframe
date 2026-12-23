@@ -234,10 +234,8 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
             drawer(40),
             drawer(41),
             &DocId::new([42; 32]),
-            vec!["dnode:iroh:ticket".into()],
-            "collector-card".into(),
-            None,
-            "usher-card".into(),
+            &DocId::new([52; 32]),
+            realms.mint_invite_individual(&hive, true).await.unwrap(),
             None,
             [43; 32],
             [44; 32],
@@ -250,18 +248,15 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
         .await
         .unwrap();
     let bid_device = realms.mint_invite_individual(&hive, true).await.unwrap();
-    // A pending attempt written with a bid device, its usher card and expiry round-trips through
-    // the index (ADR 085 section 1).
+    // The invite document locates all destinations; no endpoint copies in custody.
     let expiring = realms
         .mint_unbound(
             GroupKey([35; 32]),
             drawer(45),
             drawer(46),
             &DocId::new([47; 32]),
-            vec!["dnode:iroh:other".into()],
-            "collector-card-2".into(),
-            Some(bid_device),
-            "usher-card-2".into(),
+            &DocId::new([53; 32]),
+            bid_device,
             Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap()),
             [48; 32],
             [49; 32],
@@ -276,8 +271,14 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
         realms.unbound_realm(expiring.group).await.unwrap().as_ref(),
         Some(&expiring)
     );
-    assert_eq!(expiring.bid_device, Some(bid_device));
-    assert_eq!(expiring.bid_node_card, "usher-card-2");
+    assert_eq!(expiring.bid_device, bid_device);
+    assert_eq!(expiring.invite_doc, DocId::new([53; 32]));
+    assert!(matches!(
+        realms
+            .bind_unbound(expiring.group, drawer(50), &DocId::new([51; 32]))
+            .await,
+        Err(RealmError::Expired)
+    ));
     assert_eq!(
         expiring.expires_at,
         Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap())
@@ -310,7 +311,7 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
 
     hive.shutdown().await;
     let removed = Realms::delete_all(&db, &secrets, "node-i").await.unwrap();
-    assert_eq!(removed, 8);
+    assert_eq!(removed, 10); // Bound realm plus two bid devices and the usher.
 }
 
 #[tokio::test(flavor = "multi_thread")]

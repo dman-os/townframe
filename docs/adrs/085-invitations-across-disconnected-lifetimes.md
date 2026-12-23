@@ -2,8 +2,8 @@
 
 **Status:** Accepted direction (operator review, 2026-12-22; drafted 2026-12-21). A delivery contract and its first
 application of [ADR 083](083-dialer-demand-contacts-and-scheduling-policy.md); not an
-implementation report. The code retries and collects, but only at the issuing node; delivery through
-anchors (§4) is still to be built and proven.
+implementation report. The native [disconnected tests](../../src/big_node/e2e/invites/anchored.rs)
+exercise delivery through anchors (§4) separately from the direct issuer path.
 
 **Builds on:** [ADR 077: Keyhive-native invites](077-keyhive-native-invites.md),
 [ADR 083: the Dialer](083-dialer-demand-contacts-and-scheduling-policy.md),
@@ -48,7 +48,7 @@ Delivery is a consequence of durable facts, never of a later enqueue.
 | Manager | **Owed admission**: the committed grant and decision, offered `G''`, its device card, the bid document, and the [member entry and placeholder](086-participant-identity-and-drawer-association.md) written with it | In the same plan as the grant | Delivering until receipt is observed, the grant is revoked or the attempt expires |
 
 The pending attempt is what [`unbound_realms`](../../src/big_cabinet/keyline_drawers/realm/invites.rs)
-already stores, without the addresses it copies today: where to submit and collect is read from the
+stores without any destination addresses: where to submit and collect is read from the
 bidder's own replica of the invite document, which it keeps while the attempt is pending even after the
 invite's host has dropped it. The owed admission
 is derived from the `InviteAdmission` record plus the grant; it needs no separate queue that could
@@ -130,7 +130,8 @@ shared usher writer):
   peers, and it never grows with the number of invites or other bidders. It runs on eligible
   connections: when the app opens, when the bidder syncs the invite drawer, on an explicit *check
   for admission*, and otherwise under the Dialer's ordinary backoff for that contact. No busy
-  tick, and no redial loop outside the Dialer. It ends on binding, expiry or discard, and losing
+  tick, and no redial loop outside the Dialer. A grant and a descriptor ID alone cannot retire it:
+  the descriptor contents can arrive in a later sync. It ends on binding, expiry or discard, and losing
   the device ends it with the attempt.
 
 **Where to watch is always read from datums.** Invite and bid drawers have anchors that announce
@@ -149,8 +150,9 @@ then correlate them (a residual 077 already accepts). Using different hosts avoi
 an invite-only host target standing per invitee: that grows the
 target graph with every invitation and is deferred (see Deferred).
 
-**What (b) still has to show before it is relied on**, each as a test with the manager's node
-stopped after commit. Today's tests cover collection from the issuer's node, not from a host:
+**Proof obligations for (b)**, each with the manager's node stopped after commit. A dial, active agreement
+or readable invite is not a receipt. The [native cases](../../src/big_node/e2e/invites/anchored.rs)
+check placement separately from activation and follow the bid all the way to a pre-admission note:
 
 - A host that anchors the target holds its certificates, serves them to `D''`, and the
   bidder's ingress filter accepts the grant for an unbound proxy with no prior target standing. A

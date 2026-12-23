@@ -31,6 +31,7 @@ pub impl big_node_core::IdentityKeyring < '_ >::async fn store (& self , identit
 pub impl big_node_core::StopToken::async fn stop (mut self) -> Res < () >
 pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16]) -> Res < Outcome >
 pub impl big_node_core::anchoring::Peers::async fn anchor_request (& self , to : NodeTicket , request : RequestAnchoring ,) -> Result < Reservation , service_utils_rs :: ClientError < AnchoringError > >
+pub impl big_node_core::anchoring::Peers::async fn discover_hosted_devices (& self , to : & NodeTicket , local : keyhive_core :: principal :: individual :: id :: IndividualId ,) -> Res < Vec < keyhive_core :: contact_card :: ContactCard > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn anchorship (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Option < Anchorship > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn request_anchoring (& self , ticket : NodeTicket , request : RequestAnchoring ,) -> Res < () >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn wait_anchored (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Anchorship >

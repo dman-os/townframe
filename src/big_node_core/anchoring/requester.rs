@@ -255,7 +255,7 @@ impl Worker {
             if let Some(member) = record.member {
                 subjects.insert(member.0);
             }
-            let drawer = self.drawers.get(record.drawer.clone()).await?;
+            let drawer = self.store.requester_drawer(&record).await?;
             subjects.extend(drawer.descriptor().roles.iter().map(|role| role.node.0));
             if drawer.acting().device.to_bytes() != record.introducer.0 {
                 return Ok(false);

@@ -162,6 +162,7 @@ pub(crate) async fn execute(
                     },
                     expires_at,
                     base_url: None,
+                    host: None,
                 })
                 .await
                 .map_err(invite_error)?;
@@ -203,8 +204,7 @@ pub(crate) async fn execute(
                     capability: None,
                     invite_link: stdin_link()?,
                     display_name,
-                    did_claim: None,
-                    did_proof: None,
+                    identity: None,
                 })
                 .await
                 .map_err(invite_error)?;

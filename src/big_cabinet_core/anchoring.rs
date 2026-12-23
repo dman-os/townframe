@@ -51,6 +51,21 @@ pub struct CompleteAnchoring {
     pub id: [u8; 16],
 }
 
+/// Discovery is a read on the authenticated session, not an enrollment operation.
+/// No drawer, agreement or acting principal can be supplied by the client.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverHostedDevices {}
+
+/// Only contact cards (lowercase base32), not grants or evidence of holdings.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedDevices {
+    pub cards: Vec<String>,
+}
+
 /// Agreement state only. Neither this nor the service document attests to holdings.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,10 +104,15 @@ method_core::methods! {
     error = AnchoringError, nsid_prefix = "org.example.daybook.anchoring.";
     RequestAnchoring => Reservation, procedure, "requestAnchoring";
     CompleteAnchoring => Outcome, procedure, "completeAnchoring";
+    DiscoverHostedDevices => HostedDevices, query, "discoverHostedDevices";
 }
 service_core_rs::declare_service_protocol! {
     pub enum AnchoringProtocol => AnchoringMessage {
-        unary {RequestAnchoring(RequestAnchoring),CompleteAnchoring(CompleteAnchoring)}
+        unary {
+            RequestAnchoring(RequestAnchoring),
+            CompleteAnchoring(CompleteAnchoring),
+            DiscoverHostedDevices(DiscoverHostedDevices)
+        }
         stream {}
     }
 }

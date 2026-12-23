@@ -327,22 +327,42 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
     // reservation but cannot grant the proxy another seat.
     let bob = &cluster.node(1).core;
     let second = request(cluster.node(1), &drawer, 8).await;
-    bob.request_anchoring(ticket, second).await.unwrap();
+    bob.request_anchoring(ticket.clone(), second).await.unwrap();
     let other = bob.wait_anchored(host, req.request).await.unwrap();
     assert_eq!(other.member, active.member);
     assert_eq!(other.device_card, active.device_card);
     placed(cluster.node(0), cluster.node(2), &note).await;
+
+    // Same endpoint and same host, but only Bob's drawer device is a reader.
+    // Sponsorship and a simultaneous authorized session confer no visibility.
+    let peers = bob.peers.as_ref().unwrap();
+    let member = bob.realm_card(drawer.id()).await.unwrap().id();
+    peers
+        .connect_realm(ticket.addr.clone(), member, ticket.card.clone())
+        .await
+        .unwrap();
+    let cards = peers
+        .discover_hosted_devices(&ticket, member)
+        .await
+        .unwrap();
+    assert_eq!(cards.len(), 1, "two sponsors back just one device");
+    assert_eq!(
+        cards[0].to_bytes(),
+        big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap()).unwrap()
+    );
+    assert!(
+        peers
+            .discover_hosted_devices(&ticket, peers.node_ticket().card.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     cluster.stop(2).await;
     cluster.restart(2).await;
     let relay = &cluster.node(2).core;
     let store = Store::for_drawers(&relay.drawers.drawers);
     let mut pairs = relay.peers.as_ref().unwrap().live_pairs();
-    let card =
-        big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap()).unwrap();
-    let remote: Identifier = keyhive_core::contact_card::ContactCard::from_bytes(&card)
-        .unwrap()
-        .id()
-        .into();
+    let remote: Identifier = cards[0].id().into();
     pairs
         .wait_for(|pairs| pairs.keys().filter(|(ours, _)| *ours == remote).count() == 2)
         .await
@@ -370,10 +390,31 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
     assert_eq!(a.realm, b.realm);
     assert_eq!(a.phase, Phase::Active);
     assert_eq!(b.phase, Phase::Active);
+    let ticket = relay.peers.as_ref().unwrap().node_ticket();
+    let peers = cluster.node(1).core.peers.as_ref().unwrap();
+    peers
+        .connect_realm(ticket.addr.clone(), member, ticket.card.clone())
+        .await
+        .unwrap();
     store.withdraw(&a, now_ms()).await.unwrap();
     cluster.update_note(0, &note, "main", "still backed").await;
     placed(cluster.node(0), cluster.node(2), &note).await;
+    let remaining = peers
+        .discover_hosted_devices(&ticket, member)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id(), cards[0].id());
     store.withdraw(&b, now_ms()).await.unwrap();
+    // The private withdrawal is effective even if its Walk notification
+    // hasn't retired the cached reason yet.
+    assert!(
+        peers
+            .discover_hosted_devices(&ticket, member)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     pairs
         .wait_for(|pairs| pairs.keys().all(|(ours, _)| *ours != remote))
         .await

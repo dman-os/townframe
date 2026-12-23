@@ -1,6 +1,7 @@
 //! One owner serializes provisioning. The private datum Walk supplies both the
 //! initial reasons and their replacements; RPCs are not a polling mechanism.
 mod agreements;
+mod discovery;
 mod realm;
 mod subscriptions;
 #[cfg(test)]
@@ -176,6 +177,12 @@ impl Runtime {
 
     async fn call(&mut self, call: Call) {
         match call {
+            Call::Discover(caller, _, reply) => {
+                let result = self.discover(caller).await.map_err(refusal);
+                if reply.send(result).is_err() {
+                    tracing::trace!("discovery waiter left");
+                }
+            }
             Call::Reserve(caller, request, reply) => {
                 let result = self.request(caller, request).await.map_err(refusal);
                 if reply.send(result).is_err() {
@@ -196,14 +203,18 @@ impl Runtime {
         }
     }
 
-    async fn reload(&mut self, id: Key) {
+    async fn current_row(&self, id: Key) -> Result<Option<Enrollment>, Error> {
         // The index can lag a bind, activation or deletion. Always read current
         // authority, even for a tombstone that may already have been replaced.
-        let row = match self.store.status(id.0, id.1, now_ms()).await {
-            Ok(row) => Some(row),
-            Err(Error::Denied | Error::Conflict | Error::Terms | Error::Standing) => None,
-            Err(err) => panic!("read hosted agreement: {err}"),
-        };
+        match self.store.status(id.0, id.1, now_ms()).await {
+            Ok(row) => Ok(Some(row)),
+            Err(Error::Denied | Error::Conflict | Error::Terms | Error::Standing) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn reload(&mut self, id: Key) {
+        let row = self.current_row(id).await.expect("read hosted agreement");
         self.agreements.apply(id, row);
     }
 

@@ -35,7 +35,7 @@ struct View {
     scope: Scope,
     supplies: BTreeMap<DocId, Supply>,
     candidates: BTreeMap<DocId, BTreeSet<DatumKey>>,
-    selected: BTreeMap<DatumRoute, Vec<Demand>>,
+    selected: BTreeMap<DatumRoute, Vec<(DatumReference, Demand)>>,
 }
 
 #[derive(Default)]
@@ -74,11 +74,14 @@ impl Discovery {
     }
 
     fn retire(&mut self, drawers: &KeylineDrawers, id: DrawerId) {
+        drawers
+            .collection
+            .replace(id, std::iter::empty(), &drawers.dialer_wake);
         if let Some(view) = self.views.get(&id) {
             for doc in view.supplies.keys().cloned().collect::<Vec<_>>() {
                 self.release(id, &doc);
             }
-            for demand in self
+            for (_, demand) in self
                 .views
                 .remove(&id)
                 .unwrap()
@@ -367,7 +370,7 @@ impl Discovery {
                 if chosen.contains(route) {
                     return true;
                 }
-                for demand in demands.drain(..) {
+                for (_, demand) in demands.drain(..) {
                     drawers.anchor_demands.replace(demand.id, None);
                 }
                 false
@@ -381,19 +384,22 @@ impl Discovery {
                     .resolve(drawers.hive(), &route, Timestamp::now())
                     .await?;
                 let old = view.selected.entry(route).or_default();
-                for demand in old
+                for (_, demand) in old
                     .iter()
-                    .filter(|old| !next.iter().any(|new| new.id == old.id))
+                    .filter(|(_, old)| !next.iter().any(|(_, new)| new.id == old.id))
                 {
                     drawers.anchor_demands.replace(demand.id.clone(), None);
                 }
-                for demand in next.iter().filter(|new| !old.contains(new)) {
+                for (_, demand) in next.iter().filter(|new| !old.contains(new)) {
                     drawers
                         .anchor_demands
                         .replace(demand.id.clone(), Some(demand.clone()));
                 }
                 *old = next;
             }
+            drawers
+                .collection
+                .replace(id, view.selected.values().flatten(), &drawers.dialer_wake);
         }
         Ok(())
     }
@@ -462,7 +468,7 @@ pub async fn discover(
     };
     let result = tokio::select! { () = shutdown => Ok(()), result = run => result, result = frontier => result };
     for view in state.views.into_values() {
-        for demand in view.selected.into_values().flatten() {
+        for (_, demand) in view.selected.into_values().flatten() {
             drawers.anchor_demands.replace(demand.id, None);
         }
     }

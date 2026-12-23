@@ -97,6 +97,8 @@ pub enum RealmError {
     Keyring(#[from] SecretsError),
     #[error("this node already holds a realm in that drawer")]
     Held,
+    #[error("the pending invitation expired before binding")]
+    Expired,
     #[error("no unbound realm exists for group {0}")]
     NotUnbound(GroupKey),
     #[error("the hive could not open a realm's individual: the keyring holds no seed for it")]
