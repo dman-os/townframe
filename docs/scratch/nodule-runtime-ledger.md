@@ -142,7 +142,7 @@ Settles "port wcmp `wasi:filesystem` + wash workloads + host plugins, strip wash
 
 - **Own the web host; wash stays the native engine's host.** No wash port to wcmp, no further stripping, no new abstraction beyond `wasm_rt` (engine seam), `big_nodule_rt` (host logic) and `NodeComposition` (platform seam). wash's residual value (workload lifecycle and pooling, quotas, volume preopens over `std::fs`, an inbound HTTP server, plugins, OCI, OTEL) is native-only by construction and typed against a wasmtime store; the browser's equivalent is already ours. Our fork's delta stays exactly: in-process `Ingress::dispatch_request`, `EngineBuilder::with_guest_stdio`, the P3 trap backtrace.
 - **`wasi:filesystem` over OPFS is opportunistic and upstreamable, not on the prize path.** It is the one host function genuinely missing on the web; it belongs in the wcmp ecosystem, not in townframe. Until it exists a spec carrying a mount is refused and a nodule that needs `/work` cannot run in the browser.
-- **`#net` on the web: refuse for now.** *(Superseded 2026-12-14 for browser-compatible `#net` targets; see "Fetch isomorphism, host keyring, and MVP local-state bearers" below.)* If a cartridge needs it, copy wash's `allowed_hosts` matcher and address policy (`egress_policy.rs`, engine-free) into the existing `authorize_net` path and put `fetch` behind it. That is the one place a copy is worth taking; a pluggable runtime would not reach it, because the browser cannot pin addresses and its client is `fetch`, not wash's hyper pool.
+- **`#net` on the web: refuse for now.** *(Superseded 2026-12-14 for browser-compatible `#net` targets, and built 2026-12-15; see "Fetch isomorphism, host keyring, and MVP local-state bearers" and "Slice 1 landed" below.)* If a cartridge needs it, copy wash's `allowed_hosts` matcher and address policy (`egress_policy.rs`, engine-free) into the existing `authorize_net` path and put `fetch` behind it. That is the one place a copy is worth taking; a pluggable runtime would not reach it, because the browser cannot pin addresses and its client is `fetch`, not wash's hyper pool.
 - **wash's workload layer and host plugins are not webnode concerns.** Workloads/pools/quotas are things the node already provides for its own nodules and a browser node has one tenant; plugins exist so a guest reaches named host services, while our services are in-process through `dispatch.local` (`big_nodule_rt::egress`). They belong to the wasmCloud-as-server ambition, which is deferred below.
 - **wasmCloud as the server-side host is deferred until there are paying customers** (operator: "aspirational and might be a bad idea"). If ever, move *execution* behind `ExecutorDeps`/`wasm_rt` (control plane/data plane seam); never move the node into wash, because the node is a host, not a workload.
 - **Documented aspiration, not scheduled:** the node itself compiles to a wasi target, so there are no per-platform node crates; the only platform-specific part is what launches new wasm units for nodules (a native executor, or the page's polyfill engine) plus the ordinary platform capabilities (clock, random, sockets). Same shape as `wasm_rt` today, widened until the node is a guest of a wasi host.
@@ -161,6 +161,48 @@ What the code says, at this date (so the decisions above are checked against fac
 - **Host keyring service (owed soon) and threat-model boundary.** Follow up soon with a host keyring service backed by `CoreNode`'s `SecretStore` and `KekProvider`, separating opaque/bearer secrets (OS keyring natively; WebCrypto-sealed `secrets.sqlite` on web) from non-extractable host-managed keys (`sign`/`seal`/`open`, e.g. for DPoP), private to the owning cartridge by default with explicit `public`-permbind sharing when an auth-broker cartridge opts in. Keep provider-specific GitHub/forge auth logic out of the host runtime: protecting a guest's secrets from *other* guests is separate from hiding a guest-supplied secret from the owning guest itself. Generic host OAuth or sender-constrained auth can layer on later.
 - **MVP bearer storage (`intxt` / `forges` MVP): private `localState` SQLite.** For the MVP, store PAT/bearer tokens in a cartridge-private `localState` SQLite database (`StateKind::Sqlite`, ADR 051 §3.1, provisioned host-side over `sqlite_rs` on both native files and webnode OPFS `WebDb`, never synced and refused to other cartridges). `forges` is one cartridge contributing both a `nodule` (headless typed forge reads holding `#net`) and a `micro` (sign-in/settings UI); `intxt` calls `forges` through `#method` permbinds and grants without holding `#net` or forge credentials.
 - **`#net` browser-compatibility gating (`PermbindNet`).** Supersedes the blanket web `#net` refusal above: carry browser-`fetch` compatibility on `#net` permbinds so browser-workable targets (HTTPS, CORS-capable endpoints, no WHATWG-forbidden headers, no manual `3xx` `Location` inspection) share equivalent rules on native and web, while `#net` permbinds requiring non-browser HTTP cannot be granted on a webnode or lowered into active webnode `RoutineCapabilities` (`Required` routines stay `NotReady` with an explicit platform refusal rather than failing mid-call on opaque CORS errors; `Optional` native-only `#net` permbinds degrade cleanly).
+
+### Slice 1 landed: the `#net` profile and the browser client (2026-12-15)
+
+On `diag/heavy-lost-write`, unpushed: `e1f79cb46` (ledger), `307105271` (the egress adapter), `fb6b133c7` (`PermbindNet.browser`),
+`5c3223d38` (the shared policy, the platform value and both redirect loops) and the browser client. The decision is in ADR 049's Review notes;
+this is what the code does and what it does not cover.
+
+- **The egress adapter no longer answers a guest with a lie** (`wasm_rt_wasmtime::EgressAdapter`): every response header reaches
+  `wasi:http`, and a transport failure or an over-cap request body is an `internal-error`, not a `502` a guest would read as the
+  destination's answer. The more precise `http-request-body-size` is owed with the isomorphism work.
+- **A `#net` permbind states which client performs it** (`browser`, true when absent). `big_nodule_exec::egress` holds the rules once:
+  `authorize_net` answers with the `NetProfile` of the permbind that allows the request, and a browser-workable request is held to
+  HTTPS, the browser's verbs, its forbidden request headers, URL credentials and hidden `Set-Cookie` on every platform.
+  `MissingAuthorityLookup::authorize_net` takes the platform: a routine that takes both profiles for a host is allowed by the native one
+  on a node that can perform it and by the browser one on a node that cannot, and a request only a native permbind allows is
+  `NetRefusal::Unperformable` on a webnode, granted or not.
+- **The platform is a value, not a `cfg`** (`NetPlatform`, `NodeComposition::net_platform`, `ExecutorDeps`, `NodulesConfig`, both
+  executors' `boot`). `big_nodule_rt` refuses a native-profile request when its client follows redirects itself, so a composition
+  that passes `Native` on a webnode fails loudly rather than silently following redirects the guest was to see.
+- **The browser client** (`big_nodule_rt::net` on `wasm32`) is the worker's `fetch`: `credentials: "omit"`, `cache: "no-store"`,
+  `mode: "cors"`, `redirect: "follow"`, `referrerPolicy: "no-referrer"`, the native two deadlines as an `AbortController` the
+  worker's `setTimeout` fires, the body streamed and capped by `MAX_BODY_OCTETS` (a longer one is cancelled), and `Sent::reached`,
+  the URL the answer came from, which `send_net` puts through `authorize_net` before the guest sees a byte.
+- **A webnode files no grant request for a native-only permbind** (`GrantRequests::file`), and a written `grant/net` for one is inert
+  at the call. `big_nodule`'s e2e pins both, with a browser-workable permbind filed and granted beside them.
+
+What is not covered:
+
+- **Nothing drives `fetch` from a worker.** The browser client is verified by compilation (`cargo x guardrails
+  check-matrix --package big_nodule_rt`, wasm32 and native) and by `src/big_node_web/e2e/node.spec.ts`, whose five tests pass with
+  it linked in (an installed Wasm nodule answering over the page's port among them). A `#net` e2e is owed: a routine in
+  `test_nodule_guest` that fetches, a browser-workable permbind and grant for it, and an HTTPS endpoint the browser trusts. The
+  page's `?port` flow, which already installs that guest and calls its routines, is where it belongs.
+- **The native node's browser-profile redirect loop has no end-to-end test**: it needs an HTTPS fixture, and a `browser: true` permbind
+  may not name the loopback sentinel. The hop rules themselves are unit-tested in `big_nodule_exec`.
+- **On the web the intermediate hops cannot be authorized before they are made** (ADR 049 Review notes): the answer is withheld when
+  the URL it came from is not authorized, and the request to that origin has already gone out.
+- **The operator's 2026-12-14 wording is not built as written**: a `Required` native-only routine does not stay `NotReady` and an
+  `Optional` one does not degrade, because a `#net` permbind carries no necessity to decide that with. What landed is the explicit
+  refusal at the request and at the call; a cartridge that needs a native-only permbind still installs and its routine is still hosted.
+- **`setCartridgeGrant` still writes** a `grant/net` for a native-only target on a webnode; only the call treats it as inert.
+- **A body on `GET` or `HEAD`** is still sent by the native client and refused in the browser.
 
 ### Shelved to this week (D50/D56)
 
@@ -202,7 +244,7 @@ Items are open unless noted; verify against the stack before starting.
   - Done 2026-12-04: relay-only peers in `big_node_web` (`PeersConfig::relays`, `wasm32` `endpoint.online()`) with the endpoint key in the WebCrypto-sealed `SecretStore`, proven across reload and two browser contexts syncing a shared drawer through their realm proxies over `big_hive_iroh`'s `web_fixture` relay in `src/big_node_web/e2e/node.spec.ts`.
   - **A resource and scheduling API is owed soon** (see the seam section above): a per-routine or per-cartridge statement of what a call may consume, enforced as fuel/deadline/memory where the backend can and as a watchdog where it cannot (wcmp enforces nothing today), plus the concurrency policy dispatch applies. Long-running work should end up as routines on wflow, not as another bespoke queue.
   - **A real-mount test for `big_nodule_rt`** (`BlobMounts` over a filesystem store) so the engine-neutral executor proves `materialize` end to end, then re-point `big_node`'s blob-in-mount e2e at it; the web node follows once OPFS `wasi:filesystem` exists.
-  - **Fetch / `wasi:http` isomorphism and `#net` parity (2026-12-14, owed soon):** fix `wasm_rt_wasmtime::EgressAdapter` stripping non-`content-type` response headers and turning transport `Err`s into `502 Bad Gateway`; implement `wasm32` `NetClient::send` over worker `fetch` (`credentials: "omit"`, shared forbidden-header/HTTPS/redirect rules with native) plus `PermbindNet` browser-compatibility gating on webnodes; and link `wasi:http/client@0.3.0` into `clay_rt_wcmp` and `clay_rt_wasmtime` using the handles from `micros.handles`.
+  - **Fetch / `wasi:http` isomorphism and `#net` parity (2026-12-14):** the egress adapter, the `wasm32` `fetch` client and `PermbindNet` browser-compatibility gating landed 2026-12-15 (see "Slice 1 landed" above). Still owed: link `wasi:http/client@0.3.0` into `clay_rt_wcmp` and `clay_rt_wasmtime` using the handles from `micros.handles`, and a browser e2e that performs a granted `#net` request from a worker.
   - **MVP private `localState` SQLite and host keyring follow-up (2026-12-14, owed soon):** provision host-mediated `StateKind::Sqlite` `localState` (`visibility: private`, ADR 051 §3.1) over `sqlite_rs` on native and webnode OPFS `WebDb` (accounting for `big_node_web`'s OPFS `POOL_CAPACITY`) for the `forges` MVP PAT store; follow up soon with the host keyring service (`SecretStore` opaque secrets + `KekProvider` non-extractable keys, private by default with optional `public` permbinds).
   - Next: the native tidy-up — one native executor (`big_nodule_rt` + `wasm_rt_wasmtime`) and `big_nodule_wasm`'s direct wash host deleted once working mounts carry over.
 - intxt citizenship C16-C18 (2026-11-24, from the web viewer #310 reading a node over TCP XRPC):

@@ -23,9 +23,26 @@
 //! What crosses the runtime seam is a buffered `http::Request<Bytes>`, so a guest's per-request
 //! `wasi:http` timeouts do not reach this client: the head of the response (connect plus first
 //! byte) is bounded by `HEAD_TIMEOUT`, which is what wash's two default timeouts add up to,
-//! and the body read by `BODY_TIMEOUT` and the executor's body cap. In a browser (`wasm32`),
-//! `#net` egress is refused outright.
+//! and the body read by `BODY_TIMEOUT` and the executor's body cap.
+//!
+//! In a browser (`wasm32`) there is no address to check and no socket to dial: the worker's
+//! `fetch` performs the request, and the browser's own rules stand where the address policy does
+//! natively — CORS, its resolver, and the headers `authorize_net` already refused because a
+//! browser never sends them. What this client still owns is what a `fetch` does not decide: no
+//! credentials (`credentials: "omit"`, so the page's cookies never go out with a routine's
+//! request and no `Set-Cookie` comes back), no cache, no referrer, the same two deadlines (an
+//! `AbortController` the worker's `setTimeout` fires) and the body cap. A browser also follows
+//! a redirect without showing the page a `3xx`, which no native-profile request can be sent
+//! under; [`Sent::reached`] says where the answer came from, and the egress puts that URL
+//! through `authorize_net` before the guest sees a byte of it.
+//!
+//! One thing a browser-workable permbind still does differently on each platform is a body on a
+//! `GET` or a `HEAD`: `fetch` throws for one and the native client sends it. This client says
+//! so rather than letting the browser's `TypeError` stand for it, and a routine that needs such
+//! a request states `browser: false`.
 
+use crate::egress::NetTransport;
+use async_trait::async_trait;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cartridges_core::config::NetTarget;
 use bytes::Bytes;
@@ -67,16 +84,21 @@ use std::sync::Arc;
 use std::task::Context;
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::Poll;
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsCast;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::closure::Closure;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_futures::JsFuture;
 
 /// The connect and the response head together: the 600 s wash gives each when a request sets
 /// none.
-#[cfg(not(target_arch = "wasm32"))]
 const HEAD_TIMEOUT: Duration = Duration::from_secs(1200);
 
 /// Reading the response body once its head arrived.
-#[cfg(not(target_arch = "wasm32"))]
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How long an idle keep-alive connection is kept, as in wash's pools.
@@ -181,9 +203,19 @@ pub(crate) enum NetError {
     #[error(transparent)]
     Refused(#[from] Refused),
     /// Anything else: the guest's transport error.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[error("{0}")]
     Transport(String),
+}
+
+/// What a send produced.
+#[derive(Debug)]
+pub(crate) struct Sent {
+    pub(crate) response: http::Response<Bytes>,
+    /// Where the response came from, when the client followed the request's redirects itself
+    /// instead of answering a `3xx`: the URL a browser's `fetch` ended at, which the first
+    /// hop's authorization says nothing about. `None` for a client that answers a redirect as
+    /// it comes.
+    pub(crate) reached: Option<http::Uri>,
 }
 
 /// Resolves a name for the HTTP client's connector and keeps only the addresses the policy
@@ -297,14 +329,21 @@ impl NetClient {
                 .build(connector),
         }
     }
+}
 
-    /// Sends `request`, which `authorize_net` allowed, and reads the response whole, at most
-    /// `max_body_octets` of body.
-    pub(crate) async fn send(
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait]
+impl NetTransport for NetClient {
+    fn follows_redirects(&self) -> bool {
+        false
+    }
+
+    /// A redirect is answered as it came: this client never follows one.
+    async fn send(
         &self,
         request: http::Request<Bytes>,
         max_body_octets: usize,
-    ) -> Result<http::Response<Bytes>, NetError> {
+    ) -> Result<Sent, NetError> {
         // An IP literal is not resolved, so the connector never asks the resolver about it.
         if let Some(host) = request.uri().host() {
             let literal = host.trim_start_matches('[').trim_end_matches(']');
@@ -342,11 +381,15 @@ impl NetClient {
                 .map_err(|_elapsed| NetError::Transport("the response body timed out".to_owned()))?
                 .map_err(|error| NetError::Transport(format!("the response body failed: {error}")))?
                 .to_bytes();
-        Ok(http::Response::from_parts(parts, body))
+        Ok(Sent {
+            response: http::Response::from_parts(parts, body),
+            reached: None,
+        })
     }
 }
 
-/// A browser node performs no `#net` egress: every destination is refused as policy.
+/// One workload's `#net` client in a browser: the worker's `fetch`, with nothing to pool and
+/// no address of its own to check.
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct NetClient;
 
@@ -355,18 +398,221 @@ impl NetClient {
     pub(crate) fn new(_host_loopback: bool) -> Self {
         Self
     }
+}
 
-    pub(crate) async fn send(
+#[cfg(target_arch = "wasm32")]
+#[async_trait(?Send)]
+impl NetTransport for NetClient {
+    fn follows_redirects(&self) -> bool {
+        true
+    }
+
+    /// The browser follows a redirect itself, so the answer is reported with the URL it came
+    /// from.
+    async fn send(
         &self,
         request: http::Request<Bytes>,
-        _max_body_octets: usize,
-    ) -> Result<http::Response<Bytes>, NetError> {
-        Err(Refused {
-            host: request.uri().host().unwrap_or("<unknown>").to_owned(),
-            addresses: Vec::new(),
+        max_body_octets: usize,
+    ) -> Result<Sent, NetError> {
+        let scope: web_sys::WorkerGlobalScope = js_sys::global().dyn_into().map_err(|_| {
+            NetError::Transport(
+                "a nodule's `#net` request is performed in a worker, and this is not one"
+                    .to_owned(),
+            )
+        })?;
+        let (parts, body) = request.into_parts();
+        if !body.is_empty()
+            && (parts.method == http::Method::GET || parts.method == http::Method::HEAD)
+        {
+            return Err(NetError::Transport(format!(
+                "a browser never sends a body with a `{}` request",
+                parts.method
+            )));
         }
-        .into())
+        let headers = web_sys::Headers::new().map_err(failure)?;
+        for (name, value) in &parts.headers {
+            let value = value.to_str().map_err(|_| {
+                NetError::Transport(format!(
+                    "the `{name}` header is not text a browser can send"
+                ))
+            })?;
+            headers.append(name.as_str(), value).map_err(failure)?;
+        }
+        let init = web_sys::RequestInit::new();
+        init.set_method(parts.method.as_str());
+        init.set_headers_headers(&headers);
+        if !body.is_empty() {
+            init.set_body_opt_u8_slice(Some(&mut body.to_vec()));
+        }
+        // The page's cookies are the page's, and a routine's request carries none of its own:
+        // nothing goes out that the routine did not write, and no `Set-Cookie` comes back.
+        init.set_credentials(web_sys::RequestCredentials::Omit);
+        init.set_cache(web_sys::RequestCache::NoStore);
+        init.set_mode(web_sys::RequestMode::Cors);
+        init.set_redirect(web_sys::RequestRedirect::Follow);
+        init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
+        let controller = web_sys::AbortController::new().map_err(failure)?;
+        init.set_signal(Some(&controller.signal()));
+        let request = web_sys::Request::new_with_str_and_init(&parts.uri.to_string(), &init)
+            .map_err(failure)?;
+
+        let head = Deadline::arm(&scope, &controller, HEAD_TIMEOUT)?;
+        let answered = JsFuture::from(scope.fetch_with_request(&request)).await;
+        drop(head);
+        let answered = answered.map_err(|error| {
+            if controller.signal().aborted() {
+                NetError::Transport("the request timed out".to_owned())
+            } else {
+                failure(error)
+            }
+        })?;
+        let response: web_sys::Response = answered.dyn_into().map_err(failure)?;
+        let status = http::StatusCode::from_u16(response.status()).map_err(|error| {
+            NetError::Transport(format!("the browser answered an invalid status: {error}"))
+        })?;
+        let url = response.url();
+        // The URL an answer came from is empty only for one the browser synthesized, which a
+        // `fetch` never answers with; the request's own then says all there is to say.
+        let reached = if url.is_empty() {
+            parts.uri.clone()
+        } else {
+            url.parse().map_err(|error| {
+                NetError::Transport(format!("the browser answered from `{url}`: {error}"))
+            })?
+        };
+        let body = match response.body() {
+            None => Bytes::new(),
+            Some(stream) => {
+                let body = Deadline::arm(&scope, &controller, BODY_TIMEOUT)?;
+                let read = read_body(stream, max_body_octets).await;
+                drop(body);
+                // The deadline's abort is why a read fails when it does; nothing else aborts a
+                // request here.
+                if read.is_err() && controller.signal().aborted() {
+                    return Err(NetError::Transport(
+                        "the response body timed out".to_owned(),
+                    ));
+                }
+                read?
+            }
+        };
+        let mut answer = http::Response::new(body);
+        *answer.status_mut() = status;
+        *answer.headers_mut() = response_headers(&response.headers())?;
+        Ok(Sent {
+            response: answer,
+            reached: Some(reached),
+        })
     }
+}
+
+/// A request's deadline in a browser, which has no timeout of its own: the worker's
+/// `setTimeout` aborts the request's `AbortController`, and the timer is cleared when the
+/// deadline is dropped.
+#[cfg(target_arch = "wasm32")]
+struct Deadline {
+    scope: web_sys::WorkerGlobalScope,
+    handle: i32,
+    /// Held until the timer is cleared or fires: dropping it sooner would free the callback the
+    /// browser still holds.
+    #[expect(dead_code, reason = "held for its drop, not read")]
+    abort: Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Deadline {
+    fn arm(
+        scope: &web_sys::WorkerGlobalScope,
+        controller: &web_sys::AbortController,
+        timeout: Duration,
+    ) -> Result<Self, NetError> {
+        let controller = controller.clone();
+        let abort = Closure::once(move || controller.abort());
+        let handle = scope
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                abort.as_ref().unchecked_ref(),
+                i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX),
+            )
+            .map_err(failure)?;
+        Ok(Self {
+            scope: scope.clone(),
+            handle,
+            abort,
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        self.scope.clear_timeout_with_handle(self.handle);
+    }
+}
+
+/// Reads the answer's stream whole, at most `max_body_octets` of it; a longer one is cancelled
+/// and refused, as the native client's `Limited` body refuses one.
+#[cfg(target_arch = "wasm32")]
+async fn read_body(
+    stream: web_sys::ReadableStream,
+    max_body_octets: usize,
+) -> Result<Bytes, NetError> {
+    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut whole = Vec::new();
+    loop {
+        let read = JsFuture::from(reader.read()).await.map_err(failure)?;
+        let read: web_sys::ReadableStreamReadResult = read.unchecked_into();
+        if read.get_done() == Some(true) {
+            return Ok(Bytes::from(whole));
+        }
+        let chunk: js_sys::Uint8Array = read.get_value().dyn_into().map_err(|_| {
+            NetError::Transport("the response body is not a stream of bytes".to_owned())
+        })?;
+        let length = chunk.length() as usize;
+        if whole.len() + length > max_body_octets {
+            // The rest is never read: the browser stops downloading a body no one will have.
+            drop(JsFuture::from(reader.cancel()).await);
+            return Err(NetError::Transport(format!(
+                "the response body is over {max_body_octets} bytes"
+            )));
+        }
+        let at = whole.len();
+        whole.resize(at + length, 0);
+        chunk.copy_to(&mut whole[at..]);
+    }
+}
+
+/// The answer's headers, which a browser hands over lower-cased, sorted and with repeated names
+/// joined by `, ` — and with `Set-Cookie` already gone, it being a forbidden response-header
+/// name.
+#[cfg(target_arch = "wasm32")]
+fn response_headers(headers: &web_sys::Headers) -> Result<http::HeaderMap, NetError> {
+    let mut whole = http::HeaderMap::new();
+    for entry in js_sys::Array::from(headers.as_ref()).iter() {
+        let entry: js_sys::Array = entry.dyn_into().map_err(failure)?;
+        let text = |at: u32| {
+            entry.get(at).as_string().ok_or_else(|| {
+                NetError::Transport("the browser answered a header that is not text".to_owned())
+            })
+        };
+        let name = text(0)?;
+        let value = text(1)?;
+        let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
+            NetError::Transport(format!("the browser answered `{name}`: {error}"))
+        })?;
+        let value = http::HeaderValue::from_str(&value).map_err(|error| {
+            NetError::Transport(format!("the browser answered `{name}`: {error}"))
+        })?;
+        whole.append(name, value);
+    }
+    Ok(whole)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn failure(error: JsValue) -> NetError {
+    NetError::Transport(match error.dyn_ref::<js_sys::Error>() {
+        Some(error) => format!("{}: {}", error.name(), error.message()),
+        None => format!("{error:?}"),
+    })
 }
 
 /// The [`Refused`] a failed send carries, whichever layer of the client wrapped it.

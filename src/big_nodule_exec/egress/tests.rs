@@ -123,7 +123,12 @@ fn a_browser_cannot_send_plain_http_a_forbidden_verb_or_a_forbidden_header() {
         browser_cannot_send(&Method::POST, &uri("https://api.example.org/v1"), &headers),
         None
     );
-    for url in ["http://api.example.org/v1", "ftp://api.example.org/v1"] {
+    for url in [
+        "http://api.example.org/v1",
+        "ftp://api.example.org/v1",
+        // A URL's credentials, which `fetch` refuses to make a request of at all.
+        "https://user:secret@api.example.org/v1",
+    ] {
         assert!(
             browser_cannot_send(&Method::GET, &uri(url), &HeaderMap::new()).is_some(),
             "{url}"

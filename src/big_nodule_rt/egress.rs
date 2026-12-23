@@ -19,6 +19,7 @@ use crate::materialize;
 use crate::mount::Mount;
 use crate::net::NetClient;
 use crate::net::NetError;
+use crate::net::Sent;
 
 /// The authority a guest addresses dispatch at. It resolves nowhere: the executor answers it.
 const DISPATCH_AUTHORITY: &str = "dispatch.local";
@@ -55,6 +56,26 @@ impl NoduleEgress for DispatchEgress {
     }
 }
 
+/// What performs a workload's `#net` requests: natively the workload's own HTTP client
+/// ([`NetClient`]), in a browser the worker's `fetch`. It answers a redirect as it came or
+/// follows it itself, and says which.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub(crate) trait NetTransport: Send + Sync + 'static {
+    /// Sends `request`, which `authorize_net` allowed, and reads the response whole, at most
+    /// `max_body_octets` of body.
+    async fn send(
+        &self,
+        request: http::Request<Bytes>,
+        max_body_octets: usize,
+    ) -> Result<Sent, NetError>;
+
+    /// Whether the client follows a `3xx` itself. Such a client never shows the hop, so the
+    /// egress authorizes the URL the answer came from instead of each hop before it is made, and
+    /// cannot host a native-profile request, which promises the guest the redirect itself.
+    fn follows_redirects(&self) -> bool;
+}
+
 /// One workload's egress: the shared [`NoduleEgress`] and the workload's own identity.
 #[derive(Clone)]
 pub(crate) struct WorkloadEgress {
@@ -62,8 +83,8 @@ pub(crate) struct WorkloadEgress {
     caller: WorkloadCaller,
     /// The client this node performs `#net` requests with (see [`egress::NetPlatform`]).
     platform: egress::NetPlatform,
-    /// The workload's own `#net` client and connection pool.
-    net: Arc<NetClient>,
+    /// What performs the workload's `#net` requests.
+    net: Arc<dyn NetTransport>,
     /// The workload's working directory, which `materialize` places blobs in.
     mount: Option<Arc<dyn Mount>>,
 }
@@ -86,9 +107,9 @@ impl WorkloadEgress {
     }
 
     /// Performs a `#net` request, which [`egress::authorize_net`] decides hop by hop: a
-    /// browser-workable permbind's request is followed through its redirects here, as a browser
-    /// would, and never shows the guest a `3xx`; any other permbind's is sent once and answered
-    /// as it came, the guest following a redirect itself.
+    /// browser-workable permbind's request is followed through its redirects, as a browser would,
+    /// and never shows the guest a `3xx`; any other permbind's is sent once and answered as it
+    /// came, the guest following a redirect itself.
     async fn send_net(
         &self,
         request: http::Request<Bytes>,
@@ -108,6 +129,13 @@ impl WorkloadEgress {
                 Ok(profile) => profile,
                 Err(refusal) => return response_of(refusal).await,
             };
+            if profile == egress::NetProfile::Native && self.net.follows_redirects() {
+                return Err(
+                    "this node performs `#net` requests with the page's `fetch`, which follows \
+                     a redirect instead of answering it as a native-profile permbind requires"
+                        .to_owned(),
+                );
+            }
             egress::strip_node_headers(request.headers_mut());
             // What the next hop is computed from: the request as it went out.
             let sent = (
@@ -115,8 +143,8 @@ impl WorkloadEgress {
                 request.uri().clone(),
                 request.headers().clone(),
             );
-            let response = match self.net.send(request, crate::MAX_BODY_OCTETS).await {
-                Ok(response) => response,
+            let answer = match self.net.send(request, crate::MAX_BODY_OCTETS).await {
+                Ok(answer) => answer,
                 // A destination in a refused range is answered as an undeclared host is.
                 Err(NetError::Refused(refused)) => {
                     tracing::warn!(%refused, "refused a network destination");
@@ -125,9 +153,41 @@ impl WorkloadEgress {
                 Err(NetError::Transport(message)) => return Err(message),
             };
             if profile != egress::NetProfile::Browser {
-                return Ok(response);
+                return Ok(answer.response);
             }
-            let (mut parts, body) = response.into_parts();
+            let (mut parts, body) = answer.response.into_parts();
+            if let Some(reached) = answer.reached {
+                // The client followed the redirects itself, as a browser does without showing
+                // the page a `3xx`: nothing was known about the hops, so the URL the answer came
+                // from is put through the same check. The browser has already made that request;
+                // what is withheld is its answer, which is all a guest could learn from it.
+                let mut headers = sent.2.clone();
+                egress::carry_node_headers(&node, &mut headers);
+                let reached_under = |method: &Method| {
+                    egress::authorize_net(
+                        Some(&self.caller),
+                        self.platform,
+                        method,
+                        &reached,
+                        &headers,
+                    )
+                };
+                let allowed = match reached_under(&sent.0) {
+                    Ok(_) => Ok(()),
+                    // A `301`, `302` or `303` answering a `POST` is a `GET` in the browser, which
+                    // the routine's permbind may allow where it does not allow the verb that was
+                    // sent: either way the answer comes from a host it may reach.
+                    Err(_) if sent.0 != Method::GET && reached_under(&Method::GET).is_ok() => {
+                        Ok(())
+                    }
+                    Err(refusal) => Err(refusal),
+                };
+                if let Err(refusal) = allowed {
+                    return response_of(refusal).await;
+                }
+                egress::hide_browser_response_headers(&mut parts.headers);
+                return Ok(http::Response::from_parts(parts, body));
+            }
             let hop = egress::redirect_hop(
                 &sent.0,
                 &sent.1,
@@ -262,3 +322,6 @@ impl Egress for WorkloadEgress {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
