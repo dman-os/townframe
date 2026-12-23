@@ -161,7 +161,7 @@ still expire; a durable obligation can request a fresh lease after restart. [The
   the origin event can precede local selection. Adding an old document to an accepted selection creates
   durable catch-up even if the origin never changes again. Any eligible carrier can satisfy it; require
   the selected heads and requested bytes, not another part event. Dropping one reason must not erase another.
-- **Invites.** [ADR 077](077-keyhive-native-invites.md#L152) defers pending-bid redial, admission delivery
+- **Invites.** [ADR 077](077-keyhive-native-invites.md#deferred) defers pending-bid redial, admission delivery
   and manager bid fetching. These are different directions and identities. A bidder needs to retain the
   bid contact beyond the initial attempt; a manager may need to fetch as the usher and later reach the
   invitee's offered device. Possession of the usher keys is not possession of the bid documents. A committed

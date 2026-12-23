@@ -1,15 +1,17 @@
 # ADR 085: Invitations across disconnected lifetimes
 
-**Status:** Proposed (draft for operator review, 2026-12-21). A delivery contract and its first
+**Status:** Accepted direction (operator review, 2026-12-22; drafted 2026-12-21). A delivery contract and its first
 application of [ADR 083](083-dialer-demand-contacts-and-scheduling-policy.md); not an
-implementation report. The bid-destination path in §4 is the part still to prove.
+implementation report. The code retries and collects, but only at the issuing node; delivery through
+anchors (§4) is still to be built and proven.
 
 **Builds on:** [ADR 077: Keyhive-native invites](077-keyhive-native-invites.md),
-[ADR 083: the Dialer](083-dialer-demand-contacts-and-scheduling-policy.md) and
-[ADR 086: participant identity](086-participant-identity-and-drawer-association.md).
+[ADR 083: the Dialer](083-dialer-demand-contacts-and-scheduling-policy.md),
+[ADR 086: participant identity](086-participant-identity-and-drawer-association.md) and
+[ADR 087: anchorships](087-anchor-enrollment-and-sponsorship.md).
 
-**Amends:** ADR 077 §7.4 (admission discovery's known weakness) and its Deferred items
-*Pending-bid redial*, *Admission signaling* and *Manager bid-fetch route*. It keeps 077's graph
+**Refines:** ADR 077 §7.4 (admission discovery) and its Deferred items on admission signaling and
+several managers watching one host. It keeps 077's graph
 isolation invariant, read-only usher, one bid document per bid realm and bulletin-board rule.
 
 ## Context
@@ -42,11 +44,13 @@ Delivery is a consequence of durable facts, never of a later enqueue.
 
 | Side | Durable fact | Committed when | Drives |
 |---|---|---|---|
-| Bidder | **Pending attempt**: bid realm, bid document, unbound `G''/S''/D''`, bid destination addresses and node card, invite commitment and expiry | Before the first dial to submit the bid | Resubmitting the same bid until receipt is confirmed; later, collecting the admission |
-| Manager | **Owed admission**: the committed grant and decision, offered `G''`, device card and addresses, the [profile](086-participant-identity-and-drawer-association.md) minted with it | In the same plan as the grant | Delivering until receipt is observed, the grant is revoked or the attempt expires |
+| Bidder | **Pending attempt**: invite document, bid realm, bid document, unbound `G''/S''/D''`, nonce, target commitment and expiry | Before the first dial to submit the bid | Resubmitting the same bid until receipt is confirmed; later, collecting the admission |
+| Manager | **Owed admission**: the committed grant and decision, offered `G''`, its device card, the bid document, and the [member entry and placeholder](086-participant-identity-and-drawer-association.md) written with it | In the same plan as the grant | Delivering until receipt is observed, the grant is revoked or the attempt expires |
 
 The pending attempt is what [`unbound_realms`](../../src/big_cabinet/keyline_drawers/realm/invites.rs)
-already stores, extended with the bid destination and its own contact evidence. The owed admission
+already stores, without the addresses it copies today: where to submit and collect is read from the
+bidder's own replica of the invite document, which it keeps while the attempt is pending even after the
+invite's host has dropped it. The owed admission
 is derived from the `InviteAdmission` record plus the grant; it needs no separate queue that could
 diverge from the decision. Both are restored on restart before any connection is attempted.
 
@@ -67,88 +71,100 @@ and its unbound keys; a committed grant stays live until someone with authority 
 ### 3. Submission is idempotent and stops on receipt
 
 The bidder resubmits the **same** bid realm and document; a reconnect never mints another `G''`.
-Receipt of the bid is positive evidence: the bid destination has ingested the bid document and the
+Receipt of the bid is positive evidence: the host or the issuer's node has ingested the bid document and the
 bidder has observed that, through ordinary sync confirmation. Stop submitting on receipt, on
-expiry, or when the bidder discards the attempt. Submission does not require the manager to be
-online; it requires a reachable copy of the bid destination, which may be the issuer's node or a
-host serving the invite drawer.
+expiry, or when the bidder discards the attempt.
 
-Review while the issuer is offline additionally needs a route for other managers to the bid
-documents. That is 077's deferred manager bid-fetch route; it uses the same demands and is not
-solved here.
+Where a bid goes depends on the invite. If it names a host in `bidAt`, the bidder asks that host to
+**anchor the bid realm** with the ordinary enrollment calls, and submission is then ordinary sync to
+an anchor. No manager has to be online. The host sees an anchorship request like any other, from
+someone it doesn't know, for a small drawer that expires with the bid. If the invite names no host, the
+bidder syncs to the issuer's node, which has to be reachable.
 
-### 4. Two delivery paths, one grant
+A bid held by a host is also reachable by managers other than the issuer, who watch the same host as
+the usher (§4).
+
+### 4. Collection first, direct delivery where possible
 
 The grant is one set of certificates. Either path may carry it; neither creates a second grant, a
 reply document or a message type.
 
 ```text
-                 (a) direct                                   (b) collection
- Manager target device ──dial──► offered D''      Bidder D'' ──dial──► bid destination
-        serves G'' closure over ordinary sync           serves G'' closure over ordinary sync
+              (a) direct                             (b) collection, the normal path
+ Manager target device ──dial──► offered D''   Bidder D'' ──dial──► node in collectAt
+        serves G'' closure over ordinary sync        serves G'' closure over ordinary sync
                          └──────────────┬──────────────────────┘
                              bidder verifies commitment, binds once
 ```
 
-**(a) Direct delivery — the manager initiates.** Keep 077 §7.4's path: the manager's target
-device connects to the offered `D''` and serves the grant. Change only its lifetime: it is an owed
-admission demand, retried under the Dialer while the offered contacts are valid and the grant is
+**(a) Direct delivery — the manager initiates.** Only for a bid whose `nodeAddress` lists an address.
+The manager's target device connects to the offered `D''` and serves the grant. It is an owed
+admission demand, retried under the Dialer while the offered contact is valid and the grant is
 live, instead of one attempt. The offered addresses are contact evidence, not proof of reachability.
+If `D''` happens to be connected already, ordinary sync delivers the grant with no dial at all.
 
-**(b) Collection — the bidder initiates.** The bidder already knows a node that holds the target
-drawer's certificates: the bid destination it submitted to, whose addresses and node card are in
-the invite document. Once the manager's grant has replicated to that node (for the issuer, at
-commit; for another manager, by ordinary sync of the target drawer between their nodes), the
+**(b) Collection — the bidder initiates.** This is the path that always applies, because a bidder
+normally publishes no address and nothing here calls a member back. The invite's `collectAt`
+([ADR 077 §5](077-keyhive-native-invites.md#5-invite-document-and-drawer-verification-targetcommitment))
+names nodes that hold the target drawer: its anchors, or the issuer's own node when it has none.
+Once the manager's grant has replicated to such a node (for the issuer, at
+commit; for another manager, by ordinary sync of the target drawer), the
 bidder's `D''` can sync `G''`'s closure from it under ordinary standing: `G''` now stands over the
 role it was granted, so the grant is in that role's closure, and the serving node selects it for
 `D''` as it would for any member device.
 
 **What this costs: two bounded closure watches.** Without a push channel, both sides have to watch
-a reachable anchor for newly grounded grants. Keeping the usher read-only keeps both paths on
+a reachable anchor for newly grounded grants. Closure watching is the accepted approach for now.
+Keeping the usher read-only keeps both paths on
 ordinary closure discovery rather than introducing a second shared-writer reply protocol (which
 would still leave the manager-side watch in place and add Hub law 12 duplicate-sequence risk for a
 shared usher writer):
 
-- **Manager-side usher watch (Review).** Every eligible manager node watches the bid destination as
-  the isolated usher to discover new bid-realm grants while an invite is active. It ends on close
+- **Manager-side usher watch (Review).** A manager node watches as the isolated usher to discover new
+  bid-realm grants while an invite is active. It watches at the hosts in the invite's `bidAt`, or on
+  the issuer's own node when bids go there directly. It ends on close
   or expiry. (Hardening multiple manager nodes connecting concurrently under the same usher
   identity is deferred; see Deferred.)
-- **Bidder-side collection watch (Discover).** One demand per **pending attempt**, for one
-  destination (the bid destination) and one purpose. It is not a subscription over drawers or
+- **Bidder-side collection watch (Discover).** One demand per **pending attempt**, for the nodes in
+  `collectAt` and one purpose. It is not a subscription over drawers or
   peers, and it never grows with the number of invites or other bidders. It runs on eligible
   connections: when the app opens, when the bidder syncs the invite drawer, on an explicit *check
-  for admission*, and otherwise under the Dialer's ordinary backoff for that one contact. No busy
+  for admission*, and otherwise under the Dialer's ordinary backoff for that contact. No busy
   tick, and no redial loop outside the Dialer. It ends on binding, expiry or discard, and losing
   the device ends it with the attempt.
+
+**Where to watch is always read from datums.** Invite and bid drawers have anchors that announce
+themselves like any other drawer's ([ADR 080 §2](080-voluntary-anchors-and-drawer-reachability.md#2-the-anchor-announces-itself)),
+and `bidAt` and `collectAt` refer to [node addresses](086-participant-identity-and-drawer-association.md#5-shared-datum-shapes) and anchor offers. Neither side
+keeps a separate copy of an address in its own state.
 
 A node that has nothing for the bidder answers as it would to any stranger; a link holder without
 a submitted bid learns nothing from asking. No owed-admission lookup is exposed on the wire, and
 the usher stays read-only: nothing is written into the bid document or the bid realm.
 
-**The collection anchor must hold the target drawer.** The grant lives in the target drawer's
-graph, so only a node that holds both the invite and the target can serve it: the issuer's node by
-construction, or a host that anchors both and can therefore correlate them (a residual 077
-already accepts for a relay that carries both). A host serving only the invite drawer cannot serve
-collection. Do not give such a host target standing per invitee to make it work: that grows the
+**A collection node must hold the target drawer.** The grant lives in the target drawer's
+graph, so an anchor of only the invite drawer cannot serve it. That is why `collectAt` is separate from the
+invite drawer's own anchors. One host may anchor the invite, the bids and the target, and can
+then correlate them (a residual 077 already accepts). Using different hosts avoids that. Do not give
+an invite-only host target standing per invitee: that grows the
 target graph with every invitation and is deferred (see Deferred).
 
 **What (b) still has to show before it is relied on**, each as a test with the manager's node
-stopped after commit:
+stopped after commit. Today's tests cover collection from the issuer's node, not from a host:
 
-- The bid destination's serving principal holds the target drawer's certificates for `D''` and the
-  ingress filter accepts the grant for an unbound proxy with no prior target standing.
+- A host that anchors the target holds its certificates, serves them to `D''`, and the
+  bidder's ingress filter accepts the grant for an unbound proxy with no prior target standing. A
+  ciphertext-only host must serve certificates to a member it has never met.
+- A bidder with no address anchors its bid realm at the host in `bidAt`, and a manager watching there
+  as the usher finds it, with the bidder stopped.
 - A manager other than the issuer (sequentially; concurrent multi-node usher connections are
-  deferred): the grant reaches the bid destination by ordinary sync, and collection works from a
-  second manager's node that never dialed the bidder.
+  deferred): the grant reaches the collection node by ordinary sync, and collection works
+  without that manager's node ever dialing the bidder.
 - A bidder that only ever collects, never answers a dial, ends admitted; a link holder that
   connects without a bid observes nothing about attempts, the target or other bidders.
 - Loss of the final sync before binding, restart of the bidder mid-collection, and a grant revoked
   between commit and collection: the bidder does not bind, or binds and then loses access, with no
   stale success shown.
-
-If the serving-principal or ingress check fails, the fallback is not a new RPC: it is naming, in
-the invite document, the principal at the bid destination that serves admissions, so the bidder
-can address it. That remains ordinary sync at an already-advertised address.
 
 ### 5. Preferred: replace both watches with wake-up signals
 
@@ -182,10 +198,11 @@ the record, is what the bidder verifies.
 
 ### 7. Carry the placeholder profile with the admission
 
-Under [ADR 086 §4](086-participant-identity-and-drawer-association.md), the admitting manager mints
-the provisional profile in the admission plan: the drawer-rooted document, the grant of `Edit` to
-`G''` and the curator attestation are entries of the same batch as the role grant and the
-`InviteAdmission` record, which stores the profile's document ID. Because the profile is rooted in
+Under [ADR 086 §4](086-participant-identity-and-drawer-association.md#4-provisional-placeholder-for-the-demonstration), the admitting manager mints
+the provisional document in the admission plan: the drawer-rooted document holding copies of the bid's
+profile and identity, the grant of `Edit` to `G''`, the curator attestation and the new member's
+`drawer.member` entry are part of the same plan as the role grant and the
+`InviteAdmission` record. The admission record stores the document's ID so that removal can find it. Because the profile is rooted in
 the Drawer, both delivery paths carry it with the grant, and the bidder can edit it as soon as it
 binds, with the manager offline. Removing the participant must retire the profile grant with the
 role grant (086 §3).
@@ -195,10 +212,16 @@ drawer, and the profile is accepted only as a document the drawer associates wit
 
 ### 8. First admission without any overlap
 
-Paths (a) and (b) need the bidder and a manager each to overlap a serving copy, not each other and
-not the same copy. They do not provide first admission when no manager ever reviews while a copy
-of the bid is reachable. That needs hosted bid serving for managers and stays deferred; it must not
-be simulated by letting a ciphertext host decide admission or hold usher keys.
+With the invite, the bid and the target each anchored at a host, the bidder and a manager never need to
+be online together: the bid waits at one anchor and the grant at another. A manager still has to
+review, and nobody is admitted until one does. Without hosts, each side needs to overlap the issuer's
+node. Never simulate review by letting a host decide admission or hold usher keys.
+
+Everything stored for an invitation expires. The invite drawer's anchorship ends with the invite and the
+bid drawer's with the bid, which is how a host cleans up without understanding either. Expiry revokes
+nothing. The bidder also stops collecting at expiry (§4), so someone admitted just before it may never
+arrive: the grant stays live, the member list shows them, and they need a new invite. Managers should
+review with time to spare, and the product should show such a member as not yet received (§6).
 
 ## Consequences
 
@@ -206,16 +229,19 @@ be simulated by letting a ciphertext host decide admission or hold usher keys.
   second approval, a new message type, a store-and-forward service or a private intake drawer.
 - `manageInvite`'s result stays honest about what it means; the product can show pending delivery
   and later confirm receipt from evidence.
-- The bidder does more work: it keeps a collect demand and syncs on each eligible contact. The
-  bid destination learns when a bidder collects, as it already learns when a bidder submits.
+- The bidder does more work: it arranges an anchorship for its bid, keeps a collect demand and syncs on
+  each eligible contact. The hosts learn when a bidder submits and collects.
   Eligible manager nodes likewise keep a bounded usher watch per active invite.
+- The bidder's address is not needed, so it stays private unless the bidder publishes it.
 - The invite graph and the target's stay disconnected; the usher remains read-only and is never
   promoted to deliver admissions.
 
 ## Deferred
 
-- Review and close of an invite while the issuer is offline (manager bid-fetch route), N-node
-  dissemination of invites, relay sponsored inboxes and admission caps, as in 077.
+- A grace period for collecting an admission committed shortly before the invite expired.
+- N-node dissemination of invites, relay sponsored inboxes and admission caps, as in 077. Bearer
+  tokens that let bidders anchor once hosts stop accepting anybody, as in
+  [087 §7](087-anchor-enrollment-and-sponsorship.md#7-hosts-accept-anybody-for-now).
 - **Duplicate/multi-connection support under the same usher identity.** Transport sessions key by
   `(local, peer)`, so read-only connections from multiple manager nodes using one usher identity
   are distinct in principle, but concurrent multi-node usher use has not been tested or hardened
@@ -230,8 +256,8 @@ be simulated by letting a ciphertext host decide admission or hold usher keys.
 - A negative reply. A rejected bid stays rejected in `ManagerMeta`; telling the bidder is a
   separate decision, since it must not become an oracle for who has bid.
 - Sealed-sender or traffic-analysis resistance for bids and collections.
-- **Push instead of watch.** A bidder could name an anchor of its own in the bid (a host with a
-  per-drawer proxy), and the manager could deliver to it rather than dial `D''`. The host would
+- **Push instead of watch.** The manager could deliver the grant to the bid drawer's anchor rather
+  than have the bidder collect from a target anchor. That host would
   then need Relay standing on the target drawer for each invitee, which only an owner can grant
   today, grows the target graph with every invitation and lets that host correlate bid and target.
   Revisit only with the messaging signal in §5, which needs none of that.

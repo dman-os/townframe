@@ -106,7 +106,7 @@ label = PRF(secret for this anchor and drawer,
 
 Authorized observers can compute the same label locally. The high-entropy secret must be provisioned to
 those allowed to learn this activity, including the anchor if it generates labels. A content key inaccessible
-to a Relay-only anchor cannot serve that purpose. [Meta includes relays](080-voluntary-anchors-and-drawer-reachability.md#L85);
+to a Relay-only anchor cannot serve that purpose. [Meta includes relays](080-voluntary-anchors-and-drawer-reachability.md#2-the-anchor-announces-itself);
 do not put a narrower secret there. Possession permits testing, not reading or writing the drawer.
 
 Changing the window prevents simple equality of labels between windows; it **does not** exclude an ex-member
