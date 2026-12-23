@@ -297,6 +297,10 @@ impl Backend for Turned {
         self.0.read(doc, seen).await
     }
 
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        self.0.record_content_heads(doc, heads).await;
+    }
+
     async fn commit(
         &self,
         writes: Vec<Write>,
@@ -1240,7 +1244,32 @@ fn demanding_a_serving_document_or_waiting_on_it_does_not_move_the_hub() {
             "demands and readiness queries on a serving document do not advance HubHandle::moves"
         );
 
+        // A retained bulletin can be read without a network lease. Keep the
+        // demand so this exercises one generation, but drop its last handle:
+        // evictable flips twice while the document's contents stay still.
         held.document().close(handle);
+        let reopened = held.document().open().await;
+        assert_eq!(
+            held.document()
+                .read(reopened, get("remote"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+        assert_eq!(
+            *moves.borrow(),
+            baseline,
+            "evictability-only status changes must not wake the reader again"
+        );
+        held.document().close(reopened);
         drop(held);
 
         // Under an active lease the Document stays running across open/close of its last handle,

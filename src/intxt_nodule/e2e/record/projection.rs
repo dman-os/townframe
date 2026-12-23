@@ -25,16 +25,20 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
     let source = node
         .caller()
         .call(CreateDrawer {
+            command: super::super::command("source"),
             capability: None,
             accepts: None,
         })
         .await
         .unwrap();
-    let projection = native.put(&source, None).await.unwrap();
-    assert_eq!(
-        (projection.kind, projection.listed),
-        (EntryKind::Owned, true)
-    );
+    let projection = native
+        .found(
+            &source,
+            super::super::command("projection"),
+            Default::default(),
+        )
+        .await
+        .unwrap();
     let writer = node
         .caller()
         .call(MintDocCapability {
@@ -42,7 +46,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
             rights: Rights::USE,
             subject: None,
             scope: DocScope {
-                write: DocScope::read_all([projection.doc.clone()]),
+                write: DocScope::read_all([projection.doc_id.clone()]),
                 ..DocScope::default()
             },
         })
@@ -57,7 +61,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
             capability: writer,
             command: None,
             drawer: source.drawer,
-            doc_id: projection.doc.clone(),
+            doc_id: projection.doc_id.clone(),
             mode: WriteMode::AtCurrent,
             set: [(key.clone(), json!({"title": text}))].into(),
             remove: Default::default(),
@@ -93,15 +97,15 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         })
     };
     assert!(matches!(
-        read(projection.doc.clone(), At::Current).await,
+        read(projection.doc_id.clone(), At::Current).await,
         Err(ClientError::Method(DocsError::Denied))
     ));
     let supplied = native
-        .put(&root, Some(projection.doc.clone()))
+        .share(&source, &root, projection.doc_id.clone())
         .await
         .unwrap();
-    assert_eq!(supplied.doc, projection.doc);
-    assert_eq!((supplied.kind, supplied.listed), (EntryKind::Shared, true));
+    assert_eq!(supplied.doc, projection.doc_id);
+    assert_eq!(supplied.kind, EntryKind::Shared);
     write("next revision").await.unwrap();
 
     let drawers = fresh.call(ListDrawers { capability: None }).await.unwrap();
@@ -116,7 +120,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
     for (drawer, kind) in [(&source, EntryKind::Owned), (&root, EntryKind::Shared)] {
         let entries = listed(drawer);
         assert_eq!(entries.len(), if drawer == &source { 1 } else { 2 });
-        assert!(entries.iter().any(|entry| entry.doc == projection.doc
+        assert!(entries.iter().any(|entry| entry.doc == projection.doc_id
             && entry.kind == kind
             && entry.state == EntryState::Listed));
     }
@@ -125,7 +129,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         (At::Current, "next revision"),
         (At::Heads(first.heads), "selected revision"),
     ] {
-        let accepted = read(projection.doc.clone(), at).await.unwrap().datums;
+        let accepted = read(projection.doc_id.clone(), at).await.unwrap().datums;
         assert_eq!(accepted.len(), 1, "all reader-visible datums: {accepted:?}");
         assert!(
             matches!(accepted.get(&key), Some(DatumRead::Accepted { value, .. })

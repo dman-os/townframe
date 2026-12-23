@@ -20,6 +20,7 @@ path = "main.rs"
 # internal
 method_core.workspace = true
 utils_rs.workspace = true
+secret_utils_rs.workspace = true
 service_utils_rs.workspace = true
 big_node.workspace = true
 big_node_core.workspace = true

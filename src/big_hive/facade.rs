@@ -1407,8 +1407,8 @@ impl<D: SqliteDb> BigHive<D> {
 
     /// The heads of the document's stored tree (ciphertext included, readable or not), `None` if
     /// the hive holds no such document. Two hives that hold the same history agree on it.
-    #[cfg(test)]
-    pub(crate) async fn tree_heads(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn tree_heads(
         &self,
         document_id: &DocumentId,
     ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {

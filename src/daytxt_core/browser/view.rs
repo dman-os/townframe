@@ -128,7 +128,7 @@ fn standing_name(standing: Standing) -> &'static str {
             level: MemberLevel::Read,
         } => "Can read",
         Standing::Relay => "Relay only",
-        Standing::Lapsed { .. } => "Access ended",
+        Standing::Lapsed => "Access ended",
     }
 }
 
@@ -276,7 +276,7 @@ fn List(browser: Browser) -> Element {
 #[component]
 fn DrawerRow(token: String, view: DrawerView) -> Element {
     let name = drawer_name(Some(&view), &view.drawer);
-    let lapsed = matches!(view.standing, Standing::Lapsed { .. });
+    let lapsed = matches!(view.standing, Standing::Lapsed);
     let detail = if lapsed {
         "Its contents are no longer shown here".to_owned()
     } else {
@@ -435,7 +435,7 @@ fn Documents(browser: Browser, drawer: DrawerRef, view: Option<DrawerView>) -> E
                         span { "{short(&listed.doc)}" }
                         span { "part": "drawers-detail",
                             match (listed.state, listed.kind) {
-                                (EntryState::Lapsed { .. }, _) => "Listed by someone who no longer curates this drawer",
+                                (EntryState::Lapsed, _) => "Listed by someone who no longer curates this drawer",
                                 (_, EntryKind::Owned) => "Created in this drawer",
                                 (_, EntryKind::Shared) => "Shared into this drawer",
                             }

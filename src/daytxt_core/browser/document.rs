@@ -10,8 +10,11 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::ChangeHash;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
@@ -26,10 +29,6 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::drawer::service::HostScope;
-use big_cabinet_core::drawer::service::MintHostCapability;
-use big_cabinet_core::drawer::service::PutDoc;
-use big_cabinet_core::drawer::views::AddDoc;
 use daytxt_views::Note;
 use serde_json::Value;
 use service_core_rs::ClientError;
@@ -157,40 +156,40 @@ impl Session {
         self.operator()
             .call(CreateDrawer {
                 capability: None,
+                command: fresh_command("drawer"),
                 accepts: None,
             })
             .await
             .map_err(node)
     }
 
-    /// Puts a new, empty document into `drawer`. The node does not deduplicate this call, so a
-    /// caller keeps the document it answers and writes there when it tries again.
+    /// Creates a new, empty owned document in `drawer`.
     pub async fn put_document(&self, drawer: &DrawerRef) -> Result<DocId, BrowseError> {
+        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
         let handle = self
             .operator()
-            .call(MintHostCapability {
+            .call(MintDocCapability {
                 capability: None,
                 subject: None,
                 rights: Rights::USE,
-                scope: HostScope {
-                    drawers: [(drawer.drawer, DrawerAccess::Write)].into(),
-                    ..HostScope::default()
+                scope: DocScope {
+                    create: [placement.clone()].into(),
+                    ..DocScope::default()
                 },
             })
             .await
             .map_err(node)?;
-        let added = self
+        let receipt = self
             .operator()
-            .call(PutDoc {
+            .call(CreateDoc {
                 capability: handle.capability_id,
-                request: AddDoc {
-                    drawer: drawer.clone(),
-                    doc: None,
-                },
+                command: fresh_command("doc"),
+                placement,
+                datums: BTreeMap::new(),
             })
             .await
-            .map_err(node)?;
-        Ok(added.doc)
+            .map_err(docs)?;
+        Ok(receipt.doc_id)
     }
 
     /// Writes `value` as the note `key` of `doc`, as long as the note is still at `base`: the
@@ -231,6 +230,11 @@ impl Session {
             .map_err(docs)?;
         Ok(())
     }
+}
+
+fn fresh_command(prefix: &str) -> CommandId {
+    CommandId::try_from(format!("{prefix}-{}", Uuid7::new()))
+        .expect("a uuid7 command id fits within 256 bytes")
 }
 
 /// The docs service's refusals that say something of their own to a reader.

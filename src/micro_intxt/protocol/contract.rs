@@ -67,9 +67,7 @@ fn a_summary_decodes_with_and_without_the_metadata_the_lexicon_leaves_optional()
 
 #[test]
 fn a_summary_needs_every_field_the_lexicon_requires() {
-    for field in [
-        "repo", "number", "title", "state", "draft", "head", "base",
-    ] {
+    for field in ["repo", "number", "title", "state", "draft", "head", "base"] {
         let missing = without(summary(), field);
         assert!(
             serde_json::from_value::<PullRequestSummary>(missing).is_err(),

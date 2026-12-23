@@ -124,9 +124,9 @@ impl Notice {
             ) => Self::REFUSED,
             ClientError::Method(ForgeReadError::RateLimited { .. }) => Self::RATE_LIMITED,
             ClientError::Method(ForgeReadError::Moved { .. }) => Self::MOVED,
-            ClientError::Method(
-                ForgeReadError::Unavailable | ForgeReadError::Upstream { .. },
-            ) => Self::UNAVAILABLE,
+            ClientError::Method(ForgeReadError::Unavailable | ForgeReadError::Upstream { .. }) => {
+                Self::UNAVAILABLE
+            }
             ClientError::Method(_) => Self::FAILED,
         }
     }
@@ -294,7 +294,10 @@ pub(crate) enum Event {
 /// What a transition asks of the node.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Effect {
-    List { visit: u64, repo: RepoLocator },
+    List {
+        visit: u64,
+        repo: RepoLocator,
+    },
     Read {
         visit: u64,
         repo: RepoLocator,
@@ -311,9 +314,7 @@ pub(crate) fn locator(path: &str) -> Option<RepoLocator> {
     let owner_ok = !owner.is_empty()
         && !owner.starts_with('-')
         && !owner.ends_with('-')
-        && owner
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let name_ok = !name.is_empty()
         && name
             .chars()

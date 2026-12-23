@@ -8,6 +8,7 @@ pub impl day_node::HeldNode::async fn stop (self) -> Res < () >
 pub impl day_node::NodeSettings::async fn create (root : & Path) -> Res < Self >
 pub impl day_node::NodeSettings::async fn migrate (root : & Path , _lock : & NodeLock) -> Res < () >
 pub impl day_node::NodeSettings::async fn seed (& self , secrets : & SecretStore) -> Res < [u8 ; 32] >
+pub impl day_node::NodeSettings::fn backend (& self) -> Res < LinuxBackend >
 pub impl day_node::NodeSettings::fn exists (root : & Path) -> bool
 pub impl day_node::NodeSettings::fn load (root : & Path) -> Res < Self >
 pub impl day_node::NodeSettings::fn node_id (& self) -> String
@@ -21,7 +22,7 @@ pub struct day_node::HeldNode  { node: BigNode }
 pub struct day_node::ListenSettings  { tcp: Option < std :: net :: SocketAddr > }
 pub struct day_node::NetSettings  { allow_host_loopback: bool }
 pub struct day_node::NodeSettings  { peers: Option < PeerSettings >, relay: bool, dev: DevSettings, net: NetSettings, blobs: BlobSettings, listen: ListenSettings }
-pub struct day_node::PeerSettings  { bootstrap: Vec < String >, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < String > }
+pub struct day_node::PeerSettings  { bootstrap: Vec < String >, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < String >, accept_anchoring: bool }
 pub use day_node::holder :: Attached
 pub use day_node::holder :: Booted
 pub use day_node::holder :: CONNECT_DEADLINE

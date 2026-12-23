@@ -21,11 +21,11 @@ use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DatumsRead;
 use big_cabinet_core::doc::ObservedDatum;
+use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DrawerViews;
-use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
@@ -114,7 +114,7 @@ impl Held {
                         level: MemberLevel::Read,
                     },
                 ),
-                view(3, Standing::Lapsed { at: 7 }),
+                view(3, Standing::Lapsed),
             ],
         }
     }
@@ -180,16 +180,15 @@ impl Held {
                     datums: [(main_note(), read)].into(),
                 })
             }
-            "putDoc" => serde_json::to_value(AddedDoc {
+            "createDoc" => serde_json::to_value(WriteReceipt {
                 // Written below: until then it holds an empty note.
-                doc: {
+                doc_id: {
                     let name = u8::try_from(self.notes.len() + 1).unwrap();
                     let doc = DocId::new([name; 32]);
                     self.notes.insert(doc.clone(), (0, String::new()));
                     doc
                 },
-                kind: EntryKind::Owned,
-                listed: true,
+                heads: version(0).heads,
             }),
             "writeDatums" if count.is_multiple_of(3) => return None,
             "writeDatums" => {

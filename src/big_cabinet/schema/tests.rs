@@ -294,14 +294,19 @@ fn reference_tags_select_the_datums_that_declare_references() {
     ])
     .unwrap();
     let tags = repo.reference_tags();
-    // The core branch and dpath datums carry `DatumPin`s, so they are selected alongside the
-    // registered referencing datum; the plain one and dmeta are not.
+    // Core datum references and pins select their containing datums; plain addresses,
+    // identity aliases and the registered string are not references.
     assert_eq!(
         tags,
-        vec![
-            "org.example.daybook.branch".to_owned(),
-            "org.example.daybook.dpath".to_owned(),
-            referencing.to_owned()
+        [
+            "org.example.daybook.anchorOffer",
+            "org.example.daybook.anchorship",
+            "org.example.daybook.branch",
+            "org.example.daybook.contact",
+            "org.example.daybook.dpath",
+            "org.example.daybook.drawer.anchor",
+            "org.example.daybook.drawer.member",
+            referencing,
         ]
     );
 }

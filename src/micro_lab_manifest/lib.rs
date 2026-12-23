@@ -121,7 +121,8 @@ pub fn node_access() -> NodeAccess {
             service::ChangeMembers::XRPC,
             "Remove a member from a drawer",
         ),
-        (service::PutDoc::XRPC, "Add a note document to a drawer"),
+        (service::ListMembers::XRPC, "List who is in a drawer"),
+        (doc::CreateDoc::XRPC, "Add a note document to a drawer"),
         (
             service::DismissDrawer::XRPC,
             "Forget a drawer this device lost access to",

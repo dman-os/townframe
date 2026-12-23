@@ -430,7 +430,7 @@ async fn a_draft_survives_resizing_and_leaving_and_a_conflict_shows_both_texts()
 async fn a_new_note_that_was_not_saved_is_saved_into_the_document_already_made() {
     let rig = Rig::boot().await;
     let Fixture { a, .. } = fixture(&rig).await;
-    let put_before = asked(&rig, "putDoc");
+    let create_before = asked(&rig, "createDoc");
     on_screen(&rig, COMPACT, async |screen| {
         screen.press(&open_drawer(&a)).await;
         screen.press("New note").await;
@@ -450,7 +450,7 @@ async fn a_new_note_that_was_not_saved_is_saved_into_the_document_already_made()
         screen.shows("All documents").await;
     })
     .await;
-    assert_eq!(asked(&rig, "putDoc"), put_before + 1);
+    assert_eq!(asked(&rig, "createDoc"), create_before + 1);
     rig.stop().await;
 }
 

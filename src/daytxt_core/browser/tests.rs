@@ -11,6 +11,9 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
@@ -21,12 +24,16 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeListing;
+use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ListingChange;
+use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddDoc;
+use big_cabinet_core::drawer::views::MemberLevel;
 use clay_cabinet::BootstrapCeiling;
 use clay_cabinet::RowKey;
 use clay_node::Operator;
@@ -205,6 +212,7 @@ impl Rig {
         self.operator
             .call(CreateDrawer {
                 capability: None,
+                command: CommandId::try_from(format!("test-drawer-{}", Uuid7::new())).unwrap(),
                 accepts: None,
             })
             .await
@@ -228,22 +236,82 @@ impl Rig {
             .capability_id
     }
 
-    /// Puts a document into `drawer`: a new one for `None`, one that exists elsewhere for `Some`.
+    /// Creates a new owned document in `drawer`.
     pub(super) async fn put(&self, drawer: &DrawerRef, doc: Option<DocId>) -> DocId {
-        let capability = self.host(drawer).await;
-        let added = self
+        match doc {
+            None => {
+                let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+                let capability = self
+                    .operator
+                    .call(MintDocCapability {
+                        capability: None,
+                        subject: None,
+                        rights: Rights::USE,
+                        scope: DocScope {
+                            create: [placement.clone()].into(),
+                            ..DocScope::default()
+                        },
+                    })
+                    .await
+                    .unwrap()
+                    .capability_id;
+                self.operator
+                    .call(CreateDoc {
+                        capability,
+                        command: CommandId::try_from(format!("test-doc-{}", Uuid7::new())).unwrap(),
+                        placement,
+                        datums: Default::default(),
+                    })
+                    .await
+                    .unwrap()
+                    .doc_id
+            }
+            Some(doc) => {
+                let capability = self.host(drawer).await;
+                self.operator
+                    .call(PutDoc {
+                        capability,
+                        request: AddDoc {
+                            drawer: drawer.clone(),
+                            doc,
+                        },
+                    })
+                    .await
+                    .unwrap()
+                    .doc
+            }
+        }
+    }
+
+    /// Shares `doc` from `from` into `to`: gives `to`'s realm device standing in `from` so it can
+    /// legitimately sign a `Shared` supply into `to`, then lists `doc` in `to`.
+    pub(super) async fn share(&self, from: &DrawerRef, to: &DrawerRef, doc: DocId) -> DocId {
+        let to_proxy = self
             .operator
-            .call(PutDoc {
+            .call(ListMembers {
+                capability: None,
+                drawer: to.clone(),
+            })
+            .await
+            .unwrap()
+            .members
+            .into_iter()
+            .next()
+            .expect("the founder of `to` is in its member list")
+            .proxy;
+        let capability = self.host(from).await;
+        self.operator
+            .call(ChangeMembers {
                 capability,
-                request: AddDoc {
-                    drawer: drawer.clone(),
-                    doc,
+                drawer: from.clone(),
+                change: MemberChange::AddMember {
+                    who: to_proxy,
+                    level: MemberLevel::Edit,
                 },
             })
             .await
             .unwrap();
-        assert!(added.listed, "a document the operator puts is listed");
-        added.doc
+        self.put(to, Some(doc)).await
     }
 
     pub(super) async fn write(
@@ -356,7 +424,7 @@ pub(super) async fn fixture(rig: &Rig) -> Fixture {
         .await;
     rig.write(&b, &z, [(note_key("main"), note("z main"))], [])
         .await;
-    assert_eq!(rig.put(&b, Some(x.clone())).await, x);
+    assert_eq!(rig.share(&a, &b, x.clone()).await, x);
     Fixture { a, b, x, y, z }
 }
 

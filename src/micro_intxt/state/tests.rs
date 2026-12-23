@@ -110,7 +110,14 @@ fn an_answer_to_a_read_nobody_waits_for_is_dropped() {
 
 #[test]
 fn an_invalid_repository_path_is_a_notice_and_no_request() {
-    for path in ["", "townframe", "/townframe", "dman-os/", "dman-os/a/b", "-x/y"] {
+    for path in [
+        "",
+        "townframe",
+        "/townframe",
+        "dman-os/",
+        "dman-os/a/b",
+        "-x/y",
+    ] {
         let (state, _) = State::initial().next(Event::Repo(path.into()));
         let (state, effects) = state.next(Event::Refresh);
         assert!(effects.is_empty(), "{path:?} is not a repository");
@@ -171,7 +178,8 @@ fn a_read_answer_for_another_change_is_dropped() {
         change: Box::new(Err(Notice::NOT_FOUND)),
     });
     assert_eq!(
-        state.open.as_ref().unwrap().read, None,
+        state.open.as_ref().unwrap().read,
+        None,
         "the answer to the read of 563 is not the answer for 564"
     );
     let (state, effects) = state.next(Event::Read {
@@ -212,7 +220,10 @@ fn back_while_the_change_is_being_read_leaves_nothing_for_its_answer() {
         change: Box::new(Err(Notice::NOT_FOUND)),
     });
     assert_eq!(state.open, None);
-    assert_eq!(state.notice, None, "an answer to a read nobody waits for says nothing");
+    assert_eq!(
+        state.notice, None,
+        "an answer to a read nobody waits for says nothing"
+    );
 }
 
 #[test]
@@ -288,10 +299,7 @@ fn every_failure_is_shown_as_the_notice_it_is() {
         })),
         Notice::UNAVAILABLE
     );
-    assert_eq!(
-        of(method(ForgeReadError::InvalidCursor)),
-        Notice::FAILED
-    );
+    assert_eq!(of(method(ForgeReadError::InvalidCursor)), Notice::FAILED);
     assert_eq!(
         of(ClientError::Transport {
             message: "HTTP 404: UnknownMethod".into(),

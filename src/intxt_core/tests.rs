@@ -127,7 +127,7 @@ fn candidate_selection() {
         row(2, EntryKind::Owned, EntryState::Listed),
         row(3, EntryKind::Shared, EntryState::Listed),
         row(4, EntryKind::Owned, EntryState::Delisted),
-        row(5, EntryKind::Owned, EntryState::Lapsed { at: 4 }),
+        row(5, EntryKind::Owned, EntryState::Lapsed),
     ];
     let event = |n, revision, datum| DatumEvent::Datum {
         revision,

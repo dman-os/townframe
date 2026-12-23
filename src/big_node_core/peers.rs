@@ -33,12 +33,12 @@
 //! endpoint.
 
 use crate::blob_boot::BlobTransfer;
-use crate::realm_dials;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
 use big_hive_iroh::IrohHive;
 use big_hive_iroh::RouteLimits;
+use iroh::Watcher;
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
 use keyhive_core::contact_card::ContactCard;
@@ -59,6 +59,9 @@ use utils_rs::prelude::eyre::WrapErr;
 
 #[derive(Clone)]
 pub struct PeersConfig {
+    /// Mount the two hosting methods on the node principal. Requires explicit
+    /// private allowances and never enables enrollment on a drawer principal.
+    pub accept_anchoring: bool,
     /// Bind the endpoint to the loopback interface only, with relays off. For tests and for
     /// nodes that are only ever reached by an address handed to them.
     pub loopback_only: bool,
@@ -81,6 +84,7 @@ pub struct PeersConfig {
 impl Default for PeersConfig {
     fn default() -> Self {
         Self {
+            accept_anchoring: false,
             loopback_only: false,
             listen_port: None,
             relays: Vec::new(),
@@ -143,21 +147,6 @@ enum Command {
     Unserve {
         individual: IndividualId,
         resp: oneshot::Sender<()>,
-    },
-    /// Record `local`'s dial of the individual named by `card` at `addr`, and keep it dialed from
-    /// now on: the durable half of a successful invite or admission dial.
-    RememberDial {
-        addr: iroh::EndpointAddr,
-        local: IndividualId,
-        card: ContactCard,
-        resp: oneshot::Sender<Res<()>>,
-    },
-    /// Forget every recorded dial of `local`, or only its dial to `peer`. Configured targets are
-    /// not recorded, so this never removes one of those.
-    ForgetDial {
-        local: IndividualId,
-        peer: Option<Identifier>,
-        resp: oneshot::Sender<Res<()>>,
     },
 }
 
@@ -255,20 +244,65 @@ pub fn parse_relay_url(url: &str) -> Res<iroh::RelayUrl> {
         .wrap_err_with(|| format!("`{url}` is not a relay URL"))
 }
 
+/// Live authenticated pairs, keyed by (local individual, remote individual). A connection
+/// is its own generation token; two sessions at the same endpoint are independent.
+pub type LivePairs = HashMap<(Identifier, Identifier), (Direction, big_hive::Connection)>;
+
+/// How long [`Peers::reachable_addr`] waits for the relay: Iroh's own net report gives up after ten
+/// seconds, so a relay that is not connected by now did not answer.
+const RELAY_WAIT: Duration = Duration::from_secs(12);
+
 /// The handle to a running peers service.
 #[derive(Clone)]
 pub struct Peers {
-    endpoint: iroh::Endpoint,
+    pub(crate) endpoint: iroh::Endpoint,
+    /// Others reach this node through a relay, so its address is incomplete until one is connected.
+    relayed: bool,
     card: ContactCard,
+    pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
 impl Peers {
+    /// Snapshot and subsequent changes, including losing one local identity while another stays.
+    pub fn live_pairs(&self) -> tokio::sync::watch::Receiver<LivePairs> {
+        self.pairs.subscribe()
+    }
+
     /// This node's address: its key and the sockets it is reachable on. Handing it to another
     /// node's dial list (or [`Peers::connect`]) is how two nodes meet.
     pub fn addr(&self) -> iroh::EndpointAddr {
         self.endpoint.addr()
+    }
+
+    /// Whether other nodes can dial [`Peers::addr`] now: a relay is connected, or none is
+    /// configured.
+    pub fn online(&self) -> bool {
+        !self.relayed
+            || self
+                .endpoint
+                .home_relay_status()
+                .get()
+                .iter()
+                .any(iroh::endpoint::RelayStatus::is_connected)
+    }
+
+    /// Waits until [`Peers::online`]. Pends for as long as the relay is unreachable.
+    pub async fn wait_online(&self) {
+        if self.relayed {
+            self.endpoint.online().await;
+        }
+    }
+
+    /// The address to hand to someone who dials later, from anywhere. An address read before the
+    /// relay is connected lacks the relay URL, which is all a browser can dial, so this waits a
+    /// short while for it and answers `None` if the relay stays unreachable.
+    pub(crate) async fn reachable_addr(&self) -> Option<iroh::EndpointAddr> {
+        n0_future::time::timeout(RELAY_WAIT, self.wait_online())
+            .await
+            .ok()
+            .map(|()| self.addr())
     }
 
     /// The lowercase hex id of this node's endpoint: the public half of its endpoint key.
@@ -337,51 +371,6 @@ impl Peers {
         answer
             .await
             .map_err(|_| eyre::eyre!("the peers service stopped while introducing"))?
-    }
-
-    /// Records one of this node's realm devices dialing `card`'s individual at `addr`, and keeps
-    /// that session dialed across disconnects and restarts: the durable half of a successful
-    /// invite or admission dial. Recording the same `(local, peer)` again refreshes its address.
-    pub async fn remember_realm_dial(
-        &self,
-        addr: iroh::EndpointAddr,
-        local: IndividualId,
-        card: ContactCard,
-    ) -> Res<()> {
-        let (resp, answer) = oneshot::channel();
-        self.commands
-            .send(Command::RememberDial {
-                addr,
-                local,
-                card,
-                resp,
-            })
-            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
-        answer
-            .await
-            .map_err(|_| eyre::eyre!("the peers service stopped while recording a dial"))?
-    }
-
-    /// Forgets every dial recorded for `local`, which is what losing its realm's standing means.
-    /// The session, if one stands, is closed by [`Peers::unserve`]; this stops it returning.
-    pub async fn forget_realm_dial(&self, local: IndividualId) -> Res<()> {
-        self.forget_dial(local, None).await
-    }
-
-    /// Forgets `local`'s recorded dial to `peer` alone: the member left the realm, while the
-    /// realm's sessions with the members that remain still stand.
-    pub async fn forget_realm_session(&self, local: IndividualId, peer: Identifier) -> Res<()> {
-        self.forget_dial(local, Some(peer)).await
-    }
-
-    async fn forget_dial(&self, local: IndividualId, peer: Option<Identifier>) -> Res<()> {
-        let (resp, answer) = oneshot::channel();
-        self.commands
-            .send(Command::ForgetDial { local, peer, resp })
-            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
-        answer
-            .await
-            .map_err(|_| eyre::eyre!("the peers service stopped while forgetting a dial"))?
     }
 
     /// Serve an individual on the endpoint.
@@ -482,9 +471,8 @@ impl PeersStop {
 /// What the peers service serves and what it is built over.
 pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
+    pub drawers: &'a Arc<big_cabinet::keyline_drawers::host::KeylineDrawers>,
     pub serving: &'a Arc<ServingNode<Database>>,
-    /// The node's database, where recorded realm dials live.
-    pub sql: &'a Database,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
     /// The node's realm devices and served invite individuals, each served on the endpoint.
@@ -555,10 +543,9 @@ async fn bind_endpoint(
                 .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
         }
     }
-    let endpoint = builder.bind().await?;
-    #[cfg(target_arch = "wasm32")]
-    endpoint.online().await;
-    Ok(endpoint)
+    // Boot never waits for a relay: a node reads and writes its own documents while the relay is
+    // unreachable. What hands this node's address out waits instead ([`Peers::reachable_addr`]).
+    Ok(builder.bind().await?)
 }
 
 pub(crate) async fn boot(
@@ -566,30 +553,8 @@ pub(crate) async fn boot(
     config: PeersConfig,
     seed: [u8; 32],
 ) -> Res<(Peers, PeersStop)> {
-    // The recorded dials are merged before the actor starts, so the first sweep already knows
-    // every session a previous boot had. Configuration wins on a shared key: it is the operator's
-    // explicit choice, and the recorded row is only there to survive a restart.
-    realm_dials::initialize(node.sql).await?;
     let lookup = iroh::address_lookup::MemoryLookup::new();
     let endpoint = bind_endpoint(&config, seed, &lookup).await?;
-    let mut targets = config.dial;
-    let mut recorded = HashSet::new();
-    for dial in realm_dials::load(node.sql).await? {
-        let target = DialTarget::Individual {
-            local: dial.local,
-            addr: dial.addr,
-            card: dial.card,
-        };
-        let key = target.key(node.serving.individual());
-        if targets
-            .iter()
-            .any(|held| held.key(node.serving.individual()) == key)
-        {
-            continue;
-        }
-        recorded.insert(key);
-        targets.push(target);
-    }
     let (incoming_tx, incoming_rx) = mpsc::unbounded_channel();
     let iroh = IrohHive::new(
         endpoint.clone(),
@@ -605,22 +570,30 @@ pub(crate) async fn boot(
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let peers = Peers {
         endpoint: endpoint.clone(),
+        relayed: !config.loopback_only && !config.relays.is_empty(),
         card: node.serving.contact_card().clone(),
+        pairs: tokio::sync::watch::Sender::default(),
         events: events.clone(),
         commands: commands_tx,
     };
     let initial_realms = node.realms.attach(peers.clone()).await;
     let local = Identifier::from(node.serving.individual());
     let mut served = HashSet::from([local]);
-    iroh.add(Arc::clone(node.serving));
+    let iroh = Arc::new(iroh);
+    let (stop, tasks) = service_utils_rs::StopToken::new();
+    let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
+    let requester = crate::anchoring::start_requester(&node, peers.clone());
+    let serving_stop = if config.accept_anchoring {
+        Some(crate::anchoring::mount(&iroh, &node, &peers))
+    } else {
+        iroh.add(Arc::clone(node.serving));
+        None
+    };
     for serving in initial_realms {
         if served.insert(Identifier::from(serving.individual())) {
             iroh.add(serving);
         }
     }
-    let iroh = Arc::new(iroh);
-    let (stop, tasks) = service_utils_rs::StopToken::new();
-    let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
     let router = iroh
         .register(iroh::protocol::Router::builder(endpoint.clone()))
         .accept(
@@ -636,17 +609,16 @@ pub(crate) async fn boot(
         hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
         endpoint,
-        sql: node.sql.clone(),
         blob,
         individual: node.serving.individual(),
         events,
         internal_tx,
         tasks: tasks.clone(),
         served,
+        pairs: peers.pairs.clone(),
         slots: HashMap::new(),
         redial: HashMap::new(),
-        targets,
-        recorded,
+        targets: config.dial,
         backoff: (config.initial_backoff, config.max_backoff),
     };
     tasks
@@ -660,7 +632,10 @@ pub(crate) async fn boot(
     Ok((
         peers,
         PeersStop {
-            tasks: stop,
+            tasks: requester.then(match serving_stop {
+                Some(hosting) => hosting.then(stop),
+                None => stop,
+            }),
             router,
             iroh,
         },
@@ -704,11 +679,10 @@ struct Actor {
     hive: Arc<Hive>,
     iroh: Arc<IrohHive<Database>>,
     endpoint: iroh::Endpoint,
-    /// The node's database, which holds the recorded realm dials across restarts.
-    sql: Database,
     /// The blob transfer, told of each peer that connects and leaves.
     blob: BlobTransfer,
     individual: IndividualId,
+    pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
     internal_tx: mpsc::UnboundedSender<Internal>,
     tasks: service_utils_rs::Spawner,
@@ -719,9 +693,6 @@ struct Actor {
     /// The backoff state of each configured session that is not connected.
     redial: HashMap<(Identifier, Identifier), Redial>,
     targets: Vec<DialTarget>,
-    /// The keys of `targets` that came from the dial table rather than configuration. Only these
-    /// are removed when their realm is forgotten; configuration is the operator's.
-    recorded: HashSet<(Identifier, Identifier)>,
     /// Initial and cap of the redial delay.
     backoff: (Duration, Duration),
 }
@@ -744,21 +715,18 @@ impl Actor {
 
     /// Updates blob session state and emits [`PeersEvent::Disconnected`] once the last session to
     /// `peer` across all local individuals has ended.
-    async fn settle_peer_after_disconnect(&mut self, peer: Identifier, reason: String) {
-        let surviving = self.slots.iter().find_map(|((_, candidate), slot)| {
-            if *candidate == peer
-                && let Slot::Connected(conn) = slot
-            {
-                Some(conn.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(other) = surviving {
-            let addr = self.endpoint_addr_of(other.remote()).await;
-            self.blob.connected(peer, other.ours(), addr);
-        } else {
-            self.blob.disconnected(peer);
+    async fn settle_peer_after_disconnect(
+        &mut self,
+        ours: Identifier,
+        peer: Identifier,
+        reason: String,
+    ) {
+        self.blob.disconnected(peer, ours);
+        if !self
+            .slots
+            .iter()
+            .any(|((_, candidate), slot)| *candidate == peer && matches!(slot, Slot::Connected(_)))
+        {
             self.emit(PeersEvent::Disconnected { peer, reason });
         }
     }
@@ -781,12 +749,7 @@ impl Actor {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
-                Some(command) = commands.recv() => {
-                    self.command(command).await;
-                    // A command can add or remove a configured session, so the next due date and
-                    // any immediately dialable target are recomputed.
-                    next_due = self.sweep();
-                }
+                Some(command) = commands.recv() => self.command(command).await,
                 Some(connection) = incoming.recv() => self.connected(connection, Direction::Incoming).await,
                 Some(message) = internal.recv() => {
                     self.internal(message).await;
@@ -797,6 +760,7 @@ impl Actor {
         }
         // Close every standing connection before removing served individuals from `iroh`, because
         // `IrohHive::close` requires `conn.ours()` to still be hosted in `iroh`.
+        self.pairs.send_modify(HashMap::clear);
         for (_, slot) in std::mem::take(&mut self.slots) {
             if let Slot::Connected(conn) = slot {
                 self.iroh.close(&conn).await;
@@ -879,10 +843,14 @@ impl Actor {
                         .collect();
                     for key in keys {
                         if let Some(Slot::Connected(conn)) = self.slots.remove(&key) {
+                            self.pairs.send_modify(|pairs| {
+                                pairs.remove(&key);
+                            });
                             // Must close `conn` before `iroh.remove(ours)` so `IrohHive::close`
                             // resolves `ours` while still hosted and frees the peer's session slot.
                             self.iroh.close(&conn).await;
                             self.settle_peer_after_disconnect(
+                                ours,
                                 key.1,
                                 "local individual unserved".to_owned(),
                             )
@@ -906,58 +874,6 @@ impl Actor {
                     spawned.is_some() || self.tasks.is_cancelled(),
                     "a running actor's token accepts tasks"
                 );
-            }
-            Command::RememberDial {
-                addr,
-                local,
-                card,
-                resp,
-            } => {
-                // Persist first: a target that a restart cannot see is not a persistent session,
-                // and the in-memory list must never be wider than the table.
-                let result = realm_dials::remember(&self.sql, local, &addr, &card).await;
-                if result.is_ok() {
-                    let target = DialTarget::Individual { local, addr, card };
-                    let key = target.key(self.individual);
-                    let configured = self
-                        .targets
-                        .iter()
-                        .any(|held| held.key(self.individual) == key);
-                    // A configured target already keeps this session; the record only has to
-                    // survive a reboot. Marking it recorded would let losing the realm tear the
-                    // operator's configuration down with it.
-                    if !configured {
-                        self.recorded.insert(key);
-                        self.targets.push(target);
-                        self.redial.insert(
-                            key,
-                            Redial {
-                                failures: 0,
-                                due: Instant::now(),
-                            },
-                        );
-                    }
-                }
-                drop(resp.send(result));
-            }
-            Command::ForgetDial { local, peer, resp } => {
-                let result = realm_dials::forget(&self.sql, local, peer).await;
-                if result.is_ok() {
-                    let ours = Identifier::from(local);
-                    let keys: Vec<_> = self
-                        .recorded
-                        .iter()
-                        .filter(|(held, to)| *held == ours && peer.is_none_or(|peer| *to == peer))
-                        .copied()
-                        .collect();
-                    for key in keys {
-                        self.recorded.remove(&key);
-                        self.targets
-                            .retain(|target| target.key(self.individual) != key);
-                        self.redial.remove(&key);
-                    }
-                }
-                drop(resp.send(result));
             }
             Command::Connected { resp } => {
                 let mut connected: Vec<Identifier> = self
@@ -1100,14 +1016,18 @@ impl Actor {
                     }
                     Err(error) => {
                         tracing::warn!(?error, "dialing the peer failed");
-                        self.slots.remove(&key);
-                        Self::record_failed_dial(
-                            &mut self.redial,
-                            &self.targets,
-                            self.individual,
-                            key,
-                            self.backoff,
-                        );
+                        // An inbound handshake may have replaced Dialing while this dial ran. The
+                        // pair is then connected: a failure of ours must not back it off.
+                        if matches!(self.slots.get(&key), Some(Slot::Dialing)) {
+                            self.slots.remove(&key);
+                            Self::record_failed_dial(
+                                &mut self.redial,
+                                &self.targets,
+                                self.individual,
+                                key,
+                                self.backoff,
+                            );
+                        }
                         Err(eyre::Report::new(error))
                     }
                 };
@@ -1130,6 +1050,9 @@ impl Actor {
                 }
                 tracing::info!(%reason, "connection ended");
                 self.slots.remove(&key);
+                self.pairs.send_modify(|pairs| {
+                    pairs.remove(&key);
+                });
                 if self
                     .targets
                     .iter()
@@ -1143,7 +1066,7 @@ impl Actor {
                         },
                     );
                 }
-                self.settle_peer_after_disconnect(peer, reason).await;
+                self.settle_peer_after_disconnect(ours, peer, reason).await;
             }
         }
     }
@@ -1157,8 +1080,11 @@ impl Actor {
         let peer = conn.peer();
         self.slots
             .insert((ours, peer), Slot::Connected(conn.clone()));
+        self.pairs.send_modify(|pairs| {
+            pairs.insert((ours, peer), (direction, conn.hive().clone()));
+        });
         let addr = self.endpoint_addr_of(conn.remote()).await;
-        self.blob.connected(peer, ours, addr);
+        self.blob.connected(conn.hive().clone(), ours, addr);
         self.hive.index_group_parts(&[peer]).await;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();

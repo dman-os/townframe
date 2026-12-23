@@ -161,7 +161,7 @@ impl Session {
             .into_iter()
             .find(|view| view.drawer == *drawer)
             .ok_or(BrowseError::UnknownDrawer)?;
-        if matches!(view.standing, Standing::Lapsed { .. }) {
+        if matches!(view.standing, Standing::Lapsed) {
             return Err(BrowseError::Lapsed);
         }
         // Reading notes is all a visit does. Anything that changes the node takes another handle,

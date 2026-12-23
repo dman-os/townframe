@@ -15,6 +15,12 @@ pub enum NodeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Verify and pin a legacy node's existing Linux credential backend
+    #[cfg(target_os = "linux")]
+    PinCredentials {
+        /// Backend holding this node's identity: secret-service or systemd-creds
+        backend: secret_utils_rs::LinuxBackend,
+    },
     /// Serve the node on its socket in the foreground until SIGTERM or Ctrl-C
     ///
     /// With `--bg` the node is served by a background server instead, and the command returns
@@ -38,6 +44,15 @@ pub enum NodeCommands {
 pub async fn run(command: NodeCommands) -> Res<ExitCode> {
     match command {
         NodeCommands::Init { dir, relay, json } => super::init::run(dir, relay, json).await,
+        #[cfg(target_os = "linux")]
+        NodeCommands::PinCredentials { backend } => {
+            lazy::config()
+                .await?
+                .node_dir
+                .pin_credentials(backend)
+                .await?;
+            Ok(ExitCode::SUCCESS)
+        }
         NodeCommands::Start { bg } => super::serve::start(bg).await,
         NodeCommands::Stop => super::serve::stop().await,
         NodeCommands::Status { json } => super::status::run(json).await,

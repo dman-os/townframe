@@ -3,10 +3,10 @@
 //! `(C, P)` pair, and the fetch-and-decrypt helper.
 //!
 //! The model, in one paragraph: a *plaintext* blob `P` is a normal stored
-//! entry. Its ciphertext `C` is a *virtual* store entry — the store keeps
-//! only `C`'s bao outboard and a provider name, never the bytes — so serving
-//! `C` re-encrypts `P` on demand and ciphertext is never materialized
-//! locally. A pair is kept alive (and later released) through two durable
+//! entry. Locally generated ciphertext `C` is *virtual*: the store keeps
+//! only its bao outboard and a provider name and re-encrypts `P` on demand.
+//! If inventory downloads `C` independently, its stored bytes take precedence.
+//! A pair is kept alive (and later released) through two durable
 //! named tags, `ct:<C>` → `C` and `pt:<C>` → `P`: named tags are exactly what
 //! the store's garbage collector seeds its root set from, so a registered
 //! pair cannot be collected out from under a reader, and deleting the two
@@ -60,14 +60,48 @@ impl PreparedCiphertext {
     /// The tag is taken before the entry exists: a gc run that starts between the install and
     /// the caller rooting the entry with named tags would otherwise sweep it, since the store
     /// no longer protects a blob merely because it was just written. The caller holds the tag
-    /// until the named tags are set.
-    pub async fn install(self, store: &Store) -> Res<TempTag> {
+    /// until the named tags are set. `None` means that an inventory download
+    /// owns a partial file and the store won't replace it with a virtual entry.
+    pub async fn install(self, store: &Store) -> Res<Option<TempTag>> {
+        use iroh_blobs::api::Error;
+        use iroh_blobs::api::RequestError;
+
         let tag = store.tags().temp_tag(raw(self.hash)).await?;
-        store
+        let outboard_len = self.outboard.len() as u64;
+        if let Err(error) = store
             .blobs()
             .add_virtual_with_outboard(self.hash, self.length, self.outboard, PROVIDER_NAME)
-            .await?;
-        Ok(tag)
+            .await
+        {
+            // Inventory can finish downloading the same ciphertext while we prepare it.
+            // Both stores report InvalidInput for stored data *and* bad outboard lengths.
+            // Only accept a complete stored winner; a partial or virtual entry has no reader.
+            let refused = matches!(
+                &error,
+                RequestError::Inner { source: Error::Io(io), .. }
+                    if io.kind() == std::io::ErrorKind::InvalidInput
+            );
+            let tree = bao_tree::BaoTree::new(self.length, iroh_blobs::store::IROH_BLOCK_SIZE);
+            if !refused || outboard_len != tree.outboard_size() {
+                return Err(error.into());
+            }
+            // Check after the refused install, not before the encrypt pass: a
+            // transfer can start in between. Its completion wakes parked claims.
+            if matches!(
+                store.blobs().status(self.hash).await?,
+                iroh_blobs::api::proto::BlobStatus::Partial { .. }
+            ) {
+                return Ok(None);
+            }
+            if store
+                .sync_reader(self.hash)
+                .await?
+                .is_none_or(|reader| reader.len() != self.length)
+            {
+                return Err(error.into());
+            }
+        }
+        Ok(Some(tag))
     }
 }
 
@@ -366,7 +400,7 @@ pub async fn get_decrypted(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use std::io;
@@ -403,6 +437,137 @@ mod tests {
         ));
         assert!(destination.sync_reader(cipher).await?.is_none());
         destination.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prepared_install_rejects_wrong_size_and_malformed_outboards() -> Res<()> {
+        let (memory, _) = iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+        let store = Store::from(memory);
+        let tag = store
+            .blobs()
+            .add_bytes(b"stored".as_slice())
+            .temp_tag()
+            .await?;
+        let absent = Hash::new(b"absent");
+        for (hash, length, outboard) in [
+            (tag.hash(), 7, vec![]),
+            (tag.hash(), 6, vec![1]),
+            (absent, 6, vec![1]),
+        ] {
+            let prepared = PreparedCiphertext {
+                hash,
+                length,
+                outboard,
+            };
+            assert!(prepared.install(&store).await.is_err());
+        }
+        assert!(!store.blobs().has(absent).await?);
+        store.shutdown().await?;
+        Ok(())
+    }
+
+    // Interrupt a real import after its first verified leaf.
+    pub(crate) async fn import_prefix(store: &Store, bytes: &[u8]) -> Res<Hash> {
+        use bao_tree::io::BaoContentItem;
+        use bao_tree::io::mixed::EncodedItem;
+        use futures::StreamExt;
+        use iroh_blobs::api::proto::BlobStatus;
+
+        let (memory, _) = iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+        let source = Store::from(memory);
+        let length = bytes.len() as u64;
+        let tag = source.blobs().add_bytes(bytes.to_vec()).temp_tag().await?;
+        let hash = tag.hash();
+        let import = store
+            .blobs()
+            .import_bao(hash, length.try_into()?, 4)
+            .await?;
+        let mut items = source
+            .blobs()
+            .export_bao(hash, bao_tree::ChunkRanges::all())
+            .stream();
+        while let Some(item) = items.next().await {
+            match item {
+                EncodedItem::Size(_) => continue,
+                EncodedItem::Parent(parent) => {
+                    import.tx.send(BaoContentItem::Parent(parent)).await?
+                }
+                EncodedItem::Leaf(leaf) => {
+                    import.tx.send(BaoContentItem::Leaf(leaf)).await?;
+                    break;
+                }
+                other => panic!("missing first leaf: {other:?}"),
+            }
+        }
+        drop(import.tx);
+        import.rx.await??;
+        assert!(matches!(
+            store.blobs().status(hash).await?,
+            BlobStatus::Partial { .. }
+        ));
+        source.shutdown().await?;
+        Ok(hash)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prepared_install_cannot_count_a_partial_file_as_stored() -> Res<()> {
+        use iroh_blobs::api::proto::BlobStatus;
+        use iroh_blobs::store::fs::FsStore;
+        use iroh_blobs::store::fs::options::Options;
+
+        let dir = tempfile::tempdir()?;
+        let (fs, _) =
+            FsStore::load_with_virtuals(dir.path().join("blobs.db"), Options::new(dir.path()))
+                .await?;
+        let store = Store::from(fs);
+        let bytes = vec![0x91; 40_000];
+        let hash = import_prefix(&store, &bytes).await?;
+        let length = bytes.len() as u64;
+        let ob = PreOrderMemOutboard::create(&bytes, iroh_blobs::store::IROH_BLOCK_SIZE);
+        let prepared = || PreparedCiphertext {
+            hash,
+            length,
+            outboard: ob.data.clone(),
+        };
+        assert!(prepared().install(&store).await?.is_none());
+        assert!(matches!(
+            store.blobs().status(hash).await?,
+            BlobStatus::Partial { .. }
+        ));
+        let completed = store.blobs().add_bytes(bytes).temp_tag().await?;
+        let installed = prepared().install(&store).await?.unwrap();
+        assert_eq!(installed.hash(), completed.hash());
+        assert_eq!(store.sync_reader(hash).await?.unwrap().len(), length);
+        store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prepared_install_replaces_a_memory_prefix_with_a_complete_virtual_source() -> Res<()> {
+        // Unlike FsStore, MemStore allows a virtual entry to replace a partial
+        // download. Only the provider serving the full ciphertext makes it usable.
+        let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+        let roots = PairRoots::boot(runtime.ephemeral(&[])?).await?;
+        let (memory, virtuals) =
+            iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+        let store = Store::from(memory);
+        let provider = Arc::new(CipherBlobProvider::new());
+        provider.register(&virtuals)?;
+        let plain = vec![0x79; 40_000];
+        let key = MasterKey::random();
+        let encoding = EncodingParams::DEFAULT;
+        let bytes =
+            super::super::encrypt_with_rs(&key, &plain, encoding.record_size, encoding.padding);
+        let hash = import_prefix(&store, &bytes).await?;
+        let source = store.blobs().add_bytes(plain).temp_tag().await?;
+        let installed = provider
+            .install(&store, &roots, &key, source.hash(), encoding)
+            .await?;
+        assert_eq!(installed, hash);
+        assert!(store.sync_reader(hash).await?.is_none());
+        assert_eq!(store.get_bytes(hash).await?.as_ref(), bytes.as_slice());
+        store.shutdown().await?;
         Ok(())
     }
 

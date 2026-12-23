@@ -67,6 +67,7 @@ async fn native_index_roundtrip() {
     let other = node
         .caller()
         .call(CreateDrawer {
+            command: command("other"),
             capability: None,
             accepts: None,
         })
@@ -90,8 +91,7 @@ async fn native_index_roundtrip() {
             .unwrap(),
         None
     );
-    let shared = native.put(&other, Some(index.clone())).await.unwrap();
-    assert!(shared.listed);
+    let shared = native.share(&root, &other, index.clone()).await.unwrap();
     assert_eq!(shared.kind, EntryKind::Shared);
 
     let fresh = node.caller();

@@ -8,6 +8,11 @@ permbinds:
     description: Remove a member from a drawer
     necessity: optional
     nsid: org.example.daybook.drawers.changeMembers
+  createDoc:
+    $type: org.example.daybook.cartridge.method
+    description: Add a note document to a drawer
+    necessity: optional
+    nsid: org.example.daybook.docs.createDoc
   createDrawer:
     $type: org.example.daybook.cartridge.method
     description: Create a drawer
@@ -38,6 +43,11 @@ permbinds:
     description: See who asked to join a drawer and who was admitted
     necessity: optional
     nsid: org.example.daybook.drawers.listInvites
+  listMembers:
+    $type: org.example.daybook.cartridge.method
+    description: List who is in a drawer
+    necessity: optional
+    nsid: org.example.daybook.drawers.listMembers
   manageInvite:
     $type: org.example.daybook.cartridge.method
     description: Admit or reject a request to join a drawer
@@ -60,11 +70,6 @@ permbinds:
     description: Follow changes to notes
     necessity: optional
     nsid: org.example.daybook.docs.pollDatums
-  putDoc:
-    $type: org.example.daybook.cartridge.method
-    description: Add a note document to a drawer
-    necessity: optional
-    nsid: org.example.daybook.drawers.putDoc
   readDatums:
     $type: org.example.daybook.cartridge.method
     description: Read notes
@@ -85,6 +90,7 @@ permbinds:
     nsid: org.example.daybook.docs.writeDatums
 uses:
   changeMembers: {}
+  createDoc: {}
   createDrawer: {}
   dismissDrawer: {}
   drawers:
@@ -93,6 +99,7 @@ uses:
   issueInvite: {}
   listDrawers: {}
   listInvites: {}
+  listMembers: {}
   manageInvite: {}
   notes:
     create: true
@@ -100,7 +107,6 @@ uses:
     write: true
   openInvite: {}
   pollDatums: {}
-  putDoc: {}
   readDatums: {}
   steward: {}
   submitInviteBid: {}

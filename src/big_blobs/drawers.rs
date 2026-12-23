@@ -177,7 +177,7 @@ fn reach_of(standing: Standing) -> Option<DrawerAccess> {
             level: MemberLevel::Read,
         } => Some(DrawerAccess::Read),
         Standing::Relay => Some(DrawerAccess::Relay),
-        Standing::Lapsed { .. } => None,
+        Standing::Lapsed => None,
     }
 }
 

@@ -18,7 +18,7 @@
       ],
       "type": "object"
     },
-    "DrawerDescriptor": {
+    "DrawerMetadata": {
       "properties": {
         "accepts": {
           "items": {
@@ -37,31 +37,24 @@
         },
         "inventories": {
           "items": {
-            "ref": "#InventoryEntry",
+            "ref": "#InventoryMetadata",
             "type": "ref"
           },
           "type": "array"
         },
-        "managerMeta": {
-          "type": "string"
-        },
-        "realmDefault": {
-          "default": false,
+        "managedLinks": {
           "type": "boolean"
         },
-        "roles": {
-          "items": {
-            "ref": "#RoleEntry",
-            "type": "ref"
-          },
-          "type": "array"
+        "realmDefault": {
+          "type": "boolean"
         }
       },
       "required": [
         "drawer",
-        "roles",
         "accepts",
-        "managerMeta"
+        "realmDefault",
+        "managedLinks",
+        "inventories"
       ],
       "type": "object"
     },
@@ -80,7 +73,7 @@
       ],
       "type": "object"
     },
-    "InventoryEntry": {
+    "InventoryMetadata": {
       "properties": {
         "doc": {
           "type": "string"
@@ -95,39 +88,11 @@
       ],
       "type": "object"
     },
-    "RoleEntry": {
-      "properties": {
-        "node": {
-          "type": "string"
-        },
-        "role": {
-          "knownValues": [
-            "owners",
-            "memberManagers",
-            "members",
-            "curators",
-            "relays",
-            "shared",
-            "meta",
-            "managerMeta",
-            "sensitive",
-            "links",
-            "delisted"
-          ],
-          "type": "string"
-        }
-      },
-      "required": [
-        "role",
-        "node"
-      ],
-      "type": "object"
-    },
     "main": {
-      "description": "Read a drawer's descriptor: the roles that play it, the kinds of doc it accepts, its\nmanager-only metadata doc and its inventories.\n\nThis is the descriptor as the node holds it, not a signed datum: the descriptor is\nauthority-adjacent metadata whose truth is checked against the graph at founding and on every\nrewrite, so the drawer host is asked to open the drawer and answer what it read.",
+      "description": "Read a drawer's metadata.",
       "errors": [
         {
-          "description": "The capability does not reach what the request names.",
+          "description": "The caller or their capability does not permit this operation.",
           "name": "Denied"
         },
         {
@@ -137,15 +102,20 @@
           "name": "AuthorityUnavailable"
         },
         {
-          "description": "The acting individual does not stand where the operation needs: an Admin of this role.",
-          "name": "NeedsStanding"
+          "name": "CommandReused"
         },
         {
-          "description": "The drawer has no such role.",
-          "name": "NoRole"
+          "name": "CommandInFlight"
         },
         {
-          "description": "This node holds no readable descriptor for the drawer, or the one it holds names another.",
+          "name": "NotListed"
+        },
+        {
+          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "name": "OperationUnavailable"
+        },
+        {
+          "description": "The reference does not match a drawer this node can read.",
           "name": "UnknownDrawer"
         },
         {
@@ -195,7 +165,7 @@
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#DrawerDescriptor",
+          "ref": "#DrawerMetadata",
           "type": "ref"
         }
       },

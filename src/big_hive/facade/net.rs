@@ -317,6 +317,12 @@ pub(super) enum Command {
     /// the peer started): what a peer stands over, in our Keyline, may have moved, so the
     /// subjects the node's individual wants are judged again ([`Waits`]).
     Ingested,
+    Select {
+        peer: PeerId,
+        id: SessionId,
+        docs: std::collections::BTreeSet<[u8; 32]>,
+        done: oneshot::Sender<bool>,
+    },
     /// Make a handshaken connection a session ([`ServingNode::connect`], [`ServingNode::accept`]).
     Establish(Box<Establish>),
     /// Close one connection ([`ServingNode::close_connection`]); answered once its end is applied.
@@ -1141,6 +1147,9 @@ impl<D: SqliteDb> Peers<D> {
             directory.clone(),
             Identifier::from(me),
         );
+        let selection = policy.selection.clone();
+        let mut trees = trees;
+        trees.selection = selection.clone();
         let protocol = Arc::new(subduction_keyhive::KeyhiveProtocol::new(
             // The one async mutex that stays: the fork's `KeyhiveProtocol::new` takes its access as
             // an `Arc<async_lock::Mutex<_>>`. The fork takes the guard to copy the handle out (it is
@@ -1242,6 +1251,7 @@ impl<D: SqliteDb> Peers<D> {
             PartKey::new(us.as_bytes()),
             keyhive.clone(),
             hub,
+            selection,
             backoff,
         );
         let rounds = NetRounds {
@@ -1494,6 +1504,7 @@ impl<D: SqliteDb> Peers<D> {
         if let Err(error) = self.node.disconnect_all().await {
             tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
         }
+        self.content.selection.drain().await;
         self.node.shutdown();
         for task in tasks.tasks {
             task.await.expect("a node task ended cleanly");
@@ -1714,6 +1725,28 @@ impl<D: SqliteDb> Lifecycle<D> {
 
 #[cfg(test)]
 impl<D: SqliteDb> BigHive<D> {
+    /// Deliver the tree half of a sync without a Keyhive round, as when the
+    /// transport breaks between receiving the ciphertext and its key update.
+    pub(crate) async fn receive_tree_only(&self, from: &Self, doc: DocumentId) {
+        let tree = from.tree_of(doc);
+        assert_eq!(self.tree_of(doc), tree);
+        let items = from
+            .trees
+            .unseen(tree, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        self.trees
+            .apply(
+                tree,
+                crate::sedimentree::Mutation::Save {
+                    commits: items.commits.into_iter().map(Into::into).collect(),
+                    fragments: items.fragments.into_iter().map(Into::into).collect(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     /// The sedimentree the hive keeps `doc` in.
     pub(crate) fn tree_of(
         &self,
@@ -1732,7 +1765,19 @@ impl<D: SqliteDb> BigHive<D> {
         let principal = PeerId::new(Identifier::from(by).to_bytes());
         self.slot
             .content(principal)
-            .map(|content| content.object_routes_of(&PeerId::new(peer.to_bytes())))
+            .map(|content| {
+                let peer = PeerId::new(peer.to_bytes());
+                if content.selection.restricted() {
+                    content
+                        .selection
+                        .selected(peer)
+                        .iter()
+                        .map(|doc| ObjKey::new(doc))
+                        .collect()
+                } else {
+                    content.object_routes_of(&peer)
+                }
+            })
             .unwrap_or_default()
     }
 }
@@ -1948,6 +1993,7 @@ async fn node_pump<D: SqliteDb>(
     };
     let mut stopped = stopped.fuse();
     let mut facts = node.peers.content.facts().subscribe();
+    let selection = node.peers.content.selection.clone();
     loop {
         // Biased: what the keyhive moved, then connection lifecycle, then the stop. Any order
         // is one the unbiased `select!` could have taken; it picks by a counter that two runs of
@@ -1959,6 +2005,8 @@ async fn node_pump<D: SqliteDb>(
                     node.peers.standing_subjects(&node.hub).await;
                 }
                 Event::Subjects => node.peers.standing_subjects(&node.hub).await,
+                Event::Route { .. } | Event::ObjectRoute { .. } | Event::Verify { .. }
+                    if node.peers.content.selection.restricted() => {},
                 Event::Route { peer, part, wanted } => {
                     node.drivers.route(peer, part, wanted).await;
                 }
@@ -1978,9 +2026,16 @@ async fn node_pump<D: SqliteDb>(
                 Event::Reevaluate(docs) => node.peers.reevaluate(&docs).await,
                 Event::Notified(session) => node.peers.notified(&node.hub, session),
             },
+            _ = selection.budget_changed().fuse() => node.drivers.budget_changed().await,
             // a part's sync fact moved: whoever waits on a subject looks again
             _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
+                Command::Select { peer, id, docs, done } => {
+                    let applied = node.drivers.select(peer, id, docs).await;
+                    if done.send(applied).is_err() {
+                        tracing::trace!("selection waiter cancelled");
+                    }
+                }
                 Command::Lost(id, why) => node.ended(id, Ended::Transport(why)).await,
                 Command::PeerLost(session) => node.lost(session).await,
                 Command::Ingested => node.peers.standing_subjects(&node.hub).await,
@@ -2179,6 +2234,66 @@ pub struct ServingNode<D: SqliteDb> {
 }
 
 impl<D: SqliteDb> ServingNode<D> {
+    /// Opt a new serving identity out of all implicit replication before publishing it.
+    /// Keyhive handshakes and grant exchange continue independently of content selection.
+    pub fn restrict_replication(&mut self) {
+        self.peers.content.selection.restrict();
+    }
+
+    /// Blob imports and history pulls share the same in-flight reservation.
+    pub fn replication_slot(&self) -> Arc<tokio::sync::Semaphore> {
+        self.peers.content.selection.slot()
+    }
+
+    /// Install a single retained signed-history ceiling across all incoming
+    /// sources of this identity. An exhausted scope parks pulls until replaced.
+    pub async fn replication_budget(
+        &self,
+        documents: &[DocumentId],
+        bytes: u64,
+    ) -> tokio::sync::watch::Receiver<bool> {
+        self.peers
+            .content
+            .selection
+            .budget(
+                &self.hive.db,
+                documents
+                    .iter()
+                    .map(|d| super::directory::names_of(*d).tree)
+                    .collect(),
+                bytes,
+            )
+            .await
+    }
+
+    /// Replace the live selection on this restricted connection. Both principals still
+    /// need effective standing. Keep selecting agreed documents during a quota block:
+    /// their held history remains readable, but only funded documents are pulled.
+    /// Remove expired or withdrawn selections even if their budget is already blocked.
+    /// Returns false for a stale session or an ordinary (uncontrolled) realm.
+    pub async fn select_replication(
+        &self,
+        connection: &Connection,
+        documents: &[DocumentId],
+    ) -> bool {
+        let (done, result) = oneshot::channel();
+        let docs = documents
+            .iter()
+            .map(|doc| Identifier::from(*doc).to_bytes())
+            .collect();
+        self.peers
+            .commands
+            .send(Command::Select {
+                peer: PeerId::new(connection.peer.to_bytes()),
+                id: connection.id,
+                docs,
+                done,
+            })
+            .await
+            .expect("a serving node owns its pump");
+        result.await.expect("the pump applies each selection")
+    }
+
     /// The individual the node serves as.
     pub fn individual(&self) -> IndividualId {
         self.peers.me

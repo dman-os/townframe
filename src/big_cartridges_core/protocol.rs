@@ -119,15 +119,11 @@ pub struct GetPublisher {}
 
 /// Installs a cartridge from an existing document, one an author wrote and signed elsewhere, by
 /// entering it in the registry drawer, so the registry follows it as the author publishes more.
-/// The document can be in any drawer the caller can read, including one that synced in from a
-/// peer. The registry holds no standing access to anything but its own drawer: the caller lends
-/// it two handles for this one call.
-/// - `read` is a docs-domain handle that reads `doc_id`. The registry reads the cartridge identity
-///   through it before anything is entered.
-///
-/// The document is entered at Read: the registry serves an author's document and never writes
-/// it, so publishing to or removing versions of a cartridge whose document was installed this way is
-/// refused (`Denied`) rather than written into the author's document.
+/// The caller lends a docs-domain `read` handle for `doc_id` so the registry can check its
+/// identity before import. This does not grant the registry drawer's device access: to supply a
+/// document from another drawer, that device must already have at least Read on the document.
+/// It signs the supply at Read or Edit, never widening an existing Read supply. Whether later
+/// writes are allowed depends on the device's current authority, not the borrowed handle.
 /// The document must carry a cartridge identity datum. Nothing is checked here beyond that: each
 /// version in it is verified as it is folded in, exactly as for a document that synced into the
 /// drawer, so an unsigned or badly signed version is listed as unverified and never served, and

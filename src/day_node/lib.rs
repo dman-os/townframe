@@ -26,6 +26,8 @@ pub use holder::SocketState;
 
 use big_node::BigNode;
 use big_node::Listeners;
+#[cfg(target_os = "linux")]
+use secret_utils_rs::LinuxBackend;
 use secret_utils_rs::SecretStore;
 use serde::Deserialize;
 use serde::Serialize;
@@ -46,6 +48,10 @@ pub struct NodeSettings {
     version: u32,
     /// The public half of the identity seed, in lowercase hex.
     node_id: String,
+    /// Missing only for legacy Linux nodes. Never interpret absence as permission to probe.
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_backend: Option<String>,
     /// The node's network attachment. Absent: the node attaches none, so it neither dials nor
     /// can be dialed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,26 +157,29 @@ impl DevSettings {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PeerSettings {
     /// Peers dialed as soon as the node starts and redialed with backoff when the connection
-    /// drops, as endpoint tickets (the `address` a node's `getNodeInfo` reports). Which nodes
-    /// belong here is the composition's policy, not the node's: a user node lists its own other
+    /// drops, as node tickets (the `address` a node's `getNodeInfo` reports: its endpoint
+    /// address and its contact card). Which nodes belong here is the composition's policy, not the node's: a user node lists its own other
     /// devices and a relay, a relay lists none.
     #[serde(default)]
     pub bootstrap: Vec<String>,
     /// Bind the loopback interface only, with relays off (see
-    /// `big_node::peers::PeersConfig::loopback_only`).
+    /// `big_node_core::peers::PeersConfig::loopback_only`).
     #[serde(default)]
     pub loopback_only: bool,
-    /// The UDP port the node listens on (see `big_node::peers::PeersConfig::listen_port`). Unset,
+    /// The UDP port the node listens on (see `big_node_core::peers::PeersConfig::listen_port`). Unset,
     /// a free port is taken at each start and the node's ticket changes with every restart; a
     /// node that others dial by its ticket sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     /// Upstream Iroh transport relay URLs this node reaches peers through (for example
-    /// `https://relay.example.org`). Empty leaves relay transport off. This is the transport
-    /// relay, not this node's Relay-role data service: a browser node always requires one, and
-    /// a native node behind NAT or on a different network than its peers needs one too.
+    /// `https://relay.example.org`). Empty leaves relay transport off. Ignored when
+    /// `loopback_only` is set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<String>,
+    /// Mount the opt-in ciphertext-hosting enrollment RPCs on the node principal
+    /// (see `big_node_core::peers::PeersConfig::accept_anchoring`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_anchoring: bool,
 }
 
 impl PeerSettings {
@@ -233,6 +242,7 @@ impl PeerSettings {
             .map(|url| big_node_core::peers::parse_relay_url(url))
             .collect::<Res<Vec<_>>>()?;
         Ok(big_node_core::peers::PeersConfig {
+            accept_anchoring: self.accept_anchoring,
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
             relays,
@@ -259,9 +269,11 @@ impl NodeSettings {
         std::fs::create_dir_all(root).wrap_err_with(|| format!("creating {}", root.display()))?;
         let mut seed = [0_u8; 32];
         rand::rng().fill_bytes(&mut seed);
-        let settings = Self {
+        let mut settings = Self {
             version: Self::VERSION,
             node_id: big_node_core::node_id(&seed),
+            #[cfg(target_os = "linux")]
+            credential_backend: None,
             peers: None,
             relay: false,
             dev: DevSettings::default(),
@@ -269,13 +281,18 @@ impl NodeSettings {
             blobs: BlobSettings::default(),
             listen: ListenSettings::default(),
         };
+        settings.commit_create(root, &seed).await?;
+        Ok(settings)
+    }
+
+    async fn commit_create(&mut self, root: &Path, seed: &[u8; 32]) -> Res<()> {
         let path = root.join(Self::FILE);
-        let bytes = serde_json::to_vec_pretty(&settings)?;
-        let secrets = SecretStore::boot().await?;
-        big_node_core::IdentityKeyring(&secrets)
-            .store(&seed)
-            .await?;
-        let result = (|| -> Res<()> {
+        let secrets = self.store_identity(seed).await?;
+        // Only a fresh identity belongs to this attempt. Verification and file
+        // creation share the same rollback; a v1 migration never deletes a seed.
+        let result = async {
+            self.verify_identity(&secrets, seed).await?;
+            let bytes = serde_json::to_vec_pretty(self)?;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -283,18 +300,60 @@ impl NodeSettings {
                 .open(&path)
                 .wrap_err_with(|| format!("creating {}", path.display()))?;
             std::io::Write::write_all(&mut file, &bytes)?;
-            Ok(())
-        })();
+            eyre::Ok(())
+        }
+        .await;
         if let Err(error) = result {
-            // The node never came to be, so its keyring entries go with the failed init.
-            if let Err(cleanup) = big_node_core::delete_secrets(&secrets, &seed, None).await {
+            let cleanup = big_node_core::delete_secrets(&secrets, seed, None).await;
+            secrets.stop().await?;
+            if let Err(cleanup) = cleanup {
                 return Err(error.wrap_err(cleanup));
             }
-            secrets.stop().await?;
             return Err(error);
         }
-        secrets.stop().await?;
-        Ok(settings)
+        secrets.stop().await
+    }
+
+    /// Only init and the plaintext v1 upgrade have an identity to deposit.
+    async fn store_identity(&mut self, seed: &[u8; 32]) -> Res<SecretStore> {
+        #[cfg(target_os = "linux")]
+        let secrets = {
+            let (backend, secrets) = LinuxBackend::select().await?;
+            self.credential_backend = Some(backend.to_string());
+            secrets
+        };
+        #[cfg(not(target_os = "linux"))]
+        let secrets = SecretStore::boot().await?;
+        big_node_core::IdentityKeyring(&secrets).store(seed).await?;
+        Ok(secrets)
+    }
+
+    async fn verify_identity(&self, secrets: &SecretStore, seed: &[u8; 32]) -> Res<()> {
+        eyre::ensure!(
+            self.seed(secrets).await? == *seed,
+            "the keyring did not return the identity seed just stored for node {}",
+            self.node_id
+        );
+        Ok(())
+    }
+
+    /// The keyring this node's identity was deposited in, which is the only one it opens.
+    #[cfg(target_os = "linux")]
+    pub fn backend(&self) -> Res<LinuxBackend> {
+        let name = self.credential_backend.as_deref().ok_or_else(|| {
+            eyre::eyre!(
+                "node {} has no pinned credential backend; run `day node pin-credentials <secret-service|systemd-creds>` with the backend holding its identity",
+                self.node_id
+            )
+        })?;
+        name.parse().map_err(eyre::Report::msg)
+    }
+
+    async fn open_secrets(&self) -> Res<SecretStore> {
+        #[cfg(target_os = "linux")]
+        return self.backend()?.open().await;
+        #[cfg(not(target_os = "linux"))]
+        SecretStore::boot().await
     }
 
     /// Writes `settings` beside `node.json` in `root` and renames it over, so a reader sees the
@@ -339,8 +398,15 @@ impl NodeSettings {
                 .as_slice(),
         )
         .map_err(|_| eyre::eyre!("node.json holds a 32 byte identity seed"))?;
+        let node_id = big_node_core::node_id(&seed);
+        if let Some(stored) = object.get("node_id") {
+            eyre::ensure!(
+                stored.as_str() == Some(&node_id),
+                "the plaintext identity does not match the stored node id"
+            );
+        }
         object.insert("version".into(), Self::VERSION.into());
-        object.insert("node_id".into(), big_node_core::node_id(&seed).into());
+        object.insert("node_id".into(), node_id.into());
         Ok(Some(seed))
     }
 
@@ -351,38 +417,50 @@ impl NodeSettings {
     /// only once the rename lands: a crash in between leaves the version 1 file, which migrates
     /// again (storing the equal seed twice changes nothing). Any other node is left alone.
     pub async fn migrate(root: &Path, _lock: &NodeLock) -> Res<()> {
-        let path = root.join(Self::FILE);
-        let bytes = std::fs::read(&path).wrap_err_with(|| {
-            format!(
-                "reading {}; is there a node here? (`day node init`)",
-                path.display()
-            )
-        })?;
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes)
-            .wrap_err_with(|| format!("parsing {}", path.display()))?;
-        let Some(seed) = Self::upgrade_v1(&mut value)? else {
+        let (mut settings, Some(seed)) = Self::read(root)? else {
             return Ok(());
         };
-        let settings: Self = serde_json::from_value(value)
-            .wrap_err_with(|| format!("parsing {} as a version 2 node", path.display()))?;
-        let secrets = SecretStore::boot().await?;
-        let migrated = async {
-            let identity = big_node_core::IdentityKeyring(&secrets);
-            identity.store(&seed).await?;
-            eyre::ensure!(
-                identity.load(&settings.node_id).await? == seed,
-                "the keyring did not return the identity seed just stored for node {}",
-                settings.node_id
-            );
-            Self::write(root, &settings)
-        }
-        .await;
+        let secrets = settings.store_identity(&seed).await?;
+        let verified = settings.verify_identity(&secrets, &seed).await;
         secrets.stop().await?;
-        migrated.wrap_err_with(|| format!("migrating {}", path.display()))
+        verified?;
+        Self::write(root, &settings)
+            .wrap_err_with(|| format!("migrating {}", root.join(Self::FILE).display()))
+    }
+
+    /// Pins the keyring a legacy version 2 node in `root` already keeps its identity in, without
+    /// copying, creating, replacing or deleting any node secret. Run on the node lock the caller
+    /// holds, as [`Self::migrate`] is.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn pin_credentials(
+        root: &Path,
+        _lock: &NodeLock,
+        backend: LinuxBackend,
+    ) -> Res<()> {
+        let (mut settings, plaintext) = Self::read(root)?;
+        eyre::ensure!(
+            plaintext.is_none(),
+            "version 1 nodes migrate their plaintext identity on boot"
+        );
+        eyre::ensure!(
+            settings.credential_backend.is_none(),
+            "the node already has a pinned credential backend"
+        );
+        settings.credential_backend = Some(backend.to_string());
+        let secrets = settings.open_secrets().await?;
+        let verified = settings.seed(&secrets).await;
+        secrets.stop().await?;
+        verified.wrap_err_with(|| format!("cannot verify the node identity in {backend}"))?;
+        Self::write(root, &settings)
     }
 
     /// Reads and validates the settings of the node in `root`.
     pub fn load(root: &Path) -> Res<Self> {
+        Ok(Self::read(root)?.0)
+    }
+
+    /// [`Self::load`], with the seed a version 1 file still holds.
+    fn read(root: &Path) -> Res<(Self, Option<[u8; 32]>)> {
         let path = root.join(Self::FILE);
         let bytes = std::fs::read(&path).wrap_err_with(|| {
             format!(
@@ -394,7 +472,7 @@ impl NodeSettings {
             .wrap_err_with(|| format!("parsing {}", path.display()))?;
         // A version 1 node reads as the version 2 it becomes: the seed in the file names the node
         // id. Only booting the node moves the seed into the keyring ([`Self::migrate`]).
-        Self::upgrade_v1(&mut value)?;
+        let seed = Self::upgrade_v1(&mut value)?;
         let settings: Self = serde_json::from_value(value)
             .wrap_err_with(|| format!("parsing {}", path.display()))?;
         eyre::ensure!(
@@ -410,13 +488,21 @@ impl NodeSettings {
             path.display()
         );
         if let Some(peers) = &settings.peers {
-            // Fail on a bad ticket whichever command reads the settings, not when a node
+            // Fail on a bad ticket or relay URL whichever command reads the settings, not when a node
             // happens to boot it.
             peers
                 .peers_config()
-                .wrap_err_with(|| format!("{}: peers settings", path.display()))?;
+                .wrap_err_with(|| format!("{}: `peers` section", path.display()))?;
         }
-        Ok(settings)
+        #[cfg(target_os = "linux")]
+        if settings.credential_backend.is_some() {
+            eyre::ensure!(
+                seed.is_none(),
+                "a version 1 node cannot have a credential backend pin"
+            );
+            settings.backend()?;
+        }
+        Ok((settings, seed))
     }
 
     /// Rewrites `node.json` in `root` with `change` applied. The new file is written beside it
@@ -427,15 +513,24 @@ impl NodeSettings {
     /// [`crate::NodeDir::update_settings`], which migrates first.
     pub(crate) fn update<T>(root: &Path, change: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         let mut settings = Self::load(root)?;
+        // An edit based on an unpinned file could overwrite a concurrent migration.
+        #[cfg(target_os = "linux")]
+        settings.backend()?;
         let out = change(&mut settings)?;
         Self::write(root, &settings)?;
         Ok(out)
     }
 
     pub async fn seed(&self, secrets: &SecretStore) -> Res<[u8; 32]> {
-        big_node_core::IdentityKeyring(secrets)
+        let seed = big_node_core::IdentityKeyring(secrets)
             .load(&self.node_id)
-            .await
+            .await?;
+        eyre::ensure!(
+            big_node_core::node_id(&seed) == self.node_id,
+            "the keyring identity does not match node {}",
+            self.node_id
+        );
+        Ok(seed)
     }
 
     /// The node's id: the public half of the identity seed, as the repo derives its own peer id.
@@ -493,10 +588,22 @@ impl HeldNode {
         } else {
             None
         };
+        // The identity comes first: a node whose keyring is unavailable leaves no storage behind.
+        let secrets = Arc::new(settings.open_secrets().await?);
+        let seed = settings.seed(&secrets).await;
+        #[cfg(target_os = "linux")]
+        let seed = seed.wrap_err_with(|| {
+            format!(
+                "cannot read the node identity from pinned credential backend {}",
+                settings
+                    .credential_backend
+                    .as_deref()
+                    .expect("opened pinned backend")
+            )
+        });
+        let seed = seed?;
         let runtime = Arc::new(SqliteRuntime::new(default()));
         let bindings = big_node::Bindings::in_directory(&runtime, root).await?;
-        let secrets = Arc::new(SecretStore::boot().await?);
-        let seed = settings.seed(&secrets).await?;
         let config = big_node::Config {
             identity_seed: seed,
             hive: default(),

@@ -138,6 +138,72 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
 /// What the owner writes in the relay tests, and which nothing a relay stores may contain.
 const SECRET: &str = "a-secret-only-members-read";
 
+/// Heavy seed 0x4ea7, d7: the relay got the writer's tree before the link
+/// broke. Equal ciphertext heads cannot make an isolated key operation arrive.
+#[tokio::test]
+async fn a_relay_can_forward_a_tree_before_its_key_update_and_heal_it_later() {
+    let (owner, relay, writer) = (
+        Node::open(1).await,
+        Node::open(2).await,
+        Node::open(3).await,
+    );
+    link(&owner, &relay).await;
+    introduce(&owner, &writer).await;
+    let mut wire = super::Wire::open(&writer, &relay).await;
+    let doc = owner.create_doc().await.unwrap();
+    write(&owner, doc, "base", "before").await;
+    owner
+        .grant_doc_access(doc, relay.local_peer_id(), Power::Relay)
+        .await
+        .unwrap();
+    owner
+        .grant_doc_access(doc, writer.local_peer_id(), Power::Edit)
+        .await
+        .unwrap();
+    assert_eq!(read(&writer, &doc, "base").await.as_deref(), Some("before"));
+    wire.cut().await;
+    let before = super::cgka_digests(writer.db(), doc).await;
+    write(&writer, doc, "first", SECRET).await;
+    write(&writer, doc, "second", "after").await;
+    let after = super::cgka_digests(writer.db(), doc).await;
+    let update = *after
+        .difference(&before)
+        .next()
+        .expect("the writer rotated");
+    relay.receive_tree_only(&writer, doc).await;
+    let tree = writer.tree_heads(&doc).await.unwrap();
+    until("the owner received the ciphertext", async || {
+        owner.tree_heads(&doc).await.as_ref() == Some(&tree)
+    })
+    .await;
+    for node in [&owner, &relay] {
+        assert!(!super::cgka_digests(node.db(), doc).await.contains(&update));
+    }
+    assert_eq!(
+        super::peek(&owner, doc, "base").await.as_deref(),
+        Some("before")
+    );
+    assert_eq!(super::peek(&owner, doc, "first").await, None);
+    let parked = owner.doc_head_state(&doc).await.unwrap();
+    assert_ne!(parked.automerge_heads_rev, parked.tree_rev);
+
+    wire.heal().await;
+    assert_eq!(read(&owner, &doc, "second").await.as_deref(), Some("after"));
+    assert_eq!(
+        super::peek(&owner, doc, "first").await.as_deref(),
+        Some(SECRET)
+    );
+    for node in [&owner, &relay] {
+        assert!(super::cgka_digests(node.db(), doc).await.contains(&update));
+    }
+    assert_eq!(owner.tree_heads(&doc).await.unwrap(), tree);
+    assert_eq!(relay.documents_running(), 0);
+    assert!(!stored_anywhere(&relay, SECRET.as_bytes()).await);
+    owner.shutdown().await;
+    relay.shutdown().await;
+    writer.shutdown().await;
+}
+
 /// A reader linked **only** to a relay (owner to relay to reader, the owner and the reader never
 /// connected) reads the owner's document, including what is written after the reader connected.
 /// The relay is a node like any other (the same `serve`), whose identity holds `Relay` and

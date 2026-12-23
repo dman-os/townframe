@@ -50,6 +50,8 @@ pub(super) enum Topology {
     /// Node 0 dials node 1, which dials node 2: the ends reach each other only through the
     /// middle node.
     Line,
+    /// Node 0 dials every other node; the others meet each other only through it.
+    Star,
     /// Every pair, the lower index dialing.
     Mesh,
 }
@@ -65,6 +67,7 @@ impl Topology {
                 assert_eq!(nodes, 3, "a line is three nodes");
                 vec![(0, 1), (1, 2)]
             }
+            Self::Star => (1..nodes).map(|to| (0, to)).collect(),
             Self::Mesh => (0..nodes)
                 .flat_map(|from| (from + 1..nodes).map(move |to| (from, to)))
                 .collect(),
@@ -86,6 +89,7 @@ impl Nicknames {
 }
 
 struct Running {
+    sql: Database,
     node: BigNode,
     stop: StopToken,
     /// Tasks that wake [`Cluster::until`] on peer, hive, datum index, or drawer listing changes.
@@ -96,6 +100,7 @@ struct Running {
 struct Member {
     nickname: &'static str,
     seed: u8,
+    accept_anchoring: bool,
     secrets: Arc<SecretStore>,
     home: PathBuf,
     running: Option<Running>,
@@ -216,6 +221,9 @@ pub(super) struct Cluster {
     drawer_realms: std::sync::Mutex<BTreeMap<DrawerId, BTreeSet<usize>>>,
     nicknames: Nicknames,
     commands: AtomicU64,
+    /// The port the first node binds; node `i` binds `ports + i`, so a node keeps its address
+    /// across a restart and an invite issued before one still names its issuer.
+    ports: u16,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
     /// permit and the next wait returns at once: a change between a check and the wait is not lost.
     wake: Arc<tokio::sync::Notify>,
@@ -224,6 +232,10 @@ pub(super) struct Cluster {
 impl Cluster {
     /// Boots one durable node per nickname, each in a directory of its own, unconnected.
     pub(super) async fn boot(nicknames: &[&'static str]) -> Self {
+        Self::boot_with_host(nicknames, None).await
+    }
+
+    pub(super) async fn boot_with_host(nicknames: &[&'static str], host: Option<usize>) -> Self {
         utils_rs::testing::setup_tracing_once();
         let directory = tempfile::tempdir().unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
@@ -237,6 +249,7 @@ impl Cluster {
             drawer_realms: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
+            ports: network::free_port(),
             wake: Arc::default(),
             _directory: directory,
             runtime,
@@ -244,6 +257,7 @@ impl Cluster {
         for (index, nickname) in nicknames.iter().enumerate() {
             cluster.members.push(Member {
                 nickname,
+                accept_anchoring: host == Some(index),
                 seed: 100 + u8::try_from(index).unwrap(),
                 secrets: secrets().await,
                 home: cluster._directory.path().join(nickname),
@@ -259,10 +273,14 @@ impl Cluster {
         let bindings = Bindings::in_directory(&self.runtime, &member.home)
             .await
             .unwrap();
-        let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
+        let sql = bindings.sql;
+        let mut cfg = config(Arc::clone(&member.secrets), sql.clone());
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
-        cfg.peers = network::peers();
+        cfg.peers = network::peers(self.ports.saturating_add(u16::try_from(index).unwrap()));
+        if let Some(peers) = &mut cfg.peers {
+            peers.accept_anchoring = member.accept_anchoring;
+        }
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
             &Identifier::from(node.core.contact_card().await.id()),
@@ -308,10 +326,15 @@ impl Cluster {
             }
         });
         member.running = Some(Running {
+            sql,
             node,
             stop,
             pumps: vec![events, index, hive, listing],
         });
+    }
+
+    pub(super) fn sql(&self, index: usize) -> &Database {
+        &self.members[index].running.as_ref().unwrap().sql
     }
 
     pub(super) fn node(&self, index: usize) -> &BigNode {
@@ -320,6 +343,11 @@ impl Cluster {
             .as_ref()
             .unwrap_or_else(|| panic!("{} is stopped", self.members[index].nickname))
             .node
+    }
+
+    /// Node `index`'s name, for a failure across interleaved logs.
+    pub(super) fn nickname(&self, index: usize) -> &'static str {
+        self.members[index].nickname
     }
 
     /// The directory node `index` keeps all of its durable state in.
@@ -340,7 +368,7 @@ impl Cluster {
         }
     }
 
-    async fn link(&mut self, from: usize, to: usize) {
+    pub(super) async fn link(&mut self, from: usize, to: usize) {
         network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
         self.dial_realms().await;
@@ -370,7 +398,13 @@ impl Cluster {
             .lock()
             .unwrap()
             .retain(|(follower, _)| *follower != index);
-        let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
+        let Running {
+            node,
+            stop,
+            pumps,
+            sql,
+        } = self.members[index].running.take().unwrap();
+        drop(sql);
         for pump in pumps {
             pump.abort();
             // Aborted is expected; a pump that died of its own accord is a failure.
@@ -410,7 +444,7 @@ impl Cluster {
 
     /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
     /// presented as the operator.
-    async fn drawer_capability(
+    pub(super) async fn drawer_capability(
         &self,
         index: usize,
         drawer: DrawerId,
@@ -469,8 +503,7 @@ impl Cluster {
             .unwrap()
             .into_iter()
             .any(|view| {
-                view.drawer.drawer == drawer.id()
-                    && matches!(view.standing, Standing::Lapsed { .. })
+                view.drawer.drawer == drawer.id() && matches!(view.standing, Standing::Lapsed)
             })
     }
 
@@ -509,6 +542,7 @@ impl Cluster {
                 RequestContext::root(),
                 operator(node).metadata(),
                 CreateDrawer {
+                    command: self.command("share-drawer"),
                     capability: None,
                     accepts: None,
                 },

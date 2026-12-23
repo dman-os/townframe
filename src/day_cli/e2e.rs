@@ -21,6 +21,7 @@
 #![cfg(test)]
 
 mod library {
+    mod invite;
     use crate::client::Mode;
     use crate::client::NodeClient;
     use crate::client::Reply;
@@ -187,7 +188,8 @@ mod library {
     }
 
     /// Opening an existing node for one command migrates its identity but must not discard
-    /// operator settings or bind the socket address reserved for `node start`.
+    /// operator settings or bind the socket address reserved for `node start`. On Linux
+    /// it also records which keyring took the seed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_command_migrates_the_seed_without_changing_server_settings() {
         let tmp = short_tempdir();
@@ -218,6 +220,9 @@ mod library {
         expected.as_object_mut().unwrap().remove("identity_seed");
         expected["version"] = json!(2);
         expected["node_id"] = json!(info.node_id);
+        if cfg!(target_os = "linux") {
+            expected["credential_backend"] = json!("secret-service");
+        }
         let persisted: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(persisted, expected);
@@ -1089,10 +1094,12 @@ mod blackbox {
                 .build()
                 .unwrap()
                 .block_on(async {
+                    let dir = day_node::NodeDir::new(self.node());
+                    #[cfg(target_os = "linux")]
+                    let secrets = dir.settings()?.backend()?.open_platform().await?;
+                    #[cfg(not(target_os = "linux"))]
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    day_node::NodeDir::new(self.node())
-                        .delete_secrets(&secrets)
-                        .await?;
+                    dir.delete_secrets(&secrets).await?;
                     secrets.stop().await
                 });
             match cleaned {
@@ -1119,6 +1126,13 @@ mod blackbox {
         cases.sort();
         assert!(!cases.is_empty(), "no cases in e2e/{dir}");
         for case in cases {
+            // Only the Linux command tree includes `node pin-credentials`.
+            #[cfg(not(target_os = "linux"))]
+            let case = if case.ends_with("node/help.md") {
+                case.with_file_name("non-linux/help.md")
+            } else {
+                case
+            };
             let sandbox = Sandbox::new();
             sandbox.suite().case(&case).run();
         }

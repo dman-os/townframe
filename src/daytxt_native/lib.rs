@@ -996,12 +996,11 @@ mod tests {
         use big_cabinet_core::doc::ReadDatums;
         use big_cabinet_core::doc::WriteDatums;
         use big_cabinet_core::doc::WriteMode;
-        use big_cabinet_core::drawer::DrawerAccess;
+        use big_cabinet_core::DocId;
+        use big_cabinet_core::dmeta::Uuid7;
+        use big_cabinet_core::doc::CommandId;
+        use big_cabinet_core::doc::CreateDoc;
         use big_cabinet_core::drawer::service::CreateDrawer;
-        use big_cabinet_core::drawer::service::HostScope;
-        use big_cabinet_core::drawer::service::MintHostCapability;
-        use big_cabinet_core::drawer::service::PutDoc;
-        use big_cabinet_core::drawer::views::AddDoc;
         use daytxt_views::Presentation;
         use daytxt_views::Query;
 
@@ -1019,33 +1018,34 @@ mod tests {
         let drawer = operator
             .call(CreateDrawer {
                 capability: None,
+                command: CommandId::try_from(format!("native-drawer-{}", Uuid7::new())).unwrap(),
                 accepts: None,
             })
             .await
             .unwrap();
-        let writer = operator
-            .call(MintHostCapability {
+        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+        let create_cap = operator
+            .call(MintDocCapability {
                 capability: None,
                 subject: None,
                 rights: Rights::USE,
-                scope: HostScope {
-                    drawers: [(drawer.drawer, DrawerAccess::Write)].into(),
-                    ..HostScope::default()
+                scope: DocScope {
+                    create: [placement.clone()].into(),
+                    ..DocScope::default()
                 },
             })
             .await
             .unwrap();
         let doc_id = operator
-            .call(PutDoc {
-                capability: writer.capability_id,
-                request: AddDoc {
-                    drawer: drawer.clone(),
-                    doc: None,
-                },
+            .call(CreateDoc {
+                capability: create_cap.capability_id,
+                command: CommandId::try_from(format!("native-doc-{}", Uuid7::new())).unwrap(),
+                placement,
+                datums: Default::default(),
             })
             .await
             .unwrap()
-            .doc;
+            .doc_id;
 
         let key = |text: &str| text.parse::<DatumKey>().unwrap();
         let stored: std::collections::BTreeMap<DatumKey, serde_json::Value> = [

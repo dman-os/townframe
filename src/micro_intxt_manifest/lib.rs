@@ -112,7 +112,9 @@ pub fn node_access() -> NodeAccess {
                 extra: Default::default(),
             }),
         );
-        access.uses.insert(binding.to_owned(), RoutineUse::default());
+        access
+            .uses
+            .insert(binding.to_owned(), RoutineUse::default());
     }
     access
 }

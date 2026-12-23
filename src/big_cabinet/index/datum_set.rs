@@ -174,6 +174,7 @@ struct Prepared {
 #[derive(Clone)]
 pub struct DatumSetStore {
     sql: Database,
+    pub(crate) references: super::datum_ref::DatumRefStore,
     frontier: SqliteKeyedFrontier<DatumSetCodec>,
     /// The compiled schemas that decide which datum tags declare references,
     /// and therefore which routes this worker extracts edges for.
@@ -196,6 +197,7 @@ impl DatumSetStore {
         .await?;
         let (settled, _) = tokio::sync::watch::channel(0);
         Ok(Self {
+            references: super::datum_ref::DatumRefStore::new(sql.clone()).await?,
             sql,
             frontier,
             schemas,
@@ -209,10 +211,6 @@ impl DatumSetStore {
     /// one revision land in the same settle, so one bump covers all of them.
     /// `settled_through` is the production wait.
     #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "kept for tests that wait on a settled projection instead of polling"
-    )]
     pub(crate) fn subscribe_settled(&self) -> tokio::sync::watch::Receiver<u64> {
         self.settled.subscribe()
     }

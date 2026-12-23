@@ -8,6 +8,7 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::BranchDoc;
+use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DocsProtocol;
@@ -37,6 +38,7 @@ use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
@@ -484,10 +486,11 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
     composition.stop().await.unwrap();
 }
 
-const ALL_DRAWERS_METHODS: [XrpcMethod; 16] = [
+const ALL_DRAWERS_METHODS: [XrpcMethod; 17] = [
     CreateDrawer::XRPC,
     DefaultDrawer::XRPC,
     ListDrawers::XRPC,
+    ListMembers::XRPC,
     DescribeDrawer::XRPC,
     PrepareAdmission::XRPC,
     DismissDrawer::XRPC,
@@ -609,6 +612,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
             RequestContext::root(),
             Authorization::identity(foreign_node.node().core.authority.root).metadata(),
             CreateDrawer {
+                command: CommandId::try_from("foreign".to_owned()).unwrap(),
                 capability: None,
                 accepts: None,
             },
@@ -666,9 +670,10 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     assert_ne!(DrawerId::new(drawer_ref.drawer.node().0), ungranted_drawer);
 
     for (nsid, payload) in [
-        (CreateDrawer::XRPC.nsid, json!({})),
+        (CreateDrawer::XRPC.nsid, json!({"command": "guest-drawer"})),
         (DefaultDrawer::XRPC.nsid, json!({})),
         (DescribeDrawer::XRPC.nsid, json!({"drawer": drawer_ref})),
+        (ListMembers::XRPC.nsid, json!({"drawer": drawer_ref})),
         (PrepareAdmission::XRPC.nsid, json!({"drawer": foreign_ref})),
     ] {
         let (status, out) = send_guest(
@@ -702,16 +707,17 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         "addInventory under #drawers: {inv_denied}"
     );
 
+    let added_doc = create_note(composition.node(), &granted_drawer, "already here").await;
     let (status, put_out) = send_guest(
         egress.as_ref(),
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", PutDoc::XRPC.nsid),
         None,
-        Some(&json!({"drawer": drawer_ref})),
+        Some(&json!({"drawer": drawer_ref, "doc": added_doc})),
     )
     .await;
     assert_eq!(status, 200, "putDoc: {put_out}");
-    let added_doc: DocId = serde_json::from_value(put_out["doc"].clone()).unwrap();
+    assert_eq!(put_out["doc"], json!(added_doc));
 
     // Operations whose domain payload names an ungranted drawer, an already-held drawer, or a
     // bogus invite link reach the drawers service with a valid injected capability (returning 200
@@ -756,7 +762,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     for (nsid, payload) in [
         (
             ChangeLinks::XRPC.nsid,
-            json!({"drawer": drawer_ref, "change": "addLinksRole"}),
+            json!({"drawer": drawer_ref, "change": "enableManagedLinks"}),
         ),
         (
             OpenInvite::XRPC.nsid,
@@ -1625,14 +1631,14 @@ async fn creating_a_drawer_grants_admin_and_rebinds_before_answering() {
     }
     let egress = composition.egress(&micro).unwrap();
 
-    // Create a drawer with `{}` (no guest capability). Before `createDrawer` returns,
+    // Create a drawer, naming no capability. Before `createDrawer` returns,
     // `AuthorityHost::drawer_created` grants Admin and waits for the re-minted handles to bind.
     let (status, created) = send_guest(
         egress.as_ref(),
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", CreateDrawer::XRPC.nsid),
         None,
-        Some(&json!({})),
+        Some(&json!({"command": "guest-drawer"})),
     )
     .await;
     assert_eq!(status, 200, "createDrawer: {created}");
@@ -1811,7 +1817,7 @@ async fn remote_composition_drives_cartridge_micros_over_operator_and_guest_port
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", CreateDrawer::XRPC.nsid),
         Some(&operator_header),
-        Some(&json!({})),
+        Some(&json!({"command": "guest-drawer"})),
     )
     .await;
     assert_eq!(status, 200, "remote createDrawer: {created}");
@@ -2162,13 +2168,20 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         })
         .await
     };
-    let created = post(CreateDrawer::XRPC.nsid, json!({})).await;
+    let created = post(CreateDrawer::XRPC.nsid, json!({"command": "lab-drawer"})).await;
     let drawer: DrawerRef = serde_json::from_value(created).unwrap();
     // The docs service and a drawer grant name the drawer by its node key as a document id.
     let drawer_doc = DrawerId::new(drawer.drawer.node().0);
-    let put = post(PutDoc::XRPC.nsid, json!({"drawer": drawer})).await;
-    assert_eq!(put["listed"], true, "the owner's new document is listed");
-    let doc: DocId = serde_json::from_value(put["doc"].clone()).unwrap();
+    let founded = post(
+        CreateDoc::XRPC.nsid,
+        json!({
+            "command": "lab-note",
+            "placement": format!("owned {drawer_doc}"),
+            "datums": {micro_lab_manifest::NOTE_KEY: {"$type": micro_lab_manifest::NOTE, "value": ""}},
+        }),
+    )
+    .await;
+    let doc: DocId = serde_json::from_value(founded["docId"].clone()).unwrap();
     let note = json!({"$type": micro_lab_manifest::NOTE, "value": "from the lab"});
     post(
         WriteDatums::XRPC.nsid,
@@ -2190,6 +2203,8 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         note,
         "{read}"
     );
+    let members = post(ListMembers::XRPC.nsid, json!({"drawer": drawer})).await;
+    assert!(members["members"].is_array(), "{members}");
     let polled = post(
         PollDatums::XRPC.nsid,
         json!({
@@ -2224,7 +2239,11 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         view.standing,
         big_cabinet_core::drawer::views::Standing::Owner
     );
-    assert!(view.docs.iter().any(|listed| listed.doc == doc));
+    assert!(
+        view.docs.iter().any(|listed| listed.doc == doc
+            && listed.kind == big_cabinet_core::drawer::views::EntryKind::Owned),
+        "the owner's new note is a document of the drawer's own: {view:?}"
+    );
 
     // The consent surface reads back what was granted, and the drawer the Lab created, which
     // the composition granted it as it was made.
@@ -2363,7 +2382,7 @@ async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_u
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", CreateDrawer::XRPC.nsid),
         None,
-        Some(&json!({})),
+        Some(&json!({"command": "guest-drawer"})),
     )
     .await;
     assert_eq!(

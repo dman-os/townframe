@@ -416,9 +416,9 @@ done"#;
         let (client_input, proxy_input) = tokio::io::duplex(64 * 1024);
         let (proxy_output, client_output) = tokio::io::duplex(64 * 1024);
         let failures: Arc<Mutex<Vec<String>>> = Arc::default();
-        let stopped = failures.clone();
+        let stopped = Arc::clone(&failures);
         let turns = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let recorded = turns.clone();
+        let recorded = Arc::clone(&turns);
         let agent = ["sh".to_owned(), "-c".to_owned(), AGENT.to_owned()];
         let proxying = proxy(
             &agent,

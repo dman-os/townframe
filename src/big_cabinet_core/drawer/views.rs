@@ -1,7 +1,4 @@
-//! What the drawer service answers with on Keyline (ADR 073): the drawers an individual stands in,
-//! how, and the docs each lists; and the request that puts a doc into a drawer.
-//!
-//! These sit beside the old protocol (`super::protocol`), which the last layer deletes.
+//! Drawer membership and listings, and the request to add an existing document.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -9,8 +6,7 @@ use serde::Serialize;
 use super::node::DrawerRef;
 use crate::dmeta::DocId;
 
-/// What a member may do in a drawer's content: a membership carries one of these, never more (a
-/// drawer has one participant role, with the level per membership).
+/// What a member may do with the drawer's content.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,16 +20,15 @@ pub enum MemberLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "standing", rename_all = "camelCase")]
 pub enum Standing {
-    /// Admin over the Owners role: an owner, or a member manager reaching it through nesting.
+    /// The individual holds ownership rights in this drawer.
     Owner,
     /// A member (or curator) at this level.
     Member { level: MemberLevel },
     /// A relay member of the drawer's Relays role: it mirrors ciphertext and metadata without a
     /// key to read the content.
     Relay,
-    /// The individual stood in the drawer and no longer does, as of this certificate position. The
-    /// drawer stays visible until dismissed, so the UI can say why its content disappeared.
-    Lapsed { at: u64 },
+    /// The individual lost access. The drawer stays visible until dismissed.
+    Lapsed,
 }
 
 /// How a listed doc belongs to the drawer.
@@ -41,10 +36,9 @@ pub enum Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
-    /// Rooted in the drawer's node: created in the drawer.
+    /// This document belongs to the drawer, even when its creator leaves.
     Owned,
-    /// Supplied into the drawer (into its Shared role, or attested into the Drawer node) from
-    /// elsewhere.
+    /// This document belongs elsewhere and is shared with the drawer.
     Shared,
 }
 
@@ -55,10 +49,8 @@ pub enum EntryState {
     Listed,
     /// A current curator hides it from the listing. Members still reach it.
     Delisted,
-    /// Its signer stopped standing in Curators, at this certificate position.
-    Lapsed {
-        at: u64,
-    },
+    /// The drawer no longer lists this document. It stays visible until dismissed.
+    Lapsed,
 }
 
 /// One doc of a drawer's listing.
@@ -85,27 +77,21 @@ pub struct DrawerView {
     pub docs: Vec<ListedDoc>,
 }
 
-/// Put a doc into a drawer. One request; whether the doc is owned or shared is derived from `doc`:
-/// no doc creates a new one in the drawer (owned: rooted in the drawer's node), a doc that exists
-/// elsewhere is supplied into the drawer's Shared role (shared: it stays rooted where it is and its
-/// owner can pull it).
+/// A curator adds an existing document to the listing, whether owned by the drawer or shared
+/// with it. To create a new drawer-owned document use `CreateDoc` with an owned placement.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDoc {
     pub drawer: DrawerRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc: Option<DocId>,
+    pub doc: DocId,
 }
 
-/// What [`AddDoc`] did.
+/// The entry the curator added. Granting access alone is not a successful Add.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddedDoc {
     pub doc: DocId,
     pub kind: EntryKind,
-    /// Whether the drawer lists it now: only a curator's signature lists, so a doc a plain member
-    /// adds is reached by the drawer's members but not listed until a curator attests it.
-    pub listed: bool,
 }

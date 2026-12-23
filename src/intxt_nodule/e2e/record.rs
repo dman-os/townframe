@@ -8,6 +8,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::authority::ResolveActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DocScope;
@@ -52,6 +53,7 @@ async fn capture_drawer(node: &TestNode) -> (big_cabinet_core::drawer::node::Dra
     let drawer = node
         .caller()
         .call(CreateDrawer {
+            command: super::command(&Uuid7::new().to_string()),
             capability: None,
             accepts: None,
         })

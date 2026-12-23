@@ -6,10 +6,11 @@
 impl PeerRpc for big_hive_iroh::IrohRpc
 impl ProtocolHandler for big_hive_iroh::SubductionHandler < D >
 impl std :: fmt :: Debug for big_hive_iroh::SubductionHandler < D >
+pub big_hive_iroh::fn session_http (endpoint : Endpoint , addr : EndpointAddr , ours : Identifier , theirs : Identifier , max_response : usize ,) -> IrohHttp
 pub const big_hive_iroh::ACCEPT_LIMIT_CODE: u32
 pub const big_hive_iroh::HANDSHAKE_FAILED_CODE: u32
 pub const big_hive_iroh::UNROUTED_CODE: u32
-pub enum big_hive_iroh::DialError { # [doc = " The QUIC connection was not made."] # [error ("the connection to the peer failed: {0}")] Connect (# [from] iroh :: endpoint :: ConnectError), # [doc = " The connection was made and closed before its stream opened."] # [error ("the connection to the peer closed: {0}")] Closed (# [from] ConnectionError), # [doc = " The connection was made, and the node did not make it a session."] # [error (transparent)] Net (# [from] NetError) }
+pub enum big_hive_iroh::DialError { # [doc = " The endpoint or the peer did not finish establishing the session in time."] # [error ("outbound handshake timed out")] Timeout, # [doc = " The QUIC connection was not made."] # [error ("the connection to the peer failed: {0}")] Connect (# [from] iroh :: endpoint :: ConnectError), # [doc = " The connection was made and closed before its stream opened."] # [error ("the connection to the peer closed: {0}")] Closed (# [from] ConnectionError), # [doc = " The connection was made, and the node did not make it a session."] # [error (transparent)] Net (# [from] NetError) }
 pub impl big_hive_iroh::IrohConnection::async fn ended (& self) -> big_hive :: Ended
 pub impl big_hive_iroh::IrohConnection::fn hive (& self) -> & big_hive :: Connection
 pub impl big_hive_iroh::IrohConnection::fn is_closed (& self) -> bool
@@ -21,6 +22,7 @@ pub impl big_hive_iroh::IrohHive < D >::async fn dial (& self , by : Identifier 
 pub impl big_hive_iroh::IrohHive < D >::async fn remove (& self , individual : Identifier) -> Arc < ServingNode < D > >
 pub impl big_hive_iroh::IrohHive < D >::async fn stop (self)
 pub impl big_hive_iroh::IrohHive < D >::fn add (& self , serving : Arc < ServingNode < D > >)
+pub impl big_hive_iroh::IrohHive < D >::fn add_with_services (& self , serving : Arc < ServingNode < D > > , mount : impl FnOnce (& mut XrpcRouter) ,)
 pub impl big_hive_iroh::IrohHive < D >::fn new (endpoint : Endpoint , accepted : Option < Accepted > , limits : RouteLimits) -> Self
 pub impl big_hive_iroh::IrohHive < D >::fn part_store (& self) -> IrohXrpcProtocolHandler
 pub impl big_hive_iroh::IrohHive < D >::fn part_store_rpc (& self , addr : EndpointAddr , ours : Identifier , theirs : Identifier ,) -> PartStoreClient

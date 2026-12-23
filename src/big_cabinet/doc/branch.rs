@@ -24,6 +24,10 @@ impl DocsService {
             .invocation(context, metadata, params.capability)
             .await?;
         let actor = &caller.signer;
+        // A fork is always founded under the realm device, never the Drawer node.
+        if crate::drawer::owned_drawer(&params.placement).is_some() {
+            return Err(DocsError::Denied);
+        }
         // A branch carries the whole source into the new document, so it needs the source at
         // every kind: a source reached for fewer would leak the rest into the copy.
         let source_kinds = self
@@ -138,7 +142,13 @@ impl DocsService {
             }
         };
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, individual).await?;
+        self.found(
+            crate::hive::Founding::new()
+                .with_history(initial)
+                .reserved(&reservation),
+            individual,
+        )
+        .await?;
         self.commands
             .advance(&params.command, State::Committed, &heads)
             .await?;
