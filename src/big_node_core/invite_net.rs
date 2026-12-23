@@ -68,7 +68,7 @@ impl InviteNetwork for PeersInviteNetwork {
             let routes = &addresses[..addresses.len().min(8)];
             let (peers, local, host) = self.connect(routes, local, peer_card).await?;
             let cards = peers
-                .discover_hosted_devices(&host, local)
+                .discover_hosted_devices(&host, local, crate::anchoring::ANSWER_WAIT)
                 .await
                 .map_err(|error| format!("hosted discovery failed: {error:#}"))?;
             if cards.is_empty() {
@@ -120,6 +120,7 @@ impl PeersInviteNetwork {
             .map_err(|error| format!("invalid local individual id: {error}"))?;
         let card = ContactCard::from_bytes(peer_card)
             .map_err(|error| format!("invalid peer contact card: {error}"))?;
+        tracing::debug!(%local, "dialing for a drawer");
         let mut last_error = None;
         for DnodeAddress::Iroh(ticket) in addresses {
             let parsed = match ticket.parse::<iroh_tickets::endpoint::EndpointTicket>() {

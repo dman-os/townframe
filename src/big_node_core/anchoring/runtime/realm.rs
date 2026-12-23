@@ -25,6 +25,15 @@ pub(super) enum Coverage {
 }
 
 impl Coverage {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Bootstrap => "bootstrap",
+            Self::Held(_) => "held",
+            Self::Denied => "denied",
+            Self::Active { .. } => "active",
+        }
+    }
+
     pub(super) fn verified(
         row: &Enrollment,
         service: DocId,
@@ -321,6 +330,10 @@ impl Work {
         }
         self.permit(mirrors);
         for change in self.plan.reconcile(now_ms(), &reasons, &sources) {
+            tracing::debug!(
+                docs = change.selected.len(),
+                "hosted device pulls from a session"
+            );
             // A replacement starts closed; the next pair snapshot acquires
             // afresh. A stale change cannot clear the replacement's selection.
             self.serving

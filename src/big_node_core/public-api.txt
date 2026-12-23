@@ -15,6 +15,7 @@ pub big_node_core::fn schema_groups () -> Vec < (& 'static str , big_cabinet :: 
 pub big_node_core::peers::async fn endpoint_key (secrets : & secret_utils_rs :: SecretStore , node_id : & str) -> Res < [u8 ; 32] >
 pub big_node_core::peers::fn parse_relay_url (url : & str) -> Res < iroh :: RelayUrl >
 pub big_node_core::peers::fn parse_ticket (ticket : & str) -> Res < NodeTicket >
+pub const big_node_core::anchoring::ANSWER_WAIT: std :: time :: Duration
 pub const big_node_core::core_cartridge::VERSION: & str
 pub enum big_node_core::peers::Direction { Incoming, Outgoing }
 pub enum big_node_core::peers::PeersEvent { Connected { peer : Identifier , direction : Direction , }, Disconnected { peer : Identifier , reason : String , } }
@@ -29,9 +30,9 @@ pub impl big_node_core::CoreNode::async fn welcome_prepared_realm (& self , draw
 pub impl big_node_core::IdentityKeyring < '_ >::async fn load (& self , node_id : & str) -> Res < [u8 ; 32] >
 pub impl big_node_core::IdentityKeyring < '_ >::async fn store (& self , identity_seed : & [u8 ; 32]) -> Res < () >
 pub impl big_node_core::StopToken::async fn stop (mut self) -> Res < () >
-pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16]) -> Res < Outcome >
+pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16] , wait : std :: time :: Duration ,) -> Res < Outcome >
 pub impl big_node_core::anchoring::Peers::async fn anchor_request (& self , to : NodeTicket , request : RequestAnchoring ,) -> Result < Reservation , service_utils_rs :: ClientError < AnchoringError > >
-pub impl big_node_core::anchoring::Peers::async fn discover_hosted_devices (& self , to : & NodeTicket , local : keyhive_core :: principal :: individual :: id :: IndividualId ,) -> Res < Vec < keyhive_core :: contact_card :: ContactCard > >
+pub impl big_node_core::anchoring::Peers::async fn discover_hosted_devices (& self , to : & NodeTicket , local : keyhive_core :: principal :: individual :: id :: IndividualId , wait : std :: time :: Duration ,) -> Res < Vec < keyhive_core :: contact_card :: ContactCard > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn anchorship (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Option < Anchorship > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn request_anchoring (& self , ticket : NodeTicket , request : RequestAnchoring ,) -> Res < () >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn wait_anchored (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Anchorship >

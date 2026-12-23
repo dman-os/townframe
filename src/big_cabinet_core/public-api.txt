@@ -374,10 +374,10 @@ pub mod big_cabinet_core::reference::head_list
 pub mod big_cabinet_core::schema_compat
 pub struct big_cabinet_core::anchoring::AnchorOffer  { contact: Option < DatumReference >, nodes: Vec < DatumReference >, accepts: Accepts, limits: Limits, extra: Extra }
 pub struct big_cabinet_core::anchoring::Anchorship  { side: Side, contact: Option < DatumReference >, nodes: Vec < DatumReference >, counterparty: GroupKey, drawer: DrawerRef, member: Option < GroupKey >, status: Status, limits: Limits, requested_at: Timestamp, expires_at: Timestamp, introducer: GroupKey, device_card: Option < String >, extra: Extra }
-pub struct big_cabinet_core::anchoring::CompleteAnchoring  { id: [u8 ; 16] }
+pub struct big_cabinet_core::anchoring::CompleteAnchoring  { id: [u8 ; 16], wait_ms: u32 }
 pub struct big_cabinet_core::anchoring::Contact  { petname: String, identities: Vec < DatumReference >, nodes: Vec < DatumReference >, extra: Extra }
 pub struct big_cabinet_core::anchoring::Did  { did: String, proof: Option < String >, extra: Extra }
-pub struct big_cabinet_core::anchoring::DiscoverHostedDevices  {  }
+pub struct big_cabinet_core::anchoring::DiscoverHostedDevices  { wait_ms: u32 }
 pub struct big_cabinet_core::anchoring::DrawerAnchor  { drawer: GroupKey, member: GroupKey, nodes: Vec < DatumReference >, expires_at: Timestamp, extra: Extra }
 pub struct big_cabinet_core::anchoring::DrawerMember  { role: MemberRole, identity: Option < DatumReference >, profile: Option < DatumReference >, removed_at: Option < Timestamp >, extra: Extra }
 pub struct big_cabinet_core::anchoring::HostedDevices  { cards: Vec < String > }
