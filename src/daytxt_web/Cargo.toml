@@ -7,6 +7,7 @@ edition = "2021"
 #
 # internal
 daytxt_core = { workspace = true }
+intxt_core = { workspace = true }
 big_cabinet_core = { workspace = true }
 big_cartridges_core = { workspace = true }
 clay_dioxus = { workspace = true }

@@ -2,9 +2,49 @@
 //! procedures `org.example.forges.listPullRequests` and `getPullRequest`, their wire types
 //! (matching the Lexicons the service publishes), and the errors they answer. Intxt holds no
 //! network access; these calls reach the forge service on the node, which owns `#net`.
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::DatumListing;
+use big_cabinet_core::doc::DatumsRead;
+use big_cabinet_core::doc::DocsError;
 use clay_mdk::method_core::ContextError;
+use clay_mdk::method_core::Method;
+use clay_mdk::method_core::XrpcMethod;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::BTreeSet;
+
+/// The Cabinet reads the session reader sends as a guest. A guest holds no capability: its host
+/// binds the micro's live handle to each call, and its egress refuses a request that names one.
+/// These are the node's request types without the `capability` field, answering and failing as
+/// the originals do; `ListDrawers` has an optional capability and is sent as itself with `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReadDatums {
+    pub(crate) doc_id: DocId,
+    pub(crate) at: At,
+    pub(crate) datums: BTreeSet<DatumKey>,
+}
+
+impl Method for ReadDatums {
+    type Output = DatumsRead;
+    type Error = DocsError;
+    const XRPC: XrpcMethod = <big_cabinet_core::doc::ReadDatums as Method>::XRPC;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListDatums {
+    pub(crate) doc_id: DocId,
+    pub(crate) at: At,
+}
+
+impl Method for ListDatums {
+    type Output = DatumListing;
+    type Error = DocsError;
+    const XRPC: XrpcMethod = <big_cabinet_core::doc::ListDatums as Method>::XRPC;
+}
 
 /// Where a repository lives on a forge. `path` is its human locator (`owner/name`); a forge's
 /// numeric id travels on [`Repo::id`] so a rename stays distinct from a new repository.

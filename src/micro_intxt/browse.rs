@@ -14,10 +14,10 @@ use crate::protocol::PullRequestSummary;
 use crate::protocol::PullState;
 use crate::state::Effect;
 use crate::state::Event;
+use crate::state::LIST_PAGE;
 use crate::state::Notice;
 use crate::state::Open;
 use crate::state::State;
-use crate::state::LIST_PAGE;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
@@ -53,7 +53,10 @@ impl From<ClientError<ForgeReadError>> for Notice {
 
 /// The panel. `initially` is the state it starts in: nothing, except under test.
 #[component]
-pub(crate) fn Browse(#[props(default = State::initial())] initially: State) -> Element {
+pub(crate) fn Browse(
+    #[props(default = State::initial())] initially: State,
+    #[props(default)] on_sessions: EventHandler<()>,
+) -> Element {
     let node = Node {
         #[cfg(target_os = "wasi")]
         context: use_context::<Context>(),
@@ -103,6 +106,12 @@ pub(crate) fn Browse(#[props(default = State::initial())] initially: State) -> E
                     }
                 }),
                 trailing: rsx! {
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        label: "Show sessions",
+                        onclick: move |()| on_sessions.call(()),
+                        "Sessions"
+                    }
                     Button {
                         variant: ButtonVariant::Secondary,
                         label: refresh_label,
@@ -285,7 +294,11 @@ fn change_page(open: &Open) -> Element {
                 change.commits.cursor.is_some(),
                 "commit",
             );
-            let files = page_count(change.files.items.len(), change.files.cursor.is_some(), "file");
+            let files = page_count(
+                change.files.items.len(),
+                change.files.cursor.is_some(),
+                "file",
+            );
             rsx! {
                 div { class: "flex flex-col gap-4",
                     h3 { "{pull.title}" }
@@ -505,7 +518,10 @@ mod tests {
     #[test]
     fn the_listing_shows_one_row_per_open_change() {
         let page = html(listing(&[563, 564]));
-        assert!(page.contains("Change 563") && page.contains("Change 564"), "{page}");
+        assert!(
+            page.contains("Change 563") && page.contains("Change 564"),
+            "{page}"
+        );
         assert!(page.contains("aria-label=\"Open change 563\""), "{page}");
         assert!(page.contains("part=\"intxt-changes\""), "{page}");
         assert_eq!(page.matches("part=\"intxt-change\"").count(), 2, "{page}");

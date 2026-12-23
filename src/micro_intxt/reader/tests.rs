@@ -1,0 +1,266 @@
+use super::*;
+use crate::reader_state::OpenIntxt;
+use crate::reader_state::ReaderSection;
+use dioxus_core::VirtualDom;
+use dioxus_storm::Storm;
+use pierre_diffs_dioxus::DiffContainer;
+use pierre_diffs_dioxus::DiffStyle;
+use serde_json::json;
+
+fn panel(initially: ReaderState) -> Element {
+    use_context_provider(|| DiffContainer(clay_surface::render_diff_container));
+    rsx! { Reader { initially } }
+}
+
+fn render(state: ReaderState) -> String {
+    let mut dom = VirtualDom::new_with_props(panel, state);
+    dom.rebuild_in_place();
+    dioxus_ssr::render(&dom)
+}
+
+fn state_with_entries(entries: Vec<EntryView>) -> ReaderState {
+    let summary = IntxtSummary {
+        index: DocId::new([7; 32]),
+        drawer: "drawer".into(),
+        title: "One intxt".into(),
+        description: Some("Summary with **bold** and [docs](https://example.com/spec).".into()),
+    };
+    let mut state = ReaderState::initial();
+    state.listing = Some(Ok(vec![summary.clone()]));
+    state.open = Some(OpenIntxt {
+        summary: summary.clone(),
+        loaded: Some(Ok(LoadedIntxt {
+            summary,
+            entries,
+            gaps: vec![],
+            source: vec![SourceRecord {
+                doc: "doc-1".into(),
+                datum: "net.intxt.title/main".into(),
+                authors: vec!["did:key:example".into()],
+                value: json!({"title": "One intxt"}),
+            }],
+        })),
+    });
+    state
+}
+
+fn session_entry(turn: serde_json::Value) -> EntryView {
+    let turn: PromptTurnRecord = serde_json::from_value(turn).unwrap();
+    EntryView::Session(SessionView {
+        harness: "acp".into(),
+        session_id: "public".into(),
+        title: None,
+        cwd: "repo".into(),
+        additional_directories: vec![],
+        withheld: vec!["turns".into()],
+        turns: vec![turn.view("turn-1".into())],
+    })
+}
+
+fn commit_entry() -> EntryView {
+    let patch = concat!(
+        "diff --git a/src/a.rs b/src/a.rs\n",
+        "--- a/src/a.rs\n",
+        "+++ b/src/a.rs\n",
+        "@@ -1,2 +1,2 @@\n",
+        "-let old_a = 1;\n",
+        "+let new_a = 2;\n",
+        " let keep = 0;\n",
+        "diff --git a/src/b.rs b/src/b.rs\n",
+        "--- a/src/b.rs\n",
+        "+++ b/src/b.rs\n",
+        "@@ -1 +1 @@\n",
+        "-const B: &str = \"before\";\n",
+        "+const B: &str = \"after\";\n",
+    );
+    EntryView::Commit(CommitView {
+        repository: Some("repo".into()),
+        tip: "abcdef1234567890".into(),
+        base: Some("0123456789abcdef".into()),
+        commits: vec![CommitMeta {
+            sha: "abcdef1234567890".into(),
+            message: "Fix duration parser\n\nReject empty input.".into(),
+            author: "Dev <dev@example.com> · 2026-12-21T10:05:00Z".into(),
+            files: vec!["M src/a.rs".into(), "M src/b.rs".into()],
+        }],
+        patch: Some(patch.into()),
+        patch_note: None,
+    })
+}
+
+/// One intxt holding `session` with `turn`, open in the panel, as it first draws.
+fn html(turn: serde_json::Value, toggle: Option<&str>) -> String {
+    let mut state = state_with_entries(vec![session_entry(turn)]);
+    state.toggled.extend(toggle.map(str::to_owned));
+    render(state)
+}
+
+fn turn() -> serde_json::Value {
+    json!({
+        "seq": 0, "at": "2026-12-21T10:00:00Z", "endedAt": "2026-12-21T10:02:05Z",
+        "withheld": ["parentTurn"],
+        "models": [{"model": "model-1", "inputTokens": 120, "cachedReadTokens": 100, "outputTokens": 8}],
+        "messages": [
+            {"seq": 0, "kind": "userMessage", "text": "Fix the test suite."},
+            {"seq": 1, "kind": "intent", "text": "Run the tests first."}
+        ],
+        "toolCalls": [
+            {"seq": 2, "title": "Bash Run tests", "name": "Bash", "kind": "execute",
+             "status": "failed", "input": "{\"command\":\"cargo test\"}", "withheld": ["output"]},
+            {"seq": 3, "title": "edit_file", "name": "edit_file", "kind": "edit",
+             "status": "completed", "withheld": ["title", "input"],
+             "diffs": [{"path": "a.rs", "patch": "@@ -1 +1 @@\n-old\n+new", "linesUnknown": true}]},
+            {"seq": 4, "title": "read_file README.md", "name": "read_file", "kind": "read",
+             "status": "completed", "input": "{\"path\":\"README.md\"}", "output": "README body text"},
+        ],
+    })
+}
+
+/// What was withheld and what was never reported are two different lines, for each call.
+/// Failures, tool diffs, and execute calls open by default; routine reads start compact.
+#[test]
+fn a_call_shows_its_command_tells_withheld_from_unreported_and_collapses_routine_reads() {
+    let rendered = html(turn(), None);
+    for shown in [
+        "Withheld by the author: other turns of this session.",
+        "Withheld by the author: the turn this one follows.",
+        "took 2 min 5 s",
+        "model-1 · 120 tokens in (100 cached) · 8 out",
+        "Called with · command",
+        "cargo test",
+        "Withheld by the author: output.",
+        "Withheld by the author: its title, input.",
+        "The agent's tool reported no output.",
+        "the line numbers are not the file's",
+        "Show input, output",
+    ] {
+        let escaped = shown.replace('\'', "&#39;");
+        assert!(
+            rendered.contains(&escaped),
+            "{shown:?} is not in {rendered}"
+        );
+    }
+    assert_eq!(rendered.matches("reported no").count(), 1, "{rendered}");
+    // Routine read is collapsed by default until the reviewer expands it.
+    assert!(!rendered.contains("README body text"), "{rendered}");
+
+    let expanded_read = html(turn(), Some("tool:turn-1:4"));
+    assert!(
+        expanded_read.contains("README body text"),
+        "{expanded_read}"
+    );
+}
+
+#[test]
+fn a_stated_intent_heads_its_steps_and_closes_over_them() {
+    let open = html(turn(), None);
+    assert!(open.contains("Run the tests first.") && open.contains("Hide 3 steps"));
+    let closed = html(turn(), Some("intent:turn-1:1"));
+    assert!(closed.contains("Run the tests first.") && closed.contains("Show 3 steps"));
+    assert!(!closed.contains("cargo test"), "{closed}");
+}
+
+#[test]
+fn markdown_renders_prose_and_keeps_authored_links_and_images_inert() {
+    let turn = json!({
+        "seq": 0, "at": "2026-12-21T10:00:00Z",
+        "messages": [{
+            "seq": 0,
+            "kind": "agentMessage",
+            "text": concat!(
+                "## Plan\n\n",
+                "Use **strict** parsing with `Duration`, ~~old hack~~, and [slugify](file://repository/slugify.mjs#L1-L3).\n\n",
+                "![diagram](https://example.com/pic.png)\n\n",
+                "```rust\nlet x = 1;\n```\n\n",
+                "| Case | Result |\n| --- | --- |\n| empty | err |\n\n",
+                "<script>alert(1)</script>"
+            )
+        }],
+        "toolCalls": [],
+    });
+    let rendered = html(turn, None);
+    for expected in [
+        "<h4>Plan</h4>",
+        "<strong>strict</strong>",
+        "<code>Duration</code>",
+        "<s>old hack</s>",
+        "ct-intxt-authored-link",
+        "Links written in this message (not opened):",
+        "slugify → file://repository/slugify.mjs#L1-L3",
+        "[image: diagram]",
+        "<table>",
+        "let x = 1;",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "{expected:?} missing from {rendered}"
+        );
+    }
+    assert!(
+        !rendered.contains("<a "),
+        "must not emit clickable links: {rendered}"
+    );
+    assert!(
+        !rendered.contains("<a>"),
+        "must not emit clickable links: {rendered}"
+    );
+    assert!(
+        !rendered.contains("<img"),
+        "must not emit image tags: {rendered}"
+    );
+    assert!(
+        !rendered.contains("<script"),
+        "must not emit raw HTML tags: {rendered}"
+    );
+}
+
+#[test]
+fn sections_diff_style_file_filter_and_patch_fallback_work() {
+    let mut state = state_with_entries(vec![session_entry(turn()), commit_entry()]);
+    let all = render(state.clone());
+    assert!(all.contains("Agent session") && all.contains("Committed change"));
+    assert!(all.contains("Unified") && all.contains("Split"));
+    assert!(all.contains("All files (2)"));
+    assert!(all.contains("new_a") && all.contains("after"));
+
+    // Filtering to Changes hides the session card; Session hides the commit card.
+    state.section = ReaderSection::Changes;
+    let changes_only = render(state.clone());
+    assert!(changes_only.contains("Committed change"));
+    assert!(!changes_only.contains("Agent session"));
+
+    state.section = ReaderSection::Session;
+    let session_only = render(state.clone());
+    assert!(session_only.contains("Agent session"));
+    assert!(!session_only.contains("Committed change"));
+
+    // File filter narrows the multi-file patch to one file, and Split mode renders cleanly.
+    state.section = ReaderSection::All;
+    state.diff_style = DiffStyle::Split;
+    state
+        .selected_file
+        .insert("abcdef1234567890".into(), Some("src/b.rs".into()));
+    let filtered = render(state);
+    assert!(filtered.contains("after"));
+    assert!(!filtered.contains("new_a"));
+
+    // Unparseable patch falls back to a raw <pre> well instead of dropping content.
+    let mut binary_commit = commit_entry();
+    if let EntryView::Commit(ref mut commit) = binary_commit {
+        commit.patch = Some("Binary files a/img.png and b/img.png differ\n".into());
+    }
+    let fallback = render(state_with_entries(vec![binary_commit]));
+    assert!(fallback.contains("Binary files a/img.png and b/img.png differ"));
+}
+
+#[test]
+fn stylesheet_is_admitted_by_surface_policy() {
+    clay_surface::refuse_fetching_stylesheet(crate::STYLES)
+        .expect("micro_intxt styles.css must never fetch or violate surface policy");
+}
+
+#[test]
+fn reader_survives_an_event_storm() {
+    let state = state_with_entries(vec![session_entry(turn()), commit_entry()]);
+    Storm::with_props(panel, state).run_seeds(0..16);
+}

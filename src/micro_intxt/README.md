@@ -1,10 +1,11 @@
 # intxt, the first application
 
-One panel that browses the open changes of a repository on a forge and opens one to read what
-the forge says about it. This is delivery step 1 of
-[`docs/scratch/intxt-forge-mvp.md`](../../docs/scratch/intxt-forge-mvp.md): browse, without any
-intxt existing first. Looking at a change records nothing: no intxt, no Cabinet copy, no link
-back to the forge.
+One panel that browses the open changes of a repository on a forge and reads the sessions
+shared with intxt, with View source over the accepted public records. Browsing changes is
+delivery step 1 of [`docs/scratch/intxt-forge-mvp.md`](../../docs/scratch/intxt-forge-mvp.md):
+browse, without any intxt existing first. Looking at a change records nothing: no intxt, no
+Cabinet copy, no link back to the forge. The Sessions view is a separate read-only reader for
+the Thursday session review ([the MVP ledger](../../docs/scratch/intxt-mvp-ledger.md)).
 
 ## How it reaches a forge
 
@@ -30,6 +31,31 @@ The web shell installs two things on this device's node at boot, and grants neit
 The operator consents in **Settings → Node access**, which is the only bridge: "Grant
 dayframe.intxt everything it declares" (the two reads) and "Grant forges everything it
 declares" (the service's network permbind). intxt needs no drawer and no steward grant.
+
+## Reading shared sessions
+
+The Sessions view calls three Cabinet reads on the node (`listDrawers`, `readDatums`,
+`listDatums`) and reads the public intxt records (`title`, `body`, `agentSession`,
+`promptTurn`, `sessionEntry`, `gitCommitEntry`, `gitCommit`, and published patch blobs) only
+inside the intxt drawers the operator grants it by name. The shell also installs intxt's record
+schemas on a fresh browser node so it can decode shared records and patch blobs. On a reader
+device, grant the three reads and the specific drawer in **Settings → Node access**; no operator
+handle or `doc_cap` reaches the guest. The reader writes nothing, shows missing records as gaps
+rather than empty success, labels links written by the agent as authored text, and offers View
+source for the exact accepted records it read. A private capture drawer is never copied whole:
+the publisher explicitly selects a public excerpt and patch, audits the serialized records, and
+shares only that projection document into the intxt drawer.
+
+A turn is drawn in the order it was recorded, messages and tool calls together:
+
+- **A stated intent** (a message of kind `intent`) is a heading that closes over the steps after it,
+  up to the next one. It is the agent's own claim and is labelled so. A turn without any is a plain
+  list.
+- **A tool call** shows the tool's name, its title, how long it took, what it was called with field
+  by field, its output and the changes the tool reported.
+- **What is absent says why.** *Withheld by the author* lists what the author left out when
+  publishing; *The agent's tool reported no …* is what the recording never had. The two are never
+  shown alike, and neither is a gap, which is a record this reader could not read.
 
 ## What the panel says when a read does not answer
 

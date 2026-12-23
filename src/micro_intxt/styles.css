@@ -1,0 +1,309 @@
+/*
+ * intxt's own stylesheet (feature grammar, ADR 057): prose typography, scannable tool rows,
+ * sunken code wells and diff wrappers. Every colour, spacing, radius and font comes from the
+ * foundation tokens, so light/dark mode and user themes work without overrides.
+ *
+ * No nested borders on cards, no shadows in flow, no coloured status stripes, no url() fetches.
+ */
+.ct-intxt {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+}
+
+.ct-intxt-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-4);
+  width: 100%;
+  max-width: 58rem;
+  margin-inline: auto;
+  padding: var(--ct-dimension-spacing-4);
+}
+
+.ct-intxt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-intxt-spread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-intxt-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  min-width: 0;
+}
+
+.ct-intxt-tight {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  min-width: 0;
+}
+
+.ct-intxt-title {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-lg);
+  font-weight: var(--ct-font-weight-semibold);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-heading {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-md);
+  font-weight: var(--ct-font-weight-semibold);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-kicker {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-sm);
+  font-weight: var(--ct-font-weight-medium);
+  color: var(--ct-color-text-muted);
+}
+
+.ct-intxt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-2);
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--ct-color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-note {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--ct-color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-mono {
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+/* User requests sit on a raised/sunken surface step so the prompt stands out from agent prose. */
+.ct-intxt-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  padding: var(--ct-dimension-spacing-3) var(--ct-dimension-spacing-4);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface-sunken);
+  min-width: 0;
+}
+
+.ct-intxt-message {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  min-width: 0;
+}
+
+/* Rendered Markdown prose. */
+.ct-intxt-prose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.ct-intxt-prose p {
+  margin: 0;
+}
+
+.ct-intxt-prose h1,
+.ct-intxt-prose h2,
+.ct-intxt-prose h3,
+.ct-intxt-prose h4,
+.ct-intxt-prose h5,
+.ct-intxt-prose h6 {
+  margin: var(--ct-dimension-spacing-2) 0 0;
+  font-weight: var(--ct-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.ct-intxt-prose h4 {
+  font-size: var(--ct-dimension-font-size-lg);
+}
+
+.ct-intxt-prose h5,
+.ct-intxt-prose h6 {
+  font-size: var(--ct-dimension-font-size-md);
+}
+
+.ct-intxt-prose ul,
+.ct-intxt-prose ol {
+  margin: 0;
+  padding-left: var(--ct-dimension-spacing-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+}
+
+.ct-intxt-prose blockquote {
+  margin: 0;
+  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
+  border-radius: var(--ct-dimension-radius-sm);
+  background: var(--ct-color-surface-sunken);
+  color: var(--ct-color-text-muted);
+}
+
+.ct-intxt-prose code {
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--ct-dimension-radius-sm);
+  background: var(--ct-color-surface-sunken);
+  font-family: var(--ct-font-family-mono);
+  font-size: 0.875em;
+}
+
+.ct-intxt-prose pre {
+  margin: 0;
+  padding: var(--ct-dimension-spacing-3);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface-sunken);
+  overflow-x: auto;
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+  line-height: 1.5;
+}
+
+.ct-intxt-prose pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.ct-intxt-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-intxt-prose th,
+.ct-intxt-prose td {
+  padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-2);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--ct-color-border);
+  text-align: left;
+}
+
+.ct-intxt-prose th {
+  font-weight: var(--ct-font-weight-semibold);
+}
+
+/* Authored links are rendered inline as inert text, never clickable anchors. */
+.ct-intxt-authored-link {
+  text-decoration: underline dotted var(--ct-color-border-strong);
+  text-underline-offset: 0.15em;
+}
+
+.ct-intxt-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
+  border-radius: var(--ct-dimension-radius-sm);
+  background: var(--ct-color-surface-sunken);
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--ct-color-text-muted);
+}
+
+.ct-intxt-links ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+}
+
+/* Stated intent section. */
+.ct-intxt-intent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding-top: var(--ct-dimension-spacing-2);
+  min-width: 0;
+}
+
+/* Tool step: compact, scannable row separated by subtle surface fill, no nested border. */
+.ct-intxt-tool {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  padding: var(--ct-dimension-spacing-3);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface-raised);
+  min-width: 0;
+}
+
+.ct-intxt-tool-title {
+  font-weight: var(--ct-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+/* Sunken code/output/source well inside a card or tool block. */
+.ct-intxt-well {
+  margin: 0;
+  padding: var(--ct-dimension-spacing-3);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface-sunken);
+  overflow-x: auto;
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-diff {
+  border-radius: var(--ct-dimension-radius-md);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ct-intxt-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-intxt-file-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-1);
+}
+
+.ct-intxt-commit-msg {
+  margin: 0;
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -11,12 +11,18 @@
 //! as the native `ACTIVATE` entry everywhere else.
 mod browse;
 mod protocol;
+mod reader;
+mod reader_state;
 mod state;
 
 use clay_mdk::Context;
 use clay_mdk::Error;
 use dioxus::prelude::*;
 use micro_intxt_manifest::IntxtView;
+
+/// intxt's own stylesheet: prose, tool rows, sunken wells and diff wrappers, built only from kit
+/// tokens.
+pub(crate) const STYLES: &str = include_str!("styles.css");
 
 /// Publish intxt's one presentation.
 async fn activate(context: Context) -> Result<(), Error> {
@@ -27,9 +33,43 @@ async fn activate(context: Context) -> Result<(), Error> {
 
 clay_mdk::export_micro!(activate, micro_intxt_manifest::manifest);
 
-/// The panel in its root scope.
+/// Which read-only surface the panel shows: the forge browser or the shared-session reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Changes,
+    Sessions,
+}
+
+/// The panel in its root scope. Both views stay mounted once the reader has been opened, with the
+/// inactive one hidden, so switching between Changes and Sessions keeps the reviewer's place: the
+/// repository, open change, open intxt, View source choice, collapsed details and scroll state.
 fn view(context: &Context) -> Element {
     // The panel uses this micro's context for its calls to the node.
     use_context_provider(|| context.clone());
-    rsx! { browse::Browse {} }
+    // Wasm guests emit the public diffs-container element; linked in-process builds resolve it here.
+    #[cfg(not(target_os = "wasi"))]
+    use_context_provider(|| {
+        pierre_diffs_dioxus::DiffContainer(clay_surface::render_diff_container)
+    });
+    let mut mode = use_signal(|| Mode::Changes);
+    let mut sessions_opened = use_signal(|| false);
+    let current = mode();
+    let show_sessions = move |()| {
+        sessions_opened.set(true);
+        mode.set(Mode::Sessions);
+    };
+    let show_changes = move |()| mode.set(Mode::Changes);
+    rsx! {
+        div { class: "ct-intxt",
+            clay_mdk::hooks::Stylesheet { css: STYLES }
+            div { class: if current == Mode::Changes { "flex flex-col h-full" } else { "hidden" },
+                browse::Browse { on_sessions: show_sessions }
+            }
+            if sessions_opened() {
+                div { class: if current == Mode::Sessions { "flex flex-col h-full" } else { "hidden" },
+                    reader::Reader { on_changes: show_changes }
+                }
+            }
+        }
+    }
 }
