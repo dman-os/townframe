@@ -1328,7 +1328,19 @@ where
                         .record("hub.report", &(doc, generation, &report));
                     match &report {
                         super::Report::Stopped => self.registry.remove(doc, generation),
-                        super::Report::Status(_) => self.dirty = true,
+                        super::Report::Status(next) => {
+                            // Opening the last handle and dropping it toggles evictability.
+                            // The Hub needs both reports for stopping, but publishing them
+                            // as moves makes a follower reading an unleased document wake
+                            // itself forever. Compare before applying this generation's report.
+                            if let Some(run) = self.hub.running_mut(doc, generation) {
+                                self.dirty |= run.status.as_ref().is_none_or(|prev| {
+                                    prev.consumed != next.consumed
+                                        || prev.catching_up != next.catching_up
+                                        || prev.blocked != next.blocked
+                                });
+                            }
+                        }
                         super::Report::StopRefused
                         | super::Report::NeedsActor { .. }
                         | super::Report::Evictable => {}
