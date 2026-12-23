@@ -29,6 +29,8 @@ micro_counter_manifest = { workspace = true }
 micro_lab_manifest = { workspace = true, features = ["authoring"] }
 # The node access the bundled intxt declares, for installing it on the node as a cartridge.
 micro_intxt_manifest = { workspace = true, features = ["authoring"] }
+# The node access the bundled slides declares, for installing it on the node as a cartridge.
+micro_slides_manifest = { workspace = true, features = ["authoring"] }
 clay_docs = { workspace = true }
 service_port_rs = { workspace = true }
 

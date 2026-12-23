@@ -397,20 +397,9 @@ fn record_key<T: DatumMember>() -> DatumKey {
     DatumKey::from_text(T::ID, "main").expect("a valid record key")
 }
 
-fn commands(command: &CommandId, what: &str) -> CommandId {
-    CommandId::try_from(format!(
-        "intxt-session-{what}-{}",
-        blake3::hash(command.as_str().as_bytes()).to_hex()
-    ))
-    .expect("a short digest is a command id")
-}
-
-/// The records of one clean projection document and the ordered Body entries pointing at them.
-fn projection_records(
-    excerpt: &SessionExcerpt,
-    doc: &DocId,
-) -> (BTreeMap<DatumKey, Value>, Vec<DatumReference>) {
-    let reference = |key| DatumReference::new(ReferenceDocId::Concrete(doc.clone()), key);
+/// The records of one clean projection document, and the keys the intxt's Body lists in order.
+fn projection_records(excerpt: &SessionExcerpt) -> (BTreeMap<DatumKey, Value>, Vec<DatumKey>) {
+    let reference = |key| DatumReference::new(ReferenceDocId::SelfDoc, key);
     let mut set: BTreeMap<DatumKey, Value> = BTreeMap::new();
     set.insert(
         record_key::<AgentSession>(),
@@ -424,7 +413,6 @@ fn projection_records(
             serde_json::to_value(&turn.turn).expect("turn serializes"),
         );
     }
-    let session_entry = reference(record_key::<SessionEntry>());
     set.insert(
         record_key::<SessionEntry>(),
         serde_json::to_value(SessionEntry {
@@ -433,7 +421,7 @@ fn projection_records(
         })
         .expect("session entry serializes"),
     );
-    let mut entries = vec![session_entry];
+    let mut entries = vec![record_key::<SessionEntry>()];
     if let Some(commit) = &excerpt.commit {
         let patch = commit.patch.as_ref().map(|text| {
             let bytes = text.as_bytes();
@@ -475,7 +463,7 @@ fn projection_records(
             key.clone(),
             serde_json::to_value(entry).expect("commit entry serializes"),
         );
-        entries.push(reference(key));
+        entries.push(key);
     }
     (set, entries)
 }
@@ -532,39 +520,29 @@ impl<H: HttpTransport + Clone> Native<H> {
             .call(
                 RequestContext::root(),
                 CreateDrawer {
+                    command: step(&command, "session"),
                     capability: None,
                     accepts: None,
                 },
             )
             .await
             .map_err(Error::allocation)?;
-        let placement = self.put(&source, None).await?;
-        if !placement.listed || placement.kind != EntryKind::Owned {
-            return Err(Error::NotListed);
-        }
-        let doc = placement.doc;
-        let (set, mut entries) = projection_records(&excerpt, &doc);
-        let kinds = DatumKinds::Only(set.keys().map(|key| key.tag().clone()).collect());
-        let writer = self
-            .association_scope(DocScope {
-                write: [(doc.clone(), kinds)].into(),
-                ..DocScope::default()
-            })
-            .await?;
-        self.association_write(WriteDatums {
-            capability: writer,
-            command: Some(commands(&command, "excerpt")),
-            drawer: source.drawer,
-            doc_id: doc.clone(),
-            mode: WriteMode::AtCurrent,
-            set,
-            remove: Default::default(),
-        })
-        .await?;
-        let supplied = self.put(&root.drawer, Some(doc)).await?;
-        if !supplied.listed || supplied.kind != EntryKind::Shared {
+        // Founded whole, so a lost reply never leaves a projection without its entries. A document
+        // is only known once it is founded, so its records name each other through `self`.
+        let (set, keys) = projection_records(&excerpt);
+        let doc = self
+            .found(&source, step(&command, "excerpt"), set)
+            .await?
+            .doc_id;
+        let supplied = self.share(&source, &root.drawer, doc.clone()).await?;
+        assert_eq!(supplied.doc, doc, "supply does not allocate a document");
+        if supplied.kind != EntryKind::Shared {
             return Err(Error::NotSupplied);
         }
+        let mut entries: Vec<_> = keys
+            .into_iter()
+            .map(|key| DatumReference::new(ReferenceDocId::Concrete(doc.clone()), key))
+            .collect();
         body.order.extend(entries.iter().cloned());
         let writer = self.association_writer(&index_doc, [Body::ID]).await?;
         self.association_write(WriteDatums {

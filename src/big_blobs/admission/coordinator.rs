@@ -197,6 +197,27 @@ impl Admission {
         .await
     }
 
+    pub(crate) async fn pin_lengths(
+        &self,
+        inventory: DocId,
+        objects: u32,
+    ) -> Res<Vec<(String, u64)>> {
+        self.run(move |state| {
+            Box::pin(async move {
+                sqlite::queries::pin_lengths(
+                    &state.sql,
+                    inventory.to_string(),
+                    i64::from(objects) + 1,
+                )
+                .await?
+                .into_iter()
+                .map(|row| Ok((row.digest, u64::try_from(row.length_octets)?)))
+                .collect()
+            })
+        })
+        .await
+    }
+
     pub async fn observe(
         &self,
         inventory: &DocId,

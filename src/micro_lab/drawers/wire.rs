@@ -1,10 +1,10 @@
-//! The requests the Lab sends as a guest, for the node methods whose own request type has a
-//! required `capability`.
+//! The requests the Lab sends as a guest, for the node methods whose request the host binds a
+//! capability to.
 //!
 //! A guest holds no capability: its host binds the micro's live handle to each call, and its
 //! egress refuses a request that names one. So each form here is the node's request without that
-//! one field, answering and failing as the original does. The methods whose `capability` is
-//! optional are sent as their own type with `capability: None`.
+//! one field, answering and failing as the original does. A method whose `capability`
+//! is optional can also be sent as its own type with `capability: None`.
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc;
@@ -41,15 +41,23 @@ macro_rules! guest_forms {
 }
 
 guest_forms! {
-    /// Founds a document in `drawer`: the owner's new note document, listed as it is made.
-    PutDoc for service::PutDoc {
-        drawer: DrawerRef,
+    /// Founds a document at `placement` holding `datums`: the owner's new note.
+    CreateDoc for doc::CreateDoc {
+        command: doc::CommandId,
+        placement: String,
+        datums: BTreeMap<DatumKey, serde_json::Value>,
     }
 
     ChangeMembers for service::ChangeMembers {
         drawer: DrawerRef,
         #[serde(flatten)]
         change: service::MemberChange,
+    }
+
+    /// Who is in `drawer`. Declared for the operator to grant; no panel of the Lab asks it yet.
+    #[cfg_attr(not(test), expect(dead_code))]
+    ListMembers for service::ListMembers {
+        drawer: DrawerRef,
     }
 
     DismissDrawer for service::DismissDrawer {

@@ -227,7 +227,7 @@ async fn assemble(
             identity_seed,
             hive: Default::default(),
             sql: node_sql,
-            schemas: Arc::new(schemas()?),
+            schemas: Arc::new(SchemaRepo::open([daytxt_views::registration()])?),
             secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
             peers,
@@ -272,6 +272,14 @@ impl WebNode {
             .peers
             .as_ref()
             .map(big_node_core::peers::Peers::endpoint_id)
+    }
+
+    /// Resolves once other nodes can reach this one through its relay. Pends while the relay is
+    /// unreachable, and answers at once with no peers attached.
+    pub async fn wait_online(&self) {
+        if let Some(peers) = &self.core.peers {
+            peers.wait_online().await;
+        }
     }
 
     /// Test-only cleartext secrets from the WebCrypto-sealed [`SecretStore`], so the e2e suite can
@@ -454,29 +462,4 @@ impl WebNode {
         });
         self.serving.push(abort);
     }
-}
-
-/// The datum type this test host registers so a page can write a document: a note with a string
-/// value. A real shell registers its own schemas.
-pub(crate) const NOTE: &str = "org.example.note";
-
-fn schemas() -> Res<SchemaRepo> {
-    Ok(SchemaRepo::open([
-        big_cabinet::SchemaRegistrationGroup::new(
-            None,
-            [big_cabinet::SchemaRegistration::new(
-                NOTE,
-                serde_json::json!({
-                    "lexicon": 1,
-                    "id": NOTE,
-                    "defs": {"main": {"type": "record", "key": "tid", "record": {
-                        "type": "object",
-                        "required": ["value"],
-                        "properties": {"value": {"type": "string"}}
-                    }}}
-                }),
-            )],
-            Vec::new(),
-        ),
-    ])?)
 }

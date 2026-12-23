@@ -53,11 +53,6 @@ impl Notice {
         "Access denied",
         "Lab is not allowed to do this here.",
     );
-    pub(super) const OWNER_ONLY: Self = Self::new(
-        Status::Danger,
-        "Access denied",
-        "Only someone who manages this drawer can do this.",
-    );
     pub(super) const NO_NODE: Self = Self::new(
         Status::Warning,
         "Drawers unavailable",
@@ -171,7 +166,6 @@ impl From<ClientError<DrawersError>> for Notice {
                 ..
             })) => Self::NOT_GRANTED,
             ClientError::Method(DrawersError::Denied) => Self::DENIED,
-            ClientError::Method(DrawersError::NeedsStanding { .. }) => Self::OWNER_ONLY,
             ClientError::Method(DrawersError::InvalidInviteLink(_)) => Self::BAD_LINK,
             ClientError::Method(DrawersError::InviteNotFound(_)) => Self::INVITE_UNREACHABLE,
             ClientError::Method(DrawersError::InviteClosed | DrawersError::InviteExpired) => {
@@ -264,7 +258,7 @@ impl Note {
 }
 
 /// The drawer whose page is open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Open {
     pub(super) drawer: DrawerRef,
     /// Which opening this is. An answer carries the visit it was asked in, and one from an
@@ -285,7 +279,7 @@ pub(super) struct Open {
     pub(super) unfollowed: Option<Notice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct State {
     /// The node's last answer to listing drawers; `None` until the first.
     pub(super) listing: Option<Result<Vec<DrawerView>, Notice>>,
@@ -743,6 +737,7 @@ pub(super) fn standing_label(standing: Standing) -> &'static str {
         Standing::Member {
             level: MemberLevel::Read,
         } => "Member (Read)",
-        Standing::Lapsed { .. } => "Lapsed",
+        Standing::Relay => "Relay",
+        Standing::Lapsed => "Lapsed",
     }
 }

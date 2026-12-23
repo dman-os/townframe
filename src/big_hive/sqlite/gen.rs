@@ -525,18 +525,20 @@ pub struct TreeItemsRow {
     pub head: Vec<u8>,
     pub digest: Vec<u8>,
     pub signed: Vec<u8>,
+    pub header: Vec<u8>,
+    pub blob_len: i64,
     pub covers: i64,
 }
 impl crate::sqlite_rs_alias::FromRow for TreeItemsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(5)?;
-        Ok(TreeItemsRow { kind: row.get::<i64>("kind")?, head: row.get::<Vec<u8>>("head")?, digest: row.get::<Vec<u8>>("digest")?, signed: row.get::<Vec<u8>>("signed")?, covers: row.get::<i64>("covers")? })
+        row.require_width(7)?;
+        Ok(TreeItemsRow { kind: row.get::<i64>("kind")?, head: row.get::<Vec<u8>>("head")?, digest: row.get::<Vec<u8>>("digest")?, signed: row.get::<Vec<u8>>("signed")?, header: row.get::<Vec<u8>>("header")?, blob_len: row.get::<i64>("blob_len")?, covers: row.get::<i64>("covers")? })
     }
 }
 
 pub const TREE_ITEMS_SQL: &str = include_str!("queries/tree_items.sql");
-pub async fn tree_items(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<TreeItemsRow>> {
-    let set = db.query(TREE_ITEMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+pub async fn tree_items(db: &impl crate::sqlite_rs_alias::QueryExecutor, with_origin: i64, tree_id: Vec<u8>) -> SqlResult<Vec<TreeItemsRow>> {
+    let set = db.query(TREE_ITEMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(with_origin), crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
     set.all()
 }
 

@@ -14,6 +14,7 @@ const help = `usage: deno run --allow-all x/daytxt.ts <command> [flags]
                 --native         the Blitz renderer instead
                 --fresh          start from an empty store and an empty node directory (temp)
                 --store <path>   use this store file (DAYTXT_STORE_PATH)
+                --release        build the desktop binary in the release profile
   android     build the Android APK (daytxt_mobile)
                 --abi <arm64|x86_64>  target ABI, default arm64 (aarch64-linux-android);
                                  x86_64 is what an emulator on this host runs
@@ -76,8 +77,9 @@ switch (command) {
       "-p",
       "daytxt_desktop",
       ...(flag("--native")
-        ? ["--renderer", "native", "--features", "blitz"]
+        ? ["--renderer", "native", "--features", "desktop,blitz"]
         : ["--renderer", "webview"]),
+      ...(flag("--release") ? ["--release"] : []),
       "--hot-patch",
       "false",
     ).env(env);

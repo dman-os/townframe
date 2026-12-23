@@ -33,14 +33,14 @@ impl HttpTransport for LoseReply {
 }
 
 #[tokio::test]
-async fn lost_allocation_reply_stops_without_retrying() {
+async fn a_lost_allocation_reply_is_finished_by_the_same_command() {
     let node = installed().await;
-    for (operation, expected_docs) in [(".createDrawer", 0), (".putDoc", 1)] {
-        let before = node
-            .caller()
-            .call(ListDrawers { capability: None })
-            .await
-            .unwrap();
+    let held = async || {
+        let listed = node.caller().call(ListDrawers { capability: None }).await;
+        listed.unwrap().drawers
+    };
+    for (operation, expected_docs) in [(".createDrawer", 0), (".createDoc", 1)] {
+        let before = held().await;
         let transport = LoseReply {
             node: node.caller(),
             once: Rc::new(Cell::new(Some(operation))),
@@ -52,23 +52,33 @@ async fn lost_allocation_reply_stops_without_retrying() {
             matches!(result, Err(Error::AllocationUnknown(_))),
             "{result:?}"
         );
-        let fresh = node.caller();
-        let after = fresh.call(ListDrawers { capability: None }).await.unwrap();
+        // The attempt stopped at the lost reply instead of retrying on its own.
+        let after = held().await;
         let mut new = after
-            .drawers
             .iter()
-            .filter(|v| !before.drawers.iter().any(|old| old.drawer == v.drawer));
-        let root = new.next().unwrap();
+            .filter(|v| !before.iter().any(|old| old.drawer == v.drawer));
+        let partial = new.next().unwrap();
         assert!(new.next().is_none());
-        assert_eq!(root.docs.len(), expected_docs);
-        assert!(root.docs.iter().all(|doc| doc.kind == EntryKind::Owned));
+        assert_eq!(partial.docs.len(), expected_docs);
+        assert!(partial.docs.iter().all(|doc| doc.kind == EntryKind::Owned));
+
+        // Repeating it takes up the drawer and document that were made.
+        let (root, index) = Native::new(node.caller())
+            .create(title(), command(operation))
+            .await
+            .unwrap();
+        assert_eq!(root, partial.drawer);
+        let settled = held().await;
+        assert_eq!(settled.len(), after.len());
+        let view = settled.iter().find(|view| view.drawer == root).unwrap();
+        assert_eq!(view.docs.len(), 1);
+        assert_eq!(view.docs[0].doc, index);
         assert_eq!(
-            reader(fresh, &root.drawer).await.open(root).await.unwrap(),
-            None
+            reader(node.caller(), &root).await.open(view).await.unwrap(),
+            Some((index, empty_index()))
         );
     }
-    // Neither partial root reads as an intxt.
-    assert!(Native::new(node.caller()).list().await.unwrap().is_empty());
+    assert_eq!(Native::new(node.caller()).list().await.unwrap().len(), 2);
     node.stop().await;
 }
 

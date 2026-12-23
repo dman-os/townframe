@@ -1,0 +1,1342 @@
+//! What the browser shows and what makes it change, as plain data: no node, no Dioxus, no clock.
+//!
+//! [`State::next`] takes one event and answers the state after it and what has to be done outside.
+//! Everything asked of the node carries the generation it was asked under, and an answer whose
+//! generation is not the current one changes nothing. That is the whole defence against an answer
+//! that arrives after the reader has gone somewhere else, so no caller has to think of it.
+//!
+//! Where the reader *is* belongs to the shell's navigation stack. The state is told
+//! ([`Event::Shown`]) and never moves the reader itself, except by asking the shell
+//! ([`Effect::Show`]).
+
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
+use crate::browser::document::main_note;
+use crate::browser::document::note_text;
+use crate::browser::document::note_value;
+use crate::browser::route::Destination;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::doc::ChangeHash;
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::doc::DatumVersion;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteBidView;
+use big_cabinet_core::drawer::service::InviteView;
+use big_cabinet_core::drawer::service::IssuedInvite;
+use big_cabinet_core::drawer::service::MemberEntry;
+use big_cabinet_core::drawer::service::MemberStanding;
+use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::PrincipalKey;
+use big_cabinet_core::drawer::service::SubmittedInviteBid;
+use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::InviteGrantRole;
+use big_cabinet_core::invite::InviteRecordStatus;
+use big_cabinet_core::invite::KnownInviteGrantRole;
+use daytxt_views::presentation::Layout;
+use daytxt_views::presentation::RowText;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Something asked of the node.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(BrowseError),
+}
+
+impl<T> Load<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+
+    fn of(result: Result<T, BrowseError>) -> Self {
+        match result {
+            Ok(value) => Self::Ready(value),
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
+/// What the shell's stack has open in the browser.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Opened {
+    /// The list of drawers alone.
+    #[default]
+    Nothing,
+    /// A token the browser never handed out. Nothing is asked of the node for it.
+    Unknown,
+    At(Destination),
+}
+
+/// One note a drawer selects. It names the note and its version; its text is read when it is
+/// opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteRow {
+    pub doc: DocId,
+    pub key: DatumKey,
+    pub version: DatumVersion,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    pub rows: Rc<[NoteRow]>,
+    pub coverage: Coverage,
+}
+
+/// The drawer that is open and what is known of its notes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenDrawer {
+    generation: u64,
+    pub drawer: DrawerRef,
+    pub board: Load<Board>,
+}
+
+/// The document or datum that is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    generation: u64,
+    pub at: Destination,
+    pub content: Load<Rc<DocumentRead>>,
+    /// Whether the node was asked and has not answered. What was read before stays meanwhile.
+    reading: bool,
+    /// The board moved while this was being read, so the answer may be old.
+    overtaken: bool,
+}
+
+/// What a drawer's page lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Selection {
+    #[default]
+    Notes,
+    /// Every document the drawer lists, whether or not this build can show what is in it.
+    Documents,
+}
+
+/// Which note a draft is of.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DraftId {
+    /// The new note [`Destination::NewNote`] names.
+    New(u64),
+    Note(DocId, DatumKey),
+}
+
+/// Text that is not saved. It is kept until it is saved or discarded, wherever the reader goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub drawer: DrawerRef,
+    pub text: String,
+    /// The document it is written to. A new note has none until one is made for it; from then on
+    /// every attempt writes there, so trying again never makes a second document.
+    pub doc: Option<DocId>,
+    key: DatumKey,
+    /// The version of the note the draft began from: the save is refused if it is no longer that.
+    base: DatumVersion,
+    /// The stored note under the draft, whose other fields the save keeps.
+    over: Option<Value>,
+    pub saving: bool,
+    pub problem: Option<BrowseError>,
+}
+
+/// Which tab of the context sheet is selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextTab {
+    #[default]
+    Details,
+    Contents,
+    People,
+}
+
+impl ContextTab {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Details => "details",
+            Self::Contents => "contents",
+            Self::People => "people",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "contents" => Self::Contents,
+            "people" => Self::People,
+            _ => Self::Details,
+        }
+    }
+}
+
+/// Which sub-view inside the drawer's People tab is open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PeopleView {
+    #[default]
+    Overview,
+    ManageInvites,
+    BidDetail {
+        invite_drawer: DrawerId,
+        invite_realm: DrawerId,
+    },
+    MemberDetail {
+        proxy: PrincipalKey,
+    },
+}
+
+/// Manager-only invite observation for one drawer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InvitesLoad {
+    Loading,
+    Ready(Rc<[InviteView]>),
+    /// The operator is not a manager of this drawer (normal for plain members).
+    NotManager,
+    Failed(BrowseError),
+}
+
+/// A pending join request flattened across a drawer's open invites.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingRequest {
+    pub drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
+    pub grant_role: InviteGrantRole,
+    pub bid: InviteBidView,
+}
+
+/// Local UI state for the open drawer's People tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeopleUi {
+    pub drawer: Option<DrawerId>,
+    pub view: PeopleView,
+    pub grant_role: KnownInviteGrantRole,
+    pub invite_note: String,
+    pub creating_invite: bool,
+    pub created_invite: Option<IssuedInvite>,
+    pub copied_invite: bool,
+    pub busy: bool,
+    pub error: Option<BrowseError>,
+}
+
+impl Default for PeopleUi {
+    fn default() -> Self {
+        Self {
+            drawer: None,
+            view: PeopleView::Overview,
+            // "Can edit" uses Curator so collaborators' owned notes are listed and carried by hosts.
+            grant_role: KnownInviteGrantRole::Curator,
+            invite_note: String::new(),
+            creating_invite: false,
+            created_invite: None,
+            copied_invite: false,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+/// Local UI state for the "Join a drawer" sheet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JoinDraft {
+    pub link: String,
+    pub opening: bool,
+    pub preview: Option<Result<Box<OpenedInvite>, BrowseError>>,
+    pub display_name: String,
+    pub submitting: bool,
+    pub submitted: Option<SubmittedInviteBid>,
+    pub error: Option<BrowseError>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Shown(Opened),
+    /// Nothing of the browser is on screen any more.
+    Left,
+    Refresh,
+    /// Show the context of the page that is open.
+    ShowContext,
+    /// Show the context sheet directly on the People tab.
+    ShowPeople,
+    SelectContextTab(ContextTab),
+    DrawersListed {
+        generation: u64,
+        result: Result<Vec<DrawerView>, BrowseError>,
+    },
+    Board {
+        generation: u64,
+        board: Board,
+    },
+    /// The visit ended: it could not be opened, or the board can no longer be followed.
+    VisitEnded {
+        generation: u64,
+        error: BrowseError,
+    },
+    Read {
+        generation: u64,
+        result: Result<Rc<DocumentRead>, BrowseError>,
+    },
+    Select(Selection),
+    Arrange(Layout),
+    CreateDrawer,
+    DrawerCreated(Result<DrawerRef, BrowseError>),
+    /// Start editing the note that is open.
+    Edit,
+    Typed(DraftId, String),
+    Save(DraftId),
+    /// A document was made for a new note. The note is not written yet.
+    DocumentMade(DraftId, DocId),
+    Saved(DraftId, Result<(), BrowseError>),
+    /// Save over the version that was found in place of the one the draft began from.
+    Replace(DraftId),
+    Discard(DraftId),
+    /// Live member list snapshot for a drawer.
+    MembersUpdated {
+        drawer: DrawerId,
+        result: Result<Vec<MemberEntry>, BrowseError>,
+    },
+    /// Live invites snapshot for a drawer.
+    InvitesUpdated {
+        drawer: DrawerId,
+        result: Result<Vec<InviteView>, BrowseError>,
+    },
+    PeopleBack,
+    PeopleOpenInvites,
+    PeopleOpenBid {
+        invite_drawer: DrawerId,
+        invite_realm: DrawerId,
+    },
+    PeopleOpenMember(PrincipalKey),
+    SetInviteRole(KnownInviteGrantRole),
+    SetInviteNote(String),
+    CreateInvite {
+        drawer: DrawerRef,
+        title: Option<String>,
+    },
+    InviteCreated(Result<IssuedInvite, BrowseError>),
+    CopyInviteLink,
+    ManageInvite {
+        drawer: DrawerRef,
+        action: InviteAction,
+    },
+    InviteManaged(Result<(), BrowseError>),
+    RemoveMember {
+        drawer: DrawerRef,
+        who: PrincipalKey,
+        standing: MemberStanding,
+    },
+    MemberRemoved(Result<(), BrowseError>),
+    DismissDrawer(DrawerId),
+    DrawerDismissed(DrawerId, Result<(), BrowseError>),
+    OpenJoinSheet,
+    /// An invite link handed in at launch (e.g. from `/invite-unstable#u…`). Opens preview only.
+    OpenInitialInvite(String),
+    JoinLinkTyped(String),
+    JoinNameTyped(String),
+    PreviewInvite,
+    InviteOpened {
+        generation: u64,
+        result: Result<Box<OpenedInvite>, BrowseError>,
+    },
+    SubmitJoinBid,
+    JoinBidSubmitted(Result<SubmittedInviteBid, BrowseError>),
+    ResetJoin,
+    OpenRequestsSheet,
+}
+
+/// Something to do outside the state.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    ListDrawers {
+        generation: u64,
+    },
+    /// Open `drawer` and follow its notes and members, ending the visit before it.
+    Visit {
+        generation: u64,
+        drawer: DrawerRef,
+    },
+    /// End the visit.
+    Leave,
+    Read {
+        generation: u64,
+        at: Destination,
+    },
+    CreateDrawer,
+    /// Ask the shell to open a place.
+    Show(Destination),
+    /// Ask the shell to return to the drawers list.
+    ShowList,
+    /// Ask the shell to open the context sheet.
+    ShowContext,
+    /// Ask the shell to open the "Join a drawer" sheet.
+    ShowJoin,
+    /// Ask the shell to open the cross-drawer "Join requests" sheet.
+    ShowRequests,
+    /// Reconcile which drawers have live invite watches running.
+    WatchInvites(Vec<DrawerRef>),
+    Save {
+        draft: DraftId,
+        drawer: DrawerRef,
+        doc: Option<DocId>,
+        key: DatumKey,
+        value: Value,
+        base: DatumVersion,
+    },
+    /// The place `from` is `to` from now on, for whoever comes back to it.
+    Settle {
+        from: Destination,
+        to: Destination,
+    },
+    IssueInvite {
+        drawer: DrawerRef,
+        grant_role: KnownInviteGrantRole,
+        title: Option<String>,
+        summary: Option<String>,
+    },
+    CopyText(String),
+    ManageInvite {
+        drawer: DrawerRef,
+        action: InviteAction,
+    },
+    RemoveMember {
+        drawer: DrawerRef,
+        who: PrincipalKey,
+        standing: MemberStanding,
+    },
+    DismissDrawer(DrawerId),
+    OpenInvite {
+        generation: u64,
+        link: String,
+    },
+    SubmitInviteBid {
+        link: String,
+        display_name: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    /// The last generation handed out. One count serves everything that is asked for.
+    generation: u64,
+    listing: u64,
+    join_generation: u64,
+    /// Whether a view has said what is open since the browser was last off the screen.
+    on_screen: bool,
+    pub drawers: Load<Rc<[DrawerView]>>,
+    pub opened: Opened,
+    pub visit: Option<OpenDrawer>,
+    pub page: Option<Page>,
+    pub selection: Selection,
+    pub layout: Layout,
+    pub drafts: BTreeMap<DraftId, Draft>,
+    pub creating_drawer: bool,
+    pub drawer_problem: Option<BrowseError>,
+    pub context_tab: ContextTab,
+    pub members: Option<(DrawerId, Load<Rc<[MemberEntry]>>)>,
+    pub invites: BTreeMap<DrawerId, InvitesLoad>,
+    watched_invites: Vec<DrawerRef>,
+    pub people: PeopleUi,
+    pub join: JoinDraft,
+    pub dismissing: Option<DrawerId>,
+    pub dismiss_error: Option<BrowseError>,
+}
+
+/// The shell's two arrangements of a drawer's notes, until a stored presentation chooses.
+pub const LIST: Layout = Layout::List {
+    label: RowText::Identity,
+    detail: Some(RowText::Key),
+};
+pub const TILES: Layout = Layout::Tiles {
+    label: RowText::Identity,
+};
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            listing: 0,
+            join_generation: 0,
+            on_screen: false,
+            drawers: Load::Loading,
+            opened: Opened::Nothing,
+            visit: None,
+            page: None,
+            selection: Selection::default(),
+            layout: LIST,
+            drafts: BTreeMap::new(),
+            creating_drawer: false,
+            drawer_problem: None,
+            context_tab: ContextTab::Details,
+            members: None,
+            invites: BTreeMap::new(),
+            watched_invites: Vec::new(),
+            people: PeopleUi::default(),
+            join: JoinDraft::default(),
+            dismissing: None,
+            dismiss_error: None,
+        }
+    }
+}
+
+impl State {
+    /// What is kept when the browser stops and starts again: the drafts and the choices of
+    /// arrangement. Whatever was being asked of the node was dropped with it, a save among them, so
+    /// a draft that was being saved is one that may be saved again.
+    pub fn restarted(&self) -> Self {
+        let mut drafts = self.drafts.clone();
+        for draft in drafts.values_mut() {
+            draft.saving = false;
+        }
+        Self {
+            generation: self.generation,
+            selection: self.selection,
+            layout: self.layout,
+            drafts,
+            ..Self::default()
+        }
+    }
+
+    pub fn next(&self, event: Event) -> (Self, Vec<Effect>) {
+        let mut next = self.clone();
+        let mut effects = Vec::new();
+        next.apply(event, &mut effects);
+        (next, effects)
+    }
+
+    /// The drawer list's entry for `drawer`.
+    pub fn drawer(&self, drawer: &DrawerRef) -> Option<&DrawerView> {
+        self.drawers
+            .ready()?
+            .iter()
+            .find(|view| view.drawer == *drawer)
+    }
+
+    /// Pending join requests for one drawer across all of its open invites.
+    pub fn pending_requests_for(&self, drawer: &DrawerRef) -> Vec<PendingRequest> {
+        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer.drawer) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for invite in invites.iter() {
+            if invite.status != InviteRecordStatus::Open {
+                continue;
+            }
+            for bid in &invite.pending_bids {
+                out.push(PendingRequest {
+                    drawer: drawer.clone(),
+                    invite_drawer: invite.invite_drawer.drawer,
+                    grant_role: invite.grant_role.clone(),
+                    bid: bid.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Pending join requests across every drawer this device can manage.
+    pub fn all_pending_requests(&self) -> Vec<PendingRequest> {
+        let Some(drawers) = self.drawers.ready() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for view in drawers.iter() {
+            if matches!(view.standing, Standing::Lapsed) {
+                continue;
+            }
+            out.extend(self.pending_requests_for(&view.drawer));
+        }
+        out
+    }
+
+    pub fn pending_count_for(&self, drawer: DrawerId) -> usize {
+        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer) else {
+            return 0;
+        };
+        invites
+            .iter()
+            .filter(|invite| invite.status == InviteRecordStatus::Open)
+            .map(|invite| invite.pending_bids.len())
+            .sum()
+    }
+
+    pub fn total_pending_requests(&self) -> usize {
+        let Some(drawers) = self.drawers.ready() else {
+            return 0;
+        };
+        drawers
+            .iter()
+            .filter(|view| !matches!(view.standing, Standing::Lapsed))
+            .map(|view| self.pending_count_for(view.drawer.drawer))
+            .sum()
+    }
+
+    /// Whether the operator can manage invites and members in `drawer`.
+    pub fn can_manage_drawer(&self, drawer: DrawerId) -> bool {
+        matches!(self.invites.get(&drawer), Some(InvitesLoad::Ready(_)))
+    }
+
+    pub fn members_for(&self, drawer: DrawerId) -> Load<Rc<[MemberEntry]>> {
+        match &self.members {
+            Some((id, load)) if *id == drawer => load.clone(),
+            _ => Load::Loading,
+        }
+    }
+
+    pub fn invites_for(&self, drawer: DrawerId) -> InvitesLoad {
+        self.invites
+            .get(&drawer)
+            .cloned()
+            .unwrap_or(InvitesLoad::Loading)
+    }
+
+    /// The draft of what is open, if it has one.
+    pub fn open_draft(&self) -> Option<(DraftId, &Draft)> {
+        let id = match &self.opened {
+            Opened::At(Destination::NewNote { draft, .. }) => DraftId::New(*draft),
+            Opened::At(Destination::Datum {
+                doc,
+                key,
+                pin: None,
+                ..
+            }) => DraftId::Note(doc.clone(), key.clone()),
+            _ => return None,
+        };
+        let draft = self.drafts.get(&id)?;
+        Some((id, draft))
+    }
+
+    fn apply(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        match event {
+            Event::Shown(opened) => self.show(opened, effects),
+            Event::Left => {
+                self.on_screen = false;
+                self.page = None;
+                self.opened = Opened::Nothing;
+                self.drawers = Load::Loading;
+                self.members = None;
+                self.invites.clear();
+                self.watched_invites.clear();
+                if self.visit.take().is_some() {
+                    effects.push(Effect::Leave);
+                }
+            }
+            Event::ShowContext => {
+                self.context_tab = ContextTab::Details;
+                effects.push(Effect::ShowContext);
+            }
+            Event::ShowPeople => {
+                self.context_tab = ContextTab::People;
+                self.people.error = None;
+                effects.push(Effect::ShowContext);
+            }
+            Event::SelectContextTab(tab) => {
+                self.context_tab = tab;
+            }
+            Event::Refresh => self.refresh(effects),
+            Event::DrawersListed { generation, result } => {
+                if generation == self.listing {
+                    self.drawers = Load::of(result.map(|mut drawers| {
+                        // The node lists them by id. The one every reader has comes first, so where
+                        // it stands does not depend on what another drawer's id came out as.
+                        drawers.sort_by_key(|view| !view.realm_default);
+                        drawers.into()
+                    }));
+                    self.sync_invite_watches(effects);
+                }
+            }
+            Event::Board { generation, board } => self.follow_board(generation, board, effects),
+            Event::VisitEnded { generation, error } => self.end_visit(generation, error, effects),
+            Event::Read { generation, result } => self.take_read(generation, result, effects),
+            Event::Select(selection) => {
+                self.selection = selection;
+                // The board follows its notes; the listing is only as new as the last time it was
+                // asked for.
+                if selection == Selection::Documents {
+                    self.list_drawers(effects);
+                }
+            }
+            Event::Arrange(layout) => self.layout = layout,
+            Event::CreateDrawer => {
+                if !self.creating_drawer {
+                    self.creating_drawer = true;
+                    self.drawer_problem = None;
+                    effects.push(Effect::CreateDrawer);
+                }
+            }
+            Event::DrawerCreated(result) => {
+                self.creating_drawer = false;
+                match result {
+                    Ok(drawer) => {
+                        self.list_drawers(effects);
+                        effects.push(Effect::Show(Destination::Drawer(drawer)));
+                    }
+                    Err(error) => self.drawer_problem = Some(error),
+                }
+            }
+            Event::Edit => self.edit(),
+            Event::Typed(id, text) => {
+                if let Some(draft) = self.drafts.get_mut(&id) {
+                    draft.text = text;
+                }
+            }
+            Event::Save(id) => self.save(id, effects),
+            Event::DocumentMade(id, doc) => {
+                if let Some(draft) = self.drafts.get_mut(&id) {
+                    draft.doc = Some(doc);
+                }
+            }
+            Event::Saved(id, result) => self.saved(id, result, effects),
+            Event::Replace(id) => {
+                let found = self.read_note();
+                if let (Some(draft), Some((value, version))) = (self.drafts.get_mut(&id), found) {
+                    draft.base = version;
+                    draft.over = Some(value);
+                    self.save(id, effects);
+                }
+            }
+            Event::Discard(id) => {
+                self.drafts.remove(&id);
+            }
+            event @ (Event::MembersUpdated { .. }
+            | Event::InvitesUpdated { .. }
+            | Event::PeopleBack
+            | Event::PeopleOpenInvites
+            | Event::PeopleOpenBid { .. }
+            | Event::PeopleOpenMember(_)
+            | Event::SetInviteRole(_)
+            | Event::SetInviteNote(_)
+            | Event::CreateInvite { .. }
+            | Event::InviteCreated(_)
+            | Event::CopyInviteLink
+            | Event::ManageInvite { .. }
+            | Event::InviteManaged(_)
+            | Event::RemoveMember { .. }
+            | Event::MemberRemoved(_)
+            | Event::DismissDrawer(_)
+            | Event::DrawerDismissed(_, _)) => self.apply_people(event, effects),
+            event @ (Event::OpenJoinSheet
+            | Event::OpenInitialInvite(_)
+            | Event::JoinLinkTyped(_)
+            | Event::JoinNameTyped(_)
+            | Event::PreviewInvite
+            | Event::InviteOpened { .. }
+            | Event::SubmitJoinBid
+            | Event::JoinBidSubmitted(_)
+            | Event::ResetJoin
+            | Event::OpenRequestsSheet) => self.apply_join(event, effects),
+        }
+    }
+
+    fn apply_people(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        match event {
+            Event::MembersUpdated { drawer, result } => {
+                let matches_open = self
+                    .opened_drawer()
+                    .is_some_and(|open| open.drawer == drawer)
+                    || self
+                        .visit
+                        .as_ref()
+                        .is_some_and(|visit| visit.drawer.drawer == drawer);
+                if matches_open {
+                    self.members = Some((drawer, Load::of(result.map(Rc::from))));
+                }
+            }
+            Event::InvitesUpdated { drawer, result } => {
+                let load = match result {
+                    Ok(invites) => InvitesLoad::Ready(invites.into()),
+                    Err(BrowseError::Denied) => InvitesLoad::NotManager,
+                    Err(error) => InvitesLoad::Failed(error),
+                };
+                self.invites.insert(drawer, load);
+            }
+            Event::PeopleBack => {
+                self.people.view = PeopleView::Overview;
+                self.people.error = None;
+            }
+            Event::PeopleOpenInvites => {
+                self.people.view = PeopleView::ManageInvites;
+                self.people.error = None;
+                self.people.copied_invite = false;
+            }
+            Event::PeopleOpenBid {
+                invite_drawer,
+                invite_realm,
+            } => {
+                self.people.view = PeopleView::BidDetail {
+                    invite_drawer,
+                    invite_realm,
+                };
+                self.people.error = None;
+            }
+            Event::PeopleOpenMember(proxy) => {
+                self.people.view = PeopleView::MemberDetail { proxy };
+                self.people.error = None;
+            }
+            Event::SetInviteRole(role) => self.people.grant_role = role,
+            Event::SetInviteNote(note) => self.people.invite_note = note,
+            Event::CreateInvite { drawer, title } => {
+                if !self.people.creating_invite {
+                    self.people.creating_invite = true;
+                    self.people.error = None;
+                    self.people.copied_invite = false;
+                    let summary = non_empty(&self.people.invite_note);
+                    effects.push(Effect::IssueInvite {
+                        drawer,
+                        grant_role: self.people.grant_role,
+                        title,
+                        summary,
+                    });
+                }
+            }
+            Event::InviteCreated(result) => {
+                self.people.creating_invite = false;
+                match result {
+                    Ok(issued) => {
+                        self.people.created_invite = Some(issued);
+                        self.people.invite_note.clear();
+                        self.people.copied_invite = false;
+                    }
+                    Err(error) => self.people.error = Some(error),
+                }
+            }
+            Event::CopyInviteLink => {
+                if let Some(issued) = &self.people.created_invite {
+                    let text = issued
+                        .invite_url
+                        .clone()
+                        .unwrap_or_else(|| issued.invite_link.clone());
+                    self.people.copied_invite = true;
+                    effects.push(Effect::CopyText(text));
+                }
+            }
+            Event::ManageInvite { drawer, action } => {
+                if !self.people.busy {
+                    self.people.busy = true;
+                    self.people.error = None;
+                    effects.push(Effect::ManageInvite { drawer, action });
+                }
+            }
+            Event::InviteManaged(result) => {
+                self.people.busy = false;
+                match result {
+                    Ok(()) => {
+                        if matches!(self.people.view, PeopleView::BidDetail { .. }) {
+                            self.people.view = PeopleView::Overview;
+                        }
+                    }
+                    Err(error) => self.people.error = Some(error),
+                }
+            }
+            Event::RemoveMember {
+                drawer,
+                who,
+                standing,
+            } => {
+                if !self.people.busy {
+                    self.people.busy = true;
+                    self.people.error = None;
+                    effects.push(Effect::RemoveMember {
+                        drawer,
+                        who,
+                        standing,
+                    });
+                }
+            }
+            Event::MemberRemoved(result) => {
+                self.people.busy = false;
+                match result {
+                    Ok(()) => {
+                        if matches!(self.people.view, PeopleView::MemberDetail { .. }) {
+                            self.people.view = PeopleView::Overview;
+                        }
+                    }
+                    Err(error) => self.people.error = Some(error),
+                }
+            }
+            Event::DismissDrawer(drawer) => {
+                if self.dismissing.is_none() {
+                    self.dismissing = Some(drawer);
+                    self.dismiss_error = None;
+                    effects.push(Effect::DismissDrawer(drawer));
+                }
+            }
+            Event::DrawerDismissed(drawer, result) => {
+                if self.dismissing == Some(drawer) {
+                    self.dismissing = None;
+                }
+                match result {
+                    Ok(()) => {
+                        self.dismiss_error = None;
+                        self.invites.remove(&drawer);
+                        if self
+                            .opened_drawer()
+                            .is_some_and(|open| open.drawer == drawer)
+                        {
+                            effects.push(Effect::ShowList);
+                        }
+                    }
+                    Err(error) => self.dismiss_error = Some(error),
+                }
+            }
+            _ => unreachable!("non-people event routed to apply_people"),
+        }
+    }
+
+    fn apply_join(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        match event {
+            Event::OpenJoinSheet => {
+                self.join.error = None;
+                effects.push(Effect::ShowJoin);
+            }
+            Event::OpenInitialInvite(link) => {
+                let generation = self.generation();
+                self.join_generation = generation;
+                self.join = JoinDraft {
+                    link: link.clone(),
+                    opening: true,
+                    ..JoinDraft::default()
+                };
+                effects.push(Effect::ShowJoin);
+                effects.push(Effect::OpenInvite { generation, link });
+            }
+            Event::JoinLinkTyped(link) => {
+                self.join.link = link;
+                self.join.preview = None;
+                self.join.submitted = None;
+                self.join.error = None;
+            }
+            Event::JoinNameTyped(name) => self.join.display_name = name,
+            Event::PreviewInvite => {
+                let link = self.join.link.trim().to_owned();
+                if !link.is_empty() && !self.join.opening {
+                    let generation = self.generation();
+                    self.join_generation = generation;
+                    self.join.opening = true;
+                    self.join.preview = None;
+                    self.join.submitted = None;
+                    self.join.error = None;
+                    effects.push(Effect::OpenInvite { generation, link });
+                }
+            }
+            Event::InviteOpened { generation, result } => {
+                if generation == self.join_generation {
+                    self.join.opening = false;
+                    self.join.preview = Some(result);
+                }
+            }
+            Event::SubmitJoinBid => {
+                let link = self.join.link.trim().to_owned();
+                if !link.is_empty() && !self.join.submitting && self.join.submitted.is_none() {
+                    self.join.submitting = true;
+                    self.join.error = None;
+                    let display_name = non_empty(&self.join.display_name);
+                    effects.push(Effect::SubmitInviteBid { link, display_name });
+                }
+            }
+            Event::JoinBidSubmitted(result) => {
+                self.join.submitting = false;
+                match result {
+                    Ok(submitted) => {
+                        self.join.submitted = Some(submitted);
+                        // Clear the raw invite bearer secret once the bid is sent.
+                        self.join.link.clear();
+                    }
+                    Err(error) => self.join.error = Some(error),
+                }
+            }
+            Event::ResetJoin => {
+                self.join_generation = self.generation();
+                self.join = JoinDraft::default();
+            }
+            Event::OpenRequestsSheet => {
+                effects.push(Effect::ShowRequests);
+            }
+            _ => unreachable!("non-join event routed to apply_join"),
+        }
+    }
+
+    fn opened_drawer(&self) -> Option<&DrawerRef> {
+        match &self.opened {
+            Opened::At(at) => Some(at.drawer()),
+            Opened::Nothing | Opened::Unknown => None,
+        }
+    }
+
+    fn sync_invite_watches(&mut self, effects: &mut Vec<Effect>) {
+        let Some(drawers) = self.drawers.ready() else {
+            return;
+        };
+        let open = self.opened_drawer().map(|drawer| drawer.drawer);
+        let mut next: Vec<DrawerRef> = drawers
+            .iter()
+            .filter(|view| {
+                !matches!(view.standing, Standing::Lapsed)
+                    && (matches!(view.standing, Standing::Owner)
+                        || open.is_some_and(|id| id == view.drawer.drawer))
+            })
+            .map(|view| view.drawer.clone())
+            .collect();
+        next.sort_by_key(|drawer| drawer.drawer);
+        next.dedup_by_key(|drawer| drawer.drawer);
+        if next != self.watched_invites {
+            self.invites
+                .retain(|id, _| next.iter().any(|drawer| drawer.drawer == *id));
+            self.watched_invites = next.clone();
+            effects.push(Effect::WatchInvites(next));
+        }
+    }
+
+    fn generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    fn list_drawers(&mut self, effects: &mut Vec<Effect>) {
+        self.listing = self.generation();
+        effects.push(Effect::ListDrawers {
+            generation: self.listing,
+        });
+    }
+
+    fn show(&mut self, opened: Opened, effects: &mut Vec<Effect>) {
+        // Every view says what is open, so only the first to say it does anything.
+        if self.on_screen && self.opened == opened {
+            return;
+        }
+        self.on_screen = true;
+        self.opened = opened;
+        let Opened::At(at) = self.opened.clone() else {
+            self.page = None;
+            self.members = None;
+            self.people.drawer = None;
+            self.people.view = PeopleView::Overview;
+            self.people.created_invite = None;
+            self.people.copied_invite = false;
+            self.people.error = None;
+            if self.visit.take().is_some() {
+                effects.push(Effect::Leave);
+            }
+            self.list_drawers(effects);
+            self.sync_invite_watches(effects);
+            return;
+        };
+        if self.people.drawer != Some(at.drawer().drawer) {
+            let grant_role = self.people.grant_role;
+            self.people = PeopleUi {
+                drawer: Some(at.drawer().drawer),
+                grant_role,
+                ..PeopleUi::default()
+            };
+            self.members = Some((at.drawer().drawer, Load::Loading));
+        }
+        // A place in the drawer that is open goes on using it, so stepping between a drawer and its
+        // notes does not start the drawer again.
+        let stays = self.visit.as_ref().is_some_and(|visit| {
+            visit.drawer == *at.drawer() && !matches!(visit.board, Load::Failed(_))
+        });
+        if !stays {
+            self.visit(at.drawer().clone(), effects);
+        }
+        self.sync_invite_watches(effects);
+        self.page = None;
+        // The list the drawer was picked from is as new as this step. The documents it lists are
+        // shown only on this page, and may have changed while another was open.
+        let lists_documents =
+            matches!(at, Destination::Drawer(_)) && self.selection == Selection::Documents;
+        if lists_documents || self.drawers.ready().is_none() {
+            self.list_drawers(effects);
+        }
+        match &at {
+            Destination::Drawer(_) => {}
+            Destination::Document { .. } | Destination::Datum { .. } => self.read(at, effects),
+            Destination::NewNote { drawer, draft } => {
+                self.drafts
+                    .entry(DraftId::New(*draft))
+                    .or_insert_with(|| Draft {
+                        drawer: drawer.clone(),
+                        text: String::new(),
+                        doc: None,
+                        key: main_note(),
+                        base: DatumVersion::default(),
+                        over: None,
+                        saving: false,
+                        problem: None,
+                    });
+            }
+        }
+    }
+
+    fn visit(&mut self, drawer: DrawerRef, effects: &mut Vec<Effect>) {
+        let generation = self.generation();
+        self.visit = Some(OpenDrawer {
+            generation,
+            drawer: drawer.clone(),
+            board: Load::Loading,
+        });
+        effects.push(Effect::Visit { generation, drawer });
+    }
+
+    fn read(&mut self, at: Destination, effects: &mut Vec<Effect>) {
+        let generation = self.generation();
+        // Reading the same place again keeps what is shown until the answer replaces it.
+        let content = match self.page.take() {
+            Some(Page {
+                at: shown,
+                content: content @ Load::Ready(_),
+                ..
+            }) if shown == at => content,
+            _ => Load::Loading,
+        };
+        self.page = Some(Page {
+            generation,
+            at: at.clone(),
+            content,
+            reading: true,
+            overtaken: false,
+        });
+        effects.push(Effect::Read { generation, at });
+    }
+
+    fn reread(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(at) = self.page.as_ref().map(|page| page.at.clone()) {
+            self.read(at, effects);
+        }
+    }
+
+    fn refresh(&mut self, effects: &mut Vec<Effect>) {
+        self.list_drawers(effects);
+        let failed = self
+            .visit
+            .as_ref()
+            .filter(|visit| matches!(visit.board, Load::Failed(_)))
+            .map(|visit| visit.drawer.clone());
+        if let Some(drawer) = failed {
+            self.visit(drawer, effects);
+        }
+        self.reread(effects);
+    }
+
+    fn follow_board(&mut self, generation: u64, board: Board, effects: &mut Vec<Effect>) {
+        let Some(visit) = self
+            .visit
+            .as_mut()
+            .filter(|visit| visit.generation == generation)
+        else {
+            return;
+        };
+        let rows = Rc::clone(&board.rows);
+        visit.board = Load::Ready(board);
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.reading {
+            page.overtaken = true;
+        } else if page.behind(&rows) {
+            self.reread(effects);
+        }
+    }
+
+    fn end_visit(&mut self, generation: u64, error: BrowseError, effects: &mut Vec<Effect>) {
+        let Some(visit) = self
+            .visit
+            .as_mut()
+            .filter(|visit| visit.generation == generation)
+        else {
+            return;
+        };
+        // What was read through a drawer goes with the reach into it. A draft is the reader's own
+        // and stays.
+        if matches!(
+            error,
+            BrowseError::Denied | BrowseError::Lapsed | BrowseError::UnknownDrawer
+        ) {
+            if let Some(page) = &mut self.page {
+                page.content = Load::Failed(error.clone());
+                self.generation += 1;
+                page.generation = self.generation;
+                page.reading = false;
+            }
+        }
+        visit.board = Load::Failed(error);
+        self.list_drawers(effects);
+    }
+
+    fn take_read(
+        &mut self,
+        generation: u64,
+        result: Result<Rc<DocumentRead>, BrowseError>,
+        effects: &mut Vec<Effect>,
+    ) {
+        let rows = self
+            .visit
+            .as_ref()
+            .and_then(|visit| visit.board.ready())
+            .map(|board| Rc::clone(&board.rows));
+        let Some(page) = self
+            .page
+            .as_mut()
+            .filter(|page| page.generation == generation)
+        else {
+            return;
+        };
+        page.content = Load::of(result);
+        page.reading = false;
+        let overtaken = std::mem::take(&mut page.overtaken);
+        // Only a board that moved during the read asks for another, so an index that disagrees with
+        // the document cannot keep this going.
+        if overtaken && rows.is_some_and(|rows| page.behind(&rows)) {
+            self.reread(effects);
+        }
+    }
+
+    /// The note that is open as it was last read, and its version.
+    fn read_note(&self) -> Option<(Value, DatumVersion)> {
+        let page = self.page.as_ref()?;
+        if !matches!(page.at, Destination::Datum { pin: None, .. }) {
+            return None;
+        }
+        match page.content.ready()?.value.as_ref()? {
+            DatumRead::Accepted { value, version, .. } if note_text(value).is_some() => {
+                Some((value.clone(), version.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn edit(&mut self) {
+        let Some((value, base)) = self.read_note() else {
+            return;
+        };
+        let Some(Page {
+            at: Destination::Datum {
+                drawer, doc, key, ..
+            },
+            ..
+        }) = &self.page
+        else {
+            return;
+        };
+        self.drafts
+            .entry(DraftId::Note(doc.clone(), key.clone()))
+            .or_insert_with(|| Draft {
+                drawer: drawer.clone(),
+                text: note_text(&value).expect("only a note is edited"),
+                doc: Some(doc.clone()),
+                key: key.clone(),
+                base,
+                over: Some(value),
+                saving: false,
+                problem: None,
+            });
+    }
+
+    fn save(&mut self, id: DraftId, effects: &mut Vec<Effect>) {
+        let Some(draft) = self.drafts.get_mut(&id).filter(|draft| !draft.saving) else {
+            return;
+        };
+        draft.saving = true;
+        draft.problem = None;
+        effects.push(Effect::Save {
+            draft: id,
+            drawer: draft.drawer.clone(),
+            doc: draft.doc.clone(),
+            key: draft.key.clone(),
+            value: note_value(&draft.text, draft.over.as_ref()),
+            base: draft.base.clone(),
+        });
+    }
+
+    fn saved(&mut self, id: DraftId, result: Result<(), BrowseError>, effects: &mut Vec<Effect>) {
+        let Some(mut draft) = self.drafts.remove(&id) else {
+            return;
+        };
+        draft.saving = false;
+        // A new note that was written, or that someone else wrote first, is a note like any other
+        // from here on: its page becomes the note's.
+        let settles = match (&id, &draft.doc) {
+            (DraftId::New(number), Some(doc))
+                if matches!(result, Ok(()) | Err(BrowseError::Conflict)) =>
+            {
+                Some((
+                    Destination::NewNote {
+                        drawer: draft.drawer.clone(),
+                        draft: *number,
+                    },
+                    Destination::Datum {
+                        drawer: draft.drawer.clone(),
+                        doc: doc.clone(),
+                        key: draft.key.clone(),
+                        pin: None,
+                    },
+                    DraftId::Note(doc.clone(), draft.key.clone()),
+                ))
+            }
+            _ => None,
+        };
+        let conflict = result == Err(BrowseError::Conflict);
+        let id = settles
+            .as_ref()
+            .map_or(id, |(_, _, settled)| settled.clone());
+        if let Err(error) = result {
+            draft.problem = Some(error);
+            self.drafts.insert(id.clone(), draft);
+        }
+        if let Some((from, to, _)) = settles {
+            effects.push(Effect::Settle {
+                from: from.clone(),
+                to: to.clone(),
+            });
+            if self.opened == Opened::At(from) {
+                self.show(Opened::At(to), effects);
+            }
+            return;
+        }
+        let open = match (&self.page, &id) {
+            (
+                Some(Page {
+                    at: Destination::Datum { doc, key, .. },
+                    ..
+                }),
+                DraftId::Note(saved, slot),
+            ) => doc == saved && key == slot,
+            _ => false,
+        };
+        if open && (conflict || !self.drafts.contains_key(&id)) {
+            self.reread(effects);
+        }
+    }
+}
+
+impl Page {
+    /// Whether the drawer's board names a version of what is shown that is newer than what was
+    /// read. A page at pinned heads shows those heads and is never behind.
+    fn behind(&self, rows: &[NoteRow]) -> bool {
+        let doc = match &self.at {
+            Destination::Document { doc, .. } | Destination::Datum { doc, pin: None, .. } => doc,
+            _ => return false,
+        };
+        let mut rows = rows.iter().filter(|row| row.doc == *doc);
+        match &self.content {
+            Load::Ready(read) => rows.any(|row| {
+                read.datums
+                    .get(&row.key)
+                    .is_none_or(|version| version.clock < row.version.clock)
+            }),
+            Load::Failed(BrowseError::NotHere) => rows.next().is_some(),
+            Load::Loading | Load::Failed(_) => false,
+        }
+    }
+
+    /// The heads this page was read at.
+    pub fn heads(&self) -> Option<&[ChangeHash]> {
+        self.content.ready().map(|read| read.heads.as_slice())
+    }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}

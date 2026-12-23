@@ -19,6 +19,8 @@ test-support = ["big_cartridges_core/test-support"]
 keyhive_sqlite.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
+# Requester and host consume the datum-set replay boundary and live revision batches.
+big_sync_core.workspace = true
 big_automata.workspace = true
 big_automata_rpc_core.workspace = true
 big_automata_sqlite.workspace = true
@@ -78,8 +80,6 @@ iroh-blobs.workspace = true
 #
 # internal
 big_cartridges_core = { workspace = true, features = ["test-support"] }
-# The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
-big_sync_core.workspace = true
 tracing-subscriber.workspace = true
 
 #

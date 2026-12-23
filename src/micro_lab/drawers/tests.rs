@@ -16,7 +16,6 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service;
 use big_cabinet_core::drawer::service::DrawersError;
-use big_cabinet_core::drawer::views::AddDoc;
 use clay_mdk::method_core::ContextError;
 use clay_mdk::method_core::HttpMethod;
 use clay_mdk::method_core::Method;
@@ -177,14 +176,18 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
         keys: [].into(),
     };
 
+    let command = CommandId::try_from("lab-1".to_owned()).unwrap();
     assert_eq!(
-        bound::<service::PutDoc>(wire::PutDoc { drawer: drawer(1) }),
-        service::PutDoc {
+        bound::<doc::CreateDoc>(wire::CreateDoc {
+            command: command.clone(),
+            placement: format!("owned {}", doc(1)),
+            datums: [(note_key(), note.clone())].into(),
+        }),
+        doc::CreateDoc {
             capability: CAPABILITY,
-            request: AddDoc {
-                drawer: drawer(1),
-                doc: None
-            },
+            command,
+            placement: format!("owned {}", doc(1)),
+            datums: [(note_key(), note.clone())].into(),
         }
     );
     let change = MemberChange::RemoveMember {
@@ -199,6 +202,13 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
             capability: CAPABILITY,
             drawer: drawer(1),
             change,
+        }
+    );
+    assert_eq!(
+        bound::<service::ListMembers>(wire::ListMembers { drawer: drawer(1) }),
+        service::ListMembers {
+            capability: Some(CAPABILITY),
+            drawer: drawer(1),
         }
     );
     assert_eq!(
@@ -259,8 +269,9 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
     );
 
     for (form, original) in [
-        (wire::PutDoc::XRPC, service::PutDoc::XRPC),
+        (wire::CreateDoc::XRPC, doc::CreateDoc::XRPC),
         (wire::ChangeMembers::XRPC, service::ChangeMembers::XRPC),
+        (wire::ListMembers::XRPC, service::ListMembers::XRPC),
         (wire::DismissDrawer::XRPC, service::DismissDrawer::XRPC),
         (wire::WriteDatums::XRPC, doc::WriteDatums::XRPC),
         (wire::ReadDatums::XRPC, doc::ReadDatums::XRPC),
@@ -375,7 +386,7 @@ fn loading_empty_and_listed_drawers_are_told_apart() {
 
     let mut own = listed(2, Standing::Owner);
     own.realm_default = true;
-    let lapsed = listed(3, Standing::Lapsed { at: 9 });
+    let lapsed = listed(3, Standing::Lapsed);
     step(&mut state, Event::Refresh);
     step(
         &mut state,
@@ -813,7 +824,7 @@ fn a_note_reads_as_text_or_says_why_it_cannot() {
 fn a_lapsed_drawer_keeps_its_notes_read_only() {
     let (mut state, _) = with_note(EDITOR, "kept");
     step(&mut state, Event::Refresh);
-    let lapsed = Ok(vec![listed(1, Standing::Lapsed { at: 9 })]);
+    let lapsed = Ok(vec![listed(1, Standing::Lapsed)]);
     step(&mut state, Event::Listed(lapsed));
     let page = html(state.clone());
     assert!(page.contains("Access ended"), "{page}");
@@ -859,7 +870,7 @@ fn the_panel_survives_any_order_of_events() {
     let drawers = vec![
         listed(1, Standing::Owner),
         listed(2, EDITOR),
-        listed(3, Standing::Lapsed { at: 9 }),
+        listed(3, Standing::Lapsed),
     ];
     step(&mut listing, Event::Listed(Ok(drawers)));
     step(&mut listing, Event::JoinLink("invite-link".into()));

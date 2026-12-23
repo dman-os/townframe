@@ -381,7 +381,8 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
         let closure = keyline_sqlite::SqliteKeyline::<
             keyhive_core::content::heads::ContentHeads<crate::keyhive_driver::Ref>,
             Database,
-        >::closure_in(&tx, group.into())
+        >::new(world.db.clone())
+        .verified_closure_in(&tx, group.into())
         .await
         .unwrap();
         <Database as sqlite_rs::SqliteDb>::end_read(tx)
@@ -390,13 +391,10 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
         let named: Vec<bool> = closure
             .into_iter()
             .filter_map(|certificate| match certificate {
-                keyline::certificate::Certificate::Revocation(signed) => {
-                    let revocation: keyline::revocation::Revocation<
-                        keyhive_core::content::heads::ContentHeads<crate::keyhive_driver::Ref>,
-                    > = signed.encoded().decode().unwrap();
-                    Some(revocation.retain.contains_key(&Identifier::from(doc)))
+                keyline::certificate::VerifiedCertificate::Revocation(signed) => {
+                    Some(signed.payload().retain.contains_key(&Identifier::from(doc)))
                 }
-                keyline::certificate::Certificate::Delegation(_) => None,
+                keyline::certificate::VerifiedCertificate::Delegation(_) => None,
             })
             .collect();
         assert_eq!(

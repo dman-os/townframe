@@ -28,8 +28,10 @@ async fn desktop_runtime_installs_the_counter_section_from_its_package_manifest(
             "did:example:clay-local/dayframe.sample",
             "did:example:clay-local/dayframe.lifecycle",
             "did:example:clay-local/dayframe.counter",
+            "did:example:clay-local/dayframe.intxt",
             "did:example:clay-local/dayframe.lab",
             "did:example:clay-local/dayframe.layout",
+            "did:example:clay-local/dayframe.slides",
             "did:example:clay-local/dayframe.theme-lab"
         ]
     );

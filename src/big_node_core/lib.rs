@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod anchoring;
 mod blob_boot;
 pub mod core_cartridge;
 #[cfg(any(test, feature = "test-support"))]
@@ -8,11 +9,7 @@ mod hive;
 mod info;
 mod invite_net;
 pub mod peers;
-mod realm_dials;
 mod realm_serving;
-
-/// The generator's name for the sqlite facade, so `sqlite/gen.rs` compiles unchanged here.
-pub(crate) use sqlite_rs as sqlite_rs_alias;
 
 use big_blobs::BlobService;
 use big_cabinet::Authority;
@@ -49,11 +46,20 @@ use big_nodule::Nodules;
 use big_nodule::NodulesConfig;
 use big_nodule_exec::executor::NoduleExecutor;
 use futures::FutureExt;
+pub use info::AnchorshipEntry;
+pub use info::Anchorships;
+pub use info::GET_ANCHORSHIP;
 pub use info::GET_NODE_INFO;
+pub use info::GetAnchorship;
+pub use info::GetAnchorshipOutput;
 pub use info::GetNodeInfo;
+pub use info::LIST_ANCHORSHIPS;
+pub use info::ListAnchorships;
 pub use info::NodeInfo;
 pub use info::NodeInfoError;
+pub use info::REQUEST_ANCHORING;
 pub use info::RealmInfo;
+pub use info::RequestAnchoringCall;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
@@ -257,8 +263,6 @@ pub struct CoreNode {
     /// [`node_id`] of the config's identity seed.
     pub node_id: String,
     pub hive: Arc<big_cabinet::hive::Hive>,
-    /// The node's own database: authority, blobs, cabinet, indexes, cartridges and nodules.
-    pub sql: Database,
     /// Which individual of `hive` acts on a document.
     pub acting: big_cabinet::hive::Acting,
     pub authority: Authority,
@@ -465,9 +469,6 @@ impl CoreNode {
             );
             let node_id = node_id(&config.identity_seed);
             let core_component = Arc::clone(&config.core_component);
-            // Kept on the node so an attachment that outlives boot (the peers service's recorded
-            // realm dials) can hold the same database the services were opened over.
-            let sql = config.sql.clone();
             tracing::debug!("boot: authority");
             let authority = boot_authority(&config, &node_id, &mut stop).await?;
             tracing::debug!("boot: actors");
@@ -517,7 +518,6 @@ impl CoreNode {
                 hive: cabinet.hive,
                 acting: cabinet.acting,
                 default_drawer,
-                sql,
                 authority,
                 docs_actor: actors.docs,
                 docs_namespace: actors.docs_ns,
@@ -1085,8 +1085,8 @@ async fn attach_peers(
     let (peers, peers_stop) = peers::boot(
         peers::Node {
             hive: &node.hive,
+            drawers: &node.drawers.drawers,
             serving,
-            sql: &node.sql,
             realms,
             blobs: &node.blobs,
             blob_workers: &node.blob_workers,

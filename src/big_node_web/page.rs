@@ -23,6 +23,7 @@ use big_cabinet_core::DatumPin;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::At;
@@ -45,15 +46,15 @@ use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
+use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::views::MemberLevel;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::reference::Location;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
@@ -93,6 +94,7 @@ use big_node_core::GetNodeInfo;
 use big_node_core::NodeInfo;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NodulesProtocol;
+use daytxt_views::Note;
 use method_core::ByteBody;
 use method_core::Method;
 use serde_json::Value;
@@ -100,16 +102,17 @@ use serde_json::json;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_client_core_rs::xrpc::HttpTransport as _;
+use service_client_core_rs::xrpc::Xrpc;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::encode_request;
 use service_client_core_rs::xrpc::write_context_headers;
+use service_core_rs::Body;
+use service_core_rs::Envelope;
 use service_core_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
-
-use crate::node::NOTE;
 
 const TEST_AUTHORITY: &str = "org.example.test";
 const TEST_ECHO: &str = "org.example.test.echo";
@@ -291,7 +294,7 @@ impl PortClients {
                 ..DocScope::default()
             })
             .await?;
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         let created = self
             .docs
             .call(
@@ -302,7 +305,7 @@ impl PortClients {
                     placement,
                     datums: BTreeMap::from([(
                         key.clone(),
-                        json!({"$type": NOTE, "value": "written by the page"}),
+                        json!({"$type": Note::ID, "value": "written by the page"}),
                     )]),
                 },
             )
@@ -362,32 +365,21 @@ impl PortClients {
             .await
             .map_err(failure)?
             .capability_id;
-        let mut put_request = encode_request(
-            <PutBlob as Method>::XRPC,
-            &RequestContext::root(),
-            &HttpMetadata::default(),
-            &PutBlob {
-                capability: put_cap,
-            },
-        )
-        .map_err(failure)?;
-        put_request.headers.insert(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("application/octet-stream"),
-        );
-        put_request.body = XrpcBody::Bytes(ByteBody::from_bytes(test_guest.to_vec()));
-        let put_response = self.transport.send(put_request).await.map_err(failure)?;
-        let XrpcBody::Json(put_body) = put_response.body else {
-            return Err(failure("blobs.put answered with a byte body"));
-        };
-        if !put_response.status.is_success() {
-            return Err(failure(format!(
-                "blobs.put answered {}: {}",
-                put_response.status,
-                String::from_utf8_lossy(&put_body)
-            )));
-        }
-        let uploaded: BlobInfo = serde_json::from_slice(&put_body).map_err(failure)?;
+        // A byte-input call has no request without its stream, so it travels as the envelope
+        // that carries one through the generic HTTP adapter; the `Transport` wrapper refuses it.
+        let uploaded: BlobInfo = service_client_core_rs::Client::new(Xrpc(self.transport.clone()))
+            .call_with_metadata(
+                Envelope::new(
+                    RequestContext::root(),
+                    PutBlob {
+                        capability: put_cap,
+                    },
+                )
+                .with_body(Body::Bytes(ByteBody::from_bytes(test_guest.to_vec()))),
+            )
+            .await
+            .map_err(failure)?
+            .output;
         if uploaded.length_octets != test_guest.len() as u64 {
             return Err(failure(format!(
                 "uploaded blob length {} != {}",
@@ -1154,15 +1146,32 @@ pub async fn guest_port_scenario(
     let authorized = guest
         .0
         .xrpc_status(
-            encode_request(
-                <ImportFile as Method>::XRPC,
-                &RequestContext::root(),
-                &Authorization::identity(dispatch_capability).metadata(),
-                &ImportFile {
-                    capability: blobs_capability,
+            // The typed encoder refuses a descriptor-input call over HTTP, so the probe writes
+            // the request itself: the guest port must refuse it before anything reads its body.
+            XrpcRequest {
+                method: http::Method::POST,
+                path: format!("xrpc/{}", <ImportFile as Method>::XRPC.nsid),
+                headers: {
+                    let mut headers = http::HeaderMap::new();
+                    write_context_headers(
+                        &mut headers,
+                        &RequestContext::root(),
+                        &Authorization::identity(dispatch_capability).metadata(),
+                    )
+                    .map_err(failure)?;
+                    headers.insert(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static("application/json"),
+                    );
+                    headers
                 },
-            )
-            .map_err(failure)?,
+                body: XrpcBody::json(
+                    serde_json::to_vec(&ImportFile {
+                        capability: blobs_capability,
+                    })
+                    .map_err(failure)?,
+                ),
+            },
         )
         .await?;
     Ok(json!({
@@ -1186,6 +1195,8 @@ impl PageClient {
             .call(
                 RequestContext::root(),
                 CreateDrawer {
+                    command: CommandId::try_from(big_cabinet_core::dmeta::Uuid7::new().to_string())
+                        .map_err(failure)?,
                     capability: None,
                     accepts: None,
                 },
@@ -1195,37 +1206,21 @@ impl PageClient {
         serde_json::to_string(&reference).map_err(failure)
     }
 
-    pub async fn issue_drawer_invite(
-        &self,
-        drawer_ref_json: &str,
-        title: &str,
-    ) -> Result<String, JsError> {
-        let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
+    /// Issues an invite from an [`IssueInvite`] request, answering the issued references and link.
+    /// The drawer service runs over the page port, so the page never receives a proxy proof or a
+    /// manager's custody record to pass to a peer.
+    pub async fn issue_invite(&self, request: &str) -> Result<String, JsError> {
+        let request: IssueInvite = serde_json::from_str(request).map_err(failure)?;
         let issued = self
             .0
             .drawers
-            .call(
-                RequestContext::root(),
-                IssueInvite {
-                    capability: None,
-                    drawer,
-                    grant_role: KnownInviteGrantRole::MemberEdit,
-                    notice: InviteNotice {
-                        tier: KnownInviteNoticeTier::Detailed.into(),
-                        title: Some(title.to_owned()),
-                        summary: None,
-                        extra: Default::default(),
-                    },
-                    expires_at: None,
-                    base_url: None,
-                },
-            )
+            .call(RequestContext::root(), request)
             .await
             .map_err(failure)?;
         serde_json::to_string(&issued).map_err(failure)
     }
 
-    pub async fn open_invite(&self, invite_link: &str) -> Result<String, JsError> {
+    pub async fn open_invite(&self, invite_link: String) -> Result<String, JsError> {
         let opened = self
             .0
             .drawers
@@ -1233,7 +1228,7 @@ impl PageClient {
                 RequestContext::root(),
                 OpenInvite {
                     capability: None,
-                    invite_link: invite_link.to_owned(),
+                    invite_link,
                 },
             )
             .await
@@ -1243,8 +1238,8 @@ impl PageClient {
 
     pub async fn submit_invite_bid(
         &self,
-        invite_link: &str,
-        display_name: &str,
+        invite_link: String,
+        display_name: String,
     ) -> Result<String, JsError> {
         let submitted = self
             .0
@@ -1253,15 +1248,103 @@ impl PageClient {
                 RequestContext::root(),
                 SubmitInviteBid {
                     capability: None,
-                    invite_link: invite_link.to_owned(),
-                    display_name: Some(display_name.to_owned()),
-                    did_claim: None,
-                    did_proof: None,
+                    invite_link,
+                    display_name: Some(display_name),
+                    identity: None,
                 },
             )
             .await
             .map_err(failure)?;
         serde_json::to_string(&submitted).map_err(failure)
+    }
+
+    pub async fn list_invites(&self, reference: &str) -> Result<String, JsError> {
+        let request = ListInvites {
+            capability: None,
+            drawer: serde_json::from_str(reference).map_err(failure)?,
+        };
+        let listed = self
+            .0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&listed.invites).map_err(failure)
+    }
+
+    pub async fn manage_invite(&self, request: &str) -> Result<(), JsError> {
+        let request: ManageInvite = serde_json::from_str(request).map_err(failure)?;
+        self.0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)
+    }
+
+    pub async fn list_members(&self, reference: &str) -> Result<String, JsError> {
+        let request = ListMembers {
+            capability: None,
+            drawer: serde_json::from_str(reference).map_err(failure)?,
+        };
+        let roster = self
+            .0
+            .drawers
+            .call(RequestContext::root(), request)
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&roster).map_err(failure)
+    }
+
+    pub async fn request_anchoring(&self, body_json: &str) -> Result<String, JsError> {
+        let input: Value = serde_json::from_str(body_json).map_err(failure)?;
+        let out = self
+            .0
+            .call_procedure_json(big_node_core::REQUEST_ANCHORING, input)
+            .await?;
+        serde_json::to_string(&out).map_err(failure)
+    }
+
+    pub async fn get_anchorship(&self, body_json: &str) -> Result<String, JsError> {
+        let input: Value = serde_json::from_str(body_json).map_err(failure)?;
+        let out = self
+            .0
+            .call_procedure_json(big_node_core::GET_ANCHORSHIP, input)
+            .await?;
+        serde_json::to_string(&out).map_err(failure)
+    }
+
+    pub async fn list_anchorships(&self) -> Result<String, JsError> {
+        let response = self
+            .0
+            .transport
+            .send(XrpcRequest {
+                method: http::Method::GET,
+                path: format!("xrpc/{}", big_node_core::LIST_ANCHORSHIPS),
+                headers: {
+                    let mut headers = http::HeaderMap::new();
+                    write_context_headers(
+                        &mut headers,
+                        &RequestContext::root(),
+                        &HttpMetadata::default(),
+                    )
+                    .map_err(failure)?;
+                    headers
+                },
+                body: XrpcBody::json(Vec::new()),
+            })
+            .await
+            .map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure("listAnchorships answered with a byte body"));
+        };
+        if !response.status.is_success() {
+            return Err(failure(format!(
+                "listAnchorships answered {}: {}",
+                response.status,
+                String::from_utf8_lossy(&body)
+            )));
+        }
+        String::from_utf8(body).map_err(failure)
     }
 
     pub async fn prepare_drawer_admission(&self, drawer_ref_json: &str) -> Result<String, JsError> {
@@ -1371,7 +1454,7 @@ impl PageClient {
             Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
             Err(error) => return Err(failure(error)),
         };
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         match self
             .0
             .docs
@@ -1381,7 +1464,7 @@ impl PageClient {
                     capability,
                     command: CommandId::try_from(command_id.to_owned()).map_err(failure)?,
                     placement,
-                    datums: BTreeMap::from([(key, json!({"$type": NOTE, "value": text}))]),
+                    datums: BTreeMap::from([(key, json!({"$type": Note::ID, "value": text}))]),
                 },
             )
             .await
@@ -1416,7 +1499,7 @@ impl PageClient {
             Err(service_utils_rs::ClientError::Method(DocsError::Denied)) => return Ok(None),
             Err(error) => return Err(failure(error)),
         };
-        let key: DatumKey = format!("{NOTE}/main").parse().map_err(failure)?;
+        let key: DatumKey = format!("{}/main", Note::ID).parse().map_err(failure)?;
         let read = match self
             .0
             .docs

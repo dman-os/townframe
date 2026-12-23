@@ -66,8 +66,10 @@ where
     if !power.is_some_and(|power| power >= Power::Read) {
         return Ok(found);
     }
-    // A membership plan already holds the writer and supplies the keys it resolved
-    // before opening it. Outside a plan, finish listing before calling the embedder.
+    // A membership plan already holds the writer and supplies the KEKs it resolved before
+    // opening it. Outside a plan the embedder may resolve a KEK through this same database, so
+    // never keep a reader across that lookup: a browser has one connection, and on native two
+    // concurrent misses can occupy both readers and keep the epoch that opens them from landing.
     let siblings = if let Some(keks) = keks {
         keks.keys().copied().collect()
     } else {
@@ -86,8 +88,6 @@ where
                 Err(_) => continue,
             },
         };
-        // keks() can read the realm index on this same database. Holding a snapshot
-        // across it deadlocks the browser if a writer queues between the two reads.
         // Read all missing refs together, then release before asking for another KEK.
         let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
         let store = inst.store.for_individual(sibling, kek);

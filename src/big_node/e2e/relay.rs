@@ -6,19 +6,16 @@ use super::harness::Topology;
 use super::*;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::views::MemberLevel;
-use big_hive::OpenOptions;
 use service_utils_rs::ClientError;
 
 /// Whether `node` holds the document's history, readable or not.
-async fn holds(node: &BigNode, doc: &DocId) -> bool {
+pub(super) async fn holds(node: &BigNode, doc: &DocId) -> bool {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     node.core
         .hive
-        .get_doc(&document, OpenOptions::default())
+        .doc_head_state(&document)
         .await
-        .unwrap()
-        .is_held()
-        .await
+        .is_some_and(|s| s.tree_rev > 0 && s.loose_commits + s.fragments > 0)
 }
 
 #[tokio::test(flavor = "multi_thread")]

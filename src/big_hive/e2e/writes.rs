@@ -146,6 +146,56 @@ fn a_write_out_of_the_heads_scope_records_the_heads_it_applied() {
     });
 }
 
+/// A local commit records the heads at drafting time. A decryption that finishes after
+/// drafting has to wait for the commit, then record both branches before the caller hears.
+#[test]
+fn a_revocation_watermark_includes_remote_content_applied_during_a_write() {
+    local(async {
+        let mut world = World::real(&[0]).await;
+        let doc = world.start_with(0, false).await;
+        let handle = doc.open().await;
+        let base = doc
+            .write(handle, fixture_individual(), put("base", "1"))
+            .await
+            .unwrap();
+        let remote = made_change("remote", "2");
+        let rev = remote_commit(&world, 0, &remote).await;
+        let (held, ready) = futures::channel::oneshot::channel();
+        let (release, gate) = futures::channel::oneshot::channel();
+        world.cipher.after_encrypting(0, async move {
+            held.send(()).unwrap();
+            gate.await.unwrap();
+        });
+        let mut heard = doc.subscribe();
+        let write = doc.write(handle, fixture_individual(), put("local", "3"));
+        let apply = async {
+            ready.await.unwrap();
+            doc.send(Input::Notice(Notice {
+                tree: Some(rev),
+                ..Notice::default()
+            }));
+            world.caught_up(0, 1).await;
+            assert_eq!(
+                world.rig.content_heads(world.keyhive_doc(0)).await,
+                Some(vec![base.heads[0].0]),
+                "the live document still contains an uncommitted change"
+            );
+            release.send(()).unwrap();
+        };
+        let (written, ()) = tokio::join!(write, apply);
+        let mut expected = vec![written.unwrap().heads[0].0, remote.hash().0];
+        expected.sort();
+        assert_eq!(
+            world.rig.content_heads(world.keyhive_doc(0)).await,
+            Some(expected)
+        );
+        assert_eq!(heard.recv().await.unwrap().heads.len(), 2);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
 #[test]
 fn a_second_write_names_the_first_as_its_parent() {
     local(async {

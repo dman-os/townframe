@@ -205,6 +205,9 @@ pub const HANDSHAKE_FAILED_CODE: u32 = 0xA5F;
 /// Why a dial did not make a connection.
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
+    /// The endpoint or the peer did not finish establishing the session in time.
+    #[error("outbound handshake timed out")]
+    Timeout,
     /// The QUIC connection was not made.
     #[error("the connection to the peer failed: {0}")]
     Connect(#[from] iroh::endpoint::ConnectError),
@@ -214,6 +217,18 @@ pub enum DialError {
     /// The connection was made, and the node did not make it a session.
     #[error(transparent)]
     Net(#[from] NetError),
+}
+
+/// Wire for additional XRPC services on an existing authenticated relationship.
+/// Opening an HTTP stream does not establish the required Hive session.
+pub fn session_http(
+    endpoint: Endpoint,
+    addr: EndpointAddr,
+    ours: Identifier,
+    theirs: Identifier,
+    max_response: usize,
+) -> IrohHttp {
+    IrohHttp::new(endpoint, addr, max_response).stamped(route::stamp(ours, theirs))
 }
 
 /// One connection of an [`IrohHive`] to a peer: the hive's [`big_hive::Connection`] and the QUIC
@@ -234,20 +249,15 @@ impl IrohConnection {
     ///
     /// `binding` is the pair's place in the endpoint's sessions, which vouches for the peer's
     /// part-store requests to `ours` while the session stands: it is dropped when the session ends.
-    fn new(
-        hive: big_hive::Connection,
-        quic: Connection,
-        ours: Identifier,
-        binding: route::Binding,
-    ) -> Self {
-        let (ended, closing) = (hive.clone(), quic.clone());
+    fn bind(&self, mut binding: route::Binding) {
+        binding.live();
+        let (ended, closing) = (self.hive.clone(), self.quic.clone());
         drop(n0_future::task::spawn(async move {
             ended.ended().await;
             drop(binding);
             // closing a closed connection changes nothing
             closing.close(0u32.into(), b"the hive ended the session");
         }));
-        Self { hive, quic, ours }
     }
 
     /// The individual of ours whose session this is.
@@ -356,8 +366,18 @@ pub type PartStoreClient = PeerRpcClient<IrohHttp, IrohHttp>;
 struct Hosted<D: SqliteDb> {
     serving: Arc<ServingNode<D>>,
     standing: Arc<Standing>,
+    /// Each registration owns a fresh signal, even when the same identity is re-added.
+    retired: tokio::sync::watch::Sender<bool>,
     /// The part-store service's host, which outlives the router that serves its bindings.
     rpc_stop: StopToken,
+}
+
+/// Subscribed under the routing lock. Fields drop in declaration order, so even a cancelled
+/// handler releases its node before the last receiver wakes `remove`.
+struct Incoming<D: SqliteDb> {
+    serving: Arc<ServingNode<D>>,
+    standing: Arc<Standing>,
+    retired: tokio::sync::watch::Receiver<bool>,
 }
 
 /// What an [`IrohHive`] and its handlers share.
@@ -369,9 +389,21 @@ struct Shared<D: SqliteDb> {
     limits: RouteLimits,
     /// Connections waiting for their first frame ([`RouteLimits::pending`]).
     waiting: Arc<AtomicUsize>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    before_publish: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl<D: SqliteDb> Shared<D> {
+    fn incoming(&self, individual: Identifier) -> Option<Incoming<D>> {
+        let hosted = self.hosted.lock().expect("never held across a panic");
+        let node = hosted.get(&individual.to_bytes())?;
+        Some(Incoming {
+            serving: Arc::clone(&node.serving),
+            standing: Arc::clone(&node.standing),
+            retired: node.retired.subscribe(),
+        })
+    }
+
     /// The serving node of `individual` and its standing connections, if this endpoint hosts it.
     fn node(&self, individual: Identifier) -> Option<(Arc<ServingNode<D>>, Arc<Standing>)> {
         self.hosted
@@ -405,6 +437,8 @@ impl<D: SqliteDb> IrohHive<D> {
                 accepted,
                 limits,
                 waiting: Arc::default(),
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                before_publish: Mutex::default(),
             }),
         }
     }
@@ -413,6 +447,16 @@ impl<D: SqliteDb> IrohHive<D> {
     /// answers requests for it, and it can [`dial`](Self::dial). Adding an individual twice is an
     /// embedder bug and panics.
     pub fn add(&self, serving: Arc<ServingNode<D>>) {
+        self.add_with_services(serving, |_| {});
+    }
+
+    /// Mount extra methods on just this principal's router. The same live-pair
+    /// dispatch runs before any method, including those installed by the embedder.
+    pub fn add_with_services(
+        &self,
+        serving: Arc<ServingNode<D>>,
+        mount: impl FnOnce(&mut XrpcRouter),
+    ) {
         let individual = Identifier::from(serving.individual()).to_bytes();
         let (replay, rpc_stop) = boot(serving.part_store(), requester);
         let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
@@ -426,6 +470,7 @@ impl<D: SqliteDb> IrohHive<D> {
             SyncRpcBinding::new(Arc::clone(&replay.host)),
         )
         .expect("mount the sync rpc protocol");
+        mount(&mut xrpc);
         let mut hosted = self
             .shared
             .hosted
@@ -446,6 +491,7 @@ impl<D: SqliteDb> IrohHive<D> {
             Hosted {
                 serving,
                 standing: Arc::default(),
+                retired: tokio::sync::watch::Sender::new(false),
                 rpc_stop,
             },
         );
@@ -453,22 +499,29 @@ impl<D: SqliteDb> IrohHive<D> {
 
     /// Stop serving `individual` here: no dial is routed to it any more and its part-store host
     /// stops. Answers its serving node, for the embedder to close its connections and shut it down.
+    /// Drains incoming handshakes, including any acceptance callback already committed to run.
     /// Removing an individual that is not served is an embedder bug and panics.
     pub async fn remove(&self, individual: Identifier) -> Arc<ServingNode<D>> {
         let key = individual.to_bytes();
-        self.shared
-            .routes
-            .routers
-            .lock()
-            .expect("never held across a panic")
-            .remove(&key);
-        let hosted = self
-            .shared
-            .hosted
-            .lock()
-            .expect("never held across a panic")
-            .remove(&key)
-            .expect("only a served individual is removed");
+        let hosted = {
+            let mut nodes = self
+                .shared
+                .hosted
+                .lock()
+                .expect("never held across a panic");
+            let hosted = nodes
+                .remove(&key)
+                .expect("only a served individual is removed");
+            hosted.retired.send_replace(true);
+            self.shared
+                .routes
+                .routers
+                .lock()
+                .expect("never held across a panic")
+                .remove(&key);
+            hosted
+        };
+        hosted.retired.closed().await;
         hosted.rpc_stop.stop().await;
         hosted.serving
     }
@@ -570,20 +623,41 @@ async fn open<D: SqliteDb>(
     to: Identifier,
 ) -> Result<IrohConnection, DialError> {
     let ours = Identifier::from(serving.individual());
-    let mut binding = shared
+    let binding = shared
         .routes
         .sessions
         .pending(*addr.id.as_bytes(), to, ours);
-    let quic = shared
-        .endpoint
-        .connect(addr.clone(), subduction_iroh::ALPN)
-        .await?;
-    let (send, recv) = quic.open_bi().await?;
-    let transport = wire_up(quic.clone(), send, recv);
-    let rpc = IrohRpc::to(&shared.endpoint, addr, ours, to);
-    let hive = serving.connect(transport, rpc, to).await?;
-    binding.live();
-    Ok(IrohConnection::new(hive, quic, ours, binding))
+    // Bound the physical attempt, not just a caller's wait for the Peers
+    // actor. Otherwise a silent endpoint occupies the identity pair forever.
+    // Admission runs outside this timer: once the handshake succeeds we must
+    // finish installing (or replacing) the session.
+    let mut transport = None;
+    let establish = async {
+        let quic = transport.insert(
+            shared
+                .endpoint
+                .connect(addr.clone(), subduction_iroh::ALPN)
+                .await?,
+        );
+        let (send, recv) = quic.open_bi().await?;
+        let wire = wire_up(quic.clone(), send, recv);
+        let rpc = IrohRpc::to(&shared.endpoint, addr, ours, to);
+        Ok::<_, DialError>(serving.connect(wire, rpc, to).await?)
+    };
+    let hive = match n0_future::time::timeout(shared.limits.handshake_deadline, establish).await {
+        Ok(result) => result?,
+        Err(_) => {
+            // The framing tasks also hold the transport after wire_up.
+            if let Some(quic) = transport {
+                quic.close(HANDSHAKE_FAILED_CODE.into(), b"handshake timed out");
+            }
+            return Err(DialError::Timeout);
+        }
+    };
+    let quic = transport.expect("a handshake requires a connection");
+    let connection = IrohConnection { hive, quic, ours };
+    connection.bind(binding);
+    Ok(connection)
 }
 
 /// The handler of [`subduction_iroh::ALPN`]: a peer's connection, routed to the node it is for and
@@ -613,10 +687,11 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
             .map_err(|refused| unrouted(&quic, refused))?;
         let challenged =
             route::Challenged::read(&frame).map_err(|refused| unrouted(&quic, refused))?;
-        let Some((serving, standing)) = shared.node(challenged.audience) else {
+        let Some(mut incoming) = shared.incoming(challenged.audience) else {
             return Err(unrouted(&quic, RouteRefused::Unhosted));
         };
         drop(waiting);
+        let serving = &incoming.serving;
         // The node's own bound, now that it is known which node the connection is for: nothing of
         // the session is made yet, so a node at its total spends only this check on it.
         let admission = match serving.admit() {
@@ -624,11 +699,10 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
             Err(refused) => return Err(refuse(&quic, refused)),
         };
         let ours = challenged.audience;
-        let mut binding =
-            shared
-                .routes
-                .sessions
-                .pending(*remote.as_bytes(), challenged.issuer, ours);
+        let binding = shared
+            .routes
+            .sessions
+            .pending(*remote.as_bytes(), challenged.issuer, ours);
         let transport = route::Replayed::new(wire_up(quic.clone(), send, recv), frame);
         let rpc = IrohRpc::to(
             &shared.endpoint,
@@ -636,26 +710,54 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
             ours,
             challenged.issuer,
         );
-        let hive =
-            serving
-                .accept(admission, transport, rpc)
-                .await
-                .map_err(|error| match error {
-                    // the peer is named by its handshake and holds its limit already
-                    big_hive::NetError::AcceptLimit(_) => refuse(&quic, error),
-                    error => {
-                        quic.close(HANDSHAKE_FAILED_CODE.into(), error.to_string().as_bytes());
-                        AcceptError::from_err(error)
-                    }
-                })?;
+        // A peer need not finish its handshake for removal to make progress. Hive ends
+        // an establishment whose waiter was dropped; also close the framing transport.
+        let hive = {
+            use futures::future::Either;
+            let retired = std::pin::pin!(incoming.retired.changed());
+            let accept = std::pin::pin!(serving.accept(admission, transport, rpc));
+            match futures::future::select(retired, accept).await {
+                Either::Left(_) => return Err(unrouted(&quic, RouteRefused::Unhosted)),
+                Either::Right((result, _)) => result,
+            }
+        }
+        .map_err(|error| match error {
+            // the peer is named by its handshake and holds its limit already
+            big_hive::NetError::AcceptLimit(_) => refuse(&quic, error),
+            error => {
+                quic.close(HANDSHAKE_FAILED_CODE.into(), error.to_string().as_bytes());
+                AcceptError::from_err(error)
+            }
+        })?;
         // the handshake verified the challenge the route was read from, so its signer is the peer
         assert_eq!(
             hive.peer, challenged.issuer,
             "the node accepted the challenge the connection was routed on"
         );
-        binding.live();
-        let connection = IrohConnection::new(hive, quic, ours, binding);
-        standing.admit(&serving, &connection, false).await;
+        let connection = IrohConnection { hive, quic, ours };
+        incoming.standing.admit(serving, &connection, false).await;
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        {
+            let pause = shared.before_publish.lock().unwrap().take();
+            if let Some(pause) = pause {
+                pause.wait().await;
+                pause.wait().await;
+            }
+        }
+        // Commit the binding against this registration, not a new one for the same key.
+        // Never hold a lock across the embedder callback; the receiver covers it too.
+        let published = {
+            let retired = incoming.retired.borrow();
+            if !*retired {
+                connection.bind(binding);
+            }
+            !*retired
+        };
+        if !published {
+            let error = unrouted(&connection.quic, RouteRefused::Unhosted);
+            serving.close_connection(&connection.hive).await;
+            return Err(error);
+        }
         if let Some(accepted) = &shared.accepted {
             accepted(connection);
         }

@@ -185,6 +185,16 @@ impl NodeDir {
         NodeSettings::migrate(&self.root, lock).await
     }
 
+    /// Verifies and pins the keyring a legacy node already keeps its identity in (see
+    /// [`NodeSettings::pin_credentials`]); refused while another process has the node open.
+    #[cfg(target_os = "linux")]
+    pub async fn pin_credentials(&self, backend: secret_utils_rs::LinuxBackend) -> Res<()> {
+        let lock = self
+            .try_lock(LockRole::Command)?
+            .map_err(|held| eyre::eyre!("{held} has the node open"))?;
+        NodeSettings::pin_credentials(&self.root, &lock, backend).await
+    }
+
     pub fn settings(&self) -> Res<NodeSettings> {
         NodeSettings::load(&self.root)
     }
@@ -665,179 +675,4 @@ impl NodeDir {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A holder with no socket takes the lock without a socket path, records no
-    /// socket and its role, and leaves no boot lock for another process to wait on.
-    #[tokio::test]
-    async fn an_unserved_lock_records_its_role_but_no_socket_and_holds_no_boot_lock() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = NodeDir::new(tmp.path().to_path_buf());
-        // Initialized only so the probing `try_lock` below can name its own socket.
-        dir.init().await.unwrap();
-        let _lock = dir.try_lock_unserved(LockRole::Serve).unwrap().unwrap();
-        let held = dir.try_lock(LockRole::Command).unwrap().unwrap_err();
-        assert_eq!(held.pid, Some(std::process::id()));
-        assert_eq!(held.socket, None);
-        assert_eq!(held.role, Some(LockRole::Serve));
-        // Returns at once instead of blocking: nothing is booting.
-        dir.wait_until_serving().unwrap();
-    }
-
-    #[test]
-    fn the_default_socket_directory_is_the_runtime_directory_or_a_private_one_in_tmp() {
-        assert_eq!(
-            socket_dir_in(Some(Path::new("/run/user/1000")), 1000),
-            Path::new("/run/user/1000/day")
-        );
-        assert_eq!(socket_dir_in(None, 1000), Path::new("/tmp/day-1000"));
-    }
-
-    #[tokio::test]
-    async fn init_round_trips_identity_seed_through_keyring_without_putting_it_in_node_json() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = NodeDir::new(tmp.path().join("node"));
-        let settings = dir.init().await.unwrap();
-        let secrets = SecretStore::boot().await.unwrap();
-
-        let seed = settings.seed(&secrets).await.unwrap();
-        assert_eq!(big_node_core::node_id(&seed), settings.node_id());
-        let node_json = std::fs::read_to_string(dir.root().join("node.json")).unwrap();
-        assert!(!node_json.contains("identity_seed"));
-        assert!(node_json.contains("node_id"));
-
-        assert_eq!(dir.delete_secrets(&secrets).await.unwrap(), 1);
-        secrets.stop().await.unwrap();
-    }
-
-    /// Under `/tmp` rather than `$TMPDIR`: a socket named by a 64 character node id has little
-    /// room in `sun_path`, and `$TMPDIR` can be long.
-    fn short_tempdir() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .prefix("d")
-            .tempdir_in("/tmp")
-            .unwrap()
-    }
-
-    fn write_v1(dir: &NodeDir, seed: &[u8; 32]) -> String {
-        std::fs::create_dir_all(dir.root()).unwrap();
-        let seed_hex = data_encoding::HEXLOWER.encode(seed);
-        std::fs::write(
-            dir.root().join("node.json"),
-            format!(
-                r#"{{"version": 1, "identity_seed": "{seed_hex}", "relay": false, "dev": {{}}}}"#
-            ),
-        )
-        .unwrap();
-        seed_hex
-    }
-
-    #[tokio::test]
-    async fn a_version_one_node_migrates_its_seed_into_the_keyring() {
-        let tmp = short_tempdir();
-        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
-        let seed = [9_u8; 32];
-        let seed_hex = write_v1(&dir, &seed);
-        // Before the migration the file reads as the node it becomes.
-        assert_eq!(
-            dir.settings().unwrap().node_id(),
-            big_node_core::node_id(&seed)
-        );
-
-        let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
-        dir.migrate(&lock).await.unwrap();
-
-        let node_json = std::fs::read_to_string(dir.root().join("node.json")).unwrap();
-        assert!(!node_json.contains(&seed_hex));
-        assert!(!node_json.contains("identity_seed"));
-        let mode = std::fs::metadata(dir.root().join("node.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        let settings = dir.settings().unwrap();
-        let secrets = SecretStore::boot().await.unwrap();
-        assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-
-        // Opening again is a no-op, and the node still opens.
-        dir.migrate(&lock).await.unwrap();
-        assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        assert_eq!(dir.delete_secrets(&secrets).await.unwrap(), 1);
-        secrets.stop().await.unwrap();
-    }
-
-    /// A crash after the keyring store and before the rename leaves the version 1 file with the
-    /// entry already present; migrating again completes it.
-    #[tokio::test]
-    async fn a_migration_interrupted_after_the_store_completes_on_the_next_open() {
-        let tmp = short_tempdir();
-        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
-        let seed = [11_u8; 32];
-        let seed_hex = write_v1(&dir, &seed);
-        let secrets = SecretStore::boot().await.unwrap();
-        big_node_core::IdentityKeyring(&secrets)
-            .store(&seed)
-            .await
-            .unwrap();
-
-        let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
-        dir.migrate(&lock).await.unwrap();
-
-        assert!(
-            !std::fs::read_to_string(dir.root().join("node.json"))
-                .unwrap()
-                .contains(&seed_hex)
-        );
-        assert_eq!(dir.settings().unwrap().seed(&secrets).await.unwrap(), seed);
-        dir.delete_secrets(&secrets).await.unwrap();
-        secrets.stop().await.unwrap();
-    }
-
-    /// `relays` is a peers setting, parsed by the same config builder as bootstrap tickets:
-    /// named URLs reach the endpoint's relay list, and a malformed one is refused on read.
-    #[test]
-    fn peer_settings_carry_relay_urls_and_refuse_a_bad_one() {
-        let config = crate::PeerSettings {
-            relays: vec!["http://127.0.0.1:4100/".into()],
-            ..default()
-        }
-        .peers_config()
-        .unwrap();
-        assert_eq!(config.relays.len(), 1);
-        assert_eq!(
-            crate::PeerSettings {
-                relays: vec!["not a url".into()],
-                ..default()
-            }
-            .peers_config()
-            .unwrap_err()
-            .to_string(),
-            "`not a url` is not a relay URL"
-        );
-    }
-
-    /// Updating the settings of a version 1 node moves its seed first, so the rewritten file
-    /// does not strand the identity.
-    #[tokio::test]
-    async fn updating_a_version_one_node_keeps_its_seed() {
-        let tmp = short_tempdir();
-        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
-        let seed = [13_u8; 32];
-        write_v1(&dir, &seed);
-
-        dir.update_settings(|settings| {
-            settings.peers = Some(default());
-            Ok(())
-        })
-        .await
-        .unwrap();
-
-        let secrets = SecretStore::boot().await.unwrap();
-        let settings = dir.settings().unwrap();
-        assert!(settings.peers.is_some());
-        assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        dir.delete_secrets(&secrets).await.unwrap();
-        secrets.stop().await.unwrap();
-    }
-}
+mod tests;

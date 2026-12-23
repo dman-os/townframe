@@ -2,7 +2,11 @@ version = 1
 role = "application"
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = [
+    "big_cabinet", # Tests only: the schema repo a node boots with.
+    "big_cabinet_core",
+    "clay_cabinet",
     "clay_dioxus",
+    "clay_dioxus_kit",
     "clay_collection",
     "clay_docs",
     "clay_guest_session",
@@ -10,6 +14,9 @@ allowed_dependencies = [
     "clay_surface",
     "clay_host",
     "clay_mdk",
+    "clay_node",
+    "daytxt_views",
+    "dioxus_storm", # Tests only.
     "micro_counter",
     "micro_counter_manifest",
     "micro_sample",
@@ -19,6 +26,8 @@ allowed_dependencies = [
     "micro_shell_manifest",
     "micro_toolbar",
     "micro_toolbar_manifest",
+    "service_client_core_rs", # Tests only: the XRPC types a recording operator port is built from.
+    "service_core_rs", # The error type of a call made over the operator's port.
     "sqlite_rs",
 ]
 allow_external_api_types = false

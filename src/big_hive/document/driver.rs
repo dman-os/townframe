@@ -9,7 +9,8 @@
 //! (`tokio::spawn` natively, `spawn_local` in the browser) and nothing runs until then. The loop
 //! is `Send` exactly when the backend's and the cipher's futures are. Each pass:
 //!
-//! 1. **Flush.** The machine is flushed and every command it owes is executed. A command that
+//! 1. **Flush.** First record any newly applied remote heads ([`Backend::record_content_heads`])
+//!    once the live document is committed. The machine is then flushed. A command that
 //!    expects an answer becomes one future in the call [`Pool`]; the rest are inline sends.
 //! 2. **Report.** The Hub is told the machine's [`Status`] if it changed.
 //! 3. **Wait** for the first of: a call's outcome, an input (a handle, the Hub's notice, the
@@ -104,6 +105,7 @@ use std::sync::atomic::Ordering;
 use automerge::ActorId;
 use automerge::Change;
 use automerge::ChangeHash;
+use automerge::ReadDoc;
 use big_automata::kit::Clock;
 use big_automata::kit::calls::Aborts;
 use big_automata::kit::calls::Event;
@@ -280,6 +282,7 @@ impl<O> DocumentHandle<O> {
             cancelled: BTreeSet::new(),
             encryptions: BTreeMap::new(),
             seen: Arc::default(),
+            remote_applied: false,
             skipped: BTreeSet::new(),
             skipped_count: Arc::clone(&skipped),
             plan_items: BTreeMap::new(),
@@ -738,7 +741,7 @@ async fn cover<B: Backend, C: Cipher>(backend: &B, cipher: &C, doc: DocId) -> Ou
         changes: Some((batch, extras)),
         frontier: None,
         // a checkpoint's plaintext is no change: it applies no content, so the content heads
-        // keep what the last content write or publication put there
+        // keep the heads of the last content write or remote apply
         applied: None,
     };
     let landed = matches!(
@@ -832,6 +835,9 @@ struct Driver<B, C, O> {
     encryptions: BTreeMap<u64, Box<Extras>>,
     /// The commits given to the machine since the last hydration.
     seen: Arc<Seen>,
+    /// A read added changes whose heads the driver has yet to record. Local writes already
+    /// record their draft heads in the commit, but not changes applied after drafting.
+    remote_applied: bool,
     /// Items that opened but were not what their kind says, each counted once.
     skipped: BTreeSet<SealedId>,
     skipped_count: Arc<AtomicUsize>,
@@ -851,12 +857,31 @@ struct Driver<B, C, O> {
 impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
     async fn run(mut self, inputs: async_channel::Receiver<Input<O>>) {
         let mut calls = Pool::default();
+        let mut finished = std::collections::VecDeque::new();
         loop {
             if self.stopped {
                 break;
             }
+            // Before flush: it can both serve reads and start another speculative write.
+            // Wait through a held write or plan. If it failed, the machine discarded the
+            // live document, and the next hydration will supply the committed heads instead.
+            if self.remote_applied && matches!(self.machine.writes, super::Writes::Idle) {
+                self.remote_applied = false;
+                if let super::Phase::Live(live) = &self.machine.phase {
+                    let heads = live.doc.get_heads();
+                    // A pooled call can already hold the database turn this write needs.
+                    // Keep polling it, but deliver its outcome only after the flush (law 9).
+                    let record = self.backend.record_content_heads(self.doc, heads);
+                    let ((), done) = calls.drive(record).await;
+                    finished.extend(done);
+                }
+            }
             calls.extend(self.flush());
             self.report_status();
+            if let Some(done) = finished.pop_front() {
+                self.feed(done);
+                continue;
+            }
             let now = (self.clock)();
             let due = self.machine.next_due();
             match calls
@@ -1028,10 +1053,19 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         Arc::make_mut(&mut self.seen).extend(delivered);
                     }
                 }
+                // Only growth of the applied graph counts, not delivery (duplicates, pending
+                // dependencies) or notification (suppressed while a write holds the document).
+                let before = match &self.machine.phase {
+                    super::Phase::Live(live) => live.doc.stats().num_changes,
+                    _ => 0,
+                };
                 if hydrate {
                     self.machine.hydrated(call, outcome);
                 } else {
                     self.machine.decrypted(call, outcome);
+                }
+                if let super::Phase::Live(live) = &self.machine.phase {
+                    self.remote_applied |= live.doc.stats().num_changes > before;
                 }
             }
             Done::Encrypted { call, outcome } => {
@@ -1157,16 +1191,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         // the heads are the document's at `rev`, so the row is only true while
                         // the tree is still there
                         frontier: Some(FrontierRow {
-                            heads: heads.clone(),
+                            heads,
                             if_prior_rev: rev,
                             epoch,
                         }),
                         if_epoch: None,
-                        // a publication moves no content of its own, but it is the first place
-                        // the heads a hydration applied are named: the watermark takes them
-                        // too, so a document that applies from the tree without a commit of its
-                        // own still records what it saw
-                        applied: Some(heads),
+                        // A newer read can apply before this publication lands. Never overwrite
+                        // its watermark with the older frontier, even if the revision matches.
+                        applied: None,
                     };
                     issued.push(self.issue(call, Kind::Publish, Call::Publish { write }));
                 }

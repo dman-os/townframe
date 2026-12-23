@@ -18,6 +18,7 @@
 //! There is no supervisor reconfiguration yet: enablement and startup are fixed by the catalog
 //! except for the enable/disable/retry controls of the lifecycle section.
 mod bindings;
+pub mod browser;
 pub mod lifecycle;
 mod requirements;
 

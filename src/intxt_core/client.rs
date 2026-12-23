@@ -140,7 +140,7 @@ impl<H: HttpTransport> Caller<H> {
     /// `None` means no marker was observed on a currently listed, owned document.
     /// A caller that already knows this drawer is an intxt should treat that as unresolved.
     pub async fn open(&self, root: &DrawerView) -> Result<Option<(DocId, Index)>, IntxtError> {
-        if matches!(root.standing, Standing::Lapsed { .. }) {
+        if matches!(root.standing, Standing::Lapsed) {
             return Err(IntxtError::Lapsed);
         }
         let mut candidates = Candidates::default();

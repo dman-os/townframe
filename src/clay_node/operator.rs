@@ -14,9 +14,22 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumKinds;
+use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::DocsError;
+use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMembers;
+use big_cabinet_core::drawer::service::DrawerViews;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::reference::DatumKey;
 use big_cabinet_core::reference::DatumPin;
 use big_cabinet_core::reference::DatumReference;
@@ -44,11 +57,13 @@ use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_key;
 use big_cartridges_core::registry::version_pin;
+use futures::future::BoxFuture;
 use method_core::ByteBody;
 use method_core::Unary;
 use serde::Deserialize;
 use service_client_core_rs::Client;
 use service_client_core_rs::transport::RemoteXrpc;
+use service_client_core_rs::transport::Transport;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::Xrpc;
@@ -117,31 +132,121 @@ pub struct CartridgeAccess {
 /// The operator of the node a composition holds: [`crate::NodeComposition::operator`] or
 /// [`crate::RemoteComposition::operator`]. Cheap to clone; every clone is the same port.
 #[derive(Clone)]
-pub struct Operator(Client<Xrpc<Port>>);
+pub struct Operator {
+    /// The port as the generic XRPC client drives it: any method, and a future whose `Send` the
+    /// compiler cannot see.
+    calls: Client<Xrpc<Port>>,
+    /// The same port as the typed docs client drives it. It answers a `Send` future, which is
+    /// what a poll loop running beside the operator's own calls needs.
+    docs: Client<Transport<DocsProtocol>>,
+    /// The same port as the typed drawers client drives it, for host-side drawer/member/invite
+    /// observation loops.
+    drawers: Client<Transport<DrawersProtocol>>,
+}
 
 impl Operator {
-    pub(crate) fn over(operator: Arc<dyn RemoteXrpc>) -> Self {
-        Self(Client::new(Xrpc(Port(operator))))
+    pub(crate) fn over(port: Arc<dyn RemoteXrpc>) -> Self {
+        Self {
+            calls: Client::new(Xrpc(Port(Arc::clone(&port)))),
+            docs: Client::new(Transport::Remote(Arc::clone(&port))),
+            drawers: Client::new(Transport::Remote(port)),
+        }
     }
 
     /// One node method as the operator, with no handle to present: the port's own identity is
     /// what the node judges. This is how a host changes a grant (`SetCartridgeGrant`) or lists
     /// what the node holds for its consent surface.
     pub async fn call<M: Unary>(&self, request: M) -> Result<M::Output, ClientError<M::Error>> {
-        self.0.call(RequestContext::root(), request).await
+        self.calls.call(RequestContext::root(), request).await
+    }
+
+    /// One `pollDatums` over the same port as [`Operator::call], as a host that keeps a poll loop
+    /// running needs it: the future is `Send` and outlives the operator, so it can be driven by a
+    /// task the host spawns. The node judges the poll by the handle the request carries and by the
+    /// caller's reach, exactly as it judges every other call over this port.
+    ///
+    /// This is the one node method a host's own loop reaches directly. Every other one it makes
+    /// through `call`.
+    pub fn poll_datums(
+        &self,
+        request: PollDatums,
+    ) -> BoxFuture<'static, Result<DatumPage, ClientError<DocsError>>> {
+        let docs = self.docs.clone();
+        Box::pin(async move { docs.call(RequestContext::root(), request).await })
+    }
+
+    /// `listDrawers` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_drawers(
+        &self,
+    ) -> BoxFuture<'static, Result<DrawerViews, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(RequestContext::root(), ListDrawers { capability: None })
+                .await
+        })
+    }
+
+    /// `listMembers` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_members(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerMembers, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(
+                    RequestContext::root(),
+                    ListMembers {
+                        capability: None,
+                        drawer,
+                    },
+                )
+                .await
+        })
+    }
+
+    /// `listInvites` over the operator's port as a `Send + 'static` future for host-side feeds.
+    pub fn list_invites(
+        &self,
+        drawer: DrawerRef,
+    ) -> BoxFuture<'static, Result<DrawerInvites, ClientError<DrawersError>>> {
+        let drawers = self.drawers.clone();
+        Box::pin(async move {
+            drawers
+                .call(
+                    RequestContext::root(),
+                    ListInvites {
+                        capability: None,
+                        drawer,
+                    },
+                )
+                .await
+        })
+    }
+
+    /// The version of the cartridge named `name` installed on this node, or `None` when it is
+    /// not installed. A host compares the version of its bundled package or service recipe with
+    /// this before fetching the component bytes on every start.
+    pub async fn installed_version(&self, name: &str) -> Res<Option<Version>> {
+        let (_, installed) = self.bundled_cartridge(name).await?;
+        Ok(installed)
     }
 
     /// Installs a package the host bundles as a cartridge under the node's own publisher DID,
-    /// with its micro enabled, and answers its id. `manifest_json` is the package's sidecar (as
-    /// `big_cartridges`' importer reads one: `id` is the cartridge name, `package_version` the
-    /// semver major, `authority` the envelope's, and the rest the micro's description), and
-    /// `permbinds` and `uses` are what the envelope declares and the micro takes. Nothing is
-    /// granted: the cartridge reaches only what the operator grants it afterwards.
+    /// with a new install's micro enabled, and answers its id. `manifest_json` is the package's
+    /// sidecar (as `big_cartridges`' importer reads one: `id` is the cartridge name,
+    /// `package_version` the semver major, `authority` the envelope's, and the rest the micro's
+    /// description), and `permbinds` and `uses` are what the envelope declares and the micro
+    /// takes. Nothing is granted: the cartridge reaches only what the operator grants it
+    /// afterwards.
     ///
-    /// A cartridge of that id that is already installed is left exactly as it is, version and
-    /// enablement included, so calling this on every start is safe. A version label is
+    /// A cartridge of that id already installed at the same version is left exactly as it is,
+    /// version and enablement included, so calling this on every start is safe. A bumped
+    /// `package_version` moves the install to the new version and keeps its enablement; the
+    /// cartridge's config document (settings and grants) is preserved. A version label is
     /// immutable, so one that is already published is installed as published rather than
-    /// republished: a host that changes its bundled package must change its version.
+    /// republished: a host that changes its bundled package must change its package version.
     pub async fn install_package(
         &self,
         manifest_json: &[u8],
@@ -167,13 +272,17 @@ impl Operator {
             Some(serde_json::Value::String(authority)) => Some(authority),
             Some(_) => return Err(ferr!("the package manifest's `authority` is not a string")),
         };
-        let (id, installed) = self.bundled_cartridge(&name).await?;
-        if installed {
-            return Ok(id);
-        }
         let version: Version = format!("{package_version}.0.0")
             .parse()
             .expect("an integer with two zeroes is a semver");
+        let (id, installed) = self.bundled_cartridge(&name).await?;
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &version)
+        {
+            return Ok(id);
+        }
+        let newly_installed = installed.is_none();
         let (digest, size) = self.upload_component(component).await?;
         let staged = self
             .call(StageCartridgeVersion {
@@ -208,19 +317,25 @@ impl Operator {
             Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
             Err(error) => return Err(error).wrap_err("staging the package"),
         }
-        self.install_published(&id, &version, big_cartridges_core::config::Component::Micro)
-            .await?;
+        self.install_published(
+            &id,
+            &version,
+            big_cartridges_core::config::Component::Micro,
+            newly_installed,
+        )
+        .await?;
         Ok(id)
     }
 
-    /// Installs a service cartridge the host bundles under the node's own publisher DID, with its
-    /// nodule enabled, and answers its id.
+    /// Installs a service cartridge the host bundles under the node's own publisher DID, with a
+    /// new install's nodule enabled, and answers its id.
     ///
     /// `recipe_json` is the recipe a service's build emits: `name`, `version`, `authority`,
     /// `lexicons`, `permbinds` and `nodule` (its `handler` artifact is recomputed from the
     /// uploaded component). Nothing is granted: the service reaches only what the operator grants
-    /// it afterwards. Reinstalling an already-installed id leaves it exactly as it is, like
-    /// [`Self::install_package`].
+    /// it afterwards. A recipe of the same version already installed is left as it is (version and
+    /// enablement included); a bumped version moves the install and keeps its enablement and
+    /// config document, like [`Self::install_package`].
     pub async fn install_service(
         &self,
         recipe_json: &[u8],
@@ -246,14 +361,18 @@ impl Operator {
         }
         let recipe: ServiceRecipe =
             serde_json::from_slice(recipe_json).wrap_err("the service recipe is not JSON")?;
+        let (id, installed) = self.bundled_cartridge(&recipe.name).await?;
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &recipe.version)
+        {
+            return Ok(id);
+        }
+        let newly_installed = installed.is_none();
         if recipe.handler.size != component.len() as u64
             || recipe.handler.digest != Digest::of(&component)
         {
             return Err(ferr!("the service handler does not match the recipe"));
-        }
-        let (id, installed) = self.bundled_cartridge(&recipe.name).await?;
-        if installed {
-            return Ok(id);
         }
         let lexicons = recipe
             .lexicons
@@ -297,6 +416,7 @@ impl Operator {
             &id,
             &recipe.version,
             big_cartridges_core::config::Component::Nodule,
+            newly_installed,
         )
         .await?;
         Ok(id)
@@ -305,9 +425,9 @@ impl Operator {
     /// Installs a record-only cartridge the host bundles under the node's own publisher DID, with
     /// its record schemas admitted and its nodule component enabled, and answers its id.
     ///
-    /// `lexicons` and `sidecars` are the JSON objects a service recipe carries. A cartridge of
-    /// that id that is already installed is left exactly as it is, version and enablement
-    /// included.
+    /// `lexicons` and `sidecars` are the JSON objects a service recipe carries. The same version
+    /// already installed is left exactly as it is; another version moves the install and keeps
+    /// its enablement and config document, like [`Self::install_package`].
     pub async fn install_records(
         &self,
         name: &str,
@@ -317,9 +437,13 @@ impl Operator {
         sidecars: BTreeMap<Nsid, serde_json::Value>,
     ) -> Res<CartridgeId> {
         let (id, installed) = self.bundled_cartridge(name).await?;
-        if installed {
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &version)
+        {
             return Ok(id);
         }
+        let newly_installed = installed.is_none();
         let object = |value: serde_json::Value| {
             serde_json::from_value(value).wrap_err("a record schema is not an object")
         };
@@ -359,13 +483,14 @@ impl Operator {
             &id,
             &version,
             big_cartridges_core::config::Component::Nodule,
+            newly_installed,
         )
         .await?;
         Ok(id)
     }
 
-    /// The node's publisher id for `name`, and whether that cartridge is already installed.
-    async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, bool)> {
+    /// The node's publisher id for `name` and the version of its install, when installed.
+    async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, Option<Version>)> {
         let publisher = self
             .call(GetPublisher {})
             .await
@@ -378,7 +503,18 @@ impl Operator {
             .await
             .wrap_err("listing the node's installs")?
             .installs;
-        let installed = installs.iter().any(|record| record.cartridge_id == id);
+        let installed = match installs.iter().find(|record| record.cartridge_id == id) {
+            Some(record) => {
+                let resolved = self
+                    .call(ResolveCartridgePin {
+                        pin: record.install.cartridge.clone(),
+                    })
+                    .await
+                    .wrap_err("resolving the installed cartridge's version")?;
+                Some(resolved.cartridge.version)
+            }
+            None => None,
+        };
         Ok((id, installed))
     }
 
@@ -399,7 +535,7 @@ impl Operator {
             .wrap_err("minting the component's upload handle")?
             .capability_id;
         let uploaded = self
-            .0
+            .calls
             .call_with_metadata(
                 Envelope::new(RequestContext::root(), PutBlob { capability: put })
                     .with_body(Body::Bytes(ByteBody::from_bytes(component))),
@@ -413,13 +549,15 @@ impl Operator {
         ))
     }
 
-    /// Pins the published version at the registry document's heads, installs it and enables
-    /// `component`. The version must already be published (or staged/published by the caller).
+    /// Pins the published version at the registry document's heads, installs it, and enables
+    /// `component` when this is a new install. The version must already be published (or
+    /// staged/published by the caller). An upgrade keeps the component's stored enablement.
     async fn install_published(
         &self,
         id: &CartridgeId,
         version: &Version,
         component: big_cartridges_core::config::Component,
+        newly_installed: bool,
     ) -> Res<()> {
         let doc_id = self
             .call(GetCartridge { id: id.clone() })
@@ -457,13 +595,15 @@ impl Operator {
         })
         .await
         .wrap_err("installing the package")?;
-        self.call(SetCartridgeEnabled {
-            cartridge_id: id.clone(),
-            component,
-            enabled: true,
-        })
-        .await
-        .wrap_err("enabling the installed component")?;
+        if newly_installed {
+            self.call(SetCartridgeEnabled {
+                cartridge_id: id.clone(),
+                component,
+                enabled: true,
+            })
+            .await
+            .wrap_err("enabling the installed component")?;
+        }
         Ok(())
     }
 

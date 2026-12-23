@@ -97,7 +97,7 @@ bytes.workspace = true
 wit-bindgen = { workspace = true, features = ["async", "macros", "realloc", "async-spawn", "inter-task-wakeup"] }
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67", default-features = false, features = ["macro", "signals", "hooks", "html", "document"], optional = true }
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16", default-features = false, features = ["macro", "signals", "hooks", "html", "document"], optional = true }
 dioxus-core = { workspace = true, optional = true }
 dioxus-html = { workspace = true, optional = true }
 ciborium = { workspace = true, optional = true }

@@ -4,10 +4,208 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-15 (Layer 6b typed inputs, delegated actions and independent guest verification)
+Updated: 2026-12-22 (shell and local query cut approved; implementation day scoped, not delivered)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
+
+## Thursday 2026-12-24 — show the application and how it works
+
+**Decisions, not a deployment report.** Claytxt owns the demo build and hosting handoff, shell,
+shared visual language, Lab, slides and read-only invitation UI. Deployment agents host the site
+and the persistent Relay node. Nodules owns native relay configuration and invitation mechanics.
+Intxt owns the product and forge experience; Automata owns the pinned QuickJS runtime. The audience
+is technical: let people use Intxt, then see and change the pieces of a working application in Lab.
+Ship a touchscreen-first website. The presenter runs Blitz locally; no native distribution required.
+
+### Next proof — shell, drawers and portable definitions (2026-12-21)
+
+**Signed off, in progress (Tasks 1 to 4 done; Task 5 next).** [Tuesday implementation plan](../superpowers/plans/2026-12-21-daytxt-shell.md).
+Thursday proves the local profile, not selective cold admission. Nodules owns anchoring and node policy;
+network speculation remains open with contextual apps.
+
+| # | Elapsed | Milestone | Gate | Status |
+|---|---|---|---|---|
+| 1 | 0–1h | Cabinet predicate authorization | Raw scoped request cannot decide on an unreadable fact | Done (bug confirmed & fixed; `big_cabinet` + `clay_node` green) |
+| 2 | 1–2h15 | Portable vocabulary and boot (`daytxt_views`) | Both hosts accept Q, L and T with identical schema registration | Done (native node round trip green; both web crates compile; browser round trip is part of 8) |
+| 3 | 2h15–3h30 | Real scoped feed (`clay_cabinet`, `daytxt_core::browser`) | Headless replay, change, removal, denial; zero matching-time hydration | Done (`clay_cabinet` 7/7; `daytxt_core browser::` 8/8 against the real node, after a fix to overlapping opens) |
+| 4 | 3h30–4h40 | Default shell Drawers panel | Browse drawers, inspect exact docs, create notes, open source, list/tiles | Done (state, real-shell and storm tests green; Drawers → note path green in Chromium at 420 and 1280 px) |
+| 5 | 4h40–5h45 | People and sharing outside Lab | Read/edit invites, admit, reject, close, remove on independent nodes | Pending |
+| 6 | 5h45–6h50 | Vary, save and reopen definitions | Reader saves into P, restarts and reopens; original V unchanged | Pending |
+| 7 | 6h50–8h30 | Targeted Slides handoff | Scoped installed viewer grant; generic source survives denial | Pending |
+| 8 | 8h30–10h | Routes, regression and release evidence | Web touch path, local Blitz proof, release inventory, ledger | Pending |
+
+_Task 1 (2026-12-21): Confirmed that a scoped caller holding only `org.example.note` could run `And(IsDoc(doc), HasTag(org.example.textNote))` and receive the note row back, leaking the private datum's existence. Fixed via `authorize_predicate` in `src/big_cabinet/doc/observe.rs` before opening frontiers or interests. `cargo x guardrails overlap` requires `--base <dir>` or `TOWNFRAME_TRUNK_DIR`, unavailable inside this isolated worktree._
+
+_Task 2 (2026-12-21): `src/daytxt_views` declares the note, the query and the presentation. `registration()` is the one schema group both `big_node_web` and `daytxt_native` boot with, so notes are now writable on the native node too. `Query::lower` answers with one drawer-anchored `InDrawer AND note test` poll or a named refusal. Storing typed tags needed `DatumTag` in the `DatumShape` list of `src/big_cabinet_core/datum/value.rs`. A cartridge can no longer register its own `org.example.note` on the native node; none in the tree does. For Nodules review with Task 1: a scoped poll is refused if any grant in the scope lacks a kind the predicate decides on._
+
+_Task 3 (2026-12-22): `src/daytxt_core/browser` leases one indexed selection from the real node. `Session` runs `ListDrawers` and `MintDocCapability` over the operator's port; each `Visit` owns its own feed registry (authority `dayframe.browser/<generation>`, the opened drawer at `Read`, note kinds only) and closes it when it drops. The plan's interface says `notes(..) -> Result<DatumLease, _>`; it answers a `BoardRows` instead, because a bare lease has no generation to check and the board is the only reader of the feed its visit owns. `Operator::poll_datums` is the one typed method over that port (`Client<Transport<DocsProtocol>>`, a `Send` future); every other call still goes through the generic client. `CabinetDocs::poll_datums` answers `PollFailure { Denied, Unavailable }` so a method refusal stays apart from a transport failure, and a feed that passes its bootstrap ceiling (64 pages or 4,096 rows) stops as unavailable rather than publish a part. Measured on the two-drawer fixture: one answered page carrying six events for three rows in each drawer, and only `listDrawers`, `mintDocCapability` and `pollDatums` over the port, so nothing was read to decide a match. A page that lands after the session moved on changes nothing, and a board the session has left is not read again. The plan's `browser::tests::scoped_notes` and `late_page_after_rebind` are `the_matrix_of_adrs_rows_holds_in_both_drawers` and `a_page_delivered_after_the_session_moved_on_changes_nothing`. `src/clay_node/public-api.txt` needed no change; `src/clay_cabinet/guardrails.toml` now carries `wasm32-unknown-unknown`. Found after the commit and fixed in the one after it: that held for a late *page* and not for a late *open*. `Session::visit` read its generation again once the node had answered, so of two drawers opened in quick succession the slower first one could take the second's generation and be shown in its place. A visit now keeps the generation it was opened with and is refused as `Superseded` when another was opened since; `a_slow_open_cannot_take_the_place_of_the_drawer_opened_after_it` holds the first listing back to prove it, and `lost_access_is_a_refusal_and_never_an_empty_board` covers `Denied` during a follow and a lapsed standing. Both losses are made on the port; a real revocation between two nodes is Task 5's. Not exercised yet: the web host's `Spawn`; a board never reads a note's value, which is deliberate and belongs to Task 4._
+
+_Task 4 (2026-12-22): `dayframe.drawers` is a locked built-in both hosts install (`daytxt_core::browser::micro(operator, spawn)`); a composition with no node has none, so `native_runtime` takes the node's built-ins as an argument. Where the reader is stays on the shell's one stack: a row of the list previews and replaces, a link inside a page or its sheet follows and stacks (`Navigation::follow`), and no panel wire format changed. Row keys are random tokens that mean nothing outside the micro; an unknown one shows "Nothing is open here" and asks the node only for the drawer list. Lists never read a value, so a note is named by its document and key, not by its text: opaque on purpose, and the first thing an audience will ask about. Saving is `IfDatumsUnchanged`; a conflict shows both texts and the reader chooses. Wide shows the context as a dismissible side sheet, compact as a bottom sheet; the People tab is Task 5's. Two gaps found on the way: holding a pane's resize handle while the window narrowed crashed the shell (`Sections` now ends the drag with the panes it began among), and `dioxus_storm` had been missing every panic inside a component's render, because Dioxus catches those natively while a wasm build aborts on them; it fails on them now. `x/daytxt-packages.ts` no longer uses `cargo run`, which mbx does not wrap: once a full disk made mbx drop generated sources, that second cargo could not write over the cache's outputs and every web build failed. Not proven yet: the panel on a native window (Task 8) and a read-only member's view against a second node (Task 5)._
+
+_Early checks (2026-12-21): (3) `CabinetDocs::poll_datums` needs `Send`; `Operator` wraps `HttpTransport` without `Send`, whereas `Client<Transport<DocsProtocol>>` (`RemoteXrpc`) is `Send + Sync`; `src/clay_cabinet/guardrails.toml` lacks `wasm32-unknown-unknown`. (7) `NodeComposition` exposes only `egress`, `doc_capability`, and `handles_changed`, so the pre-handoff viewer check needs both operator grant inspection and a live guest-origin `ListDrawers`/read probe correlated with the handle generation._
+
+Read in order:
+
+1. [FDR 010 — default shell](../fdrs/010-browsing-and-composing-in-daytxt.md): browse and inspect
+   drawers and documents outside Lab, contextual sidebar, links distinct from invitations, read/edit
+   sharing and admission. The built-in shell is trusted for operator actions, not a privileged guest API.
+2. [ADR 090 — portable queries and coverage](../adrs/090-portable-queries-and-coverage.md): bind a
+   real note query to one drawer, show partial answers and exclude a second drawer. For the later cold
+   visit distinguish a defining list from an optional index; trace typed paths into bounded interests.
+   Nodules/Clay need selective following, bounded discovery and cache reclamation before claiming cheap
+   transfer. The current follower independently takes interests in listed documents.
+3. [ADR 091 — content-driven composition](../adrs/091-content-driven-composition.md): same query,
+   independently referenced list and tile presentations, unsaved variation → save a copy → reopen.
+   Open a **specific** note in Slides and generically. Check schema registration on both hosts and
+   the actual Slides grant: web registers a note schema, native starts without shell registrations,
+   and a steward grant cannot demonstrate a drawer-scoped handoff. The existing bundled deck suffices;
+   don't make authoring another deck or shipping Pegboard a prerequisite. Keep release and rehearsal gates.
+
+**Deferred ADR C — portable implementations, contextual execution and installed extensions.** Separate
+what code provides and requires from acquisition, activation, consent, retention and persistent host
+integration. Can the same implementation be used temporarily inside a drawer, embedded as a preview and
+installed permanently, without committing document readers to Clay's lifecycle ABI? Decide which contracts
+must outlive the host, how to verify and scope a release, and which registrations or background behavior
+require installation. Pressure test two contexts with the same provider and different grants: no data,
+configuration or lifetime leakage. A mount is not an isolation boundary. Revisit [ADR 049](../adrs/049-one-permission-model-for-nodules-and-micros.md),
+[ADR 050](../adrs/050-cartridge-surfaces-and-the-micro-manifest.md) and [ADR 052](../adrs/052-the-node-manages-micros.md)
+with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge redesign this week.
+
+### First deliverable: a link we can keep using as the demo improves
+
+- **Release independently of landing.** On 2026-12-20 GitHub `main` was `6a2266820` (#538):
+  browser Wasm nodules, relay-only peers and Keyhive invites are there, but not `daytxt_web`, Lab,
+  Intxt or the forge service. Start from `integration/intxt-forge-mvp` at `5a30c5f06` (includes
+  Clay 6b `26a350706`); agree a fresh SHA with Intxt for each cut. This is a rehearsal/release
+  input, not a PR base. The [Clay draft map and handoff](https://github.com/dman-os/townframe/pull/604)
+  remain the submission record. Do not push to another lane, change draft state, bypass review
+  or merge for the demo. The existing `checks.yml` on-demand job can run narrow checks on a
+  published ref; it is not a release pipeline. Full CI/CD is not a prerequisite.
+- **Build the actual release first.** On the integration checkout use the pinned dev shell, WIT
+  dependencies, frozen pnpm workspace and verified WASI P3 runtime from `src/big_ndk_ts/runtime`.
+  Set `BIG_NDK_TS_RUNTIME`, leave `DAYTXT_WEB_TRAPPER` unset and run
+  `deno run -A x/daytxt-web.ts --build`. Check `target/daytxt_web/site/` for the host, worker,
+  intended micros, `services/index.json` and matching Forges recipe/component. Reject missing
+  Forges or test guests. The script can succeed without Forges; the current Nix site omits the
+  service pair and the Chromium CI build includes test guests. Neither is the release proof.
+- **Hosting handoff:** `daytxt-web` (static site) and `relay` (one persistent native Daytxt node
+  in relay mode, granted `Relay` access to drawers so their content stays available). `relay` is
+  not the Iroh transport relay: transport is the upstream hosted Iroh relay, configured for
+  browsers through `fixture.json.relay_url` and CSP, and for native nodes through the node's peer
+  settings. Do not build, package or deploy our own `iroh-relay`. Deployment agents own
+  Kubernetes, DNS, TLS and restart/rollback on Mothership; systemd is acceptable for the native
+  node. Use a stable HTTPS origin because browser storage belongs to that origin. Preserve CSP on
+  page and worker, Wasm MIME type and compression. At this cut only the static site is ready to
+  host; the native Relay node's configuration, keyring, invitation admission and mirroring are
+  still being completed with Nodules. Transport does not store the deck or grant membership.
+- **Release gate.** Record the source SHA, artifact/image digests and previous good release.
+  Open the bare link in a fresh phone browser without development flags. Reach Lab and Intxt,
+  exercise separate caller/network consent and a forge read, then reopen after reload. Rehearse
+  restart and rollback. Prove cross-device sync separately with two real clients through ingress;
+  don't hold the first usable site hostage to deck sharing. Have a clearly labelled local example
+  for venue network failure or a shared anonymous GitHub quota.
+
+### Release rehearsal — 2026-12-20, `5a30c5f06`
+
+- **Build inputs verified on Linux x86-64:** frozen pnpm install, WIT fetch and pinned Chromium
+  156 launch. Built QuickJS from `componentize-qjs` `2720c11a` with the checked-in runtime script
+  and verified WASI SDK 35 archive; `sha256sum -c` against the runtime pin passed (`50f5437f…`,
+  1,763,820 bytes). The SDK's Clang and libclang need ncurses' `libtinfo.so.6` in the loader path
+  on NixOS. Pass the short parent `TMPDIR` through `nix develop -c env TMPDIR="$TMPDIR" …`
+  where a nested Nix shell directory exceeds the Unix socket path limit for mbx.
+- **Final static build passed.** [Deployment handoff, hashes, headers and smoke checks](daytxt-release-handoff.md).
+  Stripping DWARF (`wasm-tools strip --delete '^[.]debug_'`, preserving `name`, `producers` and
+  component metadata) shrank the shipped Wasm; the final archive is
+  `release/daytxt-web-5a30c5f06.tar.gz`, 30,975,873 bytes,
+  SHA-256 `f32284f84044f65aad3f54b4ce067ac27c13e09a1e1267774a181c40f0ad42cf`, and unpacks
+  byte-for-byte to the 26-file site (116,372,815 bytes). Verified the digests and gzip sizes of
+  counter, Intxt, Lab, Layout, theme-lab and the Forges recipe/component
+  (`z4rCkE45DPyPz2pFNnkrqKZoQtLVWzdosQhMkPXf8pjsz`, 6,704,642 bytes; SHA-256 `17717b67…`); no
+  test guests and no `.debug_` sections in any of the nine shipped Wasm files.
+- **Intxt passed on static files.** `src/daytxt_web/e2e/intxt.spec.ts` passed on the final
+  `release/site/` in phone-mode Chromium with controlled GitHub responses (24.1 s), covering
+  denied, caller-granted, network-granted, change detail, empty and unavailable states. A separate
+  live check from bare `/` with manual enablement and reload made no GitHub calls before both
+  consents, listed 30 open changes and rendered #604's `1 commit · 1 file` (eight anonymous HTTP
+  200 GETs including a refresh). The change heading appears before the data. Budget for a shared
+  venue IP's GitHub quota.
+- **Browser sync passed locally (transport only).** Ran the three-origin
+  `src/daytxt_web/e2e/drawers.spec.ts` case against the unpacked site with a relay URL override,
+  local HTTPS and upstream transport relay `iroh-relay` 1.5.0. Five WSS upgrades negotiated
+  `iroh-relay-v2`; admission, two-way edits, reload and revocation with an online control passed
+  (2.4 min). Forwarding `/relay` without HTTPS `/ping` left the node unready for 120 s, with zero
+  upgrades. This proves browser transport, not the persistent data Relay node. The real ingress,
+  physical phone, read-only membership, native relay routing and both restart/rollback stories
+  are **not** proven.
+- **Fresh profile:** bare `/` intentionally starts with Layout disabled (`shell.spec.ts`). On a
+  fresh profile `?enable=all` followed by `/` kept Layout, Intxt and Lab enabled without granting
+  access. This only seeds first admission. Do not pre-grant methods, networking or drawers.
+- **Manual reload race:** enable Layout → Intxt → Lab and navigate to `/` as soon as the final
+  Disable label appears. IndexedDB `daytxt` retained `enabled:false` for Lab. Put Intxt last and
+  it lost the change instead. `src/daytxt_core/lifecycle.rs` shows desired state while `busy`;
+  `set_enabled` writes in memory then awaits `documents.persisted()` before unlocking the button.
+  No reload, or waiting for each Disable button to be enabled before reloading, kept all three;
+  Intxt reported “Not granted yet” and Lab opened Drawers. A label is not a persistence receipt.
+- **Repeat deployment failed, then fixed and proven.** Served A then a synthetic B on one origin
+  with `no-store`. B added a Wasm custom section, updated digests and bumped versions for Intxt, Lab
+  and Forges, with marked panel titles. Initially a returning profile read B's index and recipe but
+  fetched none of those three components and kept A's titles; a fresh B profile fetched all three.
+  `install_bundled` and `install_service` in `src/daytxt_web/shell.rs` returned on installed name.
+  Fixed by comparing the installed cartridge version before fetching: same version is a no-op, a
+  bumped `package_version` or recipe `version` upgrades while preserving enablement and config
+  grants, and only new installs are enabled automatically. The browser A→B→A proof now passes on
+  one origin (47.1 s): B and rollback A both fetch Intxt, Lab, `forges.json` and
+  `forges_nodule.wasm`, keep all three grants and enablement, and show no install errors. Still
+  rehearse on the hosted origin with real profiles before reusing an audience URL; never clear
+  browser data to roll back.
+- **Relay role and transport configuration landed; hosting still blocked.** Native `peers.relays`
+  / `day peers relay` configures the upstream Iroh transport relay; `relay` invite and
+  `Standing::Relay` map to `DrawerAccess::Relay`; the blob follower selects a relay drawer's main
+  inventory once and the `big_node` test confirms the relay mirrors verified ciphertext without the
+  plaintext. `clay_node` version-aware install/upgrade and CLI/invite tests pass, public API
+  snapshots are blessed, and `guardrails lint`/`api --check`/`doctor` pass. The headless keyring,
+  native relay invitation CLI, real ingress blob mirroring and native ↔ browser cross-network
+  sharing remain unproven (handoff lists them).
+
+### Presentation: the document is available on native too
+
+- Make Slides an independent micro. Present from the native Blitz shell with its own `day` node;
+  open the web shell on a separate browser node. Verify the same Wasm guest digest on Wasmtime
+  and browser WCMP, and show the same deck, with keyboard and touch navigation. The document,
+  not the presenter's node or a screen stream, is what people share. Keep a bundled copy and a
+  direct web entry for the audience even if live sharing fails.
+- **Test the risky part before building slides:** share one existing document from native to a
+  fresh browser, admit a reader, change it on native, observe it on web and reopen after reload.
+  At `5a30c5f06`, `daytxt_desktop` starts `hosted_runtime`, but `day_node::PeerSettings` leaves
+  `PeersConfig.relays` empty, so native cannot yet use the hosted Iroh transport relay. Verify
+  transport relay routing and native Relay-role admission/mirroring with Nodules. Only installed
+  cartridge micros receive node handles in `daytxt_native`; copying a package beside the host is
+  not a grant.
+- Target a deck in a drawer with one reusable invitation link/QR for the presenter’s browser and
+  audience. Each visitor still requests admission (ADR 077). Use `MemberRead`, not Lab's current
+  `MemberEdit` notes invite. Prove a second independent reader can join and neither can write.
+  A public link to the bundled deck is different from a drawer invite. Two tabs on one origin
+  do **not** share a live node: the second waits on `big-node-web` until the first closes
+  (`src/daytxt_web/e2e/drawers.spec.ts`). Don't make multi-tab work a dependency.
+
+### Experience and cut line
+
+- **Shell and Lab:** direct Intxt and Lab entry points, legible consent, touch navigation and a
+  way out of loading or failed guests. Curate Lab around independent guests, typed inputs and
+  callbacks, collection contributions and lazy activation, live styling, shared notes and
+  revocation. Pair each example with a read-only **Source** tab embedding the actual Rust and
+  relevant manifest at build time. The 6b supplier/cards fixtures are evidence, not shipped
+  examples. Demonstrate changing an app without implying temporary contextual installs exist.
+- **Protect Wednesday 23 December** for the shared kit, CSS, type, spacing, touch targets,
+  navigation, physical phone checks and a full rehearsal. Decide visual direction and any new
+  components before then. Freeze a working release that evening; Thursday is for smoke checks.
+- **Stretch:** design a read-only inspector showing providers, bindings, runtime and requested
+  versus effective access from host metadata, without activating dormant guests or revealing
+  contents. Compare resource use only with measured equivalent workloads. Neither gates delivery.
+- **Deferred:** live programming, CodeMirror/HTML authoring, source-first cartridge design,
+  general JS presentation support, contextual acquisition and Layer 7 external hosting. QuickJS
+  already runs the headless TypeScript Forges service; it doesn't render Intxt's Rust UI.
 
 ## Change an application you didn't write (2026-12-13)
 
@@ -1108,3 +1306,41 @@ Gap detail.
   attributes, and how `::part` + custom properties relate to our injected `@layer user` theming (keep it as the
   enhancement, or narrow it); kit components as web components or light DOM inside roots. Blitz has neither shadow
   roots nor custom elements: it stays a fallback and never shapes the contract.
+
+## Slides: a real DOM + CSS deck on the web node (2026-12-21, demo lane)
+
+- **What it is.** `dayframe.slides` (`src/micro_slides`, manifest `src/micro_slides_manifest`): a throwaway
+  Layout panel whose deck is one Lab note document (`org.example.note/main`) holding an HTML document. Every
+  top-level `<section>` is a slide and is rendered as the author's own `section` element, so the deck's
+  `<style>` selects against it as written. No JS in content; the micro is the only behaviour (keyboard, tap
+  zones, a source editor). Bundled demo deck until a note with `<` is found; saved through `WriteDatums` or
+  `PutDoc` into the first listed drawer. The HTML is parsed by html5ever (fragment in a `div`
+  context; `markup5ever_rcdom` sink), so a deck means what a browser and Blitz make of it; the micro
+  keeps only element names, `class` and text.
+- **Proven on the web node** (`x/daytxt-web.ts`, Playwright, 33 s): install as a cartridge, "Grant everything"
+  in Node access, panel shows the bundled deck with its CSS, ArrowRight/ArrowLeft page, Edit → Save lands in
+  a note document, the saved deck's own CSS applies, and a fresh page load reads the deck back from the node.
+- **Proven on native Blitz** (`x/daytxt.ts desktop --native --fresh` with `DAYTXT_ENABLE_MICROS=all
+  DAYTXT_GRANT_MICROS=all DAYTXT_LAYOUT_SHOW=slides DAYTXT_SHELL_OPEN=layout`): the same Wasm guest runs on
+  Wasmtime and Blitz lays out all four redesigned slides with the deck's own CSS (flex cards, numbered list,
+  colored `<pre>`). Tab reaches the stage (`tabindex=0`) and arrow keys page through 1→4. The native shell
+  now installs bundled packages that declare node access as cartridges of its own node before loading the
+  catalog, so Slides reaches the node: on a fresh node the notice is "No deck on this node yet: showing the
+  bundled one" instead of a transport error. `DAYTXT_GRANT_MICROS=all` is a development seed for the consent
+  panel the native shell does not render yet; it grants what "Grant everything" grants on the web (steward,
+  methods, net targets), never drawers one by one or datum kinds. Also fixed `x/daytxt.ts desktop --native` to
+  pass `--features desktop,blitz`, because `dx` always adds `--no-default-features` and skips the automatic
+  `desktop` feature when `--renderer native` is explicit.
+- **Found and fixed on the way.** (1) The envelope was refused at install: a `steward` permbind declares no
+  access, so its `uses` entry must be empty; per-drawer access rides a separate `drawers` permbind as Lab does.
+  (2) A hand-written parser was wrong twice (text before a tag swallowed the tag; a same-tag child
+  closed its parent) and its tests hid both. It is gone for html5ever; the bundled deck is a fixture.
+  (3) Whitespace between inline elements was trimmed to nothing (`Press<strong>Edit</strong>` rendered as
+  "PressEdit" on Blitz): text runs now keep one leading/trailing space, whitespace-only runs survive only
+  between inline siblings, and `<pre>` still keeps whitespace verbatim. (4) Before consent (web) or the
+  development grant (native) the panel showed the raw dispatch debug string
+  (`Deck not read: Method(Context(MissingAuthority ...))`); it now says "Slides is not granted node access
+  yet: showing the bundled deck".
+- **Not yet.** Native edit/save was not exercised because Blitz has no keyboard activation for buttons and no
+  pointer was injected; the web run covers the save/read-back roundtrip. A native consent panel would replace
+  `DAYTXT_GRANT_MICROS=all`. Release site/archive predate Slides.

@@ -58,7 +58,7 @@ pub const NOTE: &str = "org.example.note";
 
 /// Creates a drawer of its own as the node's operator does, and returns its id as a [`DrawerId`]
 /// (`DocId`).
-pub async fn create_drawer(node: &big_node::BigNode, _name: &str) -> DrawerId {
+pub async fn create_drawer(node: &big_node::BigNode, name: &str) -> DrawerId {
     let created = node
         .core
         .drawers
@@ -67,6 +67,7 @@ pub async fn create_drawer(node: &big_node::BigNode, _name: &str) -> DrawerId {
             RequestContext::root(),
             Authorization::identity(node.core.authority.root).metadata(),
             CreateDrawer {
+                command: CommandId::try_from(format!("create-drawer-{name}")).unwrap(),
                 capability: None,
                 accepts: None,
             },

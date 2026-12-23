@@ -175,7 +175,9 @@ if (!buildOnly) {
         headers: headersFor("application/json"),
       });
     }
-    const name = path === "/" ? "index.html" : path.slice(1);
+    const name = path === "/" || path === "/invite-unstable"
+      ? "index.html"
+      : path.slice(1);
     // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
     if (name === "favicon.ico") {
       return new Response(null, { status: 204 });

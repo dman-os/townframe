@@ -7,6 +7,7 @@ This document contains the help content for the `day` command-line program.
 * [`day`↴](#day)
 * [`day node`↴](#day-node)
 * [`day node init`↴](#day-node-init)
+* [`day node pin-credentials`↴](#day-node-pin-credentials)
 * [`day node start`↴](#day-node-start)
 * [`day node stop`↴](#day-node-stop)
 * [`day node status`↴](#day-node-status)
@@ -17,7 +18,15 @@ This document contains the help content for the `day` command-line program.
 * [`day peers ls`↴](#day-peers-ls)
 * [`day drawers`↴](#day-drawers)
 * [`day drawers ls`↴](#day-drawers-ls)
-* [`day drawers members`↴](#day-drawers-members)
+* [`day drawers describe`↴](#day-drawers-describe)
+* [`day invite`↴](#day-invite)
+* [`day invite issue`↴](#day-invite-issue)
+* [`day invite open`↴](#day-invite-open)
+* [`day invite submit`↴](#day-invite-submit)
+* [`day invite ls`↴](#day-invite-ls)
+* [`day invite admit`↴](#day-invite-admit)
+* [`day invite reject`↴](#day-invite-reject)
+* [`day invite close`↴](#day-invite-close)
 * [`day grants`↴](#day-grants)
 * [`day grants pending`↴](#day-grants-pending)
 * [`day grants accept`↴](#day-grants-accept)
@@ -75,6 +84,7 @@ terminal unless NO_COLOR is set.
 * `carts` — Installed cartridges
 * `peers` — Manage the peers the node's server dials at start
 * `drawers` — The drawers this node holds a realm in
+* `invite` — Issue, preview and manage drawer invites and bids
 * `grants` — What cartridges may reach, and the requests they make for more
 * `intxt` — Make intxts on this node and find them again
 * `dump` — Raw debug view of what the node holds, as JSON
@@ -96,6 +106,7 @@ Set up, run, stop and inspect the node
 ###### **Subcommands:**
 
 * `init` — Set up a new node directory with a fresh identity
+* `pin-credentials` — Verify and pin a legacy node's existing Linux credential backend
 * `start` — Serve the node on its socket in the foreground until SIGTERM or Ctrl-C
 * `stop` — Stop the background server and return once it has exited
 * `status` — Show the node's id, how it was reached, and what it runs (exit status 3 when no server is serving it)
@@ -116,6 +127,18 @@ Set up a new node directory with a fresh identity
 
 * `--relay` — Run the node as a relay: it accepts any peer and mirrors the drawers it is made a member of
 * `--json` — Print JSON instead of text
+
+
+
+## `day node pin-credentials`
+
+Verify and pin a legacy node's existing Linux credential backend
+
+**Usage:** `day node pin-credentials <BACKEND>`
+
+###### **Arguments:**
+
+* `<BACKEND>` — Backend holding this node's identity: secret-service or systemd-creds
 
 
 
@@ -236,7 +259,7 @@ The drawers this node holds a realm in
 ###### **Subcommands:**
 
 * `ls` — List the drawers this node holds a realm in
-* `members` — Show a drawer's roles
+* `describe` — Show a drawer's metadata as JSON
 
 
 
@@ -254,17 +277,152 @@ One drawer per line: its id, how this node stands in it (`owner`, `member read`,
 
 
 
-## `day drawers members`
+## `day drawers describe`
 
-Show a drawer's roles
+Show a drawer's metadata as JSON
 
-One role per line, read from the drawer's descriptor: the role's name and the key of the keyhive group that plays it. Who is in a role is the graph's to say; a member is admitted by the group of their realm.
+Includes accepted document kinds, default status, managed links and blob inventories.
 
-**Usage:** `day drawers members <DRAWER>`
+**Usage:** `day drawers describe <DRAWER>`
 
 ###### **Arguments:**
 
 * `<DRAWER>` — The drawer's id, as `day drawers ls` prints it
+
+
+
+## `day invite`
+
+Issue, preview and manage drawer invites and bids
+
+Use `day invite issue DRAWER --output private.link` and share the file privately. Preview with `day invite open < private.link` before submitting a bid. Never put a bearer link on the command line. Both nodes need a running `day node start` with a `peers` section in node.json for direct delivery. An empty object (`"peers": {}`) enables the endpoint without configuring bootstrap peers. There is no offline delivery.
+
+**Usage:** `day invite <COMMAND>`
+
+###### **Subcommands:**
+
+* `issue` — Issue a drawer invite and write the bearer link to a new private file
+* `open` — Preview the invite without bidding: `day invite open < private.link`
+* `submit` — Bid for access: `day invite submit < private.link`
+* `ls` — List invites, pending bid ids and decisions for a drawer
+* `admit` — Admit a pending bid at the invite's role, or override it with --role
+* `reject` — Reject a pending bid by the ids from `day invite ls`
+* `close` — Close an invite without revoking existing admissions
+
+
+
+## `day invite issue`
+
+Issue a drawer invite and write the bearer link to a new private file
+
+Use a trusted directory and share the file privately. Only the invite id goes to stdout. Anyone with the file can preview the notice and bid, not join automatically. Keep the issuing node serving with peers enabled so invitees can reach it.
+
+**Usage:** `day invite issue [OPTIONS] --output <FILE> <DRAWER>`
+
+###### **Arguments:**
+
+* `<DRAWER>` — The target drawer id from `day drawers ls`
+
+###### **Options:**
+
+* `--output <FILE>` — New file for the link (mode 0600; no overwrite or stdout)
+* `--role <ROLE>` — Standing granted on admission
+
+  Default value: `read`
+
+  Possible values: `read`, `edit`, `curator`, `member-manager`
+
+* `--title <TITLE>` — Title visible to every link holder
+* `--summary <SUMMARY>` — Additional detail visible to every link holder
+* `--expires-at <EXPIRES_AT>` — Expiration time, e.g. 2030-01-01T00:00:00Z
+
+
+
+## `day invite open`
+
+Preview the invite without bidding: `day invite open < private.link`
+
+Reads one bare link or fragment URL from non-terminal stdin. Never paste it into a command line. The issuer must be reachable for the initial sync.
+
+**Usage:** `day invite open`
+
+
+
+## `day invite submit`
+
+Bid for access: `day invite submit < private.link`
+
+Reads one bare link or fragment URL from non-terminal stdin. Each submission makes a fresh bid, not a grant. Keep this node reachable for admission delivery.
+
+**Usage:** `day invite submit [OPTIONS]`
+
+###### **Options:**
+
+* `--display-name <DISPLAY_NAME>` — Unverified name to show the managers reviewing this bid
+
+
+
+## `day invite ls`
+
+List invites, pending bid ids and decisions for a drawer
+
+Use the issuing node: other managers may not have synced the bids. Display names are unverified; check the bid id with the invitee before admitting them.
+
+**Usage:** `day invite ls <DRAWER>`
+
+###### **Arguments:**
+
+* `<DRAWER>`
+
+
+
+## `day invite admit`
+
+Admit a pending bid at the invite's role, or override it with --role
+
+Use the drawer, invite and bid ids from `day drawers ls` and `day invite ls`. The grant commits locally. Delivery is best effort and requires a reachable invitee.
+
+**Usage:** `day invite admit [OPTIONS] <DRAWER> <INVITE> <BID>`
+
+###### **Arguments:**
+
+* `<DRAWER>`
+* `<INVITE>`
+* `<BID>`
+
+###### **Options:**
+
+* `--role <ROLE>`
+
+  Possible values: `read`, `edit`, `curator`, `member-manager`
+
+
+
+
+## `day invite reject`
+
+Reject a pending bid by the ids from `day invite ls`
+
+**Usage:** `day invite reject <DRAWER> <INVITE> <BID>`
+
+###### **Arguments:**
+
+* `<DRAWER>`
+* `<INVITE>`
+* `<BID>`
+
+
+
+## `day invite close`
+
+Close an invite without revoking existing admissions
+
+**Usage:** `day invite close <DRAWER> <INVITE>`
+
+###### **Arguments:**
+
+* `<DRAWER>`
+* `<INVITE>`
 
 
 
@@ -715,7 +873,7 @@ Raw debug view of what the node holds, as JSON
 ###### **Subcommands:**
 
 * `node` — Everything: node info, installed cartridges and their grants, and every drawer the node holds a realm in with its documents and their datums
-* `drawer` — One drawer: its descriptor, members, documents and their datums
+* `drawer` — One drawer: its metadata, standing, documents and their datums
 * `doc` — One document's datums, or one datum by key
 * `grants` — What cartridges may do: every grant of every cartridge
 * `carts` — Installed cartridges and their nodules
@@ -732,7 +890,7 @@ Everything: node info, installed cartridges and their grants, and every drawer t
 
 ## `day dump drawer`
 
-One drawer: its descriptor, members, documents and their datums
+One drawer: its metadata, standing, documents and their datums
 
 **Usage:** `day dump drawer <DRAWER>`
 

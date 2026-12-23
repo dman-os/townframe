@@ -7,8 +7,11 @@ allowed_dependencies = [
 ]
 allow_external_api_types = false
 
-# Host-side only for now. The browser host (ADR 018) needs big_cabinet_core on wasm32-unknown-unknown first.
+# Native hosts and the browser host (ADR 018) lease rows from it; the Daytxt shell does both.
+# `fake` stays native: it is the cabinet tests feed collections from.
 [builds.native]
 features = ["fake"]
+
+[builds.wasm32-unknown-unknown]
 
 [builds.wasm32-wasip3]

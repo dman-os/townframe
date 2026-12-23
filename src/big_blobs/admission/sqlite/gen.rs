@@ -84,6 +84,11 @@ pub async fn fail_attempt(db: &impl crate::sqlite_rs_alias::Executor, inventory_
     db.execute(FAIL_ATTEMPT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(generation), crate::sqlite_rs_alias::IntoValue::into_value(attempt)]).await
 }
 
+pub const FORGET_HOSTED_CLAIMS_SQL: &str = include_str!("queries/forget_hosted_claims.sql");
+pub async fn forget_hosted_claims(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FORGET_HOSTED_CLAIMS_SQL, &[]).await
+}
+
 pub const INSERT_CLAIM_SQL: &str = include_str!("queries/insert_claim.sql");
 pub async fn insert_claim(db: &impl crate::sqlite_rs_alias::Executor, inventory_id: String, owner: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_CLAIM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(owner)]).await
@@ -155,6 +160,24 @@ pub const OBSERVATION_SQL: &str = include_str!("queries/observation.sql");
 pub async fn observation(db: &impl crate::sqlite_rs_alias::QueryExecutor, inventory_id: String, digest: String, peer_id: Vec<u8>) -> SqlResult<Option<ObservationRow>> {
     let set = db.query(OBSERVATION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(digest), crate::sqlite_rs_alias::IntoValue::into_value(peer_id)]).await?;
     set.optional()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinLengthsRow {
+    pub digest: String,
+    pub length_octets: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for PinLengthsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(PinLengthsRow { digest: row.get::<String>("digest")?, length_octets: row.get::<i64>("length_octets")? })
+    }
+}
+
+pub const PIN_LENGTHS_SQL: &str = include_str!("queries/pin_lengths.sql");
+pub async fn pin_lengths(db: &impl crate::sqlite_rs_alias::QueryExecutor, inventory_id: String, maximum: i64) -> SqlResult<Vec<PinLengthsRow>> {
+    let set = db.query(PIN_LENGTHS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(inventory_id), crate::sqlite_rs_alias::IntoValue::into_value(maximum)]).await?;
+    set.all()
 }
 
 pub const PINNED_DIGESTS_SQL: &str = include_str!("queries/pinned_digests.sql");

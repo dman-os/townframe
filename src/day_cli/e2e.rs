@@ -21,6 +21,7 @@
 #![cfg(test)]
 
 mod library {
+    mod invite;
     use crate::client::Mode;
     use crate::client::NodeClient;
     use crate::client::Reply;
@@ -187,7 +188,8 @@ mod library {
     }
 
     /// Opening an existing node for one command migrates its identity but must not discard
-    /// operator settings or bind the socket address reserved for `node start`.
+    /// operator settings or bind the socket address reserved for `node start`. On Linux
+    /// it also records which keyring took the seed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_command_migrates_the_seed_without_changing_server_settings() {
         let tmp = short_tempdir();
@@ -218,6 +220,9 @@ mod library {
         expected.as_object_mut().unwrap().remove("identity_seed");
         expected["version"] = json!(2);
         expected["node_id"] = json!(info.node_id);
+        if cfg!(target_os = "linux") {
+            expected["credential_backend"] = json!("secret-service");
+        }
         let persisted: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(persisted, expected);
@@ -889,6 +894,61 @@ mod library {
             "nothing was written"
         );
     }
+
+    /// The transport relay list records the upstream Iroh relay once, refuses an invalid URL
+    /// without writing a `peers` section, and its peers config carries the relay into the boot.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transport_relay_is_validated_deduplicated_and_reaches_the_peers_config() {
+        let (_tmp, dir) = new_node().await;
+        let error = dir
+            .update_settings(|settings| {
+                settings
+                    .peers
+                    .get_or_insert_with(default)
+                    .add_relay("not a relay URL")
+            })
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("is not a relay URL"));
+        assert!(
+            dir.settings().unwrap().peers.is_none(),
+            "nothing was written"
+        );
+
+        assert!(
+            dir.update_settings(|settings| {
+                settings
+                    .peers
+                    .get_or_insert_with(default)
+                    .add_relay("https://relay.example.org")
+            })
+            .await
+            .unwrap()
+        );
+        assert!(
+            !dir.update_settings(|settings| {
+                settings
+                    .peers
+                    .as_mut()
+                    .unwrap()
+                    .add_relay("https://relay.example.org")
+            })
+            .await
+            .unwrap(),
+            "adding the same relay again must not change the list"
+        );
+        let peers = dir.settings().unwrap().peers.unwrap();
+        assert_eq!(peers.relays, ["https://relay.example.org"]);
+        let config = peers.peers_config().unwrap();
+        assert_eq!(
+            config
+                .relays
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["https://relay.example.org/"]
+        );
+    }
 }
 
 mod blackbox {
@@ -1034,10 +1094,12 @@ mod blackbox {
                 .build()
                 .unwrap()
                 .block_on(async {
+                    let dir = day_node::NodeDir::new(self.node());
+                    #[cfg(target_os = "linux")]
+                    let secrets = dir.settings()?.backend()?.open_platform().await?;
+                    #[cfg(not(target_os = "linux"))]
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
-                    day_node::NodeDir::new(self.node())
-                        .delete_secrets(&secrets)
-                        .await?;
+                    dir.delete_secrets(&secrets).await?;
                     secrets.stop().await
                 });
             match cleaned {
@@ -1064,6 +1126,13 @@ mod blackbox {
         cases.sort();
         assert!(!cases.is_empty(), "no cases in e2e/{dir}");
         for case in cases {
+            // Only the Linux command tree includes `node pin-credentials`.
+            #[cfg(not(target_os = "linux"))]
+            let case = if case.ends_with("node/help.md") {
+                case.with_file_name("non-linux/help.md")
+            } else {
+                case
+            };
             let sandbox = Sandbox::new();
             sandbox.suite().case(&case).run();
         }

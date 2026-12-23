@@ -15,7 +15,9 @@ mod wire;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
+use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -164,6 +166,11 @@ where
     }
 }
 
+/// Names one allocation. Each press is an allocation of its own, so it gets a command of its own.
+fn fresh_command() -> CommandId {
+    CommandId::try_from(format!("lab-{}", Uuid7::new())).expect("a short label is a command id")
+}
+
 /// Asks the node for what `effect` names and returns the event that carries the answer.
 async fn run(node: &Node, effect: Effect) -> Event {
     match effect {
@@ -176,6 +183,7 @@ async fn run(node: &Node, effect: Effect) -> Event {
             call(
                 node,
                 CreateDrawer {
+                    command: fresh_command(),
                     capability: None,
                     accepts: None,
                 },
@@ -201,8 +209,7 @@ async fn run(node: &Node, effect: Effect) -> Event {
                     capability: None,
                     invite_link: link,
                     display_name: name,
-                    did_claim: None,
-                    did_proof: None,
+                    identity: None,
                 },
             )
             .await
@@ -256,6 +263,7 @@ async fn manage(node: &Node, effect: Effect) -> Event {
                     },
                     expires_at: None,
                     base_url: None,
+                    host: None,
                 },
             )
             .await
@@ -303,21 +311,21 @@ async fn notes(node: &Node, effect: Effect) -> Event {
         .expect("the note key is a datum key");
     match effect {
         Effect::NewNote(drawer) => {
-            // A document is a note once it carries the note datum, so a new one is founded
-            // and given an empty note in one action.
-            let founded = call(
-                node,
-                wire::PutDoc {
-                    drawer: drawer.clone(),
-                },
+            // The drawer owns the note, and it is founded with its (empty) note datum: a
+            // document is a note once it carries one, so there is never one without.
+            let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+            Event::Acted(
+                call(
+                    node,
+                    wire::CreateDoc {
+                        command: fresh_command(),
+                        placement,
+                        datums: [(key, note(""))].into(),
+                    },
+                )
+                .await
+                .map(|_| Notice::NOTE_ADDED),
             )
-            .await;
-            Event::Acted(match founded {
-                Ok(added) => write(node, drawer.drawer, added.doc, key, String::new())
-                    .await
-                    .map(|()| Notice::NOTE_ADDED),
-                Err(notice) => Err(notice),
-            })
         }
         Effect::Poll {
             visit,
@@ -375,6 +383,11 @@ async fn notes(node: &Node, effect: Effect) -> Event {
     }
 }
 
+/// The note datum that holds `text`.
+fn note(text: &str) -> serde_json::Value {
+    serde_json::json!({"$type": micro_lab_manifest::NOTE, "value": text})
+}
+
 /// Sets `doc`'s note to `text` over whatever the document holds now.
 async fn write(
     node: &Node,
@@ -383,14 +396,13 @@ async fn write(
     key: DatumKey,
     text: String,
 ) -> Result<(), Notice> {
-    let note = serde_json::json!({"$type": micro_lab_manifest::NOTE, "value": text});
     call(
         node,
         wire::WriteDatums {
             drawer,
             doc_id: doc,
             mode: WriteMode::AtCurrent,
-            set: [(key, note)].into(),
+            set: [(key, note(&text))].into(),
         },
     )
     .await
@@ -494,7 +506,7 @@ fn drawer_row(view: &DrawerView, busy: bool, send: Callback<Event>) -> Element {
                 // keeps for itself.
                 p { "This device's own drawer." }
             }
-            if let Standing::Lapsed { .. } = view.standing {
+            if let Standing::Lapsed = view.standing {
                 p { "This device was removed from the drawer." }
                 Button {
                     variant: ButtonVariant::Secondary,
@@ -526,7 +538,7 @@ fn drawer_page(state: &State, open: &Open, send: Callback<Event>) -> Element {
     rsx! {
         h3 { class: "break-all", "{open.drawer.drawer}" }
         match (standing, &state.listing) {
-            (Some(Standing::Lapsed { .. }), _) => alert(Notice::LAPSED),
+            (Some(Standing::Lapsed), _) => alert(Notice::LAPSED),
             (Some(standing), _) => rsx! { p { "Standing: {state::standing_label(standing)}" } },
             (None, Some(Err(notice))) => alert(*notice),
             (None, Some(Ok(_))) => alert(Notice::NOT_LISTED),

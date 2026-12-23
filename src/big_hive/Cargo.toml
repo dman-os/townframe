@@ -50,6 +50,7 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41f
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f" }
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f" }
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f" }
@@ -114,5 +115,4 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41f
 beekem = { version = "0.9.0", features = ["arbitrary", "std"] }
 arbitrary = "1.4.1"
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
-keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 rand_chacha = "0.3"

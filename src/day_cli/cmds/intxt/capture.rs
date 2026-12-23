@@ -19,6 +19,7 @@ use big_cabinet_core::ActorUrl;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::ResolveActor;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -469,10 +470,8 @@ fn load_capture_node(node_dir: &Path) -> Res<Option<CaptureNode>> {
 /// The node's capture drawer: a drawer the operator's realm owns, synced to no one, holding every
 /// document capture writes. Created on first use and remembered in `<node dir>/intxt/capture.json`.
 ///
-/// One attempt: Cabinet's `CreateDrawer` does not replay under a command yet, so a lost reply can
-/// leave a drawer this file does not name. The node is reached in process or over its socket, where
-/// a reply is not lost in practice; when nodules lands the command-keyed create this becomes safe
-/// to retry.
+/// The create is keyed by a fixed command, which the node deduplicates: a lost reply, or a run that
+/// ended before the file was written, is taken up by the next one, which gets the same drawer.
 async fn capture_node(client: &NodeClient, node_dir: &Path) -> Res<CaptureNode> {
     if let Some(capture) = load_capture_node(node_dir)? {
         return Ok(capture);
@@ -480,6 +479,8 @@ async fn capture_node(client: &NodeClient, node_dir: &Path) -> Res<CaptureNode> 
     let path = node_dir.join("intxt/capture.json");
     let drawer = client
         .call(CreateDrawer {
+            command: CommandId::try_from("day-intxt-capture".to_owned())
+                .expect("a short ASCII label is a command id"),
             capability: None,
             accepts: None,
         })

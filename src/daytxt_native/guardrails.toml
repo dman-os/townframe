@@ -3,6 +3,8 @@ role = "application"
 dependency_reason = "claytxt microkernel layering: the native-engine half of the composition root (Wasmtime, SQLite, linked built-ins) shared by the desktop and mobile shells"
 allowed_dependencies = [
     "big_cabinet",
+    "big_cabinet_core", # Tests only: the docs calls that store the shell's own data.
+    "big_cartridges_core", # Permbinds and grants, for installing bundled cartridges.
     "clay_dioxus_kit",
     "clay_docs",
     "clay_guest_session",
@@ -11,8 +13,12 @@ allowed_dependencies = [
     "clay_node",
     "clay_store",
     "daytxt_core",
+    "daytxt_views", # The schemas of the shell's stored data, for the node it boots.
     "micro_counter_manifest",
+    "micro_intxt_manifest", # The node access the bundled intxt declares.
+    "micro_lab_manifest", # The node access the bundled Lab declares.
     "micro_sample",
+    "micro_slides_manifest", # The node access the bundled slides declares.
     "micro_settings",
     "micro_settings_manifest",
     "micro_shell",

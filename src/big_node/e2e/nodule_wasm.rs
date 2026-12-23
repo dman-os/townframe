@@ -1621,9 +1621,9 @@ async fn a_handler_whose_bytes_arrive_late_becomes_ready_when_they_do() {
 /// supplies it into his default drawer, then admits the nodule from what Bob's registry serves and
 /// invokes it through his dispatch once the synced bytes make it ready.
 ///
-/// Supplying delegates the document at Edit, which Bob's node signs as a Keyhive delegation on a
-/// document it holds only through Alice's drawer: a member at Edit can, one who only reads cannot,
-/// and the import is refused.
+/// Bob's two realms have different devices. His registry cannot import on the strength of the
+/// caller's read handle. Once his member device explicitly shares the document with his registry
+/// device, the latter can supply it at the same level, including Read.
 async fn install_a_cartridge_published_on_another_node(
     access: big_cabinet_core::drawer::views::MemberLevel,
 ) {
@@ -1631,10 +1631,13 @@ async fn install_a_cartridge_published_on_another_node(
     use super::cartridges::operator;
     use super::harness::Cluster;
     use super::harness::Topology;
+    use big_cabinet::keyline_drawers::host::HostError;
+    use big_cabinet_core::drawer::node::RoleKind;
     use big_cabinet_core::drawer::views::MemberLevel;
     use big_cartridges_core::protocol::CartridgesError;
     use big_cartridges_core::protocol::GetCartridge;
     use big_cartridges_core::protocol::GetCartridgeVersion;
+    use keyhive_crypto::identifier::Identifier;
 
     let bytes = guest_bytes();
     let spec = caller();
@@ -1680,23 +1683,51 @@ async fn install_a_cartridge_published_on_another_node(
     let registry = cluster.default_drawer(alice).await;
     cluster.admit(alice, bob, &registry, access).await;
     cluster.mirror_blobs(bob, &registry).await;
-    cluster
-        .until(async |cluster| cluster.read_note(bob, &document).await.is_some())
-        .await;
+    // A current read can succeed on an empty or partial tree before arriving ciphertext
+    // parks it on missing keys. Import inspects the identity in a fresh read, so wait for
+    // Bob to materialize Alice's published heads, including the version and its dependencies.
+    cluster.converged(&document).await;
 
     let node = cluster.node(bob);
-    let imported = import_document(node, operator(node), &document).await;
-    if access == MemberLevel::Read {
-        // Supplying a document into Bob's drawer delegates it at Edit, and a member who only reads
-        // holds no Edit to delegate: Keyhive refuses the entry, so nothing is imported.
-        assert!(
-            matches!(&imported, Err(CartridgesError::Storage(message)) if message.contains("Membership")),
-            "{imported:?}"
-        );
-        cluster.stop_all().await;
-        return;
-    }
-    let installed = imported.unwrap();
+    let drawers = &node.core.drawers.drawers;
+    let member = drawers.realm(registry.id()).await.unwrap().device;
+    let target = drawers.get(node.core.default_drawer.clone()).await.unwrap();
+    let device = target.acting().device.into();
+    let shared = Identifier::from_bytes(target.role_node(RoleKind::Shared).unwrap().0).unwrap();
+    drop(target);
+    let doc = big_cabinet::hive::document_id(&document).unwrap();
+    let subject = Identifier::from(doc);
+    let hive = &node.core.hive;
+    let supplies = async || {
+        hive.delegations_about(&[subject]).await[&subject]
+            .iter()
+            .filter(|edge| edge.audience == shared)
+            .map(|edge| (edge.issuer, edge.power))
+            .collect::<Vec<_>>()
+    };
+    let power = hive.agent_access_on(member.into(), subject).await.unwrap();
+    assert!(power.is_reader() && !power.is_admin());
+    assert_eq!(power.is_editor(), access == MemberLevel::Edit);
+
+    // Neither a readable source on this node nor the operator's handle authorizes a grant.
+    assert_eq!(hive.agent_access_on(device, subject).await, None);
+    assert_eq!(
+        import_document(node, operator(node), &document).await,
+        Err(CartridgesError::Storage(
+            HostError::NotListed(document.clone()).to_string()
+        ))
+    );
+    assert_eq!(hive.agent_access_on(device, subject).await, None);
+    assert!(supplies().await.is_empty());
+
+    // Share this document alone, at exactly the level Alice gave Bob.
+    hive.grant_doc_access(member, doc, device, power)
+        .await
+        .unwrap();
+    let installed = import_document(node, operator(node), &document)
+        .await
+        .unwrap();
+    assert_eq!(supplies().await, [(device, power)]);
     assert_eq!(installed.id, spec.cartridge);
     assert_eq!(installed.doc_id, document);
     let served = node
@@ -1771,7 +1802,7 @@ async fn install_a_cartridge_published_on_another_node(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_only_reads() {
+async fn a_cartridge_published_on_one_node_is_installed_read_only_by_a_read_member() {
     install_a_cartridge_published_on_another_node(
         big_cabinet_core::drawer::views::MemberLevel::Read,
     )

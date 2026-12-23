@@ -3,6 +3,7 @@ use std::sync::Arc;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -11,7 +12,9 @@ use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::EntryKind;
@@ -92,6 +95,170 @@ async fn boot_test_host() -> TestHost {
     }
 }
 
+async fn assert_canonical_reference(
+    service: &super::Drawers,
+    handle: big_cabinet_core::authority::CapId,
+    mut drawer: big_cabinet_core::drawer::node::DrawerRef,
+    doc: big_cabinet_core::DocId,
+) {
+    // A readable copy names the same drawer, but it won't follow future changes.
+    let open = service.drawers.get(drawer.clone()).await.unwrap();
+    let hive = open.hive();
+    let copy = hive
+        .create_doc(
+            open.acting().steward,
+            big_hive::NewDoc {
+                content: Some(
+                    crate::keyline_drawers::descriptor_doc::stage(open.descriptor()).unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    drawer.descriptor = crate::hive::doc_id(copy);
+    let auth = Authorization::identity(handle);
+    let before = hive.certificate_version().await;
+    let describe = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            auth.metadata(),
+            super::DescribeDrawer {
+                capability: Some(handle),
+                drawer: drawer.clone(),
+            },
+        )
+        .await;
+    let add = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            auth.metadata(),
+            PutDoc {
+                capability: handle,
+                request: big_cabinet_core::drawer::views::AddDoc {
+                    drawer: drawer.clone(),
+                    doc,
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(describe, Err(ClientError::Method(DrawersError::UnknownDrawer(ref d))) if d == &drawer),
+        "{describe:?}"
+    );
+    assert!(
+        matches!(add, Err(ClientError::Method(DrawersError::UnknownDrawer(ref d))) if d == &drawer),
+        "{add:?}"
+    );
+    assert_eq!(hive.certificate_version().await, before);
+}
+
+async fn assert_add_after_delist(
+    service: &super::Drawers,
+    handle: big_cabinet_core::authority::CapId,
+    drawer: big_cabinet_core::drawer::node::DrawerRef,
+    doc: big_cabinet_core::DocId,
+) {
+    let client = &service.client;
+    let auth = Authorization::identity(handle);
+    let call = RequestContext::root;
+    let put = async || {
+        client
+            .call_with(
+                call(),
+                auth.metadata(),
+                PutDoc {
+                    capability: handle,
+                    request: big_cabinet_core::drawer::views::AddDoc {
+                        drawer: drawer.clone(),
+                        doc: doc.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let visible = async || {
+        let views = client
+            .call_with(
+                call(),
+                auth.metadata(),
+                ListDrawers {
+                    capability: Some(handle),
+                },
+            )
+            .await
+            .unwrap();
+        let view = views
+            .drawers
+            .iter()
+            .find(|view| view.drawer == drawer)
+            .unwrap();
+        view.docs
+            .iter()
+            .find(|entry| entry.doc == doc)
+            .map(|entry| entry.kind)
+    };
+    let added = put().await;
+    assert_eq!(added.doc, doc);
+    assert_eq!(added.kind, EntryKind::Shared);
+    assert_eq!(visible().await, Some(EntryKind::Shared));
+    client
+        .call_with(
+            call(),
+            auth.metadata(),
+            super::ChangeListing {
+                capability: handle,
+                drawer: drawer.clone(),
+                change: super::ListingChange::Delist { doc: doc.clone() },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(visible().await, None);
+    // The same request, without a special capability, verb or roster cursor.
+    assert_eq!(put().await, added);
+    assert_eq!(visible().await, Some(EntryKind::Shared));
+}
+
+async fn create_and_retry(
+    service: &super::Drawers,
+    creator: big_cabinet_core::authority::CapId,
+    reminted: big_cabinet_core::authority::CapId,
+) -> big_cabinet_core::drawer::node::DrawerRef {
+    let create = async |handle, accepts| {
+        service
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(handle).metadata(),
+                CreateDrawer {
+                    command: "other".to_owned().try_into().unwrap(),
+                    capability: Some(handle),
+                    accepts,
+                },
+            )
+            .await
+    };
+    let original = create(creator, None).await.unwrap();
+    assert_eq!(
+        create(reminted, None).await.unwrap(),
+        original,
+        "a lost reply replays the same reference through a fresh handle"
+    );
+    let mut explicit = big_cabinet_core::drawer::node::DocKind::everything();
+    explicit.reverse();
+    explicit.extend(explicit.clone());
+    assert_eq!(create(reminted, Some(explicit)).await.unwrap(), original);
+    assert!(matches!(
+        create(reminted, Some(vec![])).await,
+        Err(ClientError::Method(DrawersError::CommandReused { .. }))
+    ));
+    original
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
     let TestHost {
@@ -110,6 +277,7 @@ async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
             call(),
             operator.metadata(),
             CreateDrawer {
+                command: CommandId::try_from("steward-first".to_owned()).unwrap(),
                 capability: None,
                 accepts: None,
             },
@@ -121,6 +289,7 @@ async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
             call(),
             operator.metadata(),
             CreateDrawer {
+                command: CommandId::try_from("steward-second".to_owned()).unwrap(),
                 capability: None,
                 accepts: None,
             },
@@ -169,6 +338,7 @@ async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
             call(),
             as_steward.metadata(),
             CreateDrawer {
+                command: CommandId::try_from("steward-third".to_owned()).unwrap(),
                 capability: Some(steward),
                 accepts: None,
             },
@@ -254,41 +424,25 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
 
     let creator = mint(Vec::new(), true).await;
     let as_creator = Authorization::identity(creator);
-    let default = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            DefaultDrawer {
-                capability: Some(creator),
-            },
-        )
-        .await
-        .unwrap();
-    let again = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            DefaultDrawer {
-                capability: Some(creator),
-            },
-        )
-        .await
-        .unwrap();
+    let current_default = async || {
+        client
+            .call_with(
+                call(),
+                as_creator.metadata(),
+                DefaultDrawer {
+                    capability: Some(creator),
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let default = current_default().await;
+    let again = current_default().await;
     assert_eq!(
         default, again,
         "the call's individual owns one default drawer"
     );
-    let other = client
-        .call_with(
-            call(),
-            as_creator.metadata(),
-            CreateDrawer {
-                capability: Some(creator),
-                accepts: None,
-            },
-        )
-        .await
-        .unwrap();
+    let other = create_and_retry(&service, creator, mint(Vec::new(), true).await).await;
 
     let everything = client
         .call_with(
@@ -340,21 +494,14 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         )
         .await;
     assert!(power >= Some(Power::Edit));
-    let added = client
-        .call_with(
-            call(),
-            as_handle.metadata(),
-            PutDoc {
-                capability: handle,
-                request: big_cabinet_core::drawer::views::AddDoc {
-                    drawer: default.clone(),
-                    doc: None,
-                },
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!((added.kind, added.listed), (EntryKind::Owned, true));
+    let device = service.drawers.realm(default.drawer).await.unwrap().device;
+    let doc = crate::hive::doc_id(
+        hive.create_doc(device, big_hive::NewDoc::default())
+            .await
+            .unwrap(),
+    );
+    assert_canonical_reference(&service, handle, default.clone(), doc.clone()).await;
+    assert_add_after_delist(&service, handle, default.clone(), doc.clone()).await;
 
     let denied = client
         .call_with(
@@ -376,6 +523,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
             call(),
             as_handle.metadata(),
             CreateDrawer {
+                command: "other".to_owned().try_into().unwrap(),
                 capability: Some(handle),
                 accepts: None,
             },
@@ -441,7 +589,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
                 capability: reader,
                 request: big_cabinet_core::drawer::views::AddDoc {
                     drawer: default.clone(),
-                    doc: None,
+                    doc: doc.clone(),
                 },
             },
         )
@@ -466,6 +614,317 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         "{members:?}"
     );
 
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_members_joins_member_list_with_live_standing_and_retains_removed_entries() {
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let call = RequestContext::root;
+
+    let drawer = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            DefaultDrawer { capability: None },
+        )
+        .await
+        .unwrap();
+    let admin = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope {
+                    drawers: [(drawer.drawer, DrawerAccess::Admin)].into(),
+                    create: false,
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let as_admin = Authorization::identity(admin);
+
+    let owner = service.drawers.realm(drawer.drawer).await.unwrap().group;
+    let editor = people[0].invitee(&hive, drawer.drawer).await.group;
+    let relay = people[0].invitee(&hive, drawer.drawer).await.group;
+    let manager = people[0].invitee(&hive, drawer.drawer).await.group;
+    let curator = people[0].invitee(&hive, drawer.drawer).await.group;
+
+    for change in [
+        MemberChange::AddMember {
+            who: editor,
+            level: MemberLevel::Edit,
+        },
+        MemberChange::AddRelay { who: relay },
+        MemberChange::AddMemberManager { who: manager },
+        MemberChange::AddCurator { who: curator },
+    ] {
+        client
+            .call_with(
+                call(),
+                as_admin.metadata(),
+                ChangeMembers {
+                    capability: admin,
+                    drawer: drawer.clone(),
+                    change,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let roster = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer: drawer.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(roster.drawer, drawer.drawer);
+    let by_proxy = |proxy| {
+        roster
+            .members
+            .iter()
+            .find(|entry| entry.proxy == proxy)
+            .expect("proxy present in roster")
+    };
+    assert_eq!(by_proxy(owner).standing, MemberStanding::Owner);
+    assert_eq!(by_proxy(manager).standing, MemberStanding::MemberManager);
+    assert_eq!(by_proxy(curator).standing, MemberStanding::Curator);
+    assert_eq!(by_proxy(editor).standing, MemberStanding::MemberEdit);
+    assert_eq!(by_proxy(relay).standing, MemberStanding::Relay);
+
+    client
+        .call_with(
+            call(),
+            as_admin.metadata(),
+            ChangeMembers {
+                capability: admin,
+                drawer: drawer.clone(),
+                change: MemberChange::RemoveMember { who: editor },
+            },
+        )
+        .await
+        .unwrap();
+    let after = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer: drawer.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let removed = after
+        .members
+        .iter()
+        .find(|entry| entry.proxy == editor)
+        .expect("removed member retained in roster");
+    assert_eq!(removed.standing, MemberStanding::None);
+    assert!(removed.removed_at.is_some());
+
+    let denied_cap = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope::default(),
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let denied = client
+        .call_with(
+            call(),
+            Authorization::identity(denied_cap).metadata(),
+            ListMembers {
+                capability: Some(denied_cap),
+                drawer,
+            },
+        )
+        .await;
+    assert!(
+        matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
+        "{denied:?}"
+    );
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+/// The member list and the documents it refers to are written by other people, so what one of them
+/// got wrong costs that row or that detail, not the roster.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_members_skips_malformed_rows_and_undecodable_details() {
+    use crate::keyline_drawers::invites::doc_ops;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+    use big_cabinet_core::DatumKey;
+    use big_cabinet_core::DatumReference;
+    use big_cabinet_core::ReferenceDocId;
+    use big_cabinet_core::anchoring::DrawerMember;
+    use big_cabinet_core::anchoring::MemberRole;
+    use big_cabinet_core::datum::DatumMember;
+    use big_cabinet_core::drawer::GroupKey;
+    use big_cabinet_core::profile::Profile;
+
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let drawer = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            DefaultDrawer { capability: None },
+        )
+        .await
+        .unwrap();
+    let open = service.drawers.get(drawer.clone()).await.unwrap();
+    let owner = open.acting().group;
+    let named = people[0].invitee(&hive, drawer.drawer).await.group;
+    let garbled = people[0].invitee(&hive, drawer.drawer).await.group;
+    let undecodable_row = people[0].invitee(&hive, drawer.drawer).await.group;
+
+    let readable = doc_ops::stage_datum(
+        "main",
+        &Profile {
+            display_name: Some("Bob".into()),
+            extra: Default::default(),
+        },
+    )
+    .unwrap();
+    let mut undecodable = automerge::AutoCommit::new();
+    let datums = undecodable
+        .put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+        .unwrap();
+    undecodable
+        .put(&datums, format!("{}/main", Profile::ID), "not a profile")
+        .unwrap();
+    let undecodable = automerge::Automerge::load(&undecodable.save()).unwrap();
+    let mut profiles = vec![];
+    for content in [readable, undecodable] {
+        let doc = hive
+            .create_doc(
+                open.acting().steward,
+                big_hive::NewDoc {
+                    content: Some(content),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        profiles.push(DatumReference::new(
+            ReferenceDocId::Concrete(crate::hive::doc_id(doc)),
+            DatumKey::from_text(Profile::ID, "main").unwrap(),
+        ));
+    }
+    let [readable, undecodable] = profiles.try_into().unwrap();
+    // The right length and encoding for a key, but not a point on the curve.
+    let off_curve = (0..=u8::MAX)
+        .map(|byte| [byte; 32])
+        .find(|bytes| Identifier::from_bytes(*bytes).is_err())
+        .expect("about half of all encodings are not points");
+    let rows = [
+        (named.to_string(), Some(readable)),
+        (garbled.to_string(), Some(undecodable)),
+        ("not-a-key".to_owned(), None),
+        (GroupKey(off_curve).to_string(), None),
+    ];
+    doc_ops::edit_hydrated(
+        &hive,
+        &open.descriptor().member_list,
+        open.acting().device,
+        move |tx| {
+            rows.into_iter().try_for_each(|(slot, profile)| {
+                let row = DrawerMember {
+                    role: MemberRole::MemberRead,
+                    profile,
+                    identity: None,
+                    removed_at: None,
+                    extra: Default::default(),
+                };
+                doc_ops::write_datum(tx, &slot, &row)
+            })?;
+            let (_, datums) = tx
+                .get(automerge::ROOT, "datums")
+                .unwrap()
+                .expect("the rows above are in it");
+            tx.put(
+                &datums,
+                format!("{}/{undecodable_row}", DrawerMember::ID),
+                "not a member",
+            )
+            .map_err(|error| error.to_string())
+        },
+    )
+    .await
+    .unwrap();
+
+    let roster = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(roster.members.len(), 3, "{roster:?}");
+    for (proxy, has_profile, display_name) in [
+        (owner, false, None),
+        (named, true, Some("Bob")),
+        (garbled, true, None),
+    ] {
+        let entry = roster
+            .members
+            .iter()
+            .find(|entry| entry.proxy == proxy)
+            .expect("a valid row is listed");
+        assert_eq!(entry.profile_ref.is_some(), has_profile, "{entry:?}");
+        assert_eq!(entry.display_name.as_deref(), display_name, "{entry:?}");
+    }
+
+    drop(open);
     drop(service);
     stop.stop().await;
     authority_stop.stop().await;

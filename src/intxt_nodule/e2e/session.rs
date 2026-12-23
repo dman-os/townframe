@@ -276,10 +276,7 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
     assert_eq!(range.tip, TIP);
     assert!(range.pack.is_none());
     let patch_ref = range.patch.as_ref().expect("pinned patch reference");
-    assert_eq!(
-        patch_ref.document(),
-        &ReferenceDocId::Concrete(projection.clone())
-    );
+    assert_eq!(patch_ref.document(), &ReferenceDocId::SelfDoc);
 
     let drawers = views().await;
     let intxt_only = node
@@ -400,7 +397,7 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
     assert_eq!(
         accepted(SessionEntry::ID, "main")["session"],
         big_cabinet_core::DatumReference::new(
-            ReferenceDocId::Concrete(projection.clone()),
+            ReferenceDocId::SelfDoc,
             DatumKey::from_text(AgentSession::ID, "main").unwrap(),
         )
         .to_string()

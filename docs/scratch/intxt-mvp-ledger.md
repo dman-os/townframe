@@ -234,7 +234,7 @@ What that forces on intxt when the API lands:
 - **Curatorship bounds where intxt can own documents.** A drawer in which this node's realm is only a Write member takes no owned document from it. That agrees with the redaction rule that originals are shared into an intxt drawer, never owned by it: only a drawer this node's realm curates (the intxt's own root, and a capture drawer it makes) can hold documents intxt creates as owned.
 - **The replay bound.** intxt retries a command id only inside the invocation that minted it, well inside the seven-day window; an unknown outcome is never retried days later under the same id, and the next invocation mints a new id, so it makes a new intxt rather than a second copy of the lost one (the lost one is found with `day intxt ls`).
 
-Until the new Cabinet API is integrated, intxt's create stays a single attempt.
+Integrated with the drawer hosting merge: `Native::create` keys both allocations by the command it is given, and sharing a document across drawers first includes the target drawer in the source at Read, because Cabinet lets only the target realm sign its listing.
 
 ### Produce cut — install, create, list from the CLI (2026-12-12)
 

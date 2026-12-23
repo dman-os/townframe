@@ -7,7 +7,6 @@ use big_cabinet_core::DatumReference;
 use big_cabinet_core::Location;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DatumRead;
-use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::work::GitCommitEntry;
@@ -130,8 +129,8 @@ impl<H: HttpTransport + Clone> Native<H> {
         Ok(entries)
     }
 
-    /// Append a publication occurrence. Use a fresh command for each invocation; only the
-    /// command-keyed writes can be retried here, not the source allocation. A supply that succeeds
+    /// Append a publication occurrence. Use a fresh command for each one: every allocation and write
+    /// is keyed by it, so the same command names the same projection. A supply that succeeds
     /// before a conflicting Body append can leave a listed clean projection with no Body entry.
     pub async fn associate(
         &self,
@@ -300,20 +299,13 @@ impl<H: HttpTransport + Clone> Native<H> {
             .call(
                 RequestContext::root(),
                 CreateDrawer {
+                    command: step(command, "projection"),
                     capability: None,
                     accepts: None,
                 },
             )
             .await
             .map_err(Error::allocation)?;
-        let placement = self.put(&source, None).await?;
-        if !placement.listed || placement.kind != EntryKind::Owned {
-            return Err(Error::NotListed);
-        }
-        let doc = placement.doc;
-        let writer = self
-            .association_writer(&doc, [GitCommitEntry::ID, GitCommitResult::ID])
-            .await?;
         let range = GitCommitEntry {
             repository: Some(selection.repository),
             base: Some(selection.base),
@@ -322,31 +314,21 @@ impl<H: HttpTransport + Clone> Native<H> {
             patch: None,
             extra: Default::default(),
         };
-        let reference = |key| DatumReference::new(ReferenceDocId::Concrete(doc.clone()), key);
-        let entry = reference(record_key::<GitCommitEntry>());
-        let write = |part, key, value, mode| WriteDatums {
-            capability: writer,
-            command: Some(
-                CommandId::try_from(format!(
-                    "intxt-{part}-{}",
-                    blake3::hash(command.as_str().as_bytes()).to_hex()
-                ))
-                .expect("a short digest is a command id"),
-            ),
-            drawer: source.drawer,
-            doc_id: doc.clone(),
-            mode,
-            set: [(key, value)].into(),
-            remove: Default::default(),
-        };
-        let receipt = self
-            .association_write(write(
-                "range",
-                entry.key().clone(),
-                serde_json::to_value(range).expect("range serializes"),
-                WriteMode::AtCurrent,
-            ))
+        let range_key = record_key::<GitCommitEntry>();
+        let founded = self
+            .found(
+                &source,
+                step(command, "range"),
+                [(
+                    range_key.clone(),
+                    serde_json::to_value(range).expect("range serializes"),
+                )]
+                .into(),
+            )
             .await?;
+        let doc = founded.doc_id;
+        let reference = |key| DatumReference::new(ReferenceDocId::Concrete(doc.clone()), key);
+        let entry = reference(range_key);
         let mut entries = vec![entry.clone()];
         if let Some(text) = selection.result {
             let read = self
@@ -358,7 +340,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                             .association_reader(source.drawer, [GitCommitEntry::ID])
                             .await?,
                         doc_id: doc.clone(),
-                        at: At::Heads(receipt.heads),
+                        at: At::Heads(founded.heads),
                         datums: Some([entry.key().clone()].into()),
                         optimistic: false,
                     },
@@ -378,18 +360,25 @@ impl<H: HttpTransport + Clone> Native<H> {
                 extra: Default::default(),
             };
             let key = record_key::<GitCommitResult>();
-            self.association_write(write(
-                "result",
-                key.clone(),
-                serde_json::to_value(result).expect("result serializes"),
-                WriteMode::IfDocUnchanged { heads: read.heads },
-            ))
+            self.association_write(WriteDatums {
+                capability: self.association_writer(&doc, [GitCommitResult::ID]).await?,
+                command: Some(step(command, "result")),
+                drawer: source.drawer,
+                doc_id: doc.clone(),
+                mode: WriteMode::IfDocUnchanged { heads: read.heads },
+                set: [(
+                    key.clone(),
+                    serde_json::to_value(result).expect("result serializes"),
+                )]
+                .into(),
+                remove: Default::default(),
+            })
             .await?;
             entries.push(reference(key));
         }
-        let supplied = self.put(root, Some(doc.clone())).await?;
+        let supplied = self.share(&source, root, doc.clone()).await?;
         assert_eq!(supplied.doc, doc, "supply does not allocate a document");
-        if !supplied.listed || supplied.kind != EntryKind::Shared {
+        if supplied.kind != EntryKind::Shared {
             return Err(Error::NotSupplied);
         }
         Ok((source.drawer, entries))
@@ -406,7 +395,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                 ..
             }) => {
                 // Cabinet replays the receipt for the exact same command and payload. Never
-                // recompute an append after a lost response, and never retry an allocation here.
+                // recompute an append after a lost response.
                 Ok(client.call(RequestContext::root(), request).await?)
             }
             result => Ok(result?),

@@ -21,6 +21,7 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Universe;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsError;
@@ -29,12 +30,16 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::LinkChange;
+use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
@@ -42,6 +47,7 @@ use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryKind;
+use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Nodule;
@@ -85,16 +91,15 @@ pub enum Error {
     Registry(#[from] ClientError<CartridgesError>),
     #[error("drawers: {0}")]
     Drawers(#[from] ClientError<DrawersError>),
-    /// The node may have made the drawer or the index document: the reply was lost. Repeating the
-    /// request would make another one, because Cabinet does not replay allocations yet.
-    #[error("allocation outcome unknown; do not retry: {0}")]
-    AllocationUnknown(#[source] ClientError<DrawersError>),
+    /// The node may have made the drawer or the index document: the reply was lost. Cabinet replays
+    /// an allocation under the same command, so repeating the operation with the command it was
+    /// given is safe; repeating it with another command makes a second one.
+    #[error("allocation outcome unknown; repeat it only with the same command: {0}")]
+    AllocationUnknown(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("documents: {0}")]
     Docs(#[from] ClientError<DocsError>),
     #[error(transparent)]
     Intxt(#[from] IntxtError),
-    #[error("new document is not owned and listed")]
-    NotListed,
     #[error("projection is not listed as shared in the destination")]
     NotSupplied,
     #[error("the association changed or is no longer listed; select again")]
@@ -107,13 +112,17 @@ pub enum Error {
 }
 
 impl Error {
-    fn allocation(error: ClientError<DrawersError>) -> Self {
+    fn allocation<E>(error: ClientError<E>) -> Self
+    where
+        Self: From<ClientError<E>>,
+        ClientError<E>: std::error::Error + Send + Sync + 'static,
+    {
         match error {
             ClientError::Transport {
                 outcome_unknown: true,
                 ..
-            } => Self::AllocationUnknown(error),
-            _ => Self::Drawers(error),
+            } => Self::AllocationUnknown(Box::new(error)),
+            _ => Self::from(error),
         }
     }
 }
@@ -402,13 +411,13 @@ impl<H: HttpTransport + Clone> Native<H> {
         Ok((staging, enabled))
     }
 
-    /// One attempt at a new intxt: a root drawer, an index document the drawer owns, and the index's
-    /// marker, title and empty body in one write named `command`.
+    /// One attempt at a new intxt: a root drawer, and an index document the drawer owns, founded with
+    /// the marker, title and empty body in one write named `command`.
     ///
-    /// Never repeat it after [`Error::AllocationUnknown`]. Cabinet's `CreateDrawer` and `PutDoc` do
-    /// not replay under an idempotency key yet, so a repeat makes a second drawer or document. What
-    /// such an attempt leaves behind is a drawer with no marked index, which nothing reads as an
-    /// intxt ([`Self::list`] leaves it out).
+    /// Both allocations are keyed by `command`, so after [`Error::AllocationUnknown`] calling this
+    /// again with the same title and command finishes the intxt it started, and with a new command
+    /// makes a second one. What an attempt that is never repeated can leave behind is a drawer with
+    /// no index, which nothing reads as an intxt ([`Self::list`] leaves it out).
     ///
     /// Refuses with [`Error::NotInstalled`] before making anything when the records are missing.
     pub async fn create(
@@ -419,28 +428,38 @@ impl<H: HttpTransport + Clone> Native<H> {
         if self.records(&UNIVERSE).await?.1 != Some(true) {
             return Err(Error::NotInstalled);
         }
-        let client = self.client();
-        let drawer = client
+        let drawer = self
+            .client()
             .call(
                 RequestContext::root(),
                 CreateDrawer {
+                    command: step(&command, "root"),
                     capability: None,
                     accepts: None,
                 },
             )
             .await
             .map_err(Error::allocation)?;
-        let added = self.put(&drawer, None).await?;
-        if !added.listed || added.kind != EntryKind::Owned {
-            return Err(Error::NotListed);
-        }
-        let set = [
+        let datums = [
             (Intxt::ID, serde_json::to_value(Intxt::default()).unwrap()),
             (Title::ID, serde_json::to_value(title).unwrap()),
             (Body::ID, serde_json::to_value(Body::default()).unwrap()),
         ]
         .map(|(tag, value)| (DatumKey::from_text(tag, "main").unwrap(), value));
-        let kinds = DatumKinds::Only(set.iter().map(|(key, _)| key.tag().clone()).collect());
+        let index = self.found(&drawer, command, datums.into()).await?;
+        Ok((drawer, index.doc_id))
+    }
+
+    /// Founds a document `drawer` owns and lists, holding `datums` from its first change.
+    async fn found(
+        &self,
+        drawer: &DrawerRef,
+        command: CommandId,
+        datums: BTreeMap<DatumKey, Value>,
+    ) -> Result<WriteReceipt, Error> {
+        let client = self.client();
+        // Docs names a drawer in a placement by its node key in a DocId slot.
+        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
         let handle = client
             .call(
                 RequestContext::root(),
@@ -449,7 +468,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                     rights: Rights::USE,
                     subject: None,
                     scope: DocScope {
-                        write: [(added.doc.clone(), kinds)].into(),
+                        create: [placement.clone()].into(),
                         ..DocScope::default()
                     },
                 },
@@ -458,23 +477,32 @@ impl<H: HttpTransport + Clone> Native<H> {
         client
             .call(
                 RequestContext::root(),
-                WriteDatums {
+                CreateDoc {
                     capability: handle.capability_id,
-                    command: Some(command),
-                    drawer: drawer.drawer,
-                    doc_id: added.doc.clone(),
-                    mode: WriteMode::AtCurrent,
-                    set: set.into(),
-                    remove: Default::default(),
+                    command,
+                    placement,
+                    datums,
                 },
             )
-            .await?;
-        Ok((drawer, added.doc))
+            .await
+            .map_err(Error::allocation)
     }
 
-    /// Puts a document into `drawer`: a new one the drawer owns for `None`, an existing one shared
-    /// into it for `Some`.
-    async fn put(&self, drawer: &DrawerRef, doc: Option<DocId>) -> Result<AddedDoc, Error> {
+    /// Lists `doc`, which `source` owns, in `target`, which shares it with whoever `target` reaches.
+    ///
+    /// Each drawer has its own realm, and Cabinet lets no other realm's standing sign a listing: the
+    /// target's realm must already read the document. So `source` first includes `target` at Read,
+    /// which gives the target's members, this node's realm in it among them, Read over everything
+    /// `source` owns. `source` must therefore hold nothing they may not see.
+    ///
+    /// The listing passes on the Read it was given, so the document is still only written through
+    /// `source`, and cutting the inclusion there withdraws it.
+    async fn share(
+        &self,
+        source: &DrawerRef,
+        target: &DrawerRef,
+        doc: DocId,
+    ) -> Result<AddedDoc, Error> {
         let client = self.client();
         let handle = client
             .call(
@@ -484,7 +512,11 @@ impl<H: HttpTransport + Clone> Native<H> {
                     subject: None,
                     rights: Rights::USE,
                     scope: HostScope {
-                        drawers: [(drawer.drawer, DrawerAccess::Write)].into(),
+                        drawers: [
+                            (source.drawer, DrawerAccess::Admin),
+                            (target.drawer, DrawerAccess::Write),
+                        ]
+                        .into(),
                         ..HostScope::default()
                     },
                 },
@@ -493,16 +525,29 @@ impl<H: HttpTransport + Clone> Native<H> {
         client
             .call(
                 RequestContext::root(),
+                ChangeLinks {
+                    capability: handle.capability_id,
+                    drawer: source.clone(),
+                    change: LinkChange::Include {
+                        parent: target.drawer,
+                        level: MemberLevel::Read,
+                        mode: LinkMode::Personal,
+                    },
+                },
+            )
+            .await?;
+        Ok(client
+            .call(
+                RequestContext::root(),
                 PutDoc {
                     capability: handle.capability_id,
                     request: AddDoc {
-                        drawer: drawer.clone(),
+                        drawer: target.clone(),
                         doc,
                     },
                 },
             )
-            .await
-            .map_err(Error::allocation)
+            .await?)
     }
 
     /// The intxts among the drawers this node holds a realm in, in the node's drawer order, each
@@ -519,7 +564,7 @@ impl<H: HttpTransport + Clone> Native<H> {
             .call(RequestContext::root(), ListDrawers { capability: None })
             .await?
             .drawers;
-        drawers.retain(|view| !matches!(view.standing, Standing::Lapsed { .. }));
+        drawers.retain(|view| !matches!(view.standing, Standing::Lapsed));
         let reach = DrawerReach {
             access: DrawerAccess::Read,
             read: DatumKinds::Only(
@@ -558,6 +603,16 @@ impl<H: HttpTransport + Clone> Native<H> {
         }
         Ok(intxts)
     }
+}
+
+/// The command of one named step of the operation `command` names. It is a digest because a command
+/// id is bounded and `command` may already be that long.
+fn step(command: &CommandId, part: &str) -> CommandId {
+    CommandId::try_from(format!(
+        "intxt-{part}-{}",
+        blake3::hash(command.as_str().as_bytes()).to_hex()
+    ))
+    .expect("a short digest is a command id")
 }
 
 #[cfg(test)]

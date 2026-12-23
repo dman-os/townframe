@@ -295,13 +295,15 @@ fn package_micros(
 }
 
 /// Assemble the native composition over `store` with bundled `packages` and published
-/// `cartridges` installed beside the linked built-ins. Only a micro loaded from `cartridges`
+/// `cartridges` installed beside the linked built-ins and `node_micros`, the built-ins that hold
+/// the operator's port and so exist only where a node does. Only a micro loaded from `cartridges`
 /// receives the node egress of its full published id. `package_errors` are the shell's own
 /// discovery failures (an unreadable directory, a missing asset), reported beside the parse
 /// failures. Async because durable collections load before they report bootstrap, which parks
 /// on a disk-backed store.
 pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
+    node_micros: Vec<InstalledMicro>,
     packages: Vec<PackageFiles>,
     cartridges: &[clay_node::CartridgeMicro],
     package_errors: Vec<String>,
@@ -309,6 +311,7 @@ pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     egresses: MicroEgresses<'_>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
     let mut installed = native_micros();
+    installed.extend(node_micros);
     let (packages, errors) = package_micros(packages, cartridges, engine, egresses);
     installed.extend(packages);
     let mut runtime = CompositionRuntime::new(store, installed).await?;
@@ -348,12 +351,118 @@ pub struct NodeHost {
     pub pairing_directories: Vec<PathBuf>,
 }
 
+/// Installs a bundled package that declares node access as a cartridge of this node, with the
+/// access its manifest crate declares and nothing granted. Only a cartridge has an actor on the
+/// node, so this is what lets a bundled micro call it at all; a package with no declared node
+/// access stays a bundled package. A cartridge already installed at this version is left as it
+/// is, so calling this on every start is safe (see [`clay_node::Operator::install_package`]).
+///
+/// With `grant_all` (the `DAYTXT_GRANT_MICROS=all` development seed, which stands in for a
+/// consent panel the native shell does not render yet) it also grants each installed cartridge
+/// everything its declaration covers that a panel grants as a whole: the drawer steward, methods
+/// and network targets. Drawers are granted one by one on the web and datum kinds ride their
+/// drawers, so neither is granted here.
+async fn install_bundled(
+    operator: &clay_node::Operator,
+    files: &PackageFiles,
+    grant_all: bool,
+) -> Result<(), String> {
+    use big_cartridges_core::config::GrantBody;
+    use big_cartridges_core::config::GrantKey;
+    use big_cartridges_core::protocol::SetCartridgeGrant;
+
+    let sidecar: serde_json::Value = match serde_json::from_slice(&files.manifest_json) {
+        Ok(sidecar) => sidecar,
+        // The package loop reports an unparseable sidecar as this package's installation error.
+        Err(_) => return Ok(()),
+    };
+    let Some(id) = sidecar.get("id").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    let (permbinds, uses) = match id {
+        micro_lab_manifest::ID => {
+            let access = micro_lab_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        micro_intxt_manifest::ID => {
+            let access = micro_intxt_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        micro_slides_manifest::ID => {
+            let access = micro_slides_manifest::node_access();
+            (access.permbinds, access.uses)
+        }
+        _ => return Ok(()),
+    };
+    let mut grants = Vec::new();
+    if grant_all {
+        for permbind in permbinds.values() {
+            match permbind {
+                big_cartridges_core::Permbind::UnstableDrawerSteward(_) => {
+                    grants.push((GrantKey::UnstableDrawerSteward, GrantBody::present()));
+                }
+                big_cartridges_core::Permbind::Method(method) => {
+                    grants.push((
+                        GrantKey::Method(method.nsid.to_string()),
+                        GrantBody::present(),
+                    ));
+                }
+                big_cartridges_core::Permbind::Net(net) => {
+                    let target = net.target().map_err(|error| {
+                        format!(
+                            "{} declares an invalid network target: {}",
+                            files.origin, error.0
+                        )
+                    })?;
+                    grants.push((GrantKey::Net(target), GrantBody::present()));
+                }
+                big_cartridges_core::Permbind::Drawers(_)
+                | big_cartridges_core::Permbind::Datum(_)
+                | big_cartridges_core::Permbind::Unknown(_) => {}
+            }
+        }
+        // Steward last, matching the access panel's batch order.
+        grants.sort_by_key(|(grant, _)| *grant == GrantKey::UnstableDrawerSteward);
+    }
+    let cartridge = operator
+        .install_package(
+            &files.manifest_json,
+            files.component.clone(),
+            permbinds,
+            uses,
+        )
+        .await
+        .map_err(|error| format!("installing {} on the node: {error:#}", files.origin))?;
+    for (grant, value) in grants {
+        operator
+            .call(SetCartridgeGrant {
+                cartridge_id: cartridge.clone(),
+                grant,
+                value: Some(value),
+            })
+            .await
+            .map_err(|error| format!("granting {} on the node: {error}", files.origin))?;
+    }
+    Ok(())
+}
+
+/// The datum kinds the hosted node boots with: the shell's own, which the browser host registers
+/// too. An installed cartridge brings its own kinds beside them.
+fn shell_schemas() -> Arc<big_cabinet::SchemaRepo> {
+    Arc::new(
+        big_cabinet::SchemaRepo::open([daytxt_views::registration()])
+            .expect("the shell's schemas compile"),
+    )
+}
+
 /// [`native_runtime`] on the node `host` describes: finds or becomes the holder of the node in
 /// `host.root` (booted once for the process, and living as long as it does: there is no hook
-/// that could stop it in order, and the OS reclaims the process), and loads its enabled cartridge
-/// micros with the handles the node minted for them. Bundled files confer no node access.
-/// A node that cannot boot is an error the launcher shows, including one held by another process:
-/// attaching to a running node is not built.
+/// that could stop it in order, and the OS reclaims the process), installs the bundled packages
+/// that declare node access as cartridges of that node, and loads its enabled cartridge micros
+/// with the handles the node minted for them. `DAYTXT_GRANT_MICROS=all` grants those bundled
+/// cartridges everything they declare as a whole, a development seed in place of the consent
+/// panel; without it nothing is granted. A node that cannot boot is an error the launcher shows,
+/// including one held by another process: attaching to a running node is not built.
 pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
     packages: Vec<PackageFiles>,
@@ -383,16 +492,17 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
             let mut node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
                 root: host.root.clone(),
                 bootstrap,
-                // Installed cartridges own their Lexicons; the shell registers none of its own.
-                schemas: Arc::new(
-                    big_cabinet::SchemaRepo::open(std::iter::empty())
-                        .expect("no registrations is a valid schema repo"),
-                ),
+                schemas: shell_schemas(),
                 installs: Vec::new(),
                 serve: host.serve,
             })
             .await
             .map_err(|error| format!("cannot boot the node: {error:#}"))?;
+            let operator = node.operator();
+            let grant_all = std::env::var("DAYTXT_GRANT_MICROS").is_ok_and(|value| value == "all");
+            for files in &packages {
+                install_bundled(&operator, files, grant_all).await?;
+            }
             let mut cartridge_packages = Vec::new();
             let mut cartridge_errors = Vec::new();
             for loaded in node
@@ -421,8 +531,17 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     let mut package_errors = package_errors;
     package_errors.extend(hosted.cartridge_errors.iter().cloned());
     let node = &hosted.node;
+    let mut browser_host = daytxt_core::browser::BrowserHost::new(
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+        Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+    );
+    browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
+    let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
     native_runtime(
         store,
+        vec![drawers],
         packages,
         &hosted.cartridge_packages,
         package_errors,
@@ -780,6 +899,7 @@ mod tests {
         let fixture_id = clay_mdk::MicroId::local("fixture");
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
+            Vec::new(),
             vec![theme_lab, fixture],
             &[],
             Vec::new(),
@@ -818,6 +938,7 @@ mod tests {
         let engine = wasmtime_engine(standalone_wasmtime());
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
+            Vec::new(),
             vec![bundled],
             &[cartridge(id, b"first"), cartridge(other_id, b"second")],
             Vec::new(),
@@ -861,5 +982,147 @@ mod tests {
                 .micros()
                 .contains(&clay_mdk::MicroId::local("fixture"))
         );
+    }
+
+    /// The shell's query and both of its presentations, written together into one document on the
+    /// node this host boots, come back accepted and unchanged, and each presentation leads to the
+    /// query stored beside it.
+    #[tokio::test]
+    async fn the_node_stores_the_shells_query_and_presentations() {
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::DatumTag;
+        use big_cabinet_core::DocId;
+        use big_cabinet_core::authority::Rights;
+        use big_cabinet_core::datum::DatumMember;
+        use big_cabinet_core::dmeta::Uuid7;
+        use big_cabinet_core::doc::At;
+        use big_cabinet_core::doc::CommandId;
+        use big_cabinet_core::doc::CreateDoc;
+        use big_cabinet_core::doc::DatumKinds;
+        use big_cabinet_core::doc::DatumRead;
+        use big_cabinet_core::doc::DocScope;
+        use big_cabinet_core::doc::MintDocCapability;
+        use big_cabinet_core::doc::ReadDatums;
+        use big_cabinet_core::doc::WriteDatums;
+        use big_cabinet_core::doc::WriteMode;
+        use big_cabinet_core::drawer::service::CreateDrawer;
+        use daytxt_views::Presentation;
+        use daytxt_views::Query;
+
+        let root = tempfile::tempdir().unwrap();
+        let node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
+            root: root.path().to_owned(),
+            bootstrap: Vec::new(),
+            schemas: shell_schemas(),
+            installs: Vec::new(),
+            serve: false,
+        })
+        .await
+        .unwrap();
+        let operator = node.operator();
+        let drawer = operator
+            .call(CreateDrawer {
+                capability: None,
+                command: CommandId::try_from(format!("native-drawer-{}", Uuid7::new())).unwrap(),
+                accepts: None,
+            })
+            .await
+            .unwrap();
+        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+        let create_cap = operator
+            .call(MintDocCapability {
+                capability: None,
+                subject: None,
+                rights: Rights::USE,
+                scope: DocScope {
+                    create: [placement.clone()].into(),
+                    ..DocScope::default()
+                },
+            })
+            .await
+            .unwrap();
+        let doc_id = operator
+            .call(CreateDoc {
+                capability: create_cap.capability_id,
+                command: CommandId::try_from(format!("native-doc-{}", Uuid7::new())).unwrap(),
+                placement,
+                datums: Default::default(),
+            })
+            .await
+            .unwrap()
+            .doc_id;
+
+        let key = |text: &str| text.parse::<DatumKey>().unwrap();
+        let stored: std::collections::BTreeMap<DatumKey, serde_json::Value> = [
+            (key(Query::NOTES), serde_json::to_value(Query::notes())),
+            (
+                key(Presentation::LIST),
+                serde_json::to_value(Presentation::list()),
+            ),
+            (
+                key(Presentation::TILES),
+                serde_json::to_value(Presentation::tiles()),
+            ),
+        ]
+        .map(|(key, value)| (key, value.unwrap()))
+        .into();
+        let kinds = DatumKinds::Only(
+            [Query::ID, Presentation::ID]
+                .map(|id| DatumTag::new(id).unwrap())
+                .into(),
+        );
+        let docs = operator
+            .call(MintDocCapability {
+                capability: None,
+                subject: None,
+                rights: Rights::USE,
+                scope: DocScope {
+                    read: [(doc_id.clone(), kinds.clone())].into(),
+                    write: [(doc_id.clone(), kinds)].into(),
+                    ..DocScope::default()
+                },
+            })
+            .await
+            .unwrap();
+        operator
+            .call(WriteDatums {
+                capability: docs.capability_id,
+                command: None,
+                drawer: drawer.drawer,
+                doc_id: doc_id.clone(),
+                mode: WriteMode::AtCurrent,
+                set: stored.clone(),
+                remove: Default::default(),
+            })
+            .await
+            .unwrap();
+        let read = operator
+            .call(ReadDatums {
+                capability: docs.capability_id,
+                doc_id: doc_id.clone(),
+                at: At::Current,
+                datums: Some(stored.keys().cloned().collect()),
+                optimistic: false,
+            })
+            .await
+            .unwrap();
+        let accepted: std::collections::BTreeMap<_, _> = read
+            .datums
+            .into_iter()
+            .map(|(key, read)| match read {
+                DatumRead::Accepted { value, .. } => (key, value),
+                other => panic!("{key} is not accepted: {other:?}"),
+            })
+            .collect();
+        assert_eq!(accepted, stored);
+
+        for at in [Presentation::LIST, Presentation::TILES] {
+            let view: Presentation = serde_json::from_value(accepted[&key(at)].clone()).unwrap();
+            let query = view.resolve(&doc_id).unwrap().query;
+            assert_eq!(query.document().resolve(&doc_id), doc_id, "{at}");
+            let query: Query = serde_json::from_value(accepted[query.key()].clone()).unwrap();
+            query.lower(&drawer).unwrap();
+        }
+        node.stop().await.unwrap();
     }
 }

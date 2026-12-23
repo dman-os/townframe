@@ -23,8 +23,7 @@ The current product direction (operator, 2026-11-10): the browser/webview backen
 deployment, and designs are not constrained by these gaps except "no JS". So an entry here means
 "Blitz falls short of the browser", not "we designed around it".
 
-Versions referenced unless stated: `blitz-dom` 0.3.0-beta.4, `dioxus` fork `a3e1e68`
-(dioxus-native, dioxus-native-dom).
+Versions referenced unless stated: `blitz-dom` 0.3.0-beta.8 (`dman-os/blitz` `1f0624c`), `dioxus` fork `b3af70ee` (dioxus-native, dioxus-native-dom). Older entries carry their beta.4 evidence dates.
 
 ## Events and observers
 
@@ -35,7 +34,7 @@ Versions referenced unless stated: `blitz-dom` 0.3.0-beta.4, `dioxus` fork `a3e1
 | No scroll anchoring (CSS `overflow-anchor`). | Keeping the reader's place when a thread above the viewport grows. Browsers do it natively; on Blitz the guest must read-then-scroll (W2 in `docs/scratch/pierre-spikes.md`, branch `spike/pierre-scroll`). | Not implemented in blitz-dom; no anchoring code found. | none found (2026-11-10) |
 | No pointer capture: each move is re-hit-tested, so a drag that leaves its box stops receiving events. | Drag selection of line ranges (Pierre's InteractionManager), any drag gesture. Workaround: full-window overlay during the gesture. | skill `blitz-dioxus-native-limits`, "No pointer capture" | none found (2026-11-10) |
 | `get_client_rect` takes a mutable document borrow, so calling it from `onmounted` or an event handler panics (`RefCell already borrowed`). | Measuring anything at mount or in a handler; forced the width-class-as-prop design (`clay_dioxus_kit/width.rs`). | skill, "Measuring the DOM"; verified 0.8.0-alpha / blitz-dom 0.3.0-beta.2 | none found (2026-11-10) |
-| No `transitionend` / `animationend` events. | Sequencing UI after a transition (sheets, panels). | skill, focus section | none found (2026-11-10) |
+| No `transitionend` / `animationend` delivered to host code (Dioxus adapter). | Sequencing UI after a transition (sheets, panels). | Blitz `0.3.0-beta.8` defines and emits them (`blitz-traits events.rs`, `blitz-dom/src/stylo/animations.rs`), but `dioxus-native-dom` drops them (`dioxus_document.rs` returns `None`; `convert_transition_data`/`convert_animation_data` are `unimplemented!`); skill, focus section | DioxusLabs/dioxus |
 | Hit-testing panics on a stale hoisted child: `hit_inner` walks the stacking context's positive-z hoisted children and `self.with(node_id)` unwraps a node that no longer exists (`Option::unwrap()` on `None`). | Crashed the desktop shell while dragging the sidebar's resize handle (`clay_dioxus_kit` Split), 2026-11-10; drags re-render positioned nodes under the pointer. Moved the #80 demo to Wry. | `blitz-dom` git `ffaf2bd`, `src/node/node.rs:1472`; no backtrace or repro test yet | none found (2026-11-10) |
 
 ## CSS layout and rendering
@@ -61,8 +60,8 @@ From the Pierre stylesheet probe (`src/daytxt_desktop/e2e/blitz_limits.rs`, bran
 | Gap | What it blocked | Evidence | Upstream |
 |---|---|---|---|
 | `has_changes` is inverted and `changed_nodes` is never cleared, so DOM changes after the first tree never reach AT-SPI. | Inspecting the app through accessibility after anything async (micro activation, state updates); the a11y tree is our agent interface. | `blitz-dom-0.3.0-beta.4/src/document.rs:1028`, `blitz-shell-0.3.0-beta.4/src/window.rs:379` | none found (2026-11-10) |
-| Accessibility `ActionRequested` is an empty TODO. | Driving the app through AT-SPI actions; a "click" reports success without effect. | `blitz-shell-0.3.0-beta.4/src/application.rs:87` | none found (2026-11-10) |
-| `:focus-visible` and `:focus-within` are hard-coded false; no events for programmatic focus; no `inert`; no positive-`tabindex` order. | Keyboard focus styling and focus containment in sheets and dialogs. | skill, `tabindex` section; `blitz-dom` `stylo.rs:477-478` | none found (2026-11-10) |
+| Accessibility `ActionRequested` is an empty TODO. | Driving the app through AT-SPI actions; a "click" reports success without effect. | `blitz-shell-0.3.0-beta.8/src/application.rs:136-138` | none found (2026-12-21) |
+| `:focus-visible` is hard-coded false; no events for programmatic focus; no `inert`; no positive-`tabindex` order. | Keyboard focus styling and focus containment in sheets and dialogs. | skill, `tabindex` section; `blitz-dom` `stylo/dom.rs:294` | none found (2026-12-21) |
 | Custom widgets have no accessibility tree. | Using a custom widget for content without losing AT-SPI. | skill, "Custom widgets" | none found (2026-11-10) |
 
 ## Closed or patched in our fork
@@ -71,3 +70,6 @@ From the Pierre stylesheet probe (`src/daytxt_desktop/e2e/blitz_limits.rs`, bran
 |---|---|
 | `MountedData::set_focus` panicked when called while the document was borrowed during render. | dioxus fork `a3e1e68` (regression test `task_polled_during_render_can_access_document`). Upstream status unverified. |
 | `MountedData::scroll_to` / `scroll` returned `NotSupported`. | Implemented in the pinned dioxus fork `a3e1e68` (`dioxus-native-dom/src/events.rs:240-290`, through `scroll_into_view` and `Document::scroll_to`). Whether that came from upstream or our patch is unverified. The skill's `NotSupported` row is stale. |
+| `has_changes` inverted and never cleared, so post-mount DOM changes never reached AT-SPI. | Fixed upstream in `blitz-dom`/`blitz-shell 0.3.0-beta.8` (`document.rs:1493`, `window.rs:448-452`); verified by `dioxus-native` micro activation updating AT-SPI. |
+| `build_accessibility_tree` panicked on an unresolved document (AT-SPI `InitialTreeRequested` before first style resolution). | Fixed upstream in `blitz-dom 0.3.0-beta.8`; pinned by `building_the_accessibility_tree_before_the_first_style_resolution_does_not_panic`. |
+| `:focus-within` never matched. | Fixed upstream in `blitz-dom 0.3.0-beta.8` (`stylo/dom.rs:291-293`, `FOCUS_WITHIN` on focus and ancestor chains); pinned by `focus_and_focus_within_match_but_focus_visible_never_does`. |

@@ -423,3 +423,53 @@ fn sections_survive_any_order_of_events_in_both_renderers() {
             .run_seeds(0..64);
     }
 }
+
+/// The second pane and its handle go with the pointer still down on it, as when a phone is turned
+/// or the open row is closed. What is left renders, the pointer's later events move nothing, and
+/// the pane that comes back is not being dragged.
+#[test]
+fn a_drag_ends_with_the_pane_its_handle_was_beside() {
+    #[derive(Clone)]
+    struct Probe {
+        resized: Rc<RefCell<usize>>,
+    }
+    fn app(probe: Probe) -> Element {
+        let mut both = use_signal(|| true);
+        let names = if both() {
+            &["List", "Page"][..]
+        } else {
+            &["List"][..]
+        };
+        rsx! {
+            button { onclick: move |_| both.toggle(), "Toggle" }
+            Sections {
+                label: "Shell",
+                panes: names
+                    .iter()
+                    .map(|name| SectionPane { name: (*name).into(), content: rsx! { "{name}" } })
+                    .collect::<Vec<_>>(),
+                split: Split::new(vec![1.0; names.len()], 800.0),
+                on_resize: move |_| *probe.resized.borrow_mut() += 1,
+            }
+        }
+    }
+    let resized = Rc::<RefCell<usize>>::default();
+    let mut page = Page::with_props(
+        app,
+        Probe {
+            resized: Rc::clone(&resized),
+        },
+    );
+    let toggle = page.by_role("button", "Toggle");
+    let handle = page.by_role("separator", "Resize List and Page");
+    page.pointer(handle, "pointerdown", 400.0);
+    page.pointer(handle, "pointermove", 500.0);
+    page.click(toggle);
+    assert!(page.has_role("region", "List"));
+    assert!(!page.has_role("separator", "Resize List and Page"));
+    page.click(toggle);
+    let handle = page.by_role("separator", "Resize List and Page");
+    assert_eq!(page.attr(handle, "data-state").as_deref(), Some("idle"));
+    page.pointer(handle, "pointerup", 500.0);
+    assert_eq!(*resized.borrow(), 0);
+}

@@ -139,6 +139,22 @@ pub(crate) struct Snapshot<D: SqliteDb> {
 }
 
 impl<D: SqliteDb> Snapshot<D> {
+    /// Answer `question` at this snapshot's version. Every answer is a read: the stored
+    /// reach and live set are current at every committed version, because the insert that changed
+    /// them updated them in its own transaction.
+    async fn ask(self, question: Question) -> Result<Versioned<Reply>, Error> {
+        let value = read::ask(&self.tx, &question).await?;
+        let version = self.finish().await?;
+        Ok(Versioned { version, value })
+    }
+
+    async fn power(self, question: Question) -> Result<Versioned<Option<Power>>, Error> {
+        Ok(self.ask(question).await?.map(|reply| match reply {
+            Reply::Power(power) => power,
+            other => unreachable!("a power question answered with {other:?}"),
+        }))
+    }
+
     /// End the snapshot, and return the version its answers carry. An error before this drops
     /// the snapshot, which releases it.
     pub(crate) async fn finish(self) -> Result<Version, Error> {
@@ -273,19 +289,18 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         .map(rows::power_from_sql))
     }
 
-    /// The closure of `subject` through `tx` (see [`Keyline::closure`]), for a caller that
-    /// reads in a form it cannot name: the answer is the same, without a future form.
-    pub async fn closure_in(
+    /// The closure with verified signers, for callers evaluating the certificates rather
+    /// than forwarding them. Reuse the handle's verification memo across snapshots.
+    pub async fn verified_closure_in(
+        &self,
         tx: &impl QueryExecutor,
         subject: Identifier,
-    ) -> Result<Vec<Certificate<W>>, Error> {
-        Ok(
-            queries::closure_certificates(tx, subject.to_bytes().to_vec())
-                .await?
-                .iter()
-                .map(|row| rows::certificate_from_sql(&row.signed))
-                .collect(),
-        )
+    ) -> Result<Vec<VerifiedCertificate<W>>, Error> {
+        queries::closure_certificates(tx, subject.to_bytes().to_vec())
+            .await?
+            .iter()
+            .map(|row| self.memo.verified(row.kind, &row.digest, &row.signed))
+            .collect()
     }
 
     /// The effective power of each `(audience, subject)` of `asks`, in the order given, all read
@@ -397,6 +412,32 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(into)
     }
 
+    /// Signers of revocations with an empty `retain` map, grouped by delegation for
+    /// this pair. Inert revocations count; those carrying retention watermarks do not.
+    /// The two indexes bound this read by the pair's history, not the certificate set.
+    pub async fn revocation_signers(
+        &self,
+        subject: Identifier,
+        audience: Identifier,
+    ) -> Result<BTreeMap<Digest<Delegation>, BTreeSet<Identifier>>, Error> {
+        let snapshot = self.snapshot().await?;
+        let found = queries::revocation_signers(
+            &snapshot.tx,
+            subject.to_bytes().to_vec(),
+            audience.to_bytes().to_vec(),
+        )
+        .await?;
+        snapshot.finish().await?;
+        let mut by_target = BTreeMap::new();
+        for row in found {
+            by_target
+                .entry(rows::digest_from_sql(&row.target))
+                .or_insert_with(BTreeSet::new)
+                .insert(rows::identifier_from_sql(&row.issuer));
+        }
+        Ok(by_target)
+    }
+
     /// Every subject `audience` has positive standing over, through any chain of delegations
     /// (groups of groups included), without a revocation lowering it: the reverse of the
     /// `members` question, from the reach index. It is a superset of whom `audience` can read
@@ -421,30 +462,6 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         };
         let version = queries::meta_version(&tx).await?;
         Ok(Snapshot { tx, version })
-    }
-
-    /// Answer `question` at the version one snapshot read. Every answer is a read: the stored
-    /// reach and live set are current at every committed version, because the insert that changed
-    /// them updated them in its own transaction.
-    async fn ask(&self, question: Question) -> Result<Versioned<Reply>, Error> {
-        let snapshot = self.snapshot().await?;
-        let reply = read::ask(&snapshot.tx, &question).await?;
-        let version = snapshot.finish().await?;
-        Ok(Versioned {
-            version,
-            value: reply,
-        })
-    }
-
-    async fn power(&self, question: Question) -> Result<Versioned<Option<Power>>, Error> {
-        let answer = self.ask(question).await?;
-        Ok(Versioned {
-            version: answer.version,
-            value: match answer.value {
-                Reply::Power(power) => power,
-                other => unreachable!("a power question answered with {other:?}"),
-            },
-        })
     }
 }
 
@@ -591,12 +608,21 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
         subject: Identifier,
         audience: Identifier,
     ) -> Query<'_, F, Option<Power>, Error> {
-        F::from_future(self.power(Question::EffectivePower(subject, audience)))
+        F::from_future(async move {
+            self.snapshot()
+                .await?
+                .power(Question::EffectivePower(subject, audience))
+                .await
+        })
     }
 
     fn members(&self, subject: Identifier) -> Query<'_, F, BTreeMap<Identifier, Power>, Error> {
         F::from_future(async move {
-            let answer = self.ask(Question::Members(subject)).await?;
+            let answer = self
+                .snapshot()
+                .await?
+                .ask(Question::Members(subject))
+                .await?;
             Ok(Versioned {
                 version: answer.version,
                 value: match answer.value {
@@ -640,7 +666,11 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
 
     fn is_live(&self, delegation: Digest<Delegation>) -> Query<'_, F, bool, Error> {
         F::from_future(async move {
-            let answer = self.ask(Question::IsLive(delegation)).await?;
+            let answer = self
+                .snapshot()
+                .await?
+                .ask(Question::IsLive(delegation))
+                .await?;
             Ok(Versioned {
                 version: answer.version,
                 value: match answer.value {
@@ -652,7 +682,12 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
     }
 
     fn conveyed_power(&self, delegation: Digest<Delegation>) -> Query<'_, F, Option<Power>, Error> {
-        F::from_future(self.power(Question::ConveyedPower(delegation)))
+        F::from_future(async move {
+            self.snapshot()
+                .await?
+                .power(Question::ConveyedPower(delegation))
+                .await
+        })
     }
 
     fn positive_power(
@@ -681,7 +716,11 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
     fn closure(&self, subject: Identifier) -> Query<'_, F, Vec<Certificate<W>>, Error> {
         F::from_future(async move {
             let snapshot = self.snapshot().await?;
-            let value = Self::closure_in(&snapshot.tx, subject).await?;
+            let value = queries::closure_certificates(&snapshot.tx, subject.to_bytes().to_vec())
+                .await?
+                .iter()
+                .map(|row| rows::certificate_from_sql(&row.signed))
+                .collect();
             let version = snapshot.finish().await?;
             Ok(Versioned { version, value })
         })

@@ -1317,13 +1317,15 @@ async fn matching_docs_bounds_the_predicate_to_its_candidates_without_needing_en
     );
 }
 
-/// The SQL interpretation of the table the in-memory evaluator also runs
-/// (`big_cabinet_core::query::conformance`, ADR 054 §7).
+/// The SQL reads the shared fixture (`big_cabinet_core::query::conformance`, ADR 054 §7) as the
+/// in-memory evaluator does. That crate's own test holds the evaluator to the table; here the
+/// evaluator is the oracle, because a drawer's listing is flat (ADR 073) and the table's answers
+/// for nested drawers are not this store's.
 #[tokio::test]
-async fn matching_docs_agrees_with_the_conformance_table() {
+async fn matching_docs_agrees_with_the_evaluator_on_the_conformance_cases() {
     let sql = ephemeral();
     let store = DatumSetStore::new(sql.clone(), schemas()).await.unwrap();
-    seed_drawers(&sql).await;
+    seed_listing(&sql).await;
     let fixture = big_cabinet_core::query::conformance::Fixture::new();
     for (doc_id, datum_key) in &fixture.entries {
         seed_entry(
@@ -1335,21 +1337,22 @@ async fn matching_docs_agrees_with_the_conformance_table() {
         )
         .await;
     }
-    for drawer in fixture.rosters.keys() {
-        seed_drawer(&sql, drawer, "org.example.daybook.drawer.singleGroup").await;
-    }
     for (drawer, docs) in &fixture.rosters {
         for doc_id in docs {
-            seed_drawer_doc(&sql, drawer, doc_id, "Write").await;
+            seed_listed(&sql, drawer, doc_id, "listed").await;
         }
     }
-    for (parent, children) in &fixture.children {
-        for child in children {
-            seed_drawer_child(&sql, parent, child, "Write").await;
-        }
-    }
+    assert!(
+        fixture.children.is_empty(),
+        "the node's listing is flat, so the conformance fixture has no nested drawers"
+    );
     let universe = fixture.universe();
-    for (name, predicate, expected) in big_cabinet_core::query::conformance::cases() {
+    for (name, predicate, _) in big_cabinet_core::query::conformance::cases() {
+        let expected: BTreeSet<DocId> = universe
+            .iter()
+            .filter(|doc_id| predicate.matches(&fixture, doc_id))
+            .cloned()
+            .collect();
         assert_eq!(
             store.matching_docs(&predicate, &universe).await.unwrap(),
             expected,

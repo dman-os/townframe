@@ -66,6 +66,12 @@ impl ListDetailsActions {
         self.back.call(());
     }
 
+    /// The key of the row that is open. Reading it subscribes the calling component, so a list whose
+    /// content follows the open row re-renders when the owner opens another.
+    pub fn current(&self) -> Option<String> {
+        self.current.read().clone()
+    }
+
     /// Whether the row named `key` is the one open. Reading it subscribes the calling component,
     /// so a row re-renders when the owner opens another.
     pub fn is_current(&self, key: &str) -> bool {

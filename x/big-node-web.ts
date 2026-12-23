@@ -65,6 +65,8 @@ if (!serveOnly) {
 
   // Local plain-HTTP WebSocket relay for `?relay` peering tests.
   await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
+  // Native opt-in ciphertext host connected only through that relay.
+  await $`cargo build --locked -p big_node --example cipher_host_fixture`;
 
   const lockedBindgen = (await root.join("Cargo.lock").readText())
     .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
@@ -198,6 +200,7 @@ try {
     post({ step: "the node serves the page's port" });
     await next();
   } else {
+    await node.wait_online();
     const info = JSON.parse(await node.node_info());
     if (params.has("audit")) {
       post({ audit: JSON.parse(await node.audit_secrets()) });
@@ -303,12 +306,30 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
-                issueInvite: async (drawerRef, title) =>
-                  JSON.parse(await client.issue_drawer_invite(JSON.stringify(drawerRef), title)),
-                openInvite: async (inviteLink) =>
-                  JSON.parse(await client.open_invite(inviteLink)),
-                submitInviteBid: async (inviteLink, displayName) =>
-                  JSON.parse(await client.submit_invite_bid(inviteLink, displayName)),
+                issueInvite: async (drawer, grantRole, title) =>
+                  JSON.parse(await client.issue_invite(JSON.stringify({
+                    drawer,
+                    grantRole,
+                    notice: { tier: "titled", title },
+                    baseUrl: location.origin + location.pathname + location.search,
+                  }))),
+                openInvite: async (link = location.hash) => JSON.parse(await client.open_invite(link)),
+                submitInviteBid: async (link, displayName) =>
+                  JSON.parse(await client.submit_invite_bid(link, displayName)),
+                // Bids on the invite this page was opened with, then drops the transferable link
+                // from the address bar.
+                submitBid: async (displayName) => {
+                  await client.submit_invite_bid(location.hash, displayName);
+                  history.replaceState(null, "", location.pathname + location.search);
+                },
+                listInvites: async (drawer) => JSON.parse(await client.list_invites(JSON.stringify(drawer))),
+                admitBid: (drawer, inviteDrawer, inviteRealm) => client.manage_invite(JSON.stringify({
+                  action: "admitBid", drawer, inviteDrawer, inviteRealm,
+                })),
+                listMembers: async (drawer) => JSON.parse(await client.list_members(JSON.stringify(drawer))),
+                requestAnchoring: async (body) => JSON.parse(await client.request_anchoring(JSON.stringify(body))),
+                getAnchorship: async (body) => JSON.parse(await client.get_anchorship(JSON.stringify(body))),
+                listAnchorships: async () => JSON.parse(await client.list_anchorships()),
                 realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
                 prepareAdmission: async (drawerRef) =>
                   JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),
@@ -382,10 +403,50 @@ if (!buildOnly) {
     if (chunk.done) throw new Error("the fixture exited before printing");
     first += chunk.value;
   }
-  const fixture = first.slice(0, first.indexOf("\n"));
-  JSON.parse(fixture); // a malformed line fails here, not in a page
+  const fixtureLine = first.slice(0, first.indexOf("\n"));
+  const fixtureData = JSON.parse(fixtureLine); // a malformed line fails here, not in a page
+
+  const cipherHost = new Deno.Command(
+    target.join("debug/examples/cipher_host_fixture").toString(),
+    {
+      args: [fixtureData.relay_url],
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "inherit",
+    },
+  ).spawn();
+  const hostStdin = cipherHost.stdin.getWriter();
+  const hostLines = cipherHost.stdout
+    .pipeThrough(new TextDecoderStream())
+    .getReader();
+  let hostBuf = "";
+  const readHostLine = async () => {
+    while (!hostBuf.includes("\n")) {
+      const chunk = await hostLines.read();
+      if (chunk.done) throw new Error("the cipher host fixture exited early");
+      hostBuf += chunk.value;
+    }
+    const idx = hostBuf.indexOf("\n");
+    const line = hostBuf.slice(0, idx);
+    hostBuf = hostBuf.slice(idx + 1);
+    return line;
+  };
+  const hostInfo = JSON.parse(await readHostLine());
+  const fixture = JSON.stringify({ ...fixtureData, ...hostInfo });
   console.log(`fixture ${fixture}`);
-  globalThis.addEventListener("unload", () => relayStdin.close());
+  globalThis.addEventListener("unload", () => {
+    hostStdin.close();
+    relayStdin.close();
+  });
+  let hostQueue: Promise<unknown> = Promise.resolve();
+  const askCipherHost = (command: string): Promise<string> => {
+    const run = hostQueue.then(async () => {
+      await hostStdin.write(new TextEncoder().encode(`${command}\n`));
+      return await readHostLine();
+    });
+    hostQueue = run.catch(() => {});
+    return run;
+  };
 
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
@@ -403,6 +464,13 @@ if (!buildOnly) {
     }
     if (name === "fixture.json") {
       return new Response(fixture, {
+        headers: { "content-type": types[".json"] },
+      });
+    }
+    if (name === "host/holds") {
+      const doc = new URL(request.url).searchParams.get("doc") ?? "";
+      const answer = await askCipherHost(`holds ${doc}`);
+      return new Response(JSON.stringify({ answer }), {
         headers: { "content-type": types[".json"] },
       });
     }

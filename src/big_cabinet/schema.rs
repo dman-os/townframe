@@ -13,6 +13,7 @@
 //! compiled schema is the overlay admission produces — so there is exactly one compilation path a
 //! stored value is ever read against.
 
+use big_cabinet_core::anchoring;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::Declaration;
@@ -37,6 +38,7 @@ use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteRecord;
+use big_cabinet_core::profile::Profile;
 use big_cabinet_core::reference::node_type_libraries;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -77,6 +79,22 @@ static CORE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("invite record is a well-formed datum declaration"),
         Declaration::of::<InviteAdmission>()
             .expect("invite admission is a well-formed datum declaration"),
+        Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
+        Declaration::of::<anchoring::DrawerAnchor>()
+            .expect("drawer anchor is a well-formed datum declaration"),
+        Declaration::of::<anchoring::NodeAddress>()
+            .expect("node address is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Identity>()
+            .expect("identity is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Did>().expect("DID is a well-formed member declaration"),
+        Declaration::of::<anchoring::DrawerMember>()
+            .expect("drawer member is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Contact>()
+            .expect("contact is a well-formed datum declaration"),
+        Declaration::of::<anchoring::AnchorOffer>()
+            .expect("anchor offer is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Anchorship>()
+            .expect("anchorship is a well-formed datum declaration"),
     ])
 });
 

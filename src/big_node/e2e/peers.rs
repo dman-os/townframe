@@ -42,87 +42,6 @@ fn loopback() -> PeersConfig {
     }
 }
 
-/// A port the OS just handed out and released: free for the boot that follows.
-fn free_port() -> u16 {
-    std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// A durable node on a pinned port serving its default realm: the card and address a dialer needs
-/// to record a realm dial to it, and the home it reboots from.
-async fn realm_server(
-    seed: u8,
-    secrets: Arc<SecretStore>,
-    runtime: &Arc<SqliteRuntime>,
-    home: &Path,
-    port: u16,
-) -> (
-    BigNode,
-    StopToken,
-    keyhive_core::contact_card::ContactCard,
-    iroh::EndpointAddr,
-) {
-    let (node, stop) = disk_node(
-        seed,
-        secrets,
-        runtime,
-        home,
-        PeersConfig {
-            loopback_only: true,
-            listen_port: Some(port),
-            ..Default::default()
-        },
-    )
-    .await;
-    let drawer = node
-        .core
-        .drawers
-        .node_default_drawer()
-        .await
-        .unwrap()
-        .drawer;
-    let card = node.core.realm_card(drawer).await.unwrap();
-    let addr = node.core.peers.as_ref().unwrap().addr();
-    (node, stop, card, addr)
-}
-
-/// A durable node whose default realm device is the local end of a realm dial, booted with
-/// `peers`.
-async fn realm_client(
-    seed: u8,
-    secrets: Arc<SecretStore>,
-    runtime: &Arc<SqliteRuntime>,
-    home: &Path,
-    peers: PeersConfig,
-) -> (
-    BigNode,
-    StopToken,
-    keyhive_core::principal::individual::id::IndividualId,
-    keyhive_core::contact_card::ContactCard,
-) {
-    let (node, stop) = disk_node(seed, secrets, runtime, home, peers).await;
-    let drawer = node
-        .core
-        .drawers
-        .node_default_drawer()
-        .await
-        .unwrap()
-        .drawer;
-    let local = node
-        .core
-        .drawers
-        .drawers
-        .realm(drawer)
-        .await
-        .unwrap()
-        .device;
-    let card = node.core.realm_card(drawer).await.unwrap();
-    (node, stop, local, card)
-}
-
 async fn wait_for_individuals(
     node: &BigNode,
     events: &mut tokio::sync::broadcast::Receiver<PeersEvent>,
@@ -313,11 +232,31 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     }
 
     let dialed_peer = peers.connected().await.unwrap()[0];
+    let outgoing = peers.live_pairs();
+    let accepted = dialed_peers.live_pairs();
+    let ((local, remote), (direction, first)) = outgoing
+        .borrow()
+        .iter()
+        .next()
+        .map(|(pair, value)| (*pair, value.clone()))
+        .unwrap();
+    assert_eq!(remote, dialed_peer);
+    assert_eq!(direction, big_node_core::peers::Direction::Outgoing);
+    assert_eq!(
+        accepted.borrow()[&(remote, local)].0,
+        big_node_core::peers::Direction::Incoming
+    );
     shutdown(dialed, dialed_stop).await;
+    assert!(accepted.borrow().is_empty());
     peers.wait_disconnected(&dialed_peer).await;
+    assert!(outgoing.borrow().is_empty());
+    // The initial snapshot may have already contained the first dial, leaving its
+    // Connected broadcast unread. Only observe events after the acknowledged loss.
+    let mut events = peers.subscribe();
     let (again, again_stop) = node(166, dialed_secrets, &runtime, pinned()).await;
     let (peer, _) = connected(&mut events).await;
     assert_eq!(peer, dialed_peer);
+    assert_ne!(first, outgoing.borrow()[&(local, remote)].1);
     shutdown(again, again_stop).await;
     shutdown(dialer, dialer_stop).await;
 }
@@ -383,6 +322,8 @@ async fn configured_individuals_are_boot_dialed_and_redialed_independently() {
             RequestContext::root(),
             operator(&dialer).metadata(),
             big_cabinet_core::drawer::service::CreateDrawer {
+                command: big_cabinet_core::doc::CommandId::try_from("second-realm".to_owned())
+                    .unwrap(),
                 capability: None,
                 accepts: None,
             },
@@ -515,278 +456,80 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
     shutdown(unpinned, stop).await;
 }
 
-/// A dial recorded by a successful invite or admission is reopened after a restart even with no
-/// configured dial at all: the session survives the process, not just the connection.
+/// A node whose relay is unreachable boots, serves its own documents and says it is not reachable.
+/// It issues no invite then, because the link would name an address nobody can dial, and becomes
+/// reachable on its own once the relay answers.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_realm_dial_is_redialed_after_a_restart_without_configuration() {
+async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers() {
+    use big_cabinet_core::drawer::service::IssueInvite;
+    use big_cabinet_core::invite::InviteNotice;
+    use big_cabinet_core::invite::KnownInviteGrantRole;
+    use big_cabinet_core::invite::KnownInviteNoticeTier;
+    use iroh_relay::server::RelayConfig;
+    use iroh_relay::server::Server;
+    use iroh_relay::server::ServerConfig;
+    use std::net::Ipv4Addr;
+
     utils_rs::testing::setup_tracing_once();
-    let directory = tempfile::tempdir().unwrap();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let remote_secrets = secrets().await;
-    let dialer_secrets = secrets().await;
-    let port = free_port();
-    let remote_home = directory.path().join("remote");
-    let dialer_home = directory.path().join("dialer");
-    let (remote, remote_stop, remote_card, remote_addr) = realm_server(
-        182,
-        Arc::clone(&remote_secrets),
-        &runtime,
-        &remote_home,
-        port,
-    )
-    .await;
-    let (dialer, dialer_stop, local, card) = realm_client(
-        183,
-        Arc::clone(&dialer_secrets),
-        &runtime,
-        &dialer_home,
-        loopback(),
-    )
-    .await;
-    remote
-        .core
-        .peers
-        .as_ref()
+    // Hold the port only long enough to learn a free one: nothing listens there at boot.
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .unwrap()
-        .introduce_realm(card)
-        .await
-        .unwrap();
-    dialer
-        .core
-        .peers
-        .as_ref()
+        .local_addr()
         .unwrap()
-        .remember_realm_dial(remote_addr, local, remote_card)
-        .await
-        .unwrap();
-    shutdown(dialer, dialer_stop).await;
-
-    // No `dial`: only the row the invite wrote can bring the session back.
-    let expected = [keyhive_crypto::identifier::Identifier::from(local)];
-    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
-    let (dialer, dialer_stop, _, _) =
-        realm_client(183, dialer_secrets, &runtime, &dialer_home, loopback()).await;
-    wait_for_individuals(&remote, &mut incoming, &expected).await;
-
-    shutdown(dialer, dialer_stop).await;
-    shutdown(remote, remote_stop).await;
-}
-
-/// Forgetting a realm's recorded dial stops it coming back: a restart dials nothing, and no
-/// connection re-forms however long the node stays up.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forgotten_realm_dial_is_not_redialed_after_a_restart() {
-    utils_rs::testing::setup_tracing_once();
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let remote_secrets = secrets().await;
-    let dialer_secrets = secrets().await;
-    let port = free_port();
-    let remote_home = directory.path().join("remote");
-    let dialer_home = directory.path().join("dialer");
-    let (remote, remote_stop, remote_card, remote_addr) = realm_server(
-        184,
-        Arc::clone(&remote_secrets),
+        .port();
+    let relay_url =
+        big_node_core::peers::parse_relay_url(&format!("http://127.0.0.1:{port}")).unwrap();
+    let (node, stop) = node(
+        166,
+        secrets().await,
         &runtime,
-        &remote_home,
-        port,
-    )
-    .await;
-    let (dialer, dialer_stop, local, card) = realm_client(
-        185,
-        Arc::clone(&dialer_secrets),
-        &runtime,
-        &dialer_home,
-        loopback(),
-    )
-    .await;
-    remote
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .introduce_realm(card)
-        .await
-        .unwrap();
-    dialer
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .remember_realm_dial(remote_addr, local, remote_card)
-        .await
-        .unwrap();
-    shutdown(dialer, dialer_stop).await;
-
-    let expected = [keyhive_crypto::identifier::Identifier::from(local)];
-    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
-    let (dialer, dialer_stop, _, _) = realm_client(
-        185,
-        Arc::clone(&dialer_secrets),
-        &runtime,
-        &dialer_home,
-        loopback(),
-    )
-    .await;
-    wait_for_individuals(&remote, &mut incoming, &expected).await;
-
-    dialer
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .forget_realm_dial(local)
-        .await
-        .unwrap();
-    shutdown(dialer, dialer_stop).await;
-    remote
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .wait_disconnected(&keyhive_crypto::identifier::Identifier::from(local))
-        .await;
-
-    let (dialer, dialer_stop, _, _) =
-        realm_client(185, dialer_secrets, &runtime, &dialer_home, loopback()).await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(
-        dialer
-            .core
-            .peers
-            .as_ref()
-            .unwrap()
-            .connected()
-            .await
-            .unwrap()
-            .is_empty(),
-        "the forgotten dial was reopened"
-    );
-    assert!(
-        !remote
-            .core
-            .peers
-            .as_ref()
-            .unwrap()
-            .connected()
-            .await
-            .unwrap()
-            .contains(&keyhive_crypto::identifier::Identifier::from(local)),
-        "the remote saw the forgotten session return"
-    );
-
-    shutdown(dialer, dialer_stop).await;
-    shutdown(remote, remote_stop).await;
-}
-
-/// Recording a dial the operator already configured does not make it the realm's: forgetting the
-/// realm leaves the configured session dialed, including after the listener restarts.
-#[tokio::test(flavor = "multi_thread")]
-async fn forgetting_a_realm_dial_leaves_the_same_configured_session_dialed() {
-    utils_rs::testing::setup_tracing_once();
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let remote_secrets = secrets().await;
-    let dialer_secrets = secrets().await;
-    let port = free_port();
-    let remote_home = directory.path().join("remote");
-    let dialer_home = directory.path().join("dialer");
-    let (remote, remote_stop, remote_card, remote_addr) = realm_server(
-        186,
-        Arc::clone(&remote_secrets),
-        &runtime,
-        &remote_home,
-        port,
-    )
-    .await;
-    // The dialer's own realm device dialing the remote's: the one `(local, peer)` key a record
-    // and the configuration can share.
-    let (dialer, dialer_stop, local, card) = realm_client(
-        187,
-        Arc::clone(&dialer_secrets),
-        &runtime,
-        &dialer_home,
-        loopback(),
-    )
-    .await;
-    remote
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .introduce_realm(card.clone())
-        .await
-        .unwrap();
-    shutdown(dialer, dialer_stop).await;
-
-    let dial = DialTarget::Individual {
-        local,
-        addr: remote_addr.clone(),
-        card: remote_card.clone(),
-    };
-    let expected = [keyhive_crypto::identifier::Identifier::from(local)];
-    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
-    let (dialer, dialer_stop, _, _) = realm_client(
-        187,
-        Arc::clone(&dialer_secrets),
-        &runtime,
-        &dialer_home,
         PeersConfig {
-            dial: vec![dial.clone()],
-            initial_backoff: std::time::Duration::from_millis(50),
-            ..loopback()
-        },
-    )
-    .await;
-    wait_for_individuals(&remote, &mut incoming, &expected).await;
-
-    let peers = dialer.core.peers.as_ref().unwrap();
-    peers
-        .remember_realm_dial(remote_addr, local, remote_card.clone())
-        .await
-        .unwrap();
-    peers.forget_realm_dial(local).await.unwrap();
-    assert!(
-        peers
-            .connected()
-            .await
-            .unwrap()
-            .contains(&keyhive_crypto::identifier::Identifier::from(
-                remote_card.id()
-            )),
-        "forgetting the record closed the configured session"
-    );
-
-    // The configured target is still dialed when the listener comes back.
-    shutdown(remote, remote_stop).await;
-    peers
-        .wait_disconnected(&keyhive_crypto::identifier::Identifier::from(
-            remote_card.id(),
-        ))
-        .await;
-    let (remote, remote_stop) = disk_node(
-        186,
-        remote_secrets,
-        &runtime,
-        &remote_home,
-        PeersConfig {
-            loopback_only: true,
-            listen_port: Some(port),
+            relays: vec![relay_url.clone()],
             ..Default::default()
         },
     )
     .await;
-    remote
-        .core
-        .peers
-        .as_ref()
-        .unwrap()
-        .introduce_realm(card)
-        .await
-        .unwrap();
-    let mut incoming = remote.core.peers.as_ref().unwrap().subscribe();
-    wait_for_individuals(&remote, &mut incoming, &expected).await;
+    let peers = node.core.peers.as_ref().unwrap();
+    assert!(!peers.online());
 
-    shutdown(dialer, dialer_stop).await;
-    shutdown(remote, remote_stop).await;
+    let drawer = node.core.default_drawer.clone();
+    let issue = || {
+        node.core.drawers.client.call_with(
+            RequestContext::root(),
+            Authorization::identity(node.core.authority.root).metadata(),
+            IssueInvite {
+                host: None,
+                capability: None,
+                drawer: drawer.clone(),
+                grant_role: KnownInviteGrantRole::MemberEdit,
+                notice: InviteNotice {
+                    tier: KnownInviteNoticeTier::Detailed.into(),
+                    title: None,
+                    summary: None,
+                    extra: Default::default(),
+                },
+                expires_at: None,
+                base_url: None,
+            },
+        )
+    };
+    let refused = issue().await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no reachable invitation address"),
+        "{refused}"
+    );
+
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, port)));
+    let relay = Server::spawn(config).await.unwrap();
+    peers.wait_online().await;
+    assert!(peers.online());
+    assert!(peers.addr().relay_urls().any(|url| *url == relay_url));
+    issue().await.unwrap();
+
+    shutdown(node, stop).await;
+    relay.shutdown().await.unwrap();
 }

@@ -105,12 +105,15 @@ members = [
   "./src/micro_lab",
   "./src/micro_intxt_manifest",
   "./src/micro_intxt",
+  "./src/micro_slides_manifest",
+  "./src/micro_slides",
   "./src/micro_theme_lab_manifest",
   "./src/micro_theme_lab",
   "./src/review_mock",
   "./src/clay_dioxus_kit",
   "./src/clay_dioxus_specimens",
   "./src/dioxus_storm",
+  "./src/daytxt_views",
   "./src/daytxt_core",
   "./src/daytxt_native",
   "./src/daytxt_web",
@@ -252,11 +255,13 @@ micro_layout_manifest = { path = "./src/micro_layout_manifest" }
 micro_lab_manifest = { path = "./src/micro_lab_manifest" }
 micro_intxt_manifest = { path = "./src/micro_intxt_manifest" }
 micro_intxt = { path = "./src/micro_intxt" }
+micro_slides_manifest = { path = "./src/micro_slides_manifest" }
 micro_theme_lab_manifest = { path = "./src/micro_theme_lab_manifest" }
 review_mock = { path = "./src/review_mock" }
 micro_sample = { path = "./src/micro_sample" }
 micro_counter = { path = "./src/micro_counter" }
 micro_counter_manifest = { path = "./src/micro_counter_manifest" }
+daytxt_views = { path = "./src/daytxt_views" }
 daytxt_core = { path = "./src/daytxt_core" }
 daytxt_native = { path = "./src/daytxt_native" }
 
@@ -351,6 +356,9 @@ sha2 = "0.10"
 # http
 axum = { version = "0.8.9", default-features = false }
 axum-extra = { version = "0.12.6", default-features = false }
+html5ever = "0.40"
+markup5ever = "0.40"
+markup5ever_rcdom = "=0.40.1"
 http = "1"
 hyper = { version = "1", default-features = false }
 utoipa = { version = "5.4.0", features = ["debug", "uuid", "time", "smallvec",  "preserve_order"] }
@@ -464,15 +472,15 @@ send_wrapper = "0.6"
 
 #
 # gui
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-core-template = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-ssr = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-desktop = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-blitz-dom = "=0.3.0-beta.4"
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-core = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-core-template = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-ssr = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-desktop = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+blitz-dom = "=0.3.0-beta.8"
 # xilem = { path = "../xilem/xilem/" }
 #
 
@@ -495,17 +503,17 @@ hyper = { git = "https://github.com/dman-os/hyper", rev = "388ad2634fe3a61d35069
 wasmtime = { git = "https://github.com/dman-os/wasmtime", rev = "a24366c874177c2beecd96c7dfae6754c847d361" }
 autosurgeon = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
 autosurgeon-derive = { git = "https://github.com/dman-os/autosurgeon", rev = "2b8026bc198db5657114bc1000d5f60c7ef49763" }
-dioxus = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "fc77795bf76f1fe036242fde91eb3beda73b4f67" }
-# blitz 0.3.0-beta.4 plus a fix: a form control added and dropped in one mutation batch stayed
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16" }
+# blitz 0.3.0-beta.8 plus a fix: a form control added and dropped in one mutation batch stayed
 # queued and the mutator's flush indexed its freed node id. Every blitz crate comes from the same
 # rev, since blitz-dom reaches its siblings by path inside that workspace.
-blitz-dom = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
-blitz-html = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
-blitz-net = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
-blitz-paint = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
-blitz-shell = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
-blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2cf7571c43f08327bd580b1871ca" }
+blitz-dom = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
+blitz-html = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
+blitz-net = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
+blitz-paint = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
+blitz-shell = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
+blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a071b59c96995062f76dab8122f2e" }
 # automerge = { git = "https://github.com/automerge/automerge", branch = "fragments" }
 # leptos = { path = "../leptos/leptos/" }
 # leptos_meta = { path = "../leptos/meta/" }
@@ -553,11 +561,9 @@ opt-level = 1
 opt-level = 3
 [profile.dev.package."anyrender"]
 opt-level = 3
-[profile.dev.package."anyrender_vello"]
-opt-level = 3
 [profile.dev.package."anyrender_vello_cpu"]
 opt-level = 3
-[profile.dev.package."anyrender_vello_hybrid"]
+[profile.dev.package."anyrender_vello_gpu"]
 opt-level = 3
 [profile.dev.package."blitz-dom"]
 opt-level = 3
@@ -581,13 +587,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."taffy"]
 opt-level = 3
-[profile.dev.package."vello"]
-opt-level = 3
 [profile.dev.package."vello_common"]
 opt-level = 3
 [profile.dev.package."vello_cpu"]
 opt-level = 3
-[profile.dev.package."vello_hybrid"]
+[profile.dev.package."vello_gpu"]
 opt-level = 3
 [profile.dev.package."wgpu"]
 opt-level = 3
@@ -649,11 +653,9 @@ opt-level = 3
 opt-level = 3
 [profile.desktop-dev.package."anyrender_svg"]
 opt-level = 3
-[profile.desktop-dev.package."anyrender_vello"]
-opt-level = 3
 [profile.desktop-dev.package."anyrender_vello_cpu"]
 opt-level = 3
-[profile.desktop-dev.package."anyrender_vello_hybrid"]
+[profile.desktop-dev.package."anyrender_vello_gpu"]
 opt-level = 3
 [profile.desktop-dev.package."blitz-dom"]
 opt-level = 3
@@ -689,19 +691,13 @@ opt-level = 3
 opt-level = 3
 [profile.desktop-dev.package."taffy"]
 opt-level = 3
-[profile.desktop-dev.package."vello"]
-opt-level = 3
 [profile.desktop-dev.package."vello_common"]
 opt-level = 3
 [profile.desktop-dev.package."vello_cpu"]
 opt-level = 3
-[profile.desktop-dev.package."vello_encoding"]
+[profile.desktop-dev.package."vello_gpu"]
 opt-level = 3
-[profile.desktop-dev.package."vello_hybrid"]
-opt-level = 3
-[profile.desktop-dev.package."vello_shaders"]
-opt-level = 3
-[profile.desktop-dev.package."vello_sparse_shaders"]
+[profile.desktop-dev.package."vello_gpu_shaders"]
 opt-level = 3
 [profile.desktop-dev.package."wgpu"]
 opt-level = 3
