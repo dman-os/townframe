@@ -411,7 +411,7 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
         extra: Default::default(),
     });
     writer
-        .commit_rewriting(batch, before.clone())
+        .commit_rewriting(Some(batch), before.clone())
         .await
         .unwrap();
     let mut current = OpenDrawer::open(&hive, owner, reference.clone())

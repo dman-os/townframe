@@ -442,7 +442,8 @@ pub struct big_cabinet_core::drawer::SingleGroupLayout  { meta_group: GroupKey, 
 pub struct big_cabinet_core::drawer::UnknownDrawerAccess  { 0: String }
 pub struct big_cabinet_core::drawer::UnknownLayoutTag  { 0: String }
 pub struct big_cabinet_core::drawer::UnknownMetaRoot  { 0: String }
-pub struct big_cabinet_core::drawer::node::DrawerDescriptor  { drawer: GroupKey, roles: Vec < RoleEntry >, accepts: Vec < DocKind >, realm_default: bool, manager_meta: DocId, inventories: Vec < InventoryEntry >, extra: crate :: datum :: Extra }
+pub struct big_cabinet_core::drawer::node::AnchorBinding  { proxy: GroupKey, service: DocId, extra: crate :: datum :: Extra }
+pub struct big_cabinet_core::drawer::node::DrawerDescriptor  { drawer: GroupKey, roles: Vec < RoleEntry >, accepts: Vec < DocKind >, realm_default: bool, manager_meta: DocId, inventories: Vec < InventoryEntry >, anchors: Vec < AnchorBinding >, extra: crate :: datum :: Extra }
 pub struct big_cabinet_core::drawer::node::DrawerId  {  }
 pub struct big_cabinet_core::drawer::node::DrawerRef  { drawer: DrawerId, descriptor: DocId }
 pub struct big_cabinet_core::drawer::node::InventoryEntry  { name: String, doc: DocId, extra: crate :: datum :: Extra }

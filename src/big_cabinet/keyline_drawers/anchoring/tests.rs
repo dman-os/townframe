@@ -105,7 +105,10 @@ async fn retry_and_capacity_survive_reopen() {
         open().withdraw(&winner, 20).await,
         Err(Error::Conflict)
     ));
-    assert_eq!(open().live(20).await.unwrap(), [active.clone()]);
+    assert_eq!(
+        open().live(20).await.unwrap(),
+        std::slice::from_ref(&active)
+    );
     assert!(matches!(
         open().reserve(caller, &loser, 21).await,
         Err(Error::Capacity)

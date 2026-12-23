@@ -615,7 +615,7 @@ where
 {
     /// The heads of `doc`'s tree, or `None` for a tree never written: what two nodes that hold the
     /// same history agree on whatever its loose/fragment layout.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn tree_head_set(
         &self,
         doc: DocId,

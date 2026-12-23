@@ -87,6 +87,7 @@ impl Nicknames {
 }
 
 struct Running {
+    sql: Database,
     node: BigNode,
     stop: StopToken,
     /// Tasks that wake [`Cluster::until`] on peer, hive, datum index, or drawer listing changes.
@@ -97,6 +98,7 @@ struct Running {
 struct Member {
     nickname: &'static str,
     seed: u8,
+    accept_anchoring: bool,
     secrets: Arc<SecretStore>,
     home: PathBuf,
     running: Option<Running>,
@@ -228,6 +230,10 @@ pub(super) struct Cluster {
 impl Cluster {
     /// Boots one durable node per nickname, each in a directory of its own, unconnected.
     pub(super) async fn boot(nicknames: &[&'static str]) -> Self {
+        Self::boot_with_host(nicknames, None).await
+    }
+
+    pub(super) async fn boot_with_host(nicknames: &[&'static str], host: Option<usize>) -> Self {
         utils_rs::testing::setup_tracing_once();
         let directory = tempfile::tempdir().unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
@@ -249,6 +255,7 @@ impl Cluster {
         for (index, nickname) in nicknames.iter().enumerate() {
             cluster.members.push(Member {
                 nickname,
+                accept_anchoring: host == Some(index),
                 seed: 100 + u8::try_from(index).unwrap(),
                 secrets: secrets().await,
                 home: cluster._directory.path().join(nickname),
@@ -264,10 +271,14 @@ impl Cluster {
         let bindings = Bindings::in_directory(&self.runtime, &member.home)
             .await
             .unwrap();
-        let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
+        let sql = bindings.sql;
+        let mut cfg = config(Arc::clone(&member.secrets), sql.clone());
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
         cfg.peers = network::peers(self.ports.saturating_add(u16::try_from(index).unwrap()));
+        if let Some(peers) = &mut cfg.peers {
+            peers.accept_anchoring = member.accept_anchoring;
+        }
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
             &Identifier::from(node.core.contact_card().await.id()),
@@ -313,10 +324,15 @@ impl Cluster {
             }
         });
         member.running = Some(Running {
+            sql,
             node,
             stop,
             pumps: vec![events, index, hive, listing],
         });
+    }
+
+    pub(super) fn sql(&self, index: usize) -> &Database {
+        &self.members[index].running.as_ref().unwrap().sql
     }
 
     pub(super) fn node(&self, index: usize) -> &BigNode {
@@ -380,7 +396,13 @@ impl Cluster {
             .lock()
             .unwrap()
             .retain(|(follower, _)| *follower != index);
-        let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
+        let Running {
+            node,
+            stop,
+            pumps,
+            sql,
+        } = self.members[index].running.take().unwrap();
+        drop(sql);
         for pump in pumps {
             pump.abort();
             // Aborted is expected; a pump that died of its own accord is a failure.

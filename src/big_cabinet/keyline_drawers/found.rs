@@ -238,6 +238,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         accepts: new.accepts,
         realm_default: new.realm_default,
         manager_meta: crate::hive::doc_id(manager_meta_doc.id()),
+        anchors: Vec::new(),
         inventories: vec![InventoryEntry {
             name: MAIN_INVENTORY.into(),
             doc: crate::hive::doc_id(main_inventory.id()),

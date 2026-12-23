@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-21
+Updated: 2026-12-22
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -254,6 +254,18 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
 ## Current state (2026-12-21)
 
 Stack 612 landed on `main` at `6a2266820`. For actual review sections and the **separate** release comparison tree see the [marshal ledger](pr-marshal-ledger.md#qualification-and-submission). Paths below describe `5a30c5f06` unless noted; `git show 5a30c5f06:<path>` works even where this checkout lacks the integrated files. These are decisions, source observations and questions, **not** a new run or a shipping claim.
+
+### Cipher relay implementation (2026-12-22, `stack/node-186-browser-net-e2e` only)
+
+- [Chunk 2 plan](../superpowers/plans/2026-12-21-cipher-relay.md): `11ce6a1ca` restricts hosted Hive sessions before publication, `cb3430cbd` adds private sponsorship terms/reservations (011), `834096fbd` independently roots the proxy and service document, `097d6cf6f` authenticates both enrollment calls and stores the requester contact (012), `76d9cdb71` selects history and main-inventory pins on inbound pairs only. No public spend by default. Hosting is opt-in, not required for ordinary sharing.
+- R accepts a finite local allowance; disabling spend prevents new charges, not existing obligations. Withdrawal, expiry, lost standing and the owner's recommendation are distinct. Do not infer erasure: terminal records remain, existing pins may have other owners and the Keyline seat is not automatically revoked. Expiry needs provider policy before rollout.
+- The host serializes imports per hosted identity even if allowed more. The signed-history limit is a retained-byte check under SQLite's writer, not a network ingress cap. A raw blob GET checks its header against the reserved pin length before Bao import. The underlying provider still serves by hash; encrypt attachments before pinning. Budget and metadata work need load qualification before public use.
+- Native tests cover grant denial, activation after the pair is live, repeat calls, revoked-seat replay, existing owned and shared history and inbound direction. The planner was compared against recomputation across 4,000 events; the oversized GET regression initially imported 8 KiB for a one-byte pin. The combined scheduler run passed. Agreement, endorsement and actual placement are different facts; there is no remote holdings receipt or browser qualification here.
+
+- Discovery: after a direct introduction, the descriptor endorses `(proxy, service doc)` only. Ordinary members verify the document's editor, audience, device and standing before deriving an expiring Dialer demand. The owner's private contact remains independent. Concurrent duplicate endorsements coalesce; discovery considers the first 32 bindings, at most 8 routes of 8 KiB each and a 64 KiB encoded card. These are local processing bounds, not storage or wire limits. Restart drops only `anchor:*` mirror claims before the hosting actor revalidates them.
+- [Native disjoint-time proof](../../src/big_node/e2e/anchoring/availability.rs): an admitted Bob discovers R and stops. Alice writes a new note revision, then files its attachment. The blob worker already creates a `CipherBlob` and protected JWK; the proof checks that representation's digest, not the upload digest. R has the exact stored heads of both documents, no reader for either, no plaintext bytes and a durable inventory byte owner. Alice stops, R restarts alone, Bob reopens and decrypts, replies, then stops before Alice reopens and reads the reply. No harness redials. This proves a reverse note edit, not non-owner pin creation or admission without prior overlap.
+- Verification: 80/80 targeted native tests, including the proof with and without `instr`; all-target/all-feature native Clippy, SQL, guardrails lint/API/doctor and WASIp3 Hive/core checks passed. Browser `big_node_core` Clippy passed with `--config 'profile.wasm-release.package.sqlite-wasm-rs.debug=0'` only: default debug info hits an unwritable cached `printf.o` even after `mbx clean`. No cache permissions changed. A separate 7-test run timed out once in the five-node member-manager invitation: Bob and Erin both had the bid commit and four CGKA operations, neither had pending Keyhive events, and Bob lacked the offered group and grant. Added stage logging in `8cc38111d`; cause not established. Keep this on the qualification list. `2416b205c` drains the publication test's Hive rather than dropping running tasks.
+- The administrative replay test initially raced the default drawer's cartridge pins. Waiting for R's manifest reproduced `Blocked` at **17,432,618 bytes against 4,194,304**. It now uses an isolated review drawer, verifies the stable active agreement on restart, deliberately overfills a 256 KiB budget while connected and checks for `Blocked` with standing and previous history intact. Anchoring and blob transfer rerun: 5/5.
 
 ### Dialer review and enrollment draft (2026-12-21)
 

@@ -90,7 +90,7 @@ impl Selection {
         );
     }
     pub(crate) fn slot(&self) -> Arc<Semaphore> {
-        self.0.get().expect("controlled mode").slot.clone()
+        Arc::clone(&self.0.get().expect("controlled mode").slot)
     }
     pub(crate) fn restricted(&self) -> bool {
         self.0.get().is_some()
@@ -155,7 +155,7 @@ impl Selection {
             {
                 return current.blocked.subscribe();
             }
-            state.budget = Some(budget.clone());
+            state.budget = Some(Arc::clone(&budget));
         }
         // A new pin reservation can reduce headroom even without a history write.
         let tx = db.begin_read().await.unwrap();
@@ -188,9 +188,9 @@ impl Selection {
             .unwrap()
             .peers
             .get(peer.as_bytes())
-            .ok_or(Error::Admission)?
-            .clone();
-        let slot = gate.slot.clone().acquire_owned().await.unwrap();
+            .cloned()
+            .ok_or(Error::Admission)?;
+        let slot = Arc::clone(&gate.slot).acquire_owned().await.unwrap();
         self.drain().await;
         let permit = {
             let mut state = gate.state.lock().unwrap();
@@ -260,8 +260,8 @@ impl Selection {
         let Some(gate) = self.0.get() else {
             return Ok(());
         };
-        let lease = gate.state.lock().unwrap().active.clone();
-        let budget = lease.upgrade().ok_or(Error::Admission)?.budget.clone();
+        let lease = std::sync::Weak::clone(&gate.state.lock().unwrap().active);
+        let budget = Arc::clone(&lease.upgrade().ok_or(Error::Admission)?.budget);
         let accepted = received <= budget.bytes && budget.fits(tx).await?;
         let state = gate.state.lock().unwrap();
         let pull = lease.upgrade().ok_or(Error::Admission)?;

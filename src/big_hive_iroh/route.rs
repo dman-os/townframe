@@ -458,7 +458,7 @@ mod tests {
             request.extensions_mut().insert(TransportContext::Iroh {
                 endpoint: service_utils_rs::EndpointId::from_bytes(endpoint),
             });
-            dispatch(State(routes.clone()), request).await.status()
+            dispatch(State(Arc::clone(&routes)), request).await.status()
         };
         let mut link = routes.sessions.pending(REMOTE, id(1), id(2));
         link.live();

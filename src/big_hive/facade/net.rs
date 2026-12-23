@@ -2030,7 +2030,9 @@ async fn node_pump<D: SqliteDb>(
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
                 Command::Select { peer, id, docs, done } => {
                     let applied = node.drivers.select(peer, id, docs).await;
-                    let _ = done.send(applied); // caller may have cancelled its wait
+                    if done.send(applied).is_err() {
+                        tracing::trace!("selection waiter cancelled");
+                    }
                 }
                 Command::Lost(id, why) => node.ended(id, Ended::Transport(why)).await,
                 Command::PeerLost(session) => node.lost(session).await,
