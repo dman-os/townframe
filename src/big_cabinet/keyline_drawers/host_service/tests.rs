@@ -11,7 +11,9 @@ use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::EntryKind;
@@ -480,6 +482,167 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     assert!(
         matches!(members, Err(ClientError::Method(DrawersError::Denied))),
         "{members:?}"
+    );
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_members_joins_member_list_with_live_standing_and_retains_removed_entries() {
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let call = RequestContext::root;
+
+    let drawer = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            DefaultDrawer { capability: None },
+        )
+        .await
+        .unwrap();
+    let admin = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope {
+                    drawers: [(drawer.drawer, DrawerAccess::Admin)].into(),
+                    create: false,
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let as_admin = Authorization::identity(admin);
+
+    let owner = service.drawers.realm(drawer.drawer).await.unwrap().group;
+    let editor = people[0].invitee(&hive, drawer.drawer).await.group;
+    let relay = people[0].invitee(&hive, drawer.drawer).await.group;
+    let manager = people[0].invitee(&hive, drawer.drawer).await.group;
+    let curator = people[0].invitee(&hive, drawer.drawer).await.group;
+
+    for change in [
+        MemberChange::AddMember {
+            who: editor,
+            level: MemberLevel::Edit,
+        },
+        MemberChange::AddRelay { who: relay },
+        MemberChange::AddMemberManager { who: manager },
+        MemberChange::AddCurator { who: curator },
+    ] {
+        client
+            .call_with(
+                call(),
+                as_admin.metadata(),
+                ChangeMembers {
+                    capability: admin,
+                    drawer: drawer.clone(),
+                    change,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let roster = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer: drawer.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(roster.drawer, drawer.drawer);
+    let by_proxy = |proxy| {
+        roster
+            .members
+            .iter()
+            .find(|entry| entry.proxy == proxy)
+            .expect("proxy present in roster")
+    };
+    assert_eq!(by_proxy(owner).standing, MemberStanding::Owner);
+    assert_eq!(by_proxy(manager).standing, MemberStanding::MemberManager);
+    assert_eq!(by_proxy(curator).standing, MemberStanding::Curator);
+    assert_eq!(by_proxy(editor).standing, MemberStanding::MemberEdit);
+    assert_eq!(by_proxy(relay).standing, MemberStanding::Relay);
+
+    client
+        .call_with(
+            call(),
+            as_admin.metadata(),
+            ChangeMembers {
+                capability: admin,
+                drawer: drawer.clone(),
+                change: MemberChange::RemoveMember { who: editor },
+            },
+        )
+        .await
+        .unwrap();
+    let after = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer: drawer.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let removed = after
+        .members
+        .iter()
+        .find(|entry| entry.proxy == editor)
+        .expect("removed member retained in roster");
+    assert_eq!(removed.standing, MemberStanding::None);
+    assert!(removed.removed_at.is_some());
+
+    let denied_cap = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope::default(),
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let denied = client
+        .call_with(
+            call(),
+            Authorization::identity(denied_cap).metadata(),
+            ListMembers {
+                capability: Some(denied_cap),
+                drawer,
+            },
+        )
+        .await;
+    assert!(
+        matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
+        "{denied:?}"
     );
 
     drop(service);

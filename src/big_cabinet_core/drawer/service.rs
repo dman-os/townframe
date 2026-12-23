@@ -181,6 +181,66 @@ pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
 }
 
+/// Read the drawer's member roster: recorded `drawer.member` entries joined with live
+/// Keyline standing and resolved profile/identity details when those documents are readable.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMembers {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub drawer: DrawerRef,
+}
+
+/// Live Keyline standing held by a realm proxy in this drawer.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberStanding {
+    Owner,
+    MemberManager,
+    Curator,
+    MemberEdit,
+    MemberRead,
+    Relay,
+    None,
+}
+
+/// One recorded entry from the drawer's `member_list`, joined with live Keyline standing
+/// and resolved profile/identity datums when held locally.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberEntry {
+    /// The member's realm proxy key in this drawer.
+    pub proxy: PrincipalKey,
+    /// The recorded `drawer.member` role (historical once removed or superseded).
+    pub role: crate::anchoring::MemberRole,
+    /// Current effective standing derived from the Keyline graph.
+    pub standing: MemberStanding,
+    /// Timestamp recorded when a manager removed this member, if retained as removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<jiff::Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_did: Option<String>,
+}
+
+/// What [`ListMembers`] returns for a drawer.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerMembers {
+    pub drawer: DrawerId,
+    pub members: Vec<MemberEntry>,
+}
+
 /// Read a drawer's metadata.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +471,7 @@ method_core::methods! {
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
     DescribeDrawer => DrawerMetadata, procedure, "describeDrawer";
+    ListMembers => DrawerMembers, procedure, "listMembers";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -433,6 +494,7 @@ declare_service_protocol! {
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
+            ListMembers(ListMembers),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

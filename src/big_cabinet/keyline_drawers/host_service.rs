@@ -28,6 +28,7 @@ use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawerInvites;
+use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerMetadata;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
@@ -41,6 +42,7 @@ use big_cabinet_core::drawer::service::LinkChange;
 use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ListingChange;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MemberChange;
@@ -376,6 +378,29 @@ impl DrawersService {
         })
     }
 
+    async fn list_members(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ListMembers,
+    ) -> Result<DrawerMembers, DrawersError> {
+        let caller = self.caller(context, metadata, params.capability).await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Read)?;
+        let open = self
+            .drawers
+            .get(params.drawer.clone())
+            .await
+            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        let members = open
+            .list_members()
+            .await
+            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+        Ok(DrawerMembers {
+            drawer: params.drawer.drawer,
+            members,
+        })
+    }
+
     async fn prepare_admission(
         &self,
         context: &RequestContext,
@@ -657,6 +682,7 @@ handle! {
     DefaultDrawer => DrawerRef, default_drawer;
     ListDrawers => DrawerViews, list;
     DescribeDrawer => DrawerMetadata, describe;
+    ListMembers => DrawerMembers, list_members;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
@@ -679,6 +705,7 @@ service_utils_rs::bind_service_protocol! {
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
+            ListMembers(ListMembers),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),
