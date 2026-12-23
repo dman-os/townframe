@@ -65,7 +65,7 @@ fn sections() -> LexRef {
 }
 
 /// The id a built-in micro named `micro` is installed as.
-fn id(micro: &str) -> MicroId {
+pub(crate) fn id(micro: &str) -> MicroId {
     MicroId::local(micro)
 }
 
@@ -81,7 +81,7 @@ fn cbor_key(key: &str) -> Vec<u8> {
 }
 
 /// The shell (eager, locked) as the launchers link it.
-fn shell_micro() -> InstalledMicro {
+pub(crate) fn shell_micro() -> InstalledMicro {
     InstalledMicro {
         eager: true,
         locked: true,
@@ -309,7 +309,7 @@ async fn memory_runtime(counter: InstalledMicro) -> CompositionRuntime {
 /// Wait until `done` holds, woken by the supervisor's change ticks: every state `done` reads
 /// is a micro's recorded state, which ticks after the mirror it reads was updated. The receiver
 /// is taken before the first check, so a change between the two cannot be missed.
-async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
+pub(crate) async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
     runtime
         .supervisor
         .changes()
@@ -320,7 +320,10 @@ async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
 
 /// Serve `runtime` beside `scenario`, then shut it down in order. The scenario runs in its own
 /// `LocalSet`, so the mirrors it spawns are not part of the composition's.
-async fn served<T>(runtime: &CompositionRuntime, scenario: impl Future<Output = T>) -> T {
+pub(crate) async fn served<T>(
+    runtime: &CompositionRuntime,
+    scenario: impl Future<Output = T>,
+) -> T {
     tokio::task::LocalSet::new()
         .run_until(async {
             let serving = runtime.serve();
@@ -1450,7 +1453,7 @@ fn with_toolbar(counter: InstalledMicro) -> Vec<InstalledMicro> {
 
 /// One call of `micro`'s call publication `name`, made by a fresh recipient that holds the
 /// provider only for the length of the call.
-async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+pub(crate) async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     runtime: &CompositionRuntime,
     micro: &str,
     name: &str,
@@ -1462,7 +1465,7 @@ async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
 }
 
 /// [`call_publication`] for a call the provider may reject: the rejection is the `Err`.
-async fn try_call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+pub(crate) async fn try_call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     runtime: &CompositionRuntime,
     micro: &str,
     name: &str,

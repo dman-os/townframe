@@ -295,13 +295,15 @@ fn package_micros(
 }
 
 /// Assemble the native composition over `store` with bundled `packages` and published
-/// `cartridges` installed beside the linked built-ins. Only a micro loaded from `cartridges`
+/// `cartridges` installed beside the linked built-ins and `node_micros`, the built-ins that hold
+/// the operator's port and so exist only where a node does. Only a micro loaded from `cartridges`
 /// receives the node egress of its full published id. `package_errors` are the shell's own
 /// discovery failures (an unreadable directory, a missing asset), reported beside the parse
 /// failures. Async because durable collections load before they report bootstrap, which parks
 /// on a disk-backed store.
 pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     store: Arc<St>,
+    node_micros: Vec<InstalledMicro>,
     packages: Vec<PackageFiles>,
     cartridges: &[clay_node::CartridgeMicro],
     package_errors: Vec<String>,
@@ -309,6 +311,7 @@ pub async fn native_runtime<St: OrderedStore + Send + Sync + 'static>(
     egresses: MicroEgresses<'_>,
 ) -> Result<CompositionRuntime, clay_store::StoreError> {
     let mut installed = native_micros();
+    installed.extend(node_micros);
     let (packages, errors) = package_micros(packages, cartridges, engine, egresses);
     installed.extend(packages);
     let mut runtime = CompositionRuntime::new(store, installed).await?;
@@ -528,8 +531,12 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     let mut package_errors = package_errors;
     package_errors.extend(hosted.cartridge_errors.iter().cloned());
     let node = &hosted.node;
+    let drawers = daytxt_core::browser::micro(node.operator(), |task| {
+        tokio::spawn(task);
+    });
     native_runtime(
         store,
+        vec![drawers],
         packages,
         &hosted.cartridge_packages,
         package_errors,
@@ -887,6 +894,7 @@ mod tests {
         let fixture_id = clay_mdk::MicroId::local("fixture");
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
+            Vec::new(),
             vec![theme_lab, fixture],
             &[],
             Vec::new(),
@@ -925,6 +933,7 @@ mod tests {
         let engine = wasmtime_engine(standalone_wasmtime());
         let runtime = native_runtime(
             Arc::new(clay_store::MemoryStore::default()),
+            Vec::new(),
             vec![bundled],
             &[cartridge(id, b"first"), cartridge(other_id, b"second")],
             Vec::new(),

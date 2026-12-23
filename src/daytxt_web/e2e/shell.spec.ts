@@ -144,3 +144,65 @@ test("a panel that is unavailable still offers the way back or the sidebar", asy
   await expect(page.getByRole("navigation", { name: "Sidebar" })).toBeVisible();
   expect(failures).toEqual([]);
 });
+
+// The drawers of the page's own node (`dayframe.drawers`): a drawer is made, a note written into it
+// on a phone-width window, and the same note is read beside its drawer's list on a wide one and
+// again after a reload. What the note says is its source, never markup of the shell's.
+test("a note is written in a drawer, kept, and read again beside the drawer's list", async ({
+  page,
+}) => {
+  test.slow();
+  const failures = watchFailures(page);
+  const connected = page.locator("html[data-daytxt-node='connected']");
+  const text = "# Written here\n\n<img src=x onerror=alert(1)>";
+  const source = page.getByText("# Written here");
+
+  await page.setViewportSize({ width: 420, height: 800 });
+  await page.goto("/");
+  await expect(connected).toHaveCount(1, { timeout: 120_000 });
+  await page.getByRole("button", { name: "Open Drawers", exact: true }).click();
+  await page.getByRole("button", { name: "New drawer", exact: true }).click();
+
+  // The new drawer's page opens over the list once the node has made it.
+  await page
+    .getByRole("button", { name: "New note", exact: true })
+    .click({ timeout: 60_000 });
+  const field = page.getByRole("textbox", { name: "Note text" });
+  await field.fill(text);
+
+  // Growing the window mounts the page anew beside the list; what was typed is still there.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(field).toHaveValue(text);
+  await page.setViewportSize({ width: 420, height: 800 });
+  await expect(field).toHaveValue(text);
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(source).toHaveText(text, { timeout: 30_000 });
+  await expect(page.locator("img[src='x']")).toHaveCount(0);
+
+  // The context comes over the page. Back dismisses it, and only then leaves the page.
+  await page.getByRole("button", { name: "Show context", exact: true }).click();
+  const context = page.getByRole("dialog", { name: "Context" });
+  await expect(context.getByText("org.example.note/main")).toBeVisible();
+  await page.goBack();
+  await expect(context).toBeHidden();
+  await expect(source).toBeVisible();
+  await page.goBack();
+  await expect(source).toBeHidden();
+  const note = page.getByRole("button", { name: /^Open note .* · main$/ });
+  await expect(note).toHaveCount(1, { timeout: 30_000 });
+
+  // The drawer and its note are the node's: a new page finds both.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await expect(connected).toHaveCount(1, { timeout: 120_000 });
+  await page.getByRole("button", { name: "Show Drawers", exact: true }).click();
+  await page
+    .getByRole("button", { name: /^Open Drawer / })
+    .click({ timeout: 30_000 });
+  await note.click({ timeout: 30_000 });
+  await expect(source).toHaveText(text, { timeout: 30_000 });
+  // Beside the page the list is of the drawer's notes now, with the open one marked.
+  await expect(note).toHaveAttribute("aria-current", "true");
+  expect(failures).toEqual([]);
+});

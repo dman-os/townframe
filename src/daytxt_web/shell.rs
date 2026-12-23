@@ -586,6 +586,10 @@ async fn node_catalog(
             }
         })
         .collect();
+    catalog.push(daytxt_core::browser::micro(
+        operator.clone(),
+        wasm_bindgen_futures::spawn_local,
+    ));
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);

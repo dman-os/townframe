@@ -13,7 +13,8 @@
 //!   never resurrects a dismissed sheet;
 //! * opening another row of the list whose row is already open *replaces* that row's entry
 //!   instead of stacking a second one, so back leaves the list rather than stepping through
-//!   every row you glanced at.
+//!   every row you glanced at. A row opened from *inside* the open one ([`Navigation::follow`])
+//!   does stack, because back has to return to the page the link was on.
 
 /// What one stack entry shows.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,12 +68,29 @@ pub struct Navigation {
 }
 
 impl Navigation {
-    /// Show `entry`, discarding the forward entries (and any overlay, see the module docs).
-    pub fn push(&mut self, entry: Entry) {
+    /// Leave where the stack is for somewhere new: the forward entries go, and so does an overlay
+    /// (see the module docs).
+    fn depart(&mut self) {
         self.entries.truncate(self.active);
         if self.entries.last().is_some_and(Entry::is_overlay) {
             self.entries.pop();
         }
+        self.active = self.entries.len();
+    }
+
+    /// Show `entry` over what is shown, as a link in it does: back returns to that, even when both
+    /// are rows of one list. Following a link to what is already shown moves nothing.
+    pub fn follow(&mut self, entry: Entry) {
+        self.depart();
+        if self.entries.last() != Some(&entry) {
+            self.entries.push(entry);
+        }
+        self.active = self.entries.len();
+    }
+
+    /// Show `entry`, replacing the open row when it is another row of the same list.
+    pub fn push(&mut self, entry: Entry) {
+        self.depart();
         match (self.entries.last_mut(), &entry) {
             (
                 Some(Entry::Details { panel, row }),
@@ -262,6 +280,52 @@ mod tests {
         navigation.back();
         assert_eq!(navigation.frame().details, None);
         assert_eq!(navigation.frame().main, Some("settings"));
+    }
+
+    /// A list row previews: it replaces the row beside it. A link in the open row is followed: it
+    /// stacks, and back returns to the page it was on, at every depth.
+    #[test]
+    fn a_link_in_the_open_row_stacks_and_a_row_of_the_list_replaces() {
+        let mut navigation = Navigation::default();
+        navigation.push(main("drawers"));
+        navigation.push(row("drawers", "a"));
+        navigation.follow(row("drawers", "x"));
+        assert_eq!(navigation.opened("drawers"), Some("x"));
+        // Previewing Y from the list replaces X, and leaves A under it.
+        navigation.push(row("drawers", "y"));
+        navigation.back();
+        assert_eq!(navigation.opened("drawers"), Some("a"));
+        // Back left Y as a forward entry; following a link from A discards it.
+        navigation.follow(row("drawers", "z"));
+        assert!(!navigation.can_forward());
+        navigation.back();
+        navigation.back();
+        assert_eq!(navigation.frame().main, Some("drawers"));
+        assert_eq!(navigation.frame().details, None);
+    }
+
+    /// The context over a page is not a place: back dismisses it before it leaves the page, a link
+    /// followed from it takes its place, and forward never revives it.
+    #[test]
+    fn a_link_followed_from_a_sheet_dismisses_the_sheet() {
+        let mut navigation = Navigation::default();
+        navigation.push(main("drawers"));
+        navigation.push(row("drawers", "x"));
+        navigation.push(Entry::Sheet("context".into()));
+        navigation.back();
+        assert_eq!(navigation.opened("drawers"), Some("x"));
+        assert!(!navigation.can_forward());
+
+        navigation.push(Entry::Sheet("context".into()));
+        navigation.follow(row("drawers", "x-pinned"));
+        assert_eq!(navigation.frame().overlay, None);
+        navigation.back();
+        assert_eq!(navigation.opened("drawers"), Some("x"));
+        assert_eq!(navigation.frame().overlay, None);
+        // A link to the page it is on is not another step back.
+        navigation.follow(row("drawers", "x"));
+        navigation.back();
+        assert_eq!(navigation.opened("drawers"), None);
     }
 
     #[test]

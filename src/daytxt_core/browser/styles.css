@@ -1,0 +1,125 @@
+/*
+ * The drawer browser's own stylesheet (a micro's rules sit above the kit and the user's theme, so
+ * this sets layout, and takes the one field it draws from the kit's tokens). Parts are local to
+ * this micro: `.ct-drawers` and its `part`s.
+ */
+.ct-drawers {
+  height: 100%;
+  min-height: 0;
+}
+
+.ct-drawers [part~="drawers-body"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-4);
+  /* The body scrolls, and what scrolls clips: the space above keeps a focus ring whole. */
+  padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4) var(--ct-dimension-spacing-8);
+}
+
+.ct-drawers [part~="tabs-panel"][data-state="active"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-drawers [part~="drawers-actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+/* A row's highlight reaches out past its text by the row's own inline padding, so that the text
+ * lines up with the text around the list. */
+.ct-drawers [part~="drawers-rows"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  margin: 0 calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+.ct-drawers [part~="drawers-rows"] > .ct-list-row {
+  padding-inline: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="drawers-tiles"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-drawers [part~="drawers-tiles"] > .ct-list-row {
+  display: flex;
+  align-items: flex-end;
+  min-height: 7rem;
+  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
+}
+
+.ct-drawers [part~="drawers-row"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  min-width: 0;
+}
+
+.ct-drawers [part~="drawers-row-line"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="drawers-detail"] {
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="drawers-source"] {
+  margin: 0;
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="drawers-source"][data-kind="data"] {
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="drawers-field"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 14rem;
+  padding: var(--ct-dimension-spacing-3) var(--ct-dimension-spacing-4);
+  border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border-strong);
+  border-radius: var(--ct-dimension-radius-md);
+  background: var(--ct-color-surface);
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.6;
+}
+
+.ct-drawers [part~="drawers-field"]:focus-visible {
+  outline: var(--ct-dimension-border-width-thick) solid var(--ct-color-focus);
+}
+
+.ct-drawers [part~="drawers-facts"] {
+  display: grid;
+  gap: var(--ct-dimension-spacing-3);
+  margin: 0;
+}
+
+.ct-drawers [part~="drawers-facts"] dt {
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="drawers-facts"] dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

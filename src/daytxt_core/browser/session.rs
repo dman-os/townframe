@@ -1,16 +1,11 @@
 //! What the shell opens, and what it can do there.
 
+use crate::browser::document::note_kind;
 use crate::browser::feed::BoardRows;
 use crate::browser::feed::NodeDocs;
-use big_cabinet_core::DatumTag;
-use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::authority::Rights;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::DatumKinds;
-use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DrawerReach;
-use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ListDrawers;
@@ -24,7 +19,6 @@ use clay_cabinet::DatumSelector;
 use clay_cabinet::FeedError;
 use clay_cabinet::Spawn;
 use clay_node::Operator;
-use daytxt_views::Note;
 use daytxt_views::Query;
 use daytxt_views::query::QueryError;
 use service_core_rs::ClientError;
@@ -58,6 +52,12 @@ pub enum BrowseError {
     /// The node refused: the handle does not reach what was asked of it.
     #[error("the node refused")]
     Denied,
+    /// The document is listed and its contents have not arrived on this node. It is not empty.
+    #[error("the document has not arrived on this device")]
+    NotHere,
+    /// The note changed after it was read, so nothing was written over it.
+    #[error("the note changed since it was read")]
+    Conflict,
     /// The board cannot be completed and must not be shown as one.
     #[error("the notes of the drawer are unavailable: {0}")]
     Unavailable(String),
@@ -112,6 +112,10 @@ impl Session {
         }
     }
 
+    pub(super) fn operator(&self) -> &Operator {
+        &self.operator
+    }
+
     /// The visit the session is on: the generation every current board must carry.
     pub fn generation(&self) -> u64 {
         self.current.get()
@@ -164,31 +168,17 @@ impl Session {
         // minted where the change is made.
         let reach = DrawerReach {
             access: DrawerAccess::Read,
-            read: DatumKinds::Only(
-                [DatumTag::new(Note::ID).expect("a datum id is a datum tag")].into(),
-            ),
+            read: DatumKinds::Only([note_kind()].into()),
             write: DatumKinds::Only(BTreeSet::new()),
         };
-        let handle = self
-            .operator
-            .call(MintDocCapability {
-                capability: None,
-                subject: None,
-                rights: Rights::USE,
-                scope: DocScope {
-                    // The docs service names a drawer by its node's key, spelled as a document id.
-                    drawers: [(DocId::new(drawer.drawer.node().0), reach)].into(),
-                    ..DocScope::default()
-                },
-            })
-            .await;
+        let capability = self.docs_handle(drawer, reach).await;
         still_current()?;
-        let handle = handle.map_err(node)?;
+        let capability = capability?;
         Ok(Visit {
             session: self.clone(),
             generation,
             drawer: drawer.clone(),
-            capability: handle.capability_id,
+            capability,
             feeds: DatumFeeds::new(
                 Arc::clone(&self.spawn),
                 self.page_limit,
@@ -224,12 +214,6 @@ impl Visit {
 
     pub fn drawer(&self) -> &DrawerRef {
         &self.drawer
-    }
-
-    /// The scoped docs handle this visit reads with, for a read made on purpose: the value of
-    /// one note, at current or pinned heads.
-    pub fn capability(&self) -> CapId {
-        self.capability
     }
 
     /// Leases the rows `query` selects in this visit's drawer and returns their board once the
@@ -285,7 +269,7 @@ impl Drop for Visit {
 }
 
 /// The node's answer to one of the operator's calls.
-fn node<E: std::fmt::Display>(error: ClientError<E>) -> BrowseError {
+pub(super) fn node<E: std::fmt::Display>(error: ClientError<E>) -> BrowseError {
     match error {
         ClientError::Method(error) => BrowseError::Node(error.to_string()),
         ClientError::Transport { message, .. } => BrowseError::Node(message),

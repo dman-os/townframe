@@ -142,6 +142,15 @@ fn parse_start(spec: &str) -> Vec<Option<NavigateRequest>> {
         .collect()
 }
 
+/// How opening a row treats the row of the same list that is already open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Opening {
+    /// From the list beside it: the new row takes its place, so back leaves the list.
+    Preview,
+    /// From inside the open row: the new row goes over it, so back returns to it.
+    Follow,
+}
+
 impl PartialEq for Shell {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
@@ -215,7 +224,8 @@ impl Shell {
         self.panels.rows()
     }
 
-    async fn navigate(&self, request: NavigateRequest) -> Result<(), Error> {
+    /// Open what `request` names. `opening` says how a row stands to the row already open.
+    async fn navigate(&self, request: NavigateRequest, opening: Opening) -> Result<(), Error> {
         let rows = self.loaded_panels().await?;
         let panel = rows
             .iter()
@@ -246,7 +256,10 @@ impl Shell {
             }
         };
         self.edit(|state| {
-            state.navigation.push(entry);
+            match opening {
+                Opening::Preview => state.navigation.push(entry),
+                Opening::Follow => state.navigation.follow(entry),
+            }
             true
         });
         Ok(())
@@ -279,7 +292,7 @@ impl Shell {
         }
         for step in parse_start(spec) {
             match step {
-                Some(request) => self.navigate(request).await?,
+                Some(request) => self.navigate(request, Opening::Preview).await?,
                 None => {
                     self.edit(|state| {
                         state.navigation.push(Entry::Sidebar);
@@ -366,7 +379,7 @@ pub async fn activate(context: Context) -> Result<(), Error> {
         let shell = shell.clone();
         move |request: NavigateRequest| {
             let shell = shell.clone();
-            async move { shell.navigate(request).await }
+            async move { shell.navigate(request, Opening::Preview).await }
         }
     })?;
     context.publish_call(contract::OPEN_SHEET, {

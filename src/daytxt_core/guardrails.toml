@@ -6,6 +6,7 @@ allowed_dependencies = [
     "big_cabinet_core",
     "clay_cabinet",
     "clay_dioxus",
+    "clay_dioxus_kit",
     "clay_collection",
     "clay_docs",
     "clay_guest_session",
@@ -15,6 +16,7 @@ allowed_dependencies = [
     "clay_mdk",
     "clay_node",
     "daytxt_views",
+    "dioxus_storm", # Tests only.
     "micro_counter",
     "micro_counter_manifest",
     "micro_sample",

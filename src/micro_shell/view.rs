@@ -2,6 +2,7 @@
 //! navigation rack (ADR 058). The frame is the whole app: sidebar, list and details edge to edge, with
 //! sheets and (on a compact host) the sidebar drawer over them.
 use crate::HostInputs;
+use crate::Opening;
 use crate::Shell;
 use crate::State;
 use crate::navigation::Entry;
@@ -102,10 +103,45 @@ fn PlacedSlot(
     rsx! { PresentationSlot { reference, placeholder_chrome } }
 }
 
-/// `row`'s `link` mounted in `placement`, keyed by `key` (a different key is a fresh mount).
-fn placed_slot(
+/// Makes the list rows below the calling component links of the page they are on, opened as rows of
+/// `panel`. The frame's own row actions preview, replacing the open row; a row *inside* that row
+/// would then replace the page it is on, and back could not return to it.
+fn use_links_of(shell: &Shell, panel: String, failure: Signal<Option<String>>) {
+    let opened = use_state(shell)
+        .navigation
+        .opened(&panel)
+        .map(str::to_owned);
+    ListDetailsActions::provide(
+        opened,
+        {
+            let shell = shell.clone();
+            move |row| open_panel(&shell, panel.clone(), Some(row), Opening::Follow, failure)
+        },
+        {
+            let shell = shell.clone();
+            move |()| {
+                shell.back();
+            }
+        },
+    );
+}
+
+/// The details position: a [`PlacedSlot`] whose list rows are links of the row it shows.
+#[component]
+fn DetailsSlot(
+    reference: clay_mdk::Capability,
+    title: String,
+    shell: Shell,
+    panel: String,
+    failure: Signal<Option<String>>,
+) -> Element {
+    use_links_of(&shell, panel, failure);
+    rsx! { PlacedSlot { placement: Placement::Details, reference, title, shell } }
+}
+
+/// `row`'s `link` mounted in the main position, keyed by `key` (a different key is a fresh mount).
+fn main_slot(
     shell: &Shell,
-    placement: Placement,
     key: String,
     row: &Row<String, Panel>,
     link: clay_mdk::Link,
@@ -113,7 +149,7 @@ fn placed_slot(
     rsx! {
         PlacedSlot {
             key: "{key}",
-            placement,
+            placement: Placement::Main,
             reference: row.links[link.index()].clone(),
             title: row.value.title.clone(),
             shell: shell.clone(),
@@ -220,11 +256,14 @@ fn open_panel(
     shell: &Shell,
     panel: String,
     row: Option<String>,
+    opening: Opening,
     mut failure: Signal<Option<String>>,
 ) {
     let shell = shell.clone();
     spawn(async move {
-        let result = shell.navigate(NavigateRequest { panel, row }).await;
+        let result = shell
+            .navigate(NavigateRequest { panel, row }, opening)
+            .await;
         failure.set(result.err().map(|problem| problem.to_string()));
     });
 }
@@ -267,26 +306,47 @@ fn use_start(shell: &Shell, host: &HostInputs, failure: Signal<Option<String>>) 
     });
 }
 
-/// The sheet over the arrangement, if one is open.
+/// A sheet's content. A sheet belongs to the panel it was opened over (`owner`), so its list rows
+/// are links of that panel's page: following one dismisses the sheet and stacks over the page.
+#[component]
+fn SheetSlot(
+    reference: clay_mdk::Capability,
+    shell: Shell,
+    owner: String,
+    failure: Signal<Option<String>>,
+) -> Element {
+    use_links_of(&shell, owner, failure);
+    rsx! { PresentationSlot { reference } }
+}
+
+/// The sheet over the arrangement, if one is open. `owner` is the panel it is over.
 fn sheet_element(
     shell: &Shell,
     width: WidthClass,
     overlay: Option<Overlay<'_>>,
     panels: &[Row<String, Panel>],
+    owner: &str,
+    failure: Signal<Option<String>>,
 ) -> Option<Element> {
     let Some(Overlay::Sheet(key)) = overlay else {
         return None;
     };
     panels.iter().find(|row| row.key == key).map(|row| {
-        let shell = shell.clone();
+        let dismissed = shell.clone();
         rsx! {
             Sheet {
                 width,
                 name: row.value.title.clone(),
                 on_dismiss: move |()| {
-                    shell.close_sheet();
+                    dismissed.close_sheet();
                 },
-                {panel_slot(row, row.value.content)}
+                SheetSlot {
+                    key: "{row.key}/{owner}",
+                    reference: row.links[row.value.content.index()].clone(),
+                    shell: shell.clone(),
+                    owner: owner.to_owned(),
+                    failure,
+                }
             }
         }
     })
@@ -296,15 +356,19 @@ fn sheet_element(
 fn details_pane(
     shell: &Shell,
     details: Option<(&Row<String, Panel>, Option<&str>, clay_mdk::Link)>,
+    failure: Signal<Option<String>>,
 ) -> (Option<Element>, String) {
     let slot = details.map(|(row_panel, row, link)| {
-        placed_slot(
-            shell,
-            Placement::Details,
-            format!("{}/{row:?}", row_panel.key),
-            row_panel,
-            link,
-        )
+        rsx! {
+            DetailsSlot {
+                key: "{row_panel.key}/{row:?}",
+                reference: row_panel.links[link.index()].clone(),
+                title: row_panel.value.title.clone(),
+                shell: shell.clone(),
+                panel: row_panel.key.clone(),
+                failure,
+            }
+        }
     });
     let name = details.map_or_else(
         || "Details".to_owned(),
@@ -454,7 +518,7 @@ fn Frame(shell: Shell) -> Element {
     let on_open = {
         let shell = shell.clone();
         let panel = main.key.clone();
-        move |row: String| open_panel(&shell, panel.clone(), Some(row), failure)
+        move |row: String| open_panel(&shell, panel.clone(), Some(row), Opening::Preview, failure)
     };
     let on_back = {
         let shell = shell.clone();
@@ -467,14 +531,8 @@ fn Frame(shell: Shell) -> Element {
     let sidebar_visible = wide && !state.sidebar_hidden;
     let (outer, inner) = splits(&config, host.renderer, width_px, sidebar_visible);
 
-    let main_slot = placed_slot(
-        &shell,
-        Placement::Main,
-        main.key.clone(),
-        main,
-        main.value.content,
-    );
-    let (details_slot, details_name) = details_pane(&shell, details);
+    let main_slot = main_slot(&shell, main.key.clone(), main, main.value.content);
+    let (details_slot, details_name) = details_pane(&shell, details, failure);
     let on_resize_inner = {
         let shell = shell.clone();
         move |weights: Vec<f64>| shell.write_config(with_inner_weights(config, &weights))
@@ -510,7 +568,8 @@ fn Frame(shell: Shell) -> Element {
             on_back,
         }
     };
-    let sheet = sheet_element(&shell, width, frame.overlay, &panels);
+    let owner = details.map_or(&main.key, |(row_panel, ..)| &row_panel.key);
+    let sheet = sheet_element(&shell, width, frame.overlay, &panels, owner, failure);
     // The drawer shows itself only on a compact host (`Drawer` checks `width`): a window that grew
     // wide while it was open shows the sidebar instead.
     let drawer_open = matches!(frame.overlay, Some(Overlay::Sidebar));
@@ -652,7 +711,7 @@ fn Sidebar(shell: Shell) -> Element {
                     onclick: {
                         let shell = shell.clone();
                         let key = row.key.clone();
-                        move |()| open_panel(&shell, key.clone(), None, failure)
+                        move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
                     },
                     "{row.value.title}"
                 }
@@ -703,7 +762,7 @@ fn Home(shell: Shell) -> Element {
                         onclick: {
                             let shell = shell.clone();
                             let key = row.key.clone();
-                            move |()| open_panel(&shell, key.clone(), None, failure)
+                            move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
                         },
                         "{row.value.title}"
                     }

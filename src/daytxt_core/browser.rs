@@ -12,14 +12,22 @@
 //!
 //! Nothing here reads a note's value. A board row is a document, a key and a version.
 
+mod document;
 mod feed;
+mod micro;
+mod route;
 mod session;
+mod state;
+mod view;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod navigation;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use feed::BoardRows;
 pub use feed::Coverage;
+pub use micro::micro;
 pub use session::BrowseError;
 pub use session::Session;
 pub use session::Visit;

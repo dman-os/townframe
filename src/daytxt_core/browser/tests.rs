@@ -113,7 +113,7 @@ impl RemoteXrpc for Wire {
                 };
                 let mut call: Value = serde_json::from_slice(body).unwrap();
                 call["capability"] = serde_json::to_value(CapId::new_random()).unwrap();
-                *body = serde_json::to_vec(&call).unwrap().into();
+                *body = serde_json::to_vec(&call).unwrap();
             }
             let listing = method.ends_with("listDrawers");
             (
@@ -132,7 +132,7 @@ impl RemoteXrpc for Wire {
                     drawer["standing"] = json!("lapsed");
                     drawer["at"] = json!(7);
                 }
-                *body = serde_json::to_vec(&listed).unwrap().into();
+                *body = serde_json::to_vec(&listed).unwrap();
             }
             if let Some(held) = held {
                 held.await.expect("the test lets the listing through");
@@ -229,7 +229,7 @@ impl Rig {
     }
 
     /// Puts a document into `drawer`: a new one for `None`, one that exists elsewhere for `Some`.
-    async fn put(&self, drawer: &DrawerRef, doc: Option<DocId>) -> DocId {
+    pub(super) async fn put(&self, drawer: &DrawerRef, doc: Option<DocId>) -> DocId {
         let capability = self.host(drawer).await;
         let added = self
             .operator
