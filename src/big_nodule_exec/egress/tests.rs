@@ -76,7 +76,7 @@ fn caller(nets: Vec<NetUse>) -> (WorkloadCaller, HeaderMap) {
     (
         WorkloadCaller {
             signer: CapId::new_random(),
-            missing_authority: lookup,
+            missing_authority: Some(lookup),
         },
         headers,
     )

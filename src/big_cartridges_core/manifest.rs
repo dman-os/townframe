@@ -22,6 +22,7 @@ pub enum Permbind {
     Datum(PermbindDatum),
     Method(PermbindMethod),
     Drawers(PermbindDrawers),
+    UnstableDrawerSteward(PermbindUnstableDrawerSteward),
     Net(PermbindNet),
     #[datum(other)]
     Unknown(big_cabinet_core::datum::UnknownMember),
@@ -132,6 +133,19 @@ impl PermbindNet {
     fn browser_by_default() -> bool {
         true
     }
+}
+
+/// UNSTABLE: whole-cartridge stewardship of every current and future drawer. The cartridge must
+/// also hold `grant.unstableDrawerSteward/main`; using this permbind without that grant confers
+/// nothing. Its role split and invite-bid semantics are deferred until the Drawer MVP settles.
+#[macros::datum(authority = PERMBIND_AUTHORITY, name = "unstableDrawerSteward")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermbindUnstableDrawerSteward {
+    pub description: String,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 #[macros::datum(authority = PERMBIND_AUTHORITY, name = "drawers")]

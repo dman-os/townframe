@@ -25,20 +25,20 @@ mod library {
     use crate::client::Mode;
     use crate::client::NodeClient;
     use crate::client::Reply;
-    use crate::context::Booted;
-    use crate::context::LockRole;
-    use crate::context::NodeDir;
-    use crate::context::SocketState;
     use crate::interlude::*;
     use big_blobs_core::protocol::BlobsScope;
     use big_blobs_core::protocol::MintBlobsCapability;
     use big_node_core::peers::Peers;
     use big_nodule_core::protocol::ListNodules;
+    use day_node::Booted;
+    use day_node::LockRole;
+    use day_node::NodeDir;
+    use day_node::SocketState;
     use method_core::Method;
     use tokio::sync::oneshot;
 
     fn connect(dir: &NodeDir) -> impl Future<Output = Res<NodeClient>> {
-        NodeClient::connect(dir, crate::client::CONNECT_DEADLINE)
+        NodeClient::connect(dir, day_node::CONNECT_DEADLINE)
     }
 
     /// A directory under `/tmp` rather than `$TMPDIR`: a socket named by a 64 character node id
@@ -103,7 +103,10 @@ mod library {
                     &dir,
                     |booted| {
                         ready_tx
-                            .send((booted.node.core.peers.clone(), booted.node.listeners.tcp))
+                            .send((
+                                booted.node().core.peers.clone(),
+                                booted.node().listeners.tcp,
+                            ))
                             .map_err(|_| eyre::eyre!("test is gone"))
                     },
                     async {
@@ -184,12 +187,63 @@ mod library {
         connect(&dir).await.unwrap().stop().await.unwrap();
     }
 
+    /// Opening an existing node for one command migrates its identity but must not discard
+    /// operator settings or bind the socket address reserved for `node start`. On Linux
+    /// it also records which keyring took the seed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_migrates_the_seed_without_changing_server_settings() {
+        let tmp = short_tempdir();
+        let dir = NodeDir::with_socket_dir(tmp.path().join("node"), tmp.path().join("run"));
+        std::fs::create_dir(dir.root()).unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let seed = [97; 32];
+        let settings = json!({
+            "version": 1,
+            "identity_seed": data_encoding::HEXLOWER.encode(&seed),
+            "peers": {"bootstrap": [], "loopbackOnly": true},
+            "relay": true,
+            "listen": {"tcp": reserved.local_addr().unwrap()},
+            "blobs": {"upload_hold_grace_secs": 90},
+            "net": {"allow_host_loopback": true},
+            "dev": {"allow_slot_takeover": true}
+        });
+        let path = dir.root().join("node.json");
+        std::fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+        let client = connect(&dir).await.unwrap();
+        let info = crate::cmds::status::node_info(&client).await.unwrap();
+        assert_eq!(info.node_id, big_node_core::node_id(&seed));
+        assert!(info.peers.is_none());
+        client.stop().await.unwrap();
+
+        let mut expected = settings;
+        expected.as_object_mut().unwrap().remove("identity_seed");
+        expected["version"] = json!(2);
+        expected["node_id"] = json!(info.node_id);
+        if cfg!(target_os = "linux") {
+            expected["credential_backend"] = json!("secret-service");
+        }
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(persisted, expected);
+        let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
+        dir.delete_secrets(&secrets).await.unwrap();
+        secrets.stop().await.unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_node_id_is_the_hive_individual() {
         let (_tmp, dir) = new_node().await;
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
-        let booted = Booted::boot(&dir, lock, LockRole::Command).await.unwrap();
-        let peer = booted.node.core.contact_card().await.id().to_bytes();
+        let booted = Booted::boot(
+            &dir,
+            lock,
+            LockRole::Command,
+            crate::client::empty_schemas().unwrap(),
+        )
+        .await
+        .unwrap();
+        let peer = booted.node().core.contact_card().await.id().to_bytes();
         assert_eq!(
             dir.settings().unwrap().node_id(),
             data_encoding::HEXLOWER.encode(&peer)
@@ -343,6 +397,64 @@ mod library {
         assert_eq!(local, remote);
     }
 
+    /// `day intxt` drives a library written against the typed service client, so [`NodeXrpc`]
+    /// carries its requests either way the node is reached. An intxt made by a command that held
+    /// the node is found, without its id, over the socket of a server that booted the node again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_intxt_made_in_process_is_found_over_the_socket() {
+        use crate::client::NodeXrpc;
+        use big_cabinet_core::doc::CommandId;
+        use intxt_core::generic::Title;
+        use intxt_nodule::Native;
+
+        let title = |title: &str| Title {
+            title: title.to_owned(),
+            description: None,
+            extra: default(),
+        };
+        let command = |name: &str| CommandId::try_from(name.to_owned()).unwrap();
+        let (_tmp, dir) = new_node().await;
+
+        let client = Arc::new(connect(&dir).await.unwrap());
+        assert_eq!(client.mode(), Mode::InProcess);
+        let native = Native::new(NodeXrpc(Arc::clone(&client)));
+        native.install().await.unwrap();
+        let (first, index) = native
+            .create(title("first"), command("first"))
+            .await
+            .unwrap();
+        drop(native);
+        Arc::into_inner(client).unwrap().stop().await.unwrap();
+
+        let server = TestServer::start(&dir).await;
+        let client = Arc::new(connect(&dir).await.unwrap());
+        assert_eq!(client.mode(), Mode::Serving);
+        let native = Native::new(NodeXrpc(Arc::clone(&client)));
+        let found = native.list().await.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0.drawer, first);
+        let (found_index, read) = found[0].1.as_ref().unwrap();
+        assert_eq!((found_index, read.title.title.as_str()), (&index, "first"));
+        // The records stayed installed across the boots, so a create over the socket goes through.
+        let (second, _) = native
+            .create(title("second"), command("second"))
+            .await
+            .unwrap();
+        let titles: Vec<_> = native
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(root, index)| (root.drawer, index.unwrap().1.title.title))
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&(first, "first".to_owned())));
+        assert!(titles.contains(&(second, "second".to_owned())));
+        drop(native);
+        Arc::into_inner(client).unwrap().stop().await.unwrap();
+        server.stop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stale_socket_is_detected_then_replaced_by_the_next_server() {
         let (_tmp, dir) = new_node().await;
@@ -403,8 +515,63 @@ mod library {
             format!("{error:#}").contains("stayed held by another process"),
             "{error:#}"
         );
+        // The error names what the holder was waited on to do.
+        assert!(
+            format!("{error:#}").contains("did not serve its socket"),
+            "{error:#}"
+        );
         // Releasing the lock lets the thread that was waiting on it finish.
         drop(booting);
+    }
+
+    /// The deadline bounds waiting on another process. A command that finds the node free boots it
+    /// however long that takes: its own slow boot on a loaded machine is not "held by another
+    /// process".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_deadline_does_not_bound_a_commands_own_boot() {
+        let (_tmp, dir) = new_node().await;
+        let client = NodeClient::connect(&dir, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(client.mode(), Mode::InProcess);
+        client.stop().await.unwrap();
+    }
+
+    /// A holder that has finished its command closes its listener while this client's connection
+    /// is still waiting to be accepted. The client learns of it as a reset of its first request,
+    /// not as a refused connect, and must wait for the lock like any other client of a leaving
+    /// holder instead of failing its command.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_holder_that_resets_the_first_request_is_waited_out() {
+        use std::io::Read;
+
+        let (_tmp, dir) = new_node().await;
+        let socket = dir.socket_path().unwrap();
+        // The directory a holder makes for its socket: the node refuses to serve from one that
+        // other users can reach.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+        let mut leaving = dir.try_lock(LockRole::Command).unwrap().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        leaving.serving().unwrap();
+        let holder = std::thread::spawn(move || {
+            loop {
+                let (mut stream, _) = listener.accept().unwrap();
+                // The socket probe connects and sends nothing. The request is the connection
+                // that sends, and closing it with the rest of the request unread resets it.
+                if stream.read(&mut [0]).unwrap() == 1 {
+                    break;
+                }
+            }
+            drop(listener);
+            std::fs::remove_file(&socket).unwrap();
+            drop(leaving);
+        });
+        let client = connect(&dir).await.unwrap();
+        assert_eq!(client.mode(), Mode::InProcess);
+        holder.join().unwrap();
+        client.stop().await.unwrap();
     }
 
     /// Two commands at once: one boots the node and serves its socket, the other becomes its
@@ -484,9 +651,14 @@ mod library {
             async move { connect(&dir).await }
         });
         // The arrival blocks on the boot lock while the holder boots.
-        let holder = Booted::boot(&dir, booting, LockRole::Command)
-            .await
-            .unwrap();
+        let holder = Booted::boot(
+            &dir,
+            booting,
+            LockRole::Command,
+            crate::client::empty_schemas().unwrap(),
+        )
+        .await
+        .unwrap();
         let client = arriving.await.unwrap().unwrap();
         assert_eq!(client.socket_state(), SocketState::Live);
         assert_fresh(&client).await;
@@ -527,19 +699,6 @@ mod library {
             NodeDir::with_socket_dir(tmp.path().join("x".repeat(200)), tmp.path().join("run"));
         far.init().await.unwrap();
         far.socket_path().unwrap();
-    }
-
-    #[test]
-    fn the_default_socket_directory_is_the_runtime_directory_or_a_private_one_in_tmp() {
-        use crate::context::socket_dir_in;
-        assert_eq!(
-            socket_dir_in(Some(std::path::Path::new("/run/user/1000")), 1000),
-            std::path::Path::new("/run/user/1000/day")
-        );
-        assert_eq!(
-            socket_dir_in(None, 1000),
-            std::path::Path::new("/tmp/day-1000")
-        );
     }
 
     /// A directory that is not the user's own is refused as a socket directory, whoever made
@@ -640,7 +799,7 @@ mod library {
     async fn a_server_dials_its_bootstrap_peer_and_both_report_the_connection() {
         let loopback = async |dir: &NodeDir| {
             dir.update_settings(|settings| {
-                settings.peers = Some(crate::context::PeerSettings {
+                settings.peers = Some(day_node::PeerSettings {
                     loopback_only: true,
                     ..default()
                 });
@@ -811,7 +970,7 @@ mod blackbox {
 
         /// The node's socket, from its id: `<runtime dir>/day/<node id>.sock`.
         fn socket(&self) -> PathBuf {
-            let id = crate::context::NodeDir::new(self.node())
+            let id = day_node::NodeDir::new(self.node())
                 .settings()
                 .unwrap()
                 .node_id();
@@ -831,6 +990,16 @@ mod blackbox {
             // The binary's absolute path for `sh -c` steps, which cannot resolve it through
             // trycmd.
             suite.env("DAY", day_bin().to_string_lossy().into_owned());
+            // `day` on PATH as the operator has it: capture's `post-rewrite` hook execs `day` by
+            // name, so a real `git commit --amend` in a case records through the hook.
+            let bin_dir = day_bin()
+                .parent()
+                .expect("the day binary is in a directory");
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            suite.env(
+                "PATH",
+                format!("{}:{}", bin_dir.display(), path.to_string_lossy()),
+            );
             // Success is reported on stdout; tracing goes to stderr and is silenced suite-wide so
             // snapshots assert real output, while errors still surface.
             suite.env("RUST_LOG", "error");
@@ -858,10 +1027,7 @@ mod blackbox {
         fn drop(&mut self) {
             // A node whose settings do not parse (a case that corrupts them on purpose) never
             // booted, so it owns no keyring entries.
-            if crate::context::NodeDir::new(self.node())
-                .settings()
-                .is_err()
-            {
+            if day_node::NodeDir::new(self.node()).settings().is_err() {
                 return;
             }
             // The test process's `SecretStore::boot` is the in-memory mock (the dev-dependency
@@ -873,9 +1039,9 @@ mod blackbox {
                 .build()
                 .unwrap()
                 .block_on(async {
-                    let dir = crate::context::NodeDir::new(self.node());
+                    let dir = day_node::NodeDir::new(self.node());
                     #[cfg(target_os = "linux")]
-                    let secrets = dir.settings()?.backend()?.open().await?;
+                    let secrets = dir.settings()?.backend()?.open_platform().await?;
                     #[cfg(not(target_os = "linux"))]
                     let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
                     dir.delete_secrets(&secrets).await?;
@@ -933,6 +1099,14 @@ mod blackbox {
     #[test]
     fn serve_cases() {
         run_cases("serve");
+    }
+
+    /// `intxt install | new | ls | show` over a server's socket. A directory and a test of their own,
+    /// so that the cases in a directory, which run one after another, stay inside one test's time
+    /// budget when the whole suite runs beside them.
+    #[test]
+    fn intxt_cases() {
+        run_cases("intxt");
     }
 
     /// Parallel commands against one node (as a capture hook firing several times at once does)

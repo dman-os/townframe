@@ -82,6 +82,37 @@ test("a page holds a client of the node over a MessagePort: docs, blobs, core mi
   expect(failures).toEqual([]);
 });
 
+test("a guest MessagePort refuses anonymous calls and stamps authorized calls remote", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  await page.goto("/?ephemeral&guest");
+  await waitForStatus(page);
+
+  const result = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          lastGuestEgress: {
+            anonymous: { status: number; error: string | null };
+            authorized: { status: number; error: string | null };
+          };
+        }
+      ).lastGuestEgress,
+  );
+  expect(result).toEqual({
+    anonymous: { status: 401, error: "AuthenticationRequired" },
+    authorized: { status: 403, error: "LocalOnly" },
+  });
+  await expect(page.getByRole("listitem")).toHaveText([
+    "the worker holds the leader lock",
+    "the node booted (ephemeral)",
+    "the node serves the operator and guest ports",
+    "the node stopped",
+  ]);
+  expect(failures).toEqual([]);
+});
+
 test("a relay-backed node seals its endpoint key in the WebCrypto secret store and keeps the same endpoint and ticket across a reload", async ({
   page,
 }) => {
@@ -245,9 +276,29 @@ type AnchorshipEntry = {
   };
 };
 
+type IssuedInviteJson = {
+  inviteDrawer: DrawerRefJson;
+  inviteDoc: string;
+  inviteLink: string;
+  inviteUrl?: string;
+};
+
+type OpenedInviteJson = {
+  inviteDoc: string;
+  invite: {
+    notice: {
+      title: string | null;
+    };
+  };
+};
+
+type SubmittedInviteBidJson = {
+  inviteDrawer: DrawerRefJson;
+  inviteRealm: DrawerRefJson;
+  bidDoc: string;
+};
+
 type PeerBridge = {
-  issueInvite: (drawer: DrawerRefJson) => Promise<string>;
-  openInvite: () => Promise<string>;
   submitBid: (displayName: string) => Promise<void>;
   listInvites: (drawer: DrawerRefJson) => Promise<InviteDecision[]>;
   admitBid: (
@@ -275,6 +326,15 @@ type PeerBridge = {
   introduceTicket: (ticket: string) => Promise<null>;
   connectTicket: (ticket: string) => Promise<null>;
   createDrawer: () => Promise<DrawerRefJson>;
+  issueInvite: (
+    drawerRef: DrawerRefJson,
+    title: string,
+  ) => Promise<IssuedInviteJson>;
+  openInvite: (inviteLink?: string) => Promise<OpenedInviteJson>;
+  submitInviteBid: (
+    inviteLink: string,
+    displayName: string,
+  ) => Promise<SubmittedInviteBidJson>;
   realmCard: (drawer: string) => Promise<string>;
   prepareAdmission: (
     drawerRef: DrawerRefJson,
@@ -317,19 +377,21 @@ test("a fragment invitation admits a browser without exchanging tickets and surv
     drawer.drawer,
   );
   if (!note) throw new Error("owner cannot create a note");
-  const link = await alice.page.evaluate(
-    (ref) => window.peerNode.issueInvite(ref),
+  const issued = await alice.page.evaluate(
+    (ref) => window.peerNode.issueInvite(ref, "Field Notes"),
     drawer,
   );
+  const link = issued.inviteUrl;
+  if (!link) throw new Error("a base URL produces an invite URL");
   expect(new URL(link).hash.startsWith("#u")).toBe(true);
   const context = await browser.newContext();
   const bob = await context.newPage();
   const failures = watchFailures(bob);
   await bob.goto(link);
   await waitForStatus(bob, "ready");
-  expect(await bob.evaluate(() => window.peerNode.openInvite())).toBe(
-    "Field Notes",
-  );
+  const opened = await bob.evaluate(() => window.peerNode.openInvite());
+  expect(opened.inviteDoc).toEqual(issued.inviteDoc);
+  expect(opened.invite.notice.title).toBe("Field Notes");
   expect(
     await bob.evaluate((id) => window.peerNode.holdsDrawer(id), drawer.drawer),
   ).toBe(false);
@@ -380,6 +442,64 @@ test("a fragment invitation admits a browser without exchanging tickets and surv
   await waitForStatus(bob);
   await context.close();
   expect([...alice.failures, ...failures]).toEqual([]);
+});
+
+test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const issuer = await openPeerContext(browser);
+  let invitee: Awaited<ReturnType<typeof openPeerContext>> | undefined;
+  try {
+    invitee = await openPeerContext(browser);
+
+    const drawer = await issuer.page.evaluate(() =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.createDrawer(),
+    );
+    const issued = await issuer.page.evaluate(
+      (drawerRef) =>
+        (window as unknown as { peerNode: PeerBridge }).peerNode.issueInvite(
+          drawerRef,
+          "Browser invite",
+        ),
+      drawer,
+    );
+
+    const opened = await invitee.page.evaluate(
+      (inviteLink) =>
+        (window as unknown as { peerNode: PeerBridge }).peerNode.openInvite(
+          inviteLink,
+        ),
+      issued.inviteLink,
+    );
+    expect(opened.inviteDoc).toEqual(issued.inviteDoc);
+    expect(opened.invite.notice.title).toEqual("Browser invite");
+
+    const bid = await invitee.page.evaluate(
+      (inviteLink) =>
+        (
+          window as unknown as { peerNode: PeerBridge }
+        ).peerNode.submitInviteBid(inviteLink, "Browser invitee"),
+      issued.inviteLink,
+    );
+    expect(bid.inviteDrawer).toEqual(issued.inviteDrawer);
+    expect(bid.inviteRealm.drawer).not.toEqual(drawer.drawer);
+    expect(bid.inviteRealm.drawer).not.toEqual(issued.inviteDrawer.drawer);
+    expect(bid.bidDoc).not.toBe("");
+
+    await issuer.page.evaluate(() =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.stop(),
+    );
+    await invitee.page.evaluate(() =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.stop(),
+    );
+    await waitForStatus(issuer.page, "ok");
+    await waitForStatus(invitee.page, "ok");
+    expect(issuer.failures).toEqual([]);
+    expect(invitee.failures).toEqual([]);
+  } finally {
+    await Promise.all([invitee?.context.close(), issuer.context.close()]);
+  }
 });
 
 test("two browser contexts connect through the relay, share a drawer through their realm proxies, and sync documents both ways", async ({

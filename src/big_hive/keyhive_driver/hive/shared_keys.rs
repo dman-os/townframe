@@ -66,10 +66,10 @@ where
     if !power.is_some_and(|power| power >= Power::Read) {
         return Ok(found);
     }
-    // The embedder may resolve a KEK through this same database. Never keep a
-    // reader across that lookup: even on native, two concurrent misses can
-    // occupy both readers and prevent the epoch that opens them from landing.
-    // Membership plans already prefetched the sources before taking the writer.
+    // A membership plan already holds the writer and supplies the KEKs it resolved before
+    // opening it. Outside a plan the embedder may resolve a KEK through this same database, so
+    // never keep a reader across that lookup: a browser has one connection, and on native two
+    // concurrent misses can occupy both readers and keep the epoch that opens them from landing.
     let siblings = if let Some(keks) = keks {
         keks.keys().copied().collect()
     } else {
@@ -88,13 +88,14 @@ where
                 Err(_) => continue,
             },
         };
-        let store = inst.store.for_individual(sibling, kek);
+        // Read all missing refs together, then release before asking for another KEK.
         let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
+        let store = inst.store.for_individual(sibling, kek);
+        let session = store.session(&reader);
         for content_ref in refs {
             if found.contains_key(content_ref) {
                 continue;
             }
-            let session = store.session(&reader);
             let kept = if learned {
                 session.get_learned_content_key(doc, content_ref).await
             } else {

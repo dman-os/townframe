@@ -38,7 +38,7 @@ fn fabricated_indices_and_copied_cbor_convey_no_authority() {
         host.start("provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
 
     // Index 0 named, but no attachment list at all.
     assert_eq!(
@@ -94,7 +94,7 @@ async fn row_replace_and_remove_release_mirror_refs_but_not_retained_proxies() {
         host.start("provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let consumer = CapabilitySession::new(
         host.clone(),
         host.start("consumer"),
@@ -128,7 +128,7 @@ async fn row_replace_and_remove_release_mirror_refs_but_not_retained_proxies() {
     let other_ref = other.mint_attachment(&stored.attachments[0]).unwrap();
     assert_eq!(mirror_ref.attachment(), other_ref.attachment());
     assert_ne!(mirror_ref.recipient_scope(), other_ref.recipient_scope());
-    let proxy = mirror_ref.redeem_presentation().await.unwrap();
+    let proxy = mirror_ref.redeem_presentation(None).await.unwrap();
 
     // Replace then remove the row: substrate drops its stored clones.
     let stamp = writer
@@ -145,7 +145,7 @@ async fn row_replace_and_remove_release_mirror_refs_but_not_retained_proxies() {
     drop(mirror_ref);
     assert_eq!(consumer.reference_count(), 0);
     assert!(proxy.component().is_ok());
-    assert!(other_ref.redeem_presentation().await.is_ok());
+    assert!(other_ref.redeem_presentation(None).await.is_ok());
 
     drop(lease);
     assert!(proxy.component().is_err());

@@ -781,6 +781,7 @@ async fn mint_missing_handles(
 /// What a cartridge's grants give, as one reconcile resolved them (ADR 049 §4.1).
 struct Granted<'a> {
     drawers: &'a BTreeMap<DrawerId, DrawerAccess>,
+    drawer_steward: bool,
     /// The operations that cover a request of the manifest.
     operations: &'a DispatchScope,
     nets: &'a BTreeSet<NetTarget>,
@@ -789,11 +790,13 @@ struct Granted<'a> {
 impl<'a> Granted<'a> {
     fn new(
         drawers: &'a BTreeMap<DrawerId, DrawerAccess>,
+        drawer_steward: bool,
         operations: &'a DispatchScope,
         nets: &'a BTreeSet<NetTarget>,
     ) -> Self {
         Self {
             drawers,
+            drawer_steward,
             operations,
             nets,
         }
@@ -860,6 +863,7 @@ async fn apply_nodule_capabilities(
     installed: &InstalledNodule,
     Granted {
         drawers: desired_grants,
+        drawer_steward,
         operations: effective_operations,
         nets: desired_nets,
     }: Granted<'_>,
@@ -876,9 +880,12 @@ async fn apply_nodule_capabilities(
     revoke_settings_for_cartridge(state, context, cartridge_id, None).await?;
 
     let mut desired = if installed.enabled {
-        installed.routine_scopes(desired_grants, effective_operations, |nsid| {
-            method_lexicon::builtin_method(nsid).and_then(|built_in| built_in.handle)
-        })
+        installed.routine_scopes(
+            desired_grants,
+            drawer_steward,
+            effective_operations,
+            |nsid| method_lexicon::builtin_method(nsid).and_then(|built_in| built_in.handle),
+        )
     } else {
         BTreeMap::new()
     };
@@ -1958,6 +1965,7 @@ impl State {
                 NoduleResolution::Admitted {
                     installed,
                     desired_grants,
+                    desired_drawer_steward,
                     desired_operations,
                     desired_nets,
                 } => {
@@ -1969,6 +1977,7 @@ impl State {
                             &providers,
                             installed,
                             desired_grants,
+                            desired_drawer_steward,
                             desired_operations,
                             desired_nets,
                         )
@@ -2031,6 +2040,7 @@ impl State {
             let Some(NoduleResolution::Admitted {
                 installed,
                 desired_grants,
+                desired_drawer_steward,
                 desired_operations,
                 desired_nets,
             }) = resolved.remove(&cartridge_id)
@@ -2065,6 +2075,7 @@ impl State {
                     NoduleResolution::Admitted {
                         installed,
                         desired_grants,
+                        desired_drawer_steward,
                         desired_operations,
                         desired_nets,
                     }
@@ -2630,6 +2641,7 @@ impl State {
         providers: &ProviderIndex,
         mut installed: InstalledNodule,
         desired_grants: BTreeMap<DrawerId, DrawerAccess>,
+        desired_drawer_steward: bool,
         desired_operations: DispatchScope,
         desired_nets: BTreeSet<NetTarget>,
     ) -> Res<NoduleRecord> {
@@ -2656,7 +2668,12 @@ impl State {
                 &cartridge_id,
                 &actor,
                 &installed,
-                Granted::new(&desired_grants, &effective_operations, &desired_nets),
+                Granted::new(
+                    &desired_grants,
+                    desired_drawer_steward,
+                    &effective_operations,
+                    &desired_nets,
+                ),
             )
             .await?;
 

@@ -277,7 +277,7 @@ impl RuntimeExecutor {
                     Arc::clone(&self.egress),
                     WorkloadCaller {
                         signer: spec.actor.capability,
-                        missing_authority: spec.missing_authority.clone(),
+                        missing_authority: Some(spec.missing_authority.clone()),
                     },
                     self.platform,
                     self.allow_host_loopback,

@@ -1,3 +1,4 @@
+use crate::capabilities::Contract;
 use crate::capabilities::PublicationEndpoint;
 use crate::capabilities::RowAttachment;
 use clay_collection::AcquireError;
@@ -57,7 +58,7 @@ impl CollectionValue {
 }
 
 /// The durable form of a [`CollectionValue`]: CBOR `[body, [[micro, publication, contract],
-/// ...]]`, the contract as its NSID text. A durable row persists endpoints and never references
+/// ...]]`, the contract as its NSID text, or null for a presentation. A durable row persists endpoints and never references
 /// (ADR 031 §7), so encoding a bound attachment is a programming error; a row that does not
 /// decode is corrupt storage. Both crash.
 pub fn durable_codec() -> DurableCodec<Bytes, CollectionValue> {
@@ -73,7 +74,10 @@ pub fn durable_codec() -> DurableCodec<Bytes, CollectionValue> {
                 Value::Array(vec![
                     Value::Text(endpoint.micro.as_str().to_owned()),
                     Value::Text(endpoint.publication.clone()),
-                    Value::Text(endpoint.contract.to_string()),
+                    match &endpoint.contract {
+                        Contract::Presentation => Value::Null,
+                        Contract::Call(nsid) => Value::Text(nsid.to_string()),
+                    },
                 ])
             })
             .collect();
@@ -112,8 +116,13 @@ pub fn durable_codec() -> DurableCodec<Bytes, CollectionValue> {
                 RowAttachment::Endpoint(PublicationEndpoint {
                     micro: MicroId::new(text(micro)),
                     publication: text(publication),
-                    contract: Nsid::parse(&text(contract))
-                        .expect("a stored endpoint's contract is an NSID"),
+                    contract: match contract {
+                        Value::Null => Contract::Presentation,
+                        call => Contract::Call(
+                            Nsid::parse(&text(call))
+                                .expect("a stored call endpoint's contract is an NSID"),
+                        ),
+                    },
                 })
             })
             .collect();
@@ -151,7 +160,11 @@ pub fn attachment_indices(body: &[u8]) -> Option<Vec<usize>> {
             let (major, info) = (byte >> 5, byte & 31);
             let (value, indefinite) = match info {
                 0..=23 => (u64::from(info), false),
-                24 => (u64::from(*self.bytes.get(self.pos)?), false),
+                24 => {
+                    let val = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    (u64::from(val), false)
+                }
                 25 if major == 7 => (0, false),
                 25 => {
                     let raw = self.bytes.get(self.pos..self.pos + 2)?;
@@ -176,7 +189,7 @@ pub fn attachment_indices(body: &[u8]) -> Option<Vec<usize>> {
                     self.pos += 8;
                     (u64::from_be_bytes(raw.try_into().unwrap()), false)
                 }
-                31 => (0, true),
+                31 if (2..=5).contains(&major) => (0, true),
                 _ => return None,
             };
             // Float payloads (major 7) carry bytes the head match skipped counting.
@@ -219,23 +232,12 @@ pub fn attachment_indices(body: &[u8]) -> Option<Vec<usize>> {
                 }
                 4 => self.items(depth, value, indefinite, 1),
                 5 => self.items(depth, value, indefinite, 2),
-                6 => {
-                    if value == CAPABILITY_ATTACHMENT_TAG {
-                        // Peek the operand: an unsigned int is an attachment index.
-                        let saved = self.pos;
-                        match self.head() {
-                            Some((0, index, false)) => {
-                                self.indices.push(usize::try_from(index).ok()?);
-                                Some(())
-                            }
-                            _ => {
-                                self.pos = saved;
-                                self.item(depth + 1)
-                            }
-                        }
-                    } else {
-                        self.item(depth + 1)
-                    }
+                6 if value == CAPABILITY_ATTACHMENT_TAG => {
+                    let (0, index, false) = self.head()? else {
+                        return None;
+                    };
+                    self.indices.push(usize::try_from(index).ok()?);
+                    Some(())
                 }
                 _ => None,
             }
@@ -266,6 +268,40 @@ pub fn attachment_indices(body: &[u8]) -> Option<Vec<usize>> {
         return None;
     }
     Some(scanner.indices)
+}
+
+/// Preflight nesting and tags before decoding. The decoder additionally checks UTF-8 and
+/// container lengths; checking the decoded map before converting to JSON preserves duplicates.
+pub(crate) fn check_body(body: &[u8], count: usize) -> Result<ciborium::Value, WriteFailure> {
+    use ciborium::Value;
+    fn valid(value: &Value) -> bool {
+        match value {
+            Value::Map(entries) => {
+                let mut names = std::collections::BTreeSet::new();
+                entries.iter().all(|(key, child)| {
+                    key.as_text().is_some_and(|name| names.insert(name)) && valid(child)
+                })
+            }
+            Value::Array(items) => items.iter().all(valid),
+            Value::Float(n) => n.is_finite(),
+            Value::Tag(CAPABILITY_ATTACHMENT_TAG, index) => index.is_integer(),
+            Value::Integer(_) | Value::Text(_) | Value::Bool(_) | Value::Null => true,
+            _ => false,
+        }
+    }
+    let indices = attachment_indices(body).ok_or(WriteFailure::InvalidValue)?;
+    let mut seen = vec![false; count];
+    for index in indices {
+        *seen.get_mut(index).ok_or(WriteFailure::InvalidAttachment)? = true;
+    }
+    if seen.contains(&false) {
+        return Err(WriteFailure::InvalidAttachment);
+    }
+    let value = ciborium::from_reader(body).map_err(|_| WriteFailure::InvalidValue)?;
+    if !valid(&value) {
+        return Err(WriteFailure::InvalidValue);
+    }
+    Ok(value)
 }
 
 /// Readers see each row with the stamp of the write that produced it, so a guest can pass
@@ -480,12 +516,19 @@ impl Drop for Permit {
 
 #[derive(Clone)]
 pub struct CollectionSession {
+    validator: Option<Arc<dyn crate::values::ValueValidator>>,
     state: Arc<State>,
 }
 
 impl CollectionSession {
+    pub fn with_validator(mut self, validator: Arc<dyn crate::values::ValueValidator>) -> Self {
+        self.validator = Some(validator);
+        self
+    }
+
     pub fn new(host: Host, instance: Instance, limits: CollectionLimits) -> Self {
         Self {
+            validator: None,
             state: Arc::new(State {
                 host,
                 instance,
@@ -550,6 +593,14 @@ impl CollectionSession {
             self.state.scopes.commit();
         }
         Ok(RegistrationWriter {
+            schema: grant.contract.map(|contract| {
+                (
+                    contract,
+                    self.validator
+                        .clone()
+                        .expect("a declared writer needs its host validator"),
+                )
+            }),
             writer,
             stamp_bytes: STAMP_LAMPORT_BYTES + writer_id.as_bytes().len(),
             _permit: permit,
@@ -570,6 +621,10 @@ const STAMP_LAMPORT_BYTES: usize = 8;
 /// Mutation authority over one scope. Dropping it releases the authority only; the scope, and
 /// its rows, belong to the incarnation and are withdrawn when it closes.
 pub struct RegistrationWriter {
+    schema: Option<(
+        clay_host::CollectionContract,
+        Arc<dyn crate::values::ValueValidator>,
+    )>,
     writer: SubstrateWriter,
     /// What each row's stamp adds to a page, fixed by the writer identity.
     stamp_bytes: usize,
@@ -584,6 +639,7 @@ pub enum WriteFailure {
     ValueTooLarge,
     RowLimit,
     InvalidAttachment,
+    InvalidValue,
     CapabilityLimit,
 }
 
@@ -611,14 +667,6 @@ impl RegistrationWriter {
         if value.attachments.len() > limits.capabilities_per_value {
             return Err(WriteFailure::CapabilityLimit);
         }
-        // The attachment list is authoritative; the body may only name indices into it.
-        if let Some(indices) = attachment_indices(&value.body)
-            && indices
-                .iter()
-                .any(|index| *index >= value.attachments.len())
-        {
-            return Err(WriteFailure::InvalidAttachment);
-        }
         if value.body.len() > limits.value_bytes
             || key
                 .len()
@@ -628,6 +676,15 @@ impl RegistrationWriter {
         {
             return Err(WriteFailure::ValueTooLarge);
         }
+        if let Some((contract, validator)) = &self.schema {
+            crate::values::validate_row(validator.as_ref(), contract, limits, &key, Some(&value))?;
+        } else if let Some(indices) = attachment_indices(&value.body)
+            && indices
+                .iter()
+                .any(|index| *index >= value.attachments.len())
+        {
+            return Err(WriteFailure::InvalidAttachment);
+        }
         self.admit_claim(&key, limits)?;
         Ok(self.writer.put(key, basis, value)?.dispatch())
     }
@@ -635,6 +692,9 @@ impl RegistrationWriter {
     /// Delete writes a tombstone, which holds a row of this writer's budget like a value does.
     pub fn delete(&self, key: Bytes, basis: WriteBasis) -> Result<Stamp, WriteFailure> {
         let limits = self.admit(&key)?;
+        if let Some((contract, validator)) = &self.schema {
+            crate::values::validate_row(validator.as_ref(), contract, limits, &key, None)?;
+        }
         self.admit_claim(&key, limits)?;
         Ok(self.writer.delete(key, basis)?.dispatch())
     }
@@ -854,6 +914,7 @@ fn full_grant(
     micro: &str,
 ) -> clay_host::Grant<BytesRegistrations> {
     clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: MicroId::new(micro),
         writer: clay_collection::WriterId::new(

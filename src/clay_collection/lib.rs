@@ -28,6 +28,7 @@ mod types;
 mod tests;
 
 pub use datum_core::InvalidNsid;
+pub use datum_core::LexRef;
 pub use datum_core::Nsid;
 pub use ledger::Ledger;
 pub use ledger::Overlay;
@@ -51,6 +52,7 @@ pub use replica::Replica;
 pub use source::Source;
 pub use types::AcquireError;
 pub use types::Change;
+pub use types::CollectionId;
 pub use types::Cursor;
 pub use types::MutationError;
 pub use types::OperationId;

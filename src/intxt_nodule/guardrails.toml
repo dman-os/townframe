@@ -1,0 +1,19 @@
+version = 1
+role = "plugin"
+dependency_reason = "Native intxt authoring uses the registry, Cabinet and the typed index. The in-process node is test-only."
+allowed_dependencies = [
+    "big_cabinet_core",
+    "big_cartridges_core",
+    "big_ndk_testing",
+    "intxt_core",
+    "service_client_core_rs",
+    "service_core_rs",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]

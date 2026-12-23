@@ -657,6 +657,11 @@ impl KeylineDrawers {
             if let Some(observer) = self.observer.get() {
                 observer.forgotten(&entry.realm).await;
             }
+            // The realm's key material is about to be erased, so its individuals must stop being
+            // this hive's: a hive reopened on this database would otherwise try to act as one of
+            // them (and a hydrate as an individual with no keys is a refusal, not a read).
+            self.hive.unregister_individual(entry.realm.steward).await;
+            self.hive.unregister_individual(entry.realm.device).await;
             self.realms.forget(drawer).await?;
             self.pending
                 .lock()

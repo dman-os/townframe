@@ -53,7 +53,7 @@ fn routine_taking(nets: Vec<NetUse>) -> (WorkloadCaller, CapId) {
     (
         WorkloadCaller {
             signer: CapId::new_random(),
-            missing_authority: lookup,
+            missing_authority: Some(lookup),
         },
         capability,
     )

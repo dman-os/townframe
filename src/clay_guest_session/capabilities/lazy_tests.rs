@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 /// or mid-close.
 #[derive(Default)]
 struct Script {
+    inputs: OnceLock<Arc<InputContracts>>,
     inits: AtomicUsize,
     closes: AtomicUsize,
     calls: AtomicUsize,
@@ -67,10 +68,19 @@ impl Factory<CapabilityPublication> for Provider {
                 script.init.notified().await;
             }
             let bank = CapabilitySession::new(host, instance, CapabilityLimits::default());
+            if let Some(inputs) = script.inputs.get() {
+                bank.attach_inputs(Arc::clone(inputs));
+                bank.attach_own(&provider(), &inputs.endpoints[&provider()]);
+            }
             let echo = bank
                 .publish_call("echo", echo_contract(), Arc::new(Echo(Arc::clone(&script))))
                 .unwrap();
-            let view = bank.publish_presentation("view").unwrap();
+            let view = bank
+                .publish_presentation(
+                    "view",
+                    script.inputs.get().map(|_| "org.example.test.cards#input"),
+                )
+                .unwrap();
             let publications = BTreeMap::from([
                 ("echo".to_owned(), echo.publication()),
                 ("view".to_owned(), view.publication()),
@@ -155,7 +165,7 @@ impl World {
         &self,
         recipient: &CapabilitySession,
         publication: &str,
-        contract: Nsid,
+        contract: Contract,
     ) -> CapabilityRef {
         recipient
             .mint_lazy(&PublicationEndpoint {
@@ -197,11 +207,194 @@ impl World {
     }
 }
 
+fn parameterized(world: &World) -> (CapabilitySession, CapabilityRef) {
+    struct Card;
+    impl crate::values::ValueValidator for Card {
+        fn validate(
+            &self,
+            _: &clay_collection::LexRef,
+            value: &ciborium::Value,
+            _: &[RowAttachment],
+        ) -> Result<(), String> {
+            if value.is_tag() {
+                Ok(())
+            } else {
+                Err("expected link".into())
+            }
+        }
+    }
+    let inputs = Arc::new(InputContracts {
+        validator: Arc::new(Card),
+        endpoints: BTreeMap::from([(
+            provider(),
+            BTreeMap::from([(
+                "view".into(),
+                DeclaredPublication {
+                    contract: Contract::Presentation,
+                    props_schema: Some(clay_collection::LexRef::literal(
+                        "org.example.test.cards#input",
+                    )),
+                },
+            )]),
+        )]),
+    });
+    assert!(world.script.inputs.set(Arc::clone(&inputs)).is_ok());
+    let bank = world.recipient("parent");
+    bank.attach_inputs(inputs);
+    let view = world.lazy(&bank, "view", Contract::Presentation);
+    (bank, view)
+}
+
+#[test]
+fn view_props_admission_requires_the_served_schema() {
+    let world = World::new();
+    let (bank, _) = parameterized(&world);
+    let declared = &world.script.inputs.get().unwrap().endpoints[&provider()];
+    bank.attach_own(&provider(), declared);
+    for schema in [None, Some("org.example.test.cards#other")] {
+        let lease = bank.publish_presentation("view", schema).unwrap();
+        assert!(admit_publications(declared, [("view".into(), lease)]).is_err());
+    }
+}
+
+#[tokio::test]
+async fn view_props_redemption_is_checked_before_demand_and_independent_afterwards() {
+    let world = World::new();
+    let (bank, view) = parameterized(&world);
+    let first = bank
+        .publish_call(
+            "first",
+            echo_contract(),
+            Arc::new(Echo(Arc::clone(&world.script))),
+        )
+        .unwrap();
+    let second = bank
+        .publish_call(
+            "second",
+            echo_contract(),
+            Arc::new(Echo(Arc::clone(&world.script))),
+        )
+        .unwrap();
+    let input = |lease: &PublishedCapability| {
+        bank.prop_input(vec![0xd9, 0xa7, 0xf8, 0], &[&lease.reference().unwrap()])
+            .unwrap()
+    };
+    let foreign = world
+        .recipient("foreign")
+        .mint(&first.publication())
+        .unwrap();
+    assert!(
+        bank.prop_input(vec![0xd9, 0xa7, 0xf8, 0], &[&foreign])
+            .is_err()
+    );
+    assert!(matches!(
+        bank.prop_input(vec![0; 65537], &[]),
+        Err(CapabilityFailure::LimitExceeded)
+    ));
+    let local = first.reference().unwrap();
+    assert!(matches!(
+        bank.prop_input(vec![], &[&local; 17]),
+        Err(CapabilityFailure::LimitExceeded)
+    ));
+    let plain = bank.publish_presentation("plain", None).unwrap();
+    assert!(matches!(
+        plain
+            .reference()
+            .unwrap()
+            .redeem_presentation(Some(input(&first)))
+            .await,
+        Err(CapabilityFailure::InvalidProps(_))
+    ));
+    world
+        .driven(async {
+            for bad in [
+                None,
+                Some(CollectionValue::plain(vec![0])),
+                Some(CollectionValue::plain(vec![0xff])),
+            ] {
+                assert!(matches!(
+                    view.redeem_presentation(bad).await,
+                    Err(CapabilityFailure::InvalidProps(_))
+                ));
+            }
+            // A retired input is not a retired view. Slots wait for corrected inputs on
+            // InvalidProps, but a revoked view would leave them waiting for a status change.
+            let retired = bank
+                .publish_call(
+                    "retired",
+                    echo_contract(),
+                    Arc::new(Echo(Arc::clone(&world.script))),
+                )
+                .unwrap();
+            let stale = input(&retired);
+            drop(retired);
+            assert!(matches!(
+                view.redeem_presentation(Some(stale)).await,
+                Err(CapabilityFailure::InvalidProps(_))
+            ));
+            assert_eq!(Script::count(&world.script.inits), 0);
+            let (a, b) = tokio::join!(
+                view.redeem_presentation(Some(input(&first))),
+                view.redeem_presentation(Some(input(&first)))
+            );
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_eq!(Script::count(&world.script.inits), 1);
+            let (af, bf) = (a.props().unwrap(), b.props().unwrap());
+            assert_ne!(af.id(), bf.id());
+            a.set_props(input(&first)).unwrap();
+            assert!(a.set_props(CollectionValue::plain(vec![0])).is_err());
+            assert_eq!(af.current().0, 0);
+            a.set_props(input(&second)).unwrap();
+            assert_eq!(af.current().0, 1);
+            assert_eq!(bf.current().0, 0);
+            let stale = input(&first);
+            drop(first);
+            assert!(matches!(
+                a.set_props(stale),
+                Err(CapabilityFailure::InvalidProps(_))
+            ));
+            assert_eq!(af.current().0, 1);
+            assert!(!a.is_revoked());
+            a.set_props(input(&second)).unwrap();
+            drop((a, b));
+            assert_eq!(bank.proxy_count(), 0);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn view_props_redemption_closing_during_activation_leaks_no_proxy() {
+    let world = World::new();
+    let (bank, view) = parameterized(&world);
+    let action = bank
+        .publish_call(
+            "action",
+            echo_contract(),
+            Arc::new(Echo(Arc::clone(&world.script))),
+        )
+        .unwrap();
+    let input = bank
+        .prop_input(vec![0xd9, 0xa7, 0xf8, 0], &[&action.reference().unwrap()])
+        .unwrap();
+    world.script.gate_init.store(true, Ordering::SeqCst);
+    world
+        .driven(async {
+            let (result, ()) = tokio::join!(view.redeem_presentation(Some(input)), async {
+                world.script.entered_init.notified().await;
+                world.host.close_instance(&bank.state.instance).unwrap();
+                world.script.init.notify_one();
+            });
+            assert_eq!(result.err(), Some(CapabilityFailure::Revoked));
+            assert_eq!(bank.proxy_count(), 0);
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn reading_a_lazy_status_never_starts_the_provider() {
     let world = World::new();
     let recipient = world.recipient("recipient");
-    let reference = world.lazy(&recipient, "echo", echo_contract());
+    let reference = world.lazy(&recipient, "echo", Contract::Call(echo_contract()));
     world
         .driven(async {
             for _ in 0..4 {
@@ -216,7 +409,7 @@ async fn reading_a_lazy_status_never_starts_the_provider() {
         .mint_lazy(&PublicationEndpoint {
             micro: MicroId::new("nobody"),
             publication: "echo".to_owned(),
-            contract: echo_contract(),
+            contract: Contract::Call(echo_contract()),
         })
         .unwrap();
     assert_eq!(unknown.status(), RefStatus::Unavailable);
@@ -237,16 +430,16 @@ async fn concurrent_lazy_calls_and_redemptions_from_three_recipients_initialize_
         world.recipient("third"),
     );
     let (a, b) = (
-        world.lazy(&first, "echo", echo_contract()),
-        world.lazy(&second, "echo", echo_contract()),
+        world.lazy(&first, "echo", Contract::Call(echo_contract())),
+        world.lazy(&second, "echo", Contract::Call(echo_contract())),
     );
-    let view = world.lazy(&third, "view", presentation_component());
+    let view = world.lazy(&third, "view", Contract::Presentation);
     let (from_a, from_b, redeemed, ()) = world
         .driven(async {
             tokio::join!(
                 a.call(b"a".to_vec()),
                 b.call(b"b".to_vec()),
-                view.redeem_presentation(),
+                view.redeem_presentation(None),
                 async {
                     world.script.entered_init.notified().await;
                     assert_eq!(a.status(), RefStatus::Dormant);
@@ -266,7 +459,7 @@ async fn a_lazy_call_holds_the_provider_only_for_the_call() {
     let world = World::new();
     world.script.gate_call.store(true, Ordering::SeqCst);
     let recipient = world.recipient("recipient");
-    let reference = world.lazy(&recipient, "echo", echo_contract());
+    let reference = world.lazy(&recipient, "echo", Contract::Call(echo_contract()));
     world
         .driven(async {
             let (response, ()) = tokio::join!(reference.call(b"ping".to_vec()), async {
@@ -287,8 +480,8 @@ async fn a_lazy_call_holds_the_provider_only_for_the_call() {
 async fn retained_proxies_keep_the_provider_live_until_dropped() {
     let world = World::new();
     let recipient = world.recipient("recipient");
-    let echo = world.lazy(&recipient, "echo", echo_contract());
-    let view = world.lazy(&recipient, "view", presentation_component());
+    let echo = world.lazy(&recipient, "echo", Contract::Call(echo_contract()));
+    let view = world.lazy(&recipient, "view", Contract::Presentation);
     world
         .driven(async {
             let binding = echo.retain_call().await.unwrap();
@@ -298,7 +491,7 @@ async fn retained_proxies_keep_the_provider_live_until_dropped() {
             world.settle(|| world.state() == MicroState::Idle).await;
             assert_eq!(Script::count(&world.script.closes), 1);
 
-            let component = view.redeem_presentation().await.unwrap();
+            let component = view.redeem_presentation(None).await.unwrap();
             assert_eq!(Script::count(&world.script.inits), 2);
             world.stay_live().await;
             assert!(component.component().is_ok());
@@ -342,7 +535,7 @@ async fn a_lazy_ref_used_while_the_provider_closes_gets_a_fresh_incarnation() {
     let world = World::new();
     world.script.gate_close.store(true, Ordering::SeqCst);
     let recipient = world.recipient("recipient");
-    let reference = world.lazy(&recipient, "echo", echo_contract());
+    let reference = world.lazy(&recipient, "echo", Contract::Call(echo_contract()));
     let activator = world.supervisor.activator();
     world
         .driven(async {
@@ -366,11 +559,11 @@ async fn a_wrong_contract_use_fails_without_activating_the_provider() {
     let world = World::new();
     let recipient = world.recipient("recipient");
     // The endpoint promises a call; asking for a presentation is refused before activation.
-    let reference = world.lazy(&recipient, "echo", echo_contract());
+    let reference = world.lazy(&recipient, "echo", Contract::Call(echo_contract()));
     world
         .driven(async {
             assert_eq!(
-                reference.redeem_presentation().await.err(),
+                reference.redeem_presentation(None).await.err(),
                 Some(CapabilityFailure::ContractMismatch)
             );
         })
@@ -384,7 +577,7 @@ async fn a_wrong_contract_use_fails_without_activating_the_provider() {
 async fn an_endpoint_naming_no_publication_is_unavailable() {
     let world = World::new();
     let recipient = world.recipient("recipient");
-    let reference = world.lazy(&recipient, "absent", echo_contract());
+    let reference = world.lazy(&recipient, "absent", Contract::Call(echo_contract()));
     world
         .driven(async {
             assert_eq!(
@@ -412,7 +605,7 @@ async fn an_endpoint_attachment_mints_a_lazy_reference_that_stores_back_as_the_e
     let attachment = RowAttachment::Endpoint(PublicationEndpoint {
         micro: provider(),
         publication: "echo".to_owned(),
-        contract: echo_contract(),
+        contract: Contract::Call(echo_contract()),
     });
     let reference = recipient.mint_attachment(&attachment).unwrap();
     assert_eq!(reference.attachment(), attachment);
@@ -517,7 +710,7 @@ async fn incarnations_retaining_each_others_calls_close_once_no_outside_lease_re
                     .mint_lazy(&PublicationEndpoint {
                         micro: MicroId::new(target),
                         publication: "echo".to_owned(),
-                        contract: echo_contract(),
+                        contract: Contract::Call(echo_contract()),
                     })
                     .unwrap();
                 let binding = reference.retain_call().await.unwrap();

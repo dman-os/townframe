@@ -1,4 +1,387 @@
-# Clay design-settling PR — working ledger
+# claytxt lane ledger
+
+Scope: The claytxt lane's stack, decisions and the request accounting.
+
+Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
+Owner: Claude (claytxt manager); operator reviews and merges.
+Updated: 2026-12-15 (Layer 6b typed inputs, delegated actions and independent guest verification)
+
+Keep this head current. Update it in the same layer as the work it records. The dated sections below
+"History" are the original #79 design-settling ledger, kept for its decisions.
+
+## Change an application you didn't write (2026-12-13)
+
+**Direction agreed with the operator.** Finish Web Components and make the micro extension contracts usable before starting the editor. The test of malleability is whether someone can change a working, permissioned, local-first application without rebuilding it, forking it or asking its author to add a special case. Use Drawers, not a new dashboard. Ship the default features through the same contracts an independent author gets.
+
+**Two different jobs.** Web Components describe how presentations fit together. Clay decides what each participant may do. A named slot is a place to render, not a grant. A DOM event is not a privileged call, and selecting a document does not grant a widget access to it. Build on [registration collections and lazy publications](../adrs/031-manifest-declared-collections-and-lazy-capabilities.md) and [manifest contributions](../adrs/050-cartridge-surfaces-and-the-micro-manifest.md), not a second plugin registry. The host owns consent, binding and revocation. Dioxus is an adapter, not the extension language.
+
+**Proposed acceptance story.** Start with real shared notes. Install a card view from a different cartridge and switch between cards and the original list without copying the notes. Add a reading-time widget and a toolbar command. Move the widget to the footer, restyle the selected card across a nested mount, and replace the details view with Markdown preview. Revoke the widget's access: it stops receiving data, the rest keeps working, and its place is remembered. Reload and restore the user's arrangement without restoring revoked access. Verify another authorized peer still sees the same notes. The default app must not know the extensions' identities. The particular widgets are examples, not required host APIs.
+
+**Inspector, before source editing.** From a visible feature, find its provider, presentation, parent and slot, public inputs, parts, contributions, active binding and requested versus effective access. Show why something is unavailable without activating a dormant provider. Use host-owned metadata, never capability values, document contents or a guest's claim about its grants. Start read-only, then offer configure, move, replace, disable and reset through ordinary authorized operations. Keep a way back to the defaults even if a customization fails. Later, the same selection leads to view source, fork and edit. Aim for settings → arrangement → CSS → extensions → replacement without source edits; editing and authoring come next.
+
+**Sequence and evidence** (extends [ADR 059](../adrs/059-web-components.md#4-order-of-work); numbering preserves the deferred SSR layer):
+
+1. **3 — Live mounts.** Close the release-browser gate: ordinary Large diff scrolling, theme changes, teardown and the three-origin Drawers canary. Keep static rendering off the critical path.
+2. **5 — Public styling.** Specify kit and micro part names, state tokens, nested `exportparts` and precedence. Prove that an outside stylesheet can reach the intended nested parts without injecting a sheet into every root. Test a non-forwarded part too. Preserve the user's more powerful in-app theme path.
+3. **6 — Composition.** Exercise native named/default slots, fallback, reassignment, focus, composed and non-composed events, disconnect and reconnect. Keep light children under their supplier's ownership. Test with a conventional component, not just two Clay mounts.
+4. **6b — Micro contracts.** Keep this narrow—no universal host selection/arrangement engine and no general-purpose messaging/event bus in this milestone. Build on durable contribution collections and lazy endpoints (ADR 031, ADR 050) for pluggable UI rather than stretching ADR 045's single-claimant NSID routes into a component picker: each target micro (Drawers, Layout, Shell) defines its own Lexicon-typed contribution collections for availability and stores user selection, placement, order, and per-placement settings in its own configuration facet. Focus 6b on the actual missing pieces: typed view inputs/props (host-validated JS properties, never serialized attributes, per ADR 059 §2.2), keyed/multi-instance mounts of one view endpoint, minimal child-to-parent signals (such as a typed `#callbackEndpoint` link passed in props), and the ADR 031/050 gaps Drawers hits (row schema validation, link-redemption authority). Cover discovery, compatibility, lazy activation, missing providers, faults, consent, withdrawal and recovery. A second author should be able to implement against the public contract alone. This is a design target, not a claim that view props already exist.
+5. **7 — External hosting (deferred by the operator, 2026-12-15).** Prioritize the intxt forge read in the existing Daytxt host. Neither intxt nor malleable Drawers needs an outside page to bind a micro. Revisit ADR 059 §5 question 7 when there is a concrete external host: who binds the presentation and under whose authority? Keep the plain HTML, Solid and admitted foreign-element demos for that decision.
+6. **Workbench and inspector**, then **editor**. Use the automata lane's `docs/scratch/clay-js-runtime-ledger.md` (2026-12-13) as research, not a shipped ABI. Target editable JS/TS with pinned dependencies and upstream CodeMirror. Demonstrate offline edit → apply → restart only the changed micro → recover state from collections. A bad edit keeps the draft and the last working version. Editor placement remains open; no arbitrary cartridge code in the host realm. No new engine contest or CodeMirror port as a prerequisite.
+
+**Reference:** Paul Kinlan's [Extensible Web Apps demos](https://extensibleweb.app/demos/) describe Studio board plugins adding due dates and checklists to existing cards, a Debugger showing requests, grants, refusals and listeners through read-only reflection, and a Markdown editor with independently supplied features. The [home page](https://extensibleweb.app/) even lets the user disable its own switchboard and recover it. Borrow the discoverability, independent contributions and recovery path, not a new worker runtime or unrestricted DOM patching.
+
+**Layer 6b composition notes (2026-12-14).** Grounded against ADRs 014, 030, 031, 032, 045, 050 and 059 and `src/micro_layout/lib.rs`:
+
+- **Three composition directions, not one engine:**
+  - *Parent in the dark* (open sets of panels, widgets, actions): target declares a durable collection whose row `value` is Lexicon-schema-bound data (CBOR on the wire, JSON in manifests—not untyped generic JSON, though ADR 031 notes row schema validation is not wired yet) plus lazy `endpoint-ref` links (`#viewEndpoint` or `#callbackEndpoint`). Target reads rows without waking providers, saves user picks/order/placement in its own config facet, and redeems only shown links.
+  - *Child/frame in the dark* (Layer 6 slots): parent lives inside its own shadow root and places children inside the child's `<ct-...>` host element with `slot="..."` (light DOM relative to the child element, still inside the parent's shadow DOM); the frame projects them via `<slot>` without seeing supplier state or handlers.
+  - *Consumer in the dark on single-provider NSID dependencies* (ADR 045): direct `uses` + `#method`/`#view` routes stay as-is for now (enablement/substitution UX deferred), and pluggable UI uses the collection convention rather than host auto-resolution over claimants.
+- **Lazy presentations -> Web Components:** redeeming a lazy `endpoint-ref` (`redeem_presentation()`) activates/joins the provider and returns a live `PresentationComponent` holding a strong edge and a host-owned `ComponentRef` capability. The parent emits `Mutation::MountComponent(component_ref)`—never a tag name. The host renders the mount using `MountTemplate::tag(owner, binding)` -> `ct-<slug>-<8-hex-BLAKE3>` (deterministic and stable across reloads, **not** an unguessable capability token). Authority lives strictly in the `ComponentRef` capability and host-checked wire (guest-written `ct-` tags are rejected); scoped `CustomElementRegistry` is used as defense-in-depth where the engine supports it.
+- **Deferred out of 6b:** a general-purpose messaging/event system complementing collections (not part of the Web Component milestone) and enablement/substitution UX for ADR 045 routes.
+
+**Layer 5 platform check (2026-12-13).** In Chromium 156, Firefox 157 and WebKit 27.2, nest `note` inside `frame` inside `workbench`, each with its own shadow root. The frame's stylesheet could always style `note::part(note-detail)` even though that token was never forwarded; the page could not style it through the workbench. Forwarding `tabs-tab:note-tab` then `note-tab:public-tab` enabled the page's `::part(public-tab)`. `::part(public-tab state-active)` matched only after forwarding `state-active` at **both** hops. Changing state removed just that match. Removing the first mapping removed the plain match too. These are computed-style observations on ordinary custom elements, not yet Clay forwarding. WebKit ran with Playwright's Linux media-library preflight disabled; no media APIs were exercised.
+
+## Layer 5 — public styling on live Clay mounts
+
+The view endpoint's optional `parts` now travels through both native publication and engine attachment, independently of the presentation grant. The [styling contract](../design-language/styling-contract.md#style-a-nested-micro-from-the-page) describes the wire limits, kit vocabulary and first-hop names. Lab exports its existing `lab-experiment` button, not the `lab-experiments` list. Enclosing mounts count aliases only from their live descendants. The interpreter pin, user sheet and private draft sheet are unchanged.
+
+Native checks: the prepared nine-package run passed 508/508; a further in-process publication check rendered two views of one provider and observed `title:detail-title` only on the declaring view. The release-browser gate is `src/daytxt_web/e2e/parts.spec.ts`: it adopts a stylesheet **only on the document** and reads non-inherited computed styles across shell → Layout → Lab. This is a separate gate from the three-engine platform check above.
+
+**Release evidence (2026-12-14, `3a079b8c9`).** Verified identical site and Wasm digests on the three local origins, one relay and Lab's declared part in `packages/index.json`. The isolated Chromium parts test passed (1/1): `17px` → `19px` → `17px`, `23px` on the declared part only, and withdrawal of the alias. The complete release run was **10/21**, not accepted. All five Drawers cases timed out waiting for `data-daytxt-node=connected`; the repeat of the parts case never reached “Show Layout”. The 420px layout, theme draft, compact/wide navigation, unavailable-panel and trap cases also timed out. Several page snapshots still show “Loading daytxt packages…”. This is evidence of a boot stall, not a failed computed-style assertion; its cause has not been established.
+
+**Retry on the same Layer 5 release:** 18/21 in 14.4 minutes. Parts, mounts, both layout widths and four of five Drawers cases passed. Both shell cases timed out before their first interaction. A separate cold boot reached its first catalog call at 50s, uploaded the Lab blob from 51.9–63.5s, staged it from 63.5–83.8s and finished installing at 89.2s; another cold boot connected in 28.5s. The three-origin Drawers case reached Settings, clicked Grant and timed out waiting for the owner's “Withdraw … Every drawer” button, **before invitations or peer boot**. A single-origin method-name-only probe saw serial grant writes and successful Settings readback at 112s from navigation. Repeating the owner's precise `?enable=all&open=dayframe.layout` startup with three isolated browser contexts, worker network observation and no peers navigated: connected at 28.6s; grant click at 29.46s, last grant response at 34.07s, `awaitHandles` response at 34.43s, Settings' `listDrawers` returned at 34.48s and Withdraw became visible at 34.82s. This local success does not explain the failed owner readback or establish three-origin sync/revocation on this revision.
+
+## Layer 6 — supplier-owned slots (complete, in review)
+
+The [slot interpreter](https://github.com/dman-os/dioxus/commit/fc77795bf76f1fe036242fde91eb3beda73b4f67) passed 62 checks in both module and desktop-bundle modes in Chromium, Firefox and WebKit. Those are interpreter checks, not a Wry or Android run. The [retained-tree and mount adapter](https://github.com/dman-os/townframe/commit/3f9e2f0517362656f12f5b5435cbff2490b0eb9b) passed 91/91 `clay_surface` and `clay_dioxus` tests and all-target/all-feature Clippy. Removing a slot assignment while attached is refused; supplier text updates did not recreate the private presentation; revoking the supplying surface invalidated its nested mount. The [MDK adapter](https://github.com/dman-os/townframe/commit/166d74137) passed its focused native/Wasmtime run (8/8 selected). In the guest-to-guest fixture the named and default elements attach to the redeemed presentation itself, the counter stays interactive, disable/re-enable changes its availability, and teardown releases the lease. The shell test on the Layer 5 release reached interactive Settings and failed at the missing named list slot (0 instead of 1). Neither the guest fixture nor this negative control is the release-shell acceptance test.
+
+**Migrated shell (2026-12-14).** The `DAYTXT_WEB_TRAPPER=1` release build completed. SHA-256 matched for all 22 static assets on the three local origins; all advertised the same relay. Release Chromium passed `e2e/slots.spec.ts` (1/1, 17.7s): direct named list/details assignments and an explicit default rack cluster, supplier row state and focus, exactly one keyboard Back after reconnect, Forward enabled, and visible native fallback after removing the list supplier. The shell/kit passed 191/191 tests and all-target/features Clippy. A separate native run (2/2 selected) compared the light-DOM markup at 420px and 1280px with the direct kit layout, and navigated a compact frame from Home to Settings, details and back. These are structural light-DOM checks, not Blitz pixel measurements.
+
+**Compact focus regression.** On the migrated shell, opening Sample settings left the covered row focused and exposed in Chromium’s accessibility tree. The receiver had `aria-hidden="true"` and the row had `pointer-events: none`; neither removes a focused, projected control from keyboard navigation. The receiver now hides the covered pane with `display: none`, without removing its supplier. The shell regression keeps the original row reference across Back, so rendering a new row cannot satisfy it. On the rebuilt release the compact row’s Chromium accessibility count went **1 → 0 → 1**: no hit rectangle and even an explicit `focus()` could not focus it while covered; the same node returned on Back. The kit bundle reproduced byte-for-byte, all 22 release assets matched across three origins sharing one relay, and the four affected native crates passed **283/283**, including moving a supplier out of and back into a receiver without retiring its ID.
+
+**Rebuilt shell checks.** At [the shell migration](https://github.com/dman-os/townframe/commit/d1247ce315875808fc1c57e5ba4e87810c76f12a), the release slots case passed in 19.7s and the frame, parts, compact/wide navigation and unavailable-panel cases passed 4/4 in 1.4m. Affected all-target/all-feature Clippy, guardrails lint/API/doctor, web TypeScript, Biome and all five source-only Nix checks passed. The three-origin full-suite result is separate from these five focused cases.
+
+**Wry keyboard (2026-12-14).** Ran the migrated desktop binary on a private Xvfb display and AT-SPI session bus. Enter on the focused Sample settings row opened details. After hiding the sidebar, Enter on Back removed the details control while the Settings row remained (not Home); Enter on Forward restored details. Focus came from AT-SPI and Return from X11, not a synthetic DOM click. This is a wide-layout application check, not compact styling or Android evidence.
+
+**First full Layer 6 run:** 21/22 in 8.3m. All five Drawers tests passed, including the three-origin reload and revocation test. Compact navigation failed after the row was already hidden: the test checked connection and focus together immediately after calling `focus()`. In 36 repeated opens on that release, the same row stayed connected and returned on Back every time. In 24 opens it had no hit rectangle but was still focused at that first check. In 16 of those, even the next animation frame was too early. The shell test now waits for focus to leave the original node before testing whether it can be focused again. Visibility, connection, refused refocus and identity after Back are separate assertions.
+
+**Focus and startup measured separately.** On the same release, a second 36-cycle Chromium probe observed `focus → click → blur` every time. After blur, the covered row refused `focus()` and the same row returned on Back in all 36 cycles. During compilation, a separate compact run stopped at the 60s Home check, before any interaction. The instrumented probe fetched the node Wasm by 1.2s but only sent its first catalog request at 49.5s. Storing and staging Lab took another 24.1s combined; the node reported connected at 81.2s. This demonstrates a slow cold start, not why it was slow. No test deadlines were changed.
+
+**Release acceptance (2026-12-14).** The `DAYTXT_WEB_TRAPPER=1` release build ran through mbx 1.31.0; the host is SHA-256 `d28c8513b468ca16acef79fa9c2f48eee7f02aa50cf92351a3fbe0816e4993f0`. All 22 static assets matched on three local origins that advertised one relay. The complete Chromium suite (`--grep-invert @bombadil --workers 1 --trace off`) passed **22/22 in 10.6m**: the slots case, compact and wide navigation with the separated focus assertions, and all five Drawers cases including the three-origin reload and revocation test. An earlier run of the same host bytes was cut off by a reboot after twelve tests; with the machine at load average 35 and other builds compiling, five of those had timed out at the 60s Home check while the page still read “Loading daytxt packages…”. On the quiet machine each page-load test took 16–39s, and the rebuild after the reboot reproduced the host and node Wasm byte for byte. The slow start is correlated with machine contention; why a cold start needs about 12s to its first catalog call and about 9s more to store and stage Lab was not investigated further.
+
+## Layer 6b — typed inputs and delegated actions (2026-12-15)
+
+The [design](../superpowers/specs/2026-12-15-clay-micro-contracts-6b-design.md) and [plan](../superpowers/plans/2026-12-15-clay-micro-contracts-6b.md) start at `review/claytxt-slot-content-059` (`7e6195aa5`). The supplier reads a title and a lazy view link from its own durable collection. It chooses where to place the view, passes a complete typed snapshot to each placement, and grants a specific action by attaching its callback. There is no host picker, layout store or message bus. Knowing the item ID is not a grant. The host checks the schema and attached handles before demanding a provider and again on edits. The view receives local handles, not JavaScript references. The internal WIT changed in lockstep; rebuild the guests with the host.
+
+**Engine proof.** The two fixtures are separate components, `dayframe.supplier` and `dayframe.cards`, not two presentations compiled into one guest. The first test attempted installation on a volatile collection; the fixture now uses the durable registration path over a memory store. Both engines then showed Alpha and Beta but timed out after Select A. A callback runs outside DOM dispatch: its signal writes scheduled work, but nothing painted it. Finishing a callback now flushes scheduled guest work without broadcasting a change tick. Wasmtime and WCMP/Wasmi passed both paired tests: discovery while idle, separate first renders, B changing to “Selected A” without rendering A again, disabling the provider, editing the requested label and restoring both current labels on re-enable.
+
+**Expired actions.** The first all-feature Daytxt run passed 960/961. The new failing case showed a retired callback being reported as a revoked view. A slot waiting for that view’s status to change could miss a corrected input. `ab68adf62` reports `InvalidProps` for a bad attachment instead, including the recheck after activation. A revoked view still reports `Revoked`. The guest session suite passed 55/55 after the change, and its native and both Wasm target checks passed.
+
+**Focused Chromium check.** The attempted browser negative control hit the Playwright server’s 20-minute startup deadline during `big_node_web` compilation. No browser assertion ran. Building separately let the new release spec run (1/1, 37.2s, before the expired-action fix): Count A retained the same DOM node and local count after Rename A, B’s render count stayed unchanged, Select A changed B, and a failing update faulted Cards while leaving the supplier and Counter usable. All 24 static assets matched on the three origins. The server replaces the empty `fixture.json` placeholder with live relay configuration, so that response was checked separately for the same relay on every origin. The ordinary package directory contained only Counter, Lab, Layout and Theme Lab.
+
+**Review and regressions.** A view can bind its first callback from a native render outside the supervisor’s `LocalSet`. The old lazy dispatch setup panicked there; the driver now starts during activation. Native equality includes the recipient session. Publication carries the implementation’s optional schema, so admission can compare it with the installed declaration rather than copying the declaration. Shell observers now receive the same input catalog as micros. A disabled provider no longer consumes the last valid snapshot on a failed redemption. If a link expires or cannot be transferred before guest entry, the renderer waits for another revision instead of disconnecting the subscription. A failed guest export still faults that provider. Both renderer checks passed, and five focused regression tests passed 20/20 iterations each.
+
+**Load and lifecycle.** In the second all-feature run 959/961 passed; the native slot test and the cartridge Drawers capability test exceeded 120 seconds. Instrumenting the slot and repeating it showed `activate → released → activate` before A2, with the second activation waiting for a test permit that would never arrive. Replacing a pending target may briefly leave no demand, so the test now opens a persistent gate rather than issuing one permit. The Drawers probe reached its grant check at 8.8s, saw two handle checks and passed in 9.2s; this does not establish the reason for the earlier timeout. With two test workers, the rebuilt Daytxt suite passed **966/966** (361.5s, no skips, no deadline changes).
+
+**First full Chromium run.** 19/23 in 21.6m, including the props test and all five Drawers tests. Counter and wide Layout were still loading packages at timeout. The lifecycle test reported conflicting `org.example.dayframe.layout.panelKey` and Theme Lab did not open: `theme-lab.manifest.json` contained Layout’s manifest. Two packaging jobs had used the same `emit_manifest` executable path concurrently. Packaging now checks each emitted ID before building the site, and verification separates the package preparation steps.
+
+**Release acceptance.** After `3426efac1`, the rebuilt `DAYTXT_WEB_TRAPPER=1` host (SHA-256 `b537f9c12f732b1768afd704f967384868f34952c5c4f1d2361c17a1702bde2b`) passed **23/23 in 12.1m** in Chromium (`--grep-invert @bombadil --workers 1 --trace off`). All 24 static assets matched across three origins sharing one relay. This includes both independent guests, the four previously failing cases and all five Drawers cases, including reload and revocation against an online control. This is not phone or external-host acceptance.
+
+**Proposed standards regression gate while Layer 7 is deferred.** Pin relevant Web Platform Tests for custom elements, Shadow DOM and CSS Shadow Parts. Pair a conventional custom element with a Clay mount inside the existing shell and compare observable behavior: connection and reconnection, slot assignment and fallback, composed paths and retargeting, focus, and forwarded versus private parts. Run on Chromium and WebKit when the interpreter, renderer or engine pin changes; record engine versions, test IDs and any Wry differences. Keep supplier ownership, capability withdrawal and absence of props in markup as separate Clay checks. Passing a subset guards those behaviors, not full standards compliance or external authority.
+
+## Live Web Components (2026-12-13)
+
+**[ADR 059 layer 3](../adrs/059-web-components.md#4-order-of-work) passed local acceptance** on the `review/claytxt-live-mounts-059` series (runtime through `9024ca35d`, Dioxus `6cc735d`). Next: layer 5, public styling. The intxt MVP uses a sandboxed micro on daytxt_web; standalone server rendering is later. This is not a merge or full desktop/mobile sign-off.
+
+- Built with `DAYTXT_WEB_TRAPPER=1 deno run --allow-all x/daytxt-web.ts --build`. Three isolated origins served identical host, Lab, node and nodule Wasm with the same relay. `e2e/mounts.spec.ts` passed 2/2 separately. The measured Pierre binding in the 3,000-line Large diff scrolled to `handler_499` without synthetic observer events, then unmounted on Back. The shell theme propagated without leaking the Lab draft.
+- `pnpm -C src/daytxt_web exec playwright test --grep-invert @bombadil --trace off --workers 1` passed 20/20 in 8.8 minutes on Chromium. All five Drawers cases passed, including independent browser nodes inviting, admitting, syncing and reloading, then revoking one peer while an online control still received changes. Traces stayed off to protect invitations.
+- Prepared guests with `x/check-daytxt.ts --prepare-only`; nextest passed 335/335, none skipped, across `clay_surface`, `clay_dioxus`, `pierre_diffs_dioxus`, `clay_host`, `clay_mdk`, `micro_lab` and `claytxt_showcase` (desktop feature). Clippy on those crates, guardrails lint/API/doctor, Nix flake checks, web TypeScript, Pierre oracle and kit freshness passed; 136 contrast pairs passed.
+
+[Interpreter `56f3da8`](https://github.com/dman-os/dioxus/commit/56f3da804081170f0f74849247de0a523763d303) on `clay/live-mounts-059` descends from `49e05de`, without moving `clay/shadow-roots`. Its generated bundles passed 47 harness checks in each Playwright browser below, both as separate modules and concatenated as for desktop. The harness covers detached trees, scoped clones, insertion and replacement, event dispatch into one and two nested mounts (composed and not), native and shared stylesheet changes, and teardown. A bubbling listener is delegated to every shadow root the interpreter creates, so a non-composed event inside a mount (`change` on a checkbox or a select) reaches its handler; an event that starts inside a root is handled once, by the innermost root the interpreter delegates to. The guest stylesheet hook writes its head element on every render, because `document::Style` creates it once and a changed `key` does not remount a component in a fixed position. The host registers one template per publisher and presentation name. It no longer wraps an engine-driven surface in a second native mount. The renderer tracks each generated element's owner weakly so two renderers do not share event IDs and a foreign component retains its own shadow tree. The old shadow attributes have no interpreter effect.
+
+The Large diff browser case exposed a second problem: serializing a live visibility event read `SystemTime::elapsed()`, which panics on `wasm32-unknown-unknown`. The [pinned fork `6cc735d`](https://github.com/dman-os/dioxus/commit/6cc735de920c5feecf4e28fa84e01b7a85ca3b7e) preserves the observation timestamp by taking its duration from the epoch, the inverse of the decoder. The serialized-event shortcut in the native test bypassed this conversion; the regression also checks the live serializer.
+
+**Large diff.** Building a wide window rescanned the pending stack after every edit, exhausting the batch work budget. Only subtree-dropping edits (`Remove`, `ReplaceWith`, `SetText`) can leave dead stack entries; the validator still checks and charges those scans. No limits changed.
+
+The first 512px scroller resize advanced the surface from revision 2 to 3. The host then rejected the 60,706px content measurement from the same delivery. A real scroll to 60,194px reached the guest, but its window stayed at the start. Remeasuring only the content, not the scroller, isolated the lost notification. The host now checks uninterrupted listener and element identity for `resize` and `visible` across commits, without relaxing stale input or revocation checks.
+
+**Polyglot boundary.** A guest emits `diffs-container` with a text `stylesheet` (Pierre core followed by theme rules in document order), listeners and children. `clay_surface` rejects fetching CSS and all renderer-private attributes. It consumes the input and creates a measured `ct-diffs-container-…` host. Linked Lab and showcase views supply the direct `DiffContainer` adapter. Blitz receives a style and light children, not browser isolation. The component contract does not require a Rust guest, a Dioxus lifecycle or a particular WebIDL-to-WIT generator.
+
+**Engine measurements.** Headless Playwright 1.64.1 on the laptop, using the flake's browsers. Define two names in the same registry with one `HTMLElement` subclass, then try the second with a fresh subclass. Mount two open roots, adopt the same `CSSStyleSheet` in both and change its `span` color with `replaceSync`. Test scoping with a distinct registry per root defining the same local name with different connected callbacks.
+
+| Engine | Same constructor twice | Fresh subclass | Scoped registry | Shared sheet update |
+|---|---|---|---|---|
+| Chromium 156.0.8078.4 | `NotSupportedError` | works | independent definitions | both roots |
+| WebKit 27.2 | `NotSupportedError` | works | constructor throws `TypeError` | both roots |
+| Firefox 157.0 | `NotSupportedError` | works | constructor throws `TypeError` | both roots |
+| Wry 0.57.1 / WebKitGTK 2.54.1 | `NotSupportedError` | works | `TypeError: Illegal constructor` | both roots |
+
+The Wry row is a separate local `WebViewBuilder::build_gtk` probe under private Xvfb, reporting via IPC, not a run of the desktop app or the Playwright harness. The two roots both changed from red to green. Android WebView remains unmeasured.
+
+In Chromium, `document.createElement(tag)` followed by append to the scoped root leaves the tag unupgraded, even after `registry.initialize(root)`. Creating with `{ customElementRegistry: registry }` upgrades the element and its clone; creating with `{ customElementRegistry: null }` defers both until explicit initialization. The renderer therefore prepares detached bindings for their destination registry and recreates them on template clone. Merely changing `attachShadow` does not handle either path. Engines without scoped registries use the same deterministic names in the global registry.
+
+## Drawer integration checks (2026-12-12)
+
+`integration/claytxt-drawer-mvp-54436865` is pinned to `54436865d`. The focused [strict native](https://github.com/dman-os/townframe/actions/runs/48959351352) and [Chromium drawer](https://github.com/dman-os/townframe/actions/runs/48959335183) runs passed. [Source checks](https://github.com/dman-os/townframe/actions/runs/48959340457) stopped at Biome, before SQL or guardrails. The published tree reproduces 52 errors over 131 checked files: 34 Pierre, nine web, five kit, two manifests/fixtures and two sanitizer fixture errors.
+
+Format the authored sources, not the generated inputs. `node src/pierre_diffs/oracle/generate.mjs --check` compares pinned Pierre CSS, highlight data and goldens. The sanitizer fixture is the same upstream CSS, checked against the sanitized snapshot. `deno run -A x/check-kit-bundle.ts` checks the generated token CSS and bundle. Even before formatting, regenerating on a clean export dropped one stale important filter utility; afterwards it also reflected the wrapped button border declaration. The next failing check was the Deno vendor hash: `8bfe43ca2` added the `@std/cli` import and lock entry but not the Nix hash. The frozen vendor tree now includes `@std/cli/1.0.32/parse_args.ts`; formatting the GUI driver and removing the unnecessary async port lookup address the subsequent Deno diagnostics. [Source, SQL and guardrail checks](https://github.com/dman-os/townframe/actions/runs/48985264538) passed on `review/claytxt-drawer-source-54436865` at `527b13f96`. This verifies the separate repair series, not the historical integration, the live mount changes or the full CI matrix.
+
+## Local drawer preparation (2026-12-05)
+
+`stack/claytxt-115-drawer-prep` is linear on frozen main `9f05714ab`; the published branch tips have not been rebased. The first 75 commits project clean path changes from the 90 source edges `a3d9a7322..9a07363d5`. Four integration commits adapt the remaining paths, including #414's Clay host changes, shared CLI boot and packaging without the intxt product. These are topical review layers, not 79 independently buildable releases. `5e9828940` is the integrated common cut.
+
+The next 38 commits through `df155be47` integrate #435's kit and parts changes (`43f101e49`), #424's ADR 059 (`6d389c62c`), #438's identity (`c2c771360`), #429's scrub (`364c623ca`), #412's ADR 058 (`0c661d1f8`) and #426's rack (`02218d6c7`). ADR 057 includes the separate clarification from `be15e0d7d`. #414's source is `00dd8773e`; its old nodules merge is not a parent here. The standalone `micro_review` package stays with intxt. A generated stylesheet may differ from the source tip because that package no longer contributes classes.
+
+**Validation at `6ac07a092`:** the integrated CSS freshness and token self-tests pass (136 contrast pairs); the browser host builds for `wasm32-unknown-unknown` with `wasm-release`. All three workspaces resolve with `cargo metadata --locked --offline`. The affected workspace dependency tree contains `review_mock` but neither `intxt_core` nor `micro_review`. This is not a green CI tip: `nix flake check` stops at Biome with 204 errors. Running the identical hermetic Biome check on `9f05714ab` reproduces 152, all in generated `src/wire_surfaces` snapshots. Of the other 52, 34 are under `src/pierre_diffs`, 10 under `src/daytxt_web`, five in the kit, two in a stylesheet fixture, one in a manifest Lexicon. Keep upstream fixtures byte-exact; don't blanket-reformat the snapshots to hide this gate.
+
+**Scoped browsing on frozen main:** `dfdfe5f30` keeps native credentials with the cartridge's full published ID; the two focused native package tests passed. The `day_cli` seed-migration test also passed. `0796aa816` restores the request's byte stream on typed XRPC uploads (10/10 client tests and crate Clippy). `e268d5145` adds Drawers inside Lab with a parameterless guest query, separate denied/unavailable/empty states, Refresh and Back (4/4 focused tests; native and WASI Clippy). These checks do not establish a two-browser sync result. [Actual component sizes and strict Chromium benchmark](../../src/daytxt_web/gui/bench/README.md).
+
+`72007bc22` binds the mounted micro's live signer, dispatch handle and drawer handle to the parameterless request. Five focused `clay_node` tests passed, including grant removal, re-grant to a different drawer, retained egress after disable, and timeout versus typed denial; all-targets/all-features Clippy passed. This exercises the real egress and the guest's decoder, not Lab running from the signed registry. `f0f6c7b7f` authors optional method/read requests on the real unsigned registry stage; selected Cargo unit graphs exclude the three author-only direct dependencies from ordinary `emit_manifest`. The captured-stage author tests, unchanged sidecar snapshot, Clippy, and all three locked offline workspace resolutions passed.
+
+**Why mounted acceptance stopped:** upload and stage succeeded. Publish refused the envelope before install, enablement or consent. The service reports the datum root; replaying the captured stage through the author identifies the integer at `/envelope/micro/description/contributions/0/value/content/$link` ([exact refusal](../../src/micro_lab_manifest/README.md#live-result-staging-works-publication-is-blocked)). [Clay's `Link`](../../src/clay_mdk/link.rs) writes a row-attachment index; [the row installer](../../src/clay_mdk/native/declared.rs) converts that object to CBOR tag 43000. [Cabinet](../../src/big_cabinet_core/datum/value.rs) checks the entire datum, including open descriptions: `{"$link": ...}` must contain a CID string. This affects eight micro manifest snapshots and the built-in lifecycle contribution, not just Lab.
+
+**Contract decision pending:** keep Cabinet's CID and Clay's runtime CBOR tag unchanged. A distinct, typed JSON row-link object would keep static contributions inspectable; storing the row body as CBOR inside a bytes field would preserve arbitrary CBOR values but require decoding to preview them. Either is a breaking manifest format: [the cartridge schema gate](../../src/big_cartridges_core/lib.rs) calls for a new NSID. Loose sidecars currently have no format ID of their own, and the paired-file importer assigns the schema. Do not silently label an old sidecar with the new format, mutate a signed version, or retry publication before the contract is decided.
+
+**Browser refusal, not permission proof:** the standard `daytxt_web` Chromium suite on `e268d5145` first went 12/13. Drawers passed. The failing frame assertion expected Back disabled after explicitly navigating from the Micro lifecycle section to Layout. Correcting the test to check all three rack buttons and actually return to that section (no UI change) gave **13/13** on the same packaged build; `tsc --noEmit` passed. The real sandboxed guest displayed unavailable, refreshed and reopened, never claiming a successful empty list. Packaged Lab was 62,574,860 bytes, BLAKE3 `6b800a62cc759abaafb0019b8125cbdab1e5c69c75d5760293e4ba1b9526c59e`, verified against the site index. This loose web package is not the private-node stage or a mounted, published Lab.
+
+**Managed guardrails retry:** in a fresh managed checkout, doctor passed. Lint on the assembled tree first flagged the authoring dependency-group header and `ScrubStrip`. With the manifest header corrected, the only remaining lint finding across 1,414 modules is `ERROR_FN_LENGTH` in `src/clay_dioxus_kit/headless/scrub_strip.rs:621` (`170 > 160`). The file is unchanged since the local #429 integration `9a166f7fb`. No budget was raised and the drawer lane did not change scrub behavior.
+
+**Next base:** the green nodules successor to `integration/node-149-phase2` (last inspected: `c36f22b72`, #537), not a future merge to main. The operator-side browser test bridge is not a micro API. [Lab → Drawers acceptance](./dayframe-shell-ledger.md#drawer-mvp-2026-12-05) defines what must work before calling this a two-peer demo.
+
+## Previous stack (2026-11-25)
+
+- **Tip:** layer 79 (#380). #344 (layer 69) was green on CI; layers 70-79 are drafts. Three cuts to main are in
+  flight from a lane: the facet-grant port (`clay_docs::FacetAccess`), then the legacy workspace exclusion, then
+  mltools out, so every stack's CI stops building the legacy crates.
+
+- **On main from this lane:** #79 (Clay collections/lifecycle/manifests), #80 (shell, kit, Settings), #81 (Android),
+  #82 (datum_core), #83 (mbx), #120. Nothing since 2026-11-17.
+- **Everything else is the claytxt stack** below. `feat/daytxt` (#216) stays a CI-only integration branch, never a
+  PR base; the stack's tip reproduces its tree. #212, #231 and #232 were merged into `feat/daytxt`, not main.
+- **Base:** the stack sits on the intxt stack tip (`stack/intxt-37-node76-fixups`, intxt #221, tip #321), which sits
+  on nodules' node stack (#105..#199, #233..#252, node-76). Our hosts install intxt and need the node APIs, so the
+  stack cannot land before those two. Rebased from node-55 on 2026-11-24 night: upstream's node-76 changes to the
+  node directory code (keyring-held seed, `node.json` v2, "server" wording, `--bg`) were ported into `day_node`,
+  where layer 29 moved that code.
+- **Superseded PRs** (their content is in the stack; close once the stack is reviewed): #86, #88, #89, #90, #91,
+  #121, #132, #145, #153, #162, #169, #171, #174, #176, #206, #207, #208, #209, #210, #213, #214, #217, #218,
+  #219, #220, #222, #223, #224, #87, #129.
+- **Not ours / left alone:** #85 (big_repo/cabinet perf from the node branch), #173 (daybook_core test).
+
+## The stack (`stack/claytxt-NN-<slug>`, each PR based on the one below)
+
+Layers 01-36 are cut mechanically by path from `feat/daytxt` (ecb56b9c, CI-green), so each carries the final state
+of its paths and lists the original commits in its message. They are topical and need not build alone. Layers
+37+ replay branches that never reached `feat/daytxt`, one squashed commit each. Only the tip is greened.
+
+| Layer | PR | What |
+|---|---|---|
+| 01-build-manifests | #254 | build: workspace members, lockfiles and tool config for the claytxt crates |
+| 02-node-crate-fixes | #255 | fix: build-contract, guardrail and egress fixes in node-side crates that claytxt hosts need |
+| 03-clay-surface | #256 | feat(clay_surface): element commands, open data-* and the surface tree outline |
+| 04-clay-mdk | #257 | feat(clay_mdk): D57 endpoints, guest engine fixes and the micro stylesheet hook |
+| 05-clay-host | #258 | feat(clay_host,clay_guest_session): one requirement resolver and per-mount presentations |
+| 06-clay-runtimes | #259 | feat(clay_rt_*): wasi:http aliases, wasi:random and runtime fixes |
+| 07-clay-dioxus | #260 | feat(clay_dioxus): shadow-root mounts with adopted sheets for guest and built-in micros |
+| 08-clay-node | #261 | feat(clay_node): generic micro hosting on the node, with egress to dispatch.local |
+| 09-kit-styles | #262 | feat(clay_dioxus_kit): the styling contract's layers, ct tokens and the Tailwind bundle |
+| 10-kit-headless | #263 | feat(clay_dioxus_kit): headless primitives |
+| 11-kit-components | #264 | feat(clay_dioxus_kit): contract components (Button, Tabs, Card, PanelPage, Sheet, Drawer, ...) |
+| 12-drop-ui | #265 | refactor: delete the ui crate (its tokens and ScrubStrip moved into the kit) |
+| 13-pierre-core | #266 | feat(pierre_diffs): crate skeleton, types, diff model and JS-compat helpers |
+| 14-pierre-utils | #267 | feat(pierre_diffs): port of @pierre/diffs utils |
+| 15-pierre-highlights | #268 | feat(pierre_diffs): highlights and scanners |
+| 16-pierre-renderers | #269 | feat(pierre_diffs): renderers |
+| 17-pierre-managers | #270 | feat(pierre_diffs): managers |
+| 18-pierre-components | #271 | feat(pierre_diffs): components (FileDiff, virtualized hosts) and their upstream tests |
+| 19-pierre-oracle | #272 | test(pierre_diffs): differential oracle against upstream @pierre/diffs |
+| 20-pierre-parity | #273 | test(pierre_diffs): parity matrix, fake DOM hosts and test utilities |
+| 21-pierre-dioxus | #274 | feat(pierre_diffs_dioxus): the Pierre diff view as plain Dioxus in a shadow root |
+| 22-micro-shell | #275 | feat(micro_shell): the shell on kit components and a micro stylesheet |
+| 23-micro-settings | #276 | feat(micro_settings): settings on kit components |
+| 24-micros-small | #277 | refactor(micro_counter,sample,toolbar,layout): follow the styling contract |
+| 25-micro-lab | #278 | feat(micro_lab): the lab micro for experiments |
+| 26-micro-theme-lab | #279 | feat(micro_theme_lab): the theme lab as an end-user micro with live host apply |
+| 27-micro-review | #280 | feat(micro_review): the intxt review micro (intxt lane's feat/intxt-review-daytxt) and review_mock |
+| 28-daytxt-core | #281 | refactor: dayframe_composition becomes daytxt_core |
+| 29-daytxt-native | #282 | feat(daytxt_native,day_node): one host boot; the GUI host holds a node |
+| 30-daytxt-desktop | #283 | refactor: dayframe_desktop becomes daytxt_desktop; the package directory installs every micro |
+| 31-daytxt-mobile | #284 | refactor: dayframe_mobile becomes daytxt_mobile (WebView default, own node) |
+| 32-daytxt-web | #285 | refactor: dayframe_web becomes daytxt_web (strict CSP web shell) |
+| 33-showcase | #286 | feat(claytxt_showcase): page-per-component kit specimens (replaces dayframe_showcase) |
+| 34-day-cli | #287 | fix(day_cli): claytxt-side day_cli changes |
+| 35-docs-tooling | #288 | docs: styling contract, design language, skills, x scripts and README updates |
+| 36-lockfiles | #289 | chore: re-resolve the root and guest lockfiles on the intxt stack tip |
+| 38-codeview-c1-c3 | #292 | feat(pierre_diffs): port CodeView (C1–C3) |
+| 39-codeview-c4 | #293 | feat(pierre_diffs): CodeView C4, the DOM shell and sticky slab |
+| 40-codeview-c5 | #294 | feat(pierre_diffs): CodeView C5, the render pass |
+| 41-codeview-c6 | #295 | feat(pierre_diffs_dioxus): CodeView C6, the Dioxus host (CodeViewView) |
+| 42-codeview-page-scroll | #296 | feat(pierre_diffs_dioxus): CodeView in the page's scroller, top-file output, ArcIndex file nav |
+| 43-call-bytes | #297 | feat(clay_mdk): INTERIM Context::call_bytes for byte-answering node methods |
+| 44-nix-daytxt | #298 | build(nix): daytxt packages, guest vendor set and static web site as flake outputs |
+| 45-legacy-out-of-workspace | #299 | chore: take the legacy daybook/plug crates out of the Cargo workspaces and drop uniffi |
+| 46-link-perf | #300 | build: mold on aarch64 and no dependency debug info in dev |
+| 47-cranelift-cache-key | #301 | chore(deps): bump wasmtime and wcmp forks so cranelift caches across worktrees |
+| 48-agent-gui-loop | #302 | feat(daytxt_web): agent GUI loop, headless Playwright over the daytxt web shell |
+| 49-design-session-prep | #303 | docs: design session prep (open questions) |
+| 50-mbx-hit-rate | #304 | docs(scratch): why the mbx hit rate is low, and a build-timings logger |
+| 51-kotlin-catalogue | #305 | docs(scratch): catalogue of the Kotlin app (daybook_compose) and what replaces it |
+| 52-blitz-gap-log | #306 | docs(wiki): Blitz gap log |
+| 53-claytxt-design-docs | #307 | docs(scratch): claytxt lane design docs and ledger |
+| 54-tip-fixes | #308 | fix: stack tip fixes (kit bundle regenerated, day_cli on day_node's NodeDir) |
+| 55-ledger | #309 | docs(scratch): the claytxt ledger rewritten for the stack and the request accounting |
+| 56-review-blobs | #313 | fix(daytxt_native,clay_node,micro_review): the review micro decodes its config and reads patches through call_bytes |
+| 57-ci-fixes | #314 | fix: CI on the stack tip (doc metadata, guardrails, pierre budgets, the wit-deps hash) |
+| 58-ci-scope | #315 | ci: scope PR checks to what changed |
+| 59-nsid-clay | #316 | refactor(clay): owned identifiers stop posing as NSIDs (ADR 050 §2) |
+| 60-cx-clock | #317 | feat(clay_mdk): Context::sleep and Context::now for micros |
+| 61-wit-deps-stale-hash | #318 | build(nix): the wit-deps FOD name carries its inputs' digest, so a stale hash fails at once |
+| 62-ledger-docs | #319 | docs(scratch): ledger update and the web components step 2 note |
+| 63-review-blob-reach | #323 | feat(clay_node,daytxt_native): the review micro's blobCap reaches its intxt drawers |
+| 64-review-codeview | #324 | feat(micro_review): Show changes renders the patch in CodeView (intxt's commit, carried) |
+| 65-ci-regen | #332 | chore: regenerate derived files the base left stale (sql gen, wire sidecars, lexicon snaps, CLI docs) |
+| 66-style-contain | #338 | fix(clay_surface): admit contain and isolation, and name a refused style property |
+| 67-log-faults | #339 | fix(clay_host): log a micro fault where the supervisor records it |
+| 68-mltools-out | #340 | chore: take mltools out of the workspace with the legacy daybook crates |
+| 69-codeview-admitted | #344 | test(pierre_diffs_dioxus): every CodeView batch admitted by a Clay surface; batch limits sized for it |
+| 70-clay-docs-note | #346 | docs(adr): ADR 054, Clay docs on the collection waist |
+| 71-docs-source | #351 | feat(clay_cabinet): docs.datums feeds per authority over a fake cabinet |
+| 72-predicate-evaluator | #353 | feat(big_cabinet_core): in-memory predicate evaluator and conformance table (ADR 054 §7) |
+| 73-waker-proposal | #354 | docs(scratch): waker-driven render proposal |
+| 74-specimens-crate | #355 | refactor: specimen and foundation pages move to clay_dioxus_specimens |
+| 75-outline-admitted | #356 | fix(clay_surface): admit outlines; every specimen page admitted by a Clay surface |
+| 76-specimen-board | #357 | feat(micro_theme_lab): the specimen board |
+| 77-clay-nsids | #363 | feat(clay): the Clay half of ADR 050 §2 NSIDs (LexRef, Clay Lexicons, Contract enum) |
+| 78-lab-panes | #358 | feat(micro_theme_lab): navigator, canvas and inspector |
+| 79-colour-adr | #380 | docs(adr): ADR 055, the colour system |
+
+## Accounting of operator requests (2026-11-03..24)
+
+Built from the raw chat on 2026-11-24 (83 requests: 23 on main, 23 done but unmerged, 19 partial, 11 not done,
+1 superseded, 6 unverified). The unmerged ones are all in the stack above. Open, most recent and strongest first:
+
+1. **Stack and ledger hygiene** (asked 11-18 and 11-23): done by this rewrite; keep layers small from here on.
+2. **CI improvements** (approved 11-19): path-scoped jobs over `origin/main...HEAD` and nextest final failure output
+   are in (layer 58); the tip was greened (layer 57). Open: releases only on main, and which bucket backs the cache
+   (the operator's call); Magic Nix Cache throttling (HTTP 418) still fails runs at random and masked a stale
+   wit-deps hash for days.
+3. **Land the stack** once intxt #221 and the node stack land.
+4. **Web components step 2:** mounts as `<ct-…>` custom elements, real `part` attributes, slots (design session).
+5. **CodeView parity:** bottom-lines blanking and white flashes on Wry, no syntax highlighting (S9 adapter not
+   wired), anti-blanking for the non-CodeView view.
+6. **Shell/lab defects:** drag released outside the window keeps dragging; unthemed "hide lab panel" list; lab
+   overflow does not scroll; lab micro faults on drag; "+" hover flicker; ScrubStrip activating on scrollbar release.
+7. **Kotlin app:** catalogue exists (layer 51); port-or-drop decisions are pending.
+8. **Preferences as datums (C1):** only a spike (`wip/claytxt/spike/c1-guest-shell`, `wip/claytxt/dirty/c1-spike`).
+9. **Phone viewer:** the panel does not scroll; slow "Loading" screen; release wasm builds on the phone.
+10. **Clay on the node:** design accepted 11-17; all code is in the stack, none on main.
+11. **TS micro runtime:** deferred to this week, after the node API; whether React/Solid is fast enough in
+    QuickJS-in-wasm is unmeasured; cartridge authoring has docs only.
+12. Smaller: BoltFFI spike (queued, never started); shell still depends on `micro_*` crates (built-ins should be
+    runtime-equivalent); typed props on publish; lazy-activation policy (deferred by the operator); a second
+    framework hosting a micro; WIT 0.5.0 bump and the claytxt wire-id rename.
+13. **NSIDs name Lexicons** (ADR 050 §2, #235; operator re-raised on #108): the clay half of
+    docs/scratch/nsid-audit.md items 1-5, i.e. `org.example.clay.*` collection contracts such as
+    `org.example.clay.shell.roots` and the dotted `clay.micro.install` / `clay.micro.bindings` tags, become
+    manifest-local keys or host-formed ids. Nodules does the node half above #252.
+    Layer 59 did items 4 and 5: collection instance ids are a host-minted `CollectionId` (same text, so stored
+    datums read), and the tags became `clay/micro-install` and `clay/micro-bindings`. The rename means install and
+    binding facets written under the old tags are no longer read (a desktop falls back to its defaults once).
+    Layer 77 did items 1-3: `datum_core::LexRef` (`nsid#def`, bare = `main`) types collection contracts, schemas and
+    requests; `org.example.clay.shell#roots` is a token in the `org.example.clay.shell` Lexicon (with `rootKey` and
+    `root` siblings), `org.example.clay.micro.manifest` has its Lexicon document, both under `src/clay_mdk/lexicons/`
+    and admitted by the datum compiler in `clay_mdk`'s tests; `presentationComponent` is `Contract::Presentation`,
+    and a stored endpoint writes it as CBOR null where a call writes its NSID text. Stored presentation endpoints
+    under the old text, and collection ids minted from `org.example.clay.shell.roots`, do not carry over.
+14. **intxt citizenship (D76), the general mechanisms behind intxt's interim pieces:**
+    - `Context::call_bytes` (layer 43) goes away once a method can declare a `method_core::ByteBody` output and
+      `Context::call` streams it. Nodules owns the wire; the Clay half is ours, together with the waker-driven
+      render below.
+    - `ReviewConfig` (minted doc_cap/blob_cap) goes away once micros reach their granted `#drawers` through the
+      ADR 049 §6.2 domain handle on Cx.
+    - Patch blobs: layer 63 mints the review micro's `blobCap` as `BlobsScope { drawers: {intxtDrawers: Read} }`
+      (nodules #244, checked at read time against the drawer's blob inventory) and grants `blobs.read`. intxt
+      wires `read_blob` to it. The interim install table names which config members are blob drawers.
+    - A clock for micros (asked by intxt for CodeView's pacing): layer 60 adds `Context::sleep` and `Context::now`.
+      In a guest the wait runs on an incarnation-owned task that calls `notify_views()` when it ends, the same
+      manual wake `call_bytes` needs (design debt below). intxt's CodeView switch goes on top of layer 60.
+15. **Declarative shadow DOM for SSR:** intxt's web app (D79) renders the kit and Pierre under dioxus-ssr. The kit is
+    plain Dioxus already; the shadow mount needs a `<template shadowrootmode>` form. This is part of the web-components step.
+    The design note for the pairing is docs/scratch/web-components-step2.md.
+16. **Micro installs move onto the node** (agreed with nodules on 11-24; their ADR 049 §6.1/050 amendment awaits
+    operator sign-off). A node `micros` service, isomorphic with nodules, does the actor creation, mints and
+    config. The GUI attaches as a client (`micros.attach { cartridgeId }`, `micros.awaitHandles`), in-process or
+    over the socket, so the desktop runs while `day` holds the node. A daytxt cartridge declares every micro
+    the app ships, and INTERIM_GRANTS goes. review.json disappears once the §6.2 handle and `{drawers}` blobs are
+    under us. Mounts never block on the poll. Our part: move clay_node's install side out after sign-off.
+    Update (11-24 night): the `micros` service is a nodule in a core cartridge (ADR 053) that opens micro actors
+    under its own cartridge actor (node-78); the GUI contract is unchanged. The node SDK builds on our `day_node`
+    crate. The node-76 restack conflicts in `day_node` with nodules #239 and #250 (`day_cli/context.rs`).
+
+17. **CodeView for micros (asked by intxt, 11-24 night):** intxt's review micro renders "Show changes" with
+    CodeView (their commit, carried above our tip). Our part, in this order: (1) rows on a first render or under
+    SSR before any measurement pass, so headless tests and a stopped-clock fixture see file rows; (2) a ScrubStrip
+    input with owned labels (the showcase leaks `&'static str` file ids) and an optional or measured viewport;
+    (3) `CodeViewFile::from_patch` over bytes that reports non-UTF-8 itself.
+
+Questions still open for the operator:
+- None from before 11-25: all seven were answered on 11-24 (see standing decisions). New ones live in ADR 054/055
+  and docs/scratch/waker-driven-render.md.
+
+## Standing decisions (summary; dates are when the operator ruled)
+
+- Clay: collections are plain maps, blind writes win, tombstones replicate as rows (11-03); no prefix grants,
+  write authority becomes a query later (11-04); Context shutdown is RAII (11-04); no dynamic dispatch unless
+  needed (11-06).
+- Micros: most are wasm, built-ins only for native resources (11-04, 11-06); web components are the presentation
+  protocol, and we embrace them fully (11-06, 11-10, 11-19); open `data-*` (11-10); micros reach the node over
+  WASI HTTP and say "datum" (11-12); TypeScript default with Rust first class, JS in wasm, no V8 spike (11-17);
+  partial replication stays (11-18); `claytxt` is the WIT namespace (11-19).
+- Styling: `--ct` tokens, stable part names, layers (host kit, micro, user), no inline styles, cross-framework
+  (11-17, 11-18); CSS prefix `ct` (11-17).
+- Names: the app is daytxt, the environment claytxt, the node "day node"; Dayframe is free (11-11, 11-18).
+  ArcIndex became ScrubStrip; D57 endpoints are method, callback and view (11-18).
+- Apps: desktop, Android and web (localhost node); desktop first and works-on-desktop means works-on-mobile
+  (11-18); Android renders in the system WebView (11-18); the desktop holds a node shared with the CLI (11-18).
+- Pierre: honest line-by-line port with a differential oracle (11-05); CodeView is the default PR view, in the
+  page's scroller (11-17); a generic virtualizer waits for a need (11-12).
+- Process: one linear stack of small draft PRs, mechanical splits fine, only the tip green, the operator merges
+  with their own tooling (11-17, 11-18, 11-23); push everything to origin, WIP included (11-23); never block on
+  Blitz (11-10, 11-17); never file on third-party repos (11-19); clippy only right before pushing, full suites on
+  CI (11-19); mbx keeps 10 GiB free and uses the rest (11-18).
+
+- 11-24/25 (operator): pierre budget exemptions OK; close superseded PRs we own; clay_mdk may take any
+  dev-dependency; sysadmin e2e is not this lane's; CI cache bucket deferred; formatting is not a concern; mltools out.
+  ADR 052/053 signed: micro wasm runs in the host, never on the node; the micros nodule manages installs, grants and
+  minting; actors are `micros/<cartridge>/<micro>`; the micros component is embedded so the app starts offline.
+  Cartridge micros: replacement by name is the cross-cartridge question; settings are exposed (permissions are
+  identical across a cartridge's nodules and micros); a micro failing to load never breaks boot.
+- Web components (11-24): the sandbox is wasm plus the host-checked wire, not shadow DOM; scoped registries;
+  host-generated tag names per binding, requested by manifest-local binding name (no NSID); a sanitized
+  `setHTML`-like op (11-25); built-in micros isomorphic with wasm ones.
+- NSIDs (ADR 050 §2, nodules' record): an NSID names a Lexicon, only for what another cartridge could provide; no
+  custom primary types; presentations named by WIT interface. Clay half done in layer 77.
+- Clay docs (ADR 054, 11-24/25): micros mount queries over node docs as collections; feeds per authority, the node
+  is the only filter, no host grants; values cached by version; hydration is the budget; membership pages plus a
+  per-micro value stream; one predicate evaluator with a conformance table; no drawer interest, known drawers
+  stream their meta group (nodules node-95).
+- Styling (11-25): N stylesheets in an ordered stack (shipped, installed, the user's own), each its own layer, all
+  above a micro's own sheet; no "identity" layer. Colour system (ADR 055): palette ramps, roles derived, scheme and
+  contrast settings via `color-scheme`/`light-dark()`; implementation later.
+- Process (11-25): no back-compat, shims or migrations for anything not on main; all non-GUI work (builds, clippy,
+  nextest, xtask) on the motherships (mothership, mothership-alpha), the laptop for GUI only.
+
+## Design debt on record
+
+- **Guest view wakes are opt-in** (11-19): a cross-executor delivery needs a manual `notify_views()`; the
+  direction is a render request in the waker. Details below.
+- **Web components: embrace fully, soon** (11-19). Details below.
+- **A view's stylesheet signal is written during render** (`use_mount_stylesheet`, layer 07): revisit with the
+  custom-element mounts.
+
+# History
+
+## The #79 design-settling ledger (2026-11-03..06)
 
 Status: Living ledger. Decisions are marked as decided; the in/out list is a proposal awaiting the operator.
 Owner: Claude (manager) with Sonnet subagents; operator reviews.
@@ -438,7 +821,7 @@ Reverts of `e1044a06`/`9e87066b` wait for these results and operator go-ahead.
 
 ## C5c: persisted enablement (2026-11-04)
 
-- Desired state is a document: `dayframe.installs` (branch `main`), tag `clay.micro.install`,
+- Desired state is a document: `dayframe.installs` (branch `main`), tag `clay/micro-install`,
   key_id = micro id, value `{ "enabled": bool, "package_version": u32 }`. Shape follows
   big_nodule's `NoduleInstall`; `package_version` is recorded, nothing gates on it yet.
 - `InstalledMicro.enabled_on_admission` (false in `new`): launchers set it true for the native
@@ -691,3 +1074,37 @@ Gap detail.
   - Lint job died without logs (cache throttling); rerun.
 - To do after restart: run `cargo x guardrails check-matrix --package <p> --target <t>` for clay_mdk, micro_* manifests, micro_counter, micro_layout on native / wasm32-unknown-unknown / wasm32-wasip3; then the full check; push; watch CI.
 - Dev-script agent (D1, `x/dayframe.ts`) may still have uncommitted work; check `git status`.
+
+## Guest view wakes are opt-in: design debt (2026-11-19, operator: "put it in the ledger")
+
+- **Symptom.** A view reading a `call_bytes` body never completed, at any size (intxt #213, pin
+  `clay_node` `e2e::egress::a_view_reads_a_multi_chunk_byte_body_in_order`). Fixed on `fix/view-call-bytes-hang`
+  (`34ada7f0`, clay_mdk/context.rs; `85427e66` is droppable INSTR).
+- **Mechanism.** A guest has two schedulers. A view's Dioxus `use_resource` task is polled only inside
+  `render_immediate`, which the host drives through the sync exports. Network work runs on the guest executor
+  (component-model tasks). A delivery from the executor wakes the Dioxus task, but a Dioxus wake schedules nothing:
+  no render follows unless the delivering code calls `views.notify_views()` itself. Unary `call` does that once at the
+  end, which suffices. `call_bytes` copied it, notifying once after the head, so every later chunk and the
+  end-of-stream woke a task nobody polled. The fix notifies after the head, after every chunk and at end-of-stream.
+- **Why it's design debt.** Liveness depends on every cross-executor delivery path remembering a manual
+  `notify_views()` per delivery; a forgotten one is a silent hang. `Cx::blobs()` and `fetch` will hit it next.
+- **Direction (open).** Put the render request in the waker: a wake of a view task asks the host for a render pass,
+  as Dioxus's own runtime does via `wait_for_work`, and `notify_views()` goes away. Open: whether the host↔guest
+  wire can carry a "render requested" signal today (the guest is driven by sync exports). Coordinate with intxt,
+  who builds on the guest view API. Candidate for the design session or a small draft PR.
+
+## Web components: embrace fully, soon (2026-11-19, operator)
+
+- **Decision.** We end up fully on web components (custom elements, shadow DOM, `part`/`::part`, slots), with our own
+  enhancements on top, "sooner than later". The micro embed contract stops being merely web-component-*isomorphic*.
+- **Today.** Wasm guest mounts are `div[data-dioxus-shadow]`: the Dioxus fork attaches a shadow root and adopts the
+  layered sheet (`@layer host` kit → micro sheet → `@layer user` theme). Built-in (natively linked) micros render into
+  the host document with `document::Style` (CSP failure in the web e2e; no isolation). No custom elements anywhere;
+  kit components are light DOM inside a root.
+- **Step 1 (in flight, lane S, branch `fix/builtin-micros-shadow-mount` → feat/daytxt):** built-ins through the same
+  shadow mount; the wrapper's inline `display: contents` becomes a host-layer rule.
+- **Next (design session):** mounts as registered `<ct-…>` custom elements (attributes/properties as the props
+  contract, lifecycle, slots for nested surfaces) so Solid/React/plain HTML can host micros; `data-part` → real `part`
+  attributes, and how `::part` + custom properties relate to our injected `@layer user` theming (keep it as the
+  enhancement, or narrow it); kit components as web components or light DOM inside roots. Blitz has neither shadow
+  roots nor custom elements: it stays a fallback and never shapes the contract.

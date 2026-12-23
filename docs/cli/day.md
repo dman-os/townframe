@@ -33,6 +33,24 @@ This document contains the help content for the `day` command-line program.
 * [`day grants decline`↴](#day-grants-decline)
 * [`day grants list`↴](#day-grants-list)
 * [`day grants revoke`↴](#day-grants-revoke)
+* [`day intxt`↴](#day-intxt)
+* [`day intxt install`↴](#day-intxt-install)
+* [`day intxt new`↴](#day-intxt-new)
+* [`day intxt ls`↴](#day-intxt-ls)
+* [`day intxt show`↴](#day-intxt-show)
+* [`day intxt associate`↴](#day-intxt-associate)
+* [`day intxt unfollow`↴](#day-intxt-unfollow)
+* [`day intxt capture`↴](#day-intxt-capture)
+* [`day intxt capture enable`↴](#day-intxt-capture-enable)
+* [`day intxt capture disable`↴](#day-intxt-capture-disable)
+* [`day intxt capture status`↴](#day-intxt-capture-status)
+* [`day intxt capture recent`↴](#day-intxt-capture-recent)
+* [`day intxt capture git-commit`↴](#day-intxt-capture-git-commit)
+* [`day intxt capture git-rewrite`↴](#day-intxt-capture-git-rewrite)
+* [`day intxt record`↴](#day-intxt-record)
+* [`day intxt record acp`↴](#day-intxt-record-acp)
+* [`day intxt record pause`↴](#day-intxt-record-pause)
+* [`day intxt record resume`↴](#day-intxt-record-resume)
 * [`day dump`↴](#day-dump)
 * [`day dump node`↴](#day-dump-node)
 * [`day dump drawer`↴](#day-dump-drawer)
@@ -64,6 +82,7 @@ terminal unless NO_COLOR is set.
 * `drawers` — The drawers this node holds a realm in
 * `invite` — Issue, preview and manage drawer invites and bids
 * `grants` — What cartridges may reach, and the requests they make for more
+* `intxt` — Make intxts on this node and find them again
 * `dump` — Raw debug view of what the node holds, as JSON
 * `exec` — Execute an operation through the node's dispatch router and print the JSON answer
 * `completions` — Generate shell completions
@@ -496,6 +515,264 @@ Takes effect on the cartridge's next action.
 
 * `<CARTRIDGE>` — The cartridge, as `<did>/<name>`
 * `<GRANT>` — The answer to take back, as `day grants list` prints it: `drawer:<id>`, `cartridge:<id>`, `net:<host[:port]>`, `method:<nsid>` or `authority:<prefix>`
+
+
+
+## `day intxt`
+
+Make intxts on this node and find them again
+
+**Usage:** `day intxt <COMMAND>`
+
+###### **Subcommands:**
+
+* `install` — Install intxt's records on this node and enable them
+* `new` — Create an intxt
+* `ls` — List the intxts this node holds
+* `show` — Show an intxt's title, description and entries
+* `associate` — Associate a recorded Git range with an intxt
+* `unfollow` — Stop future updates to one association without withdrawing previously shared revisions
+* `capture` — Enable capture, list private activity, or record Git observations
+* `record` — Record an agent session, or pause and resume recording
+
+
+
+## `day intxt install`
+
+Install intxt's records on this node and enable them
+
+The node refuses to store a record whose schema no enabled cartridge brings. This publishes intxt's records as a cartridge under the node's own publisher, installs it and enables it. Running it again changes nothing.
+
+**Usage:** `day intxt install`
+
+
+
+## `day intxt new`
+
+Create an intxt
+
+Makes a drawer for the intxt and, in it, the index that holds its title, description and the order of its entries. Prints the new intxt's id.
+
+The command makes one attempt. If the node's answer is lost on the way, it says so and stops: running it again would make a second drawer, because the node cannot yet tell a repeat from a new request. `day intxt ls` shows whether the intxt was made.
+
+**Usage:** `day intxt new [OPTIONS] <TITLE>`
+
+Example:
+  day intxt new "Datum refs move to dtxt"
+
+###### **Arguments:**
+
+* `<TITLE>` — The intxt's title
+
+###### **Options:**
+
+* `--description <DESCRIPTION>` — The intxt's description, in Markdown
+
+
+
+## `day intxt ls`
+
+List the intxts this node holds
+
+One intxt per line: its id and its title. A drawer whose index is marked as an intxt's but cannot be read (a record is missing, or two documents claim to be the index) is listed with the reason in place of the title. Drawers that are not intxts are not listed.
+
+**Usage:** `day intxt ls [OPTIONS]`
+
+###### **Options:**
+
+* `--json` — Print JSON instead of text
+
+
+
+## `day intxt show`
+
+Show an intxt's title, description and entries
+
+**Usage:** `day intxt show <INTXT>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix of it that names one intxt
+
+
+
+## `day intxt associate`
+
+Associate a recorded Git range with an intxt
+
+Shares only the Git object IDs, the repository label and the optional result you give it. Fixed unless `--follow` is given. Readers need independent access to the Git objects.
+
+**Usage:** `day intxt associate [OPTIONS] --repo <REPO> <INTXT> <SELECTOR>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix that names one intxt
+* `<SELECTOR>` — The exact worktree-id:sequence from `day intxt capture recent`
+
+###### **Options:**
+
+* `--repo <REPO>` — A repository label you intend to share; no remote URL is inferred
+* `--base <BASE>` — Full ancestor commit ID; defaults to the parent of a normal one-parent commit
+* `--result <RESULT>` — Your result text about this exact revision, also shared
+* `--follow <REF>` — Share all future direct commits on this full refs/heads/<name> in the selected worktree
+
+
+
+## `day intxt unfollow`
+
+Stop future updates to one association without withdrawing previously shared revisions
+
+**Usage:** `day intxt unfollow <INTXT> <ENTRY>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix that names one intxt
+* `<ENTRY>` — The exact entry reference printed by `associate`
+
+
+
+## `day intxt capture`
+
+Enable capture, list private activity, or record Git observations
+
+Nothing is written into a clone until `capture enable` is run for one of its worktrees. `recent` reads across recorded worktrees; the consent commands act on the current worktree.
+
+**Usage:** `day intxt capture [OPTIONS] <COMMAND>`
+
+###### **Subcommands:**
+
+* `enable` — Enable capture in this worktree
+* `disable` — Disable capture in this worktree
+* `status` — Say whether capture is enabled here and what it holds
+* `recent` — List recent private capture on this node, without observing the current checkout
+* `git-commit` — Record an observation after a Git commit (called by the managed post-commit hook)
+* `git-rewrite` — Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
+
+###### **Options:**
+
+* `-v`, `--verbose` — Say more on stderr
+
+
+
+## `day intxt capture enable`
+
+Enable capture in this worktree
+
+The command that writes into a clone for the first time: it gives the worktree its ids, takes a baseline and installs capture's `post-commit` and `post-rewrite` hooks. Enabling again does not move the cursor. A hook that is not capture's is left alone.
+
+**Usage:** `day intxt capture enable`
+
+
+
+## `day intxt capture disable`
+
+Disable capture in this worktree
+
+Removes the marker and, for the last enabled worktree of a clone, capture's hooks. Recorded work stays. Enabling again starts from a new local baseline.
+
+**Usage:** `day intxt capture disable`
+
+
+
+## `day intxt capture status`
+
+Say whether capture is enabled here and what it holds
+
+**Usage:** `day intxt capture status`
+
+
+
+## `day intxt capture recent`
+
+List recent private capture on this node, without observing the current checkout
+
+**Usage:** `day intxt capture recent [OPTIONS]`
+
+###### **Options:**
+
+* `--limit <LIMIT>` — Maximum operation rows and maximum session headers (sessions are not ordered by time)
+
+  Default value: `20`
+* `--json` — Print an array of typed summaries for scripts and agents
+
+
+
+## `day intxt capture git-commit`
+
+Record an observation after a Git commit (called by the managed post-commit hook)
+
+**Usage:** `day intxt capture git-commit`
+
+
+
+## `day intxt capture git-rewrite`
+
+Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
+
+The command of the `post-rewrite` hook capture installs; git runs it with `amend` or `rebase`. A failure is one line on stderr and status 1; git ignores it, since `post-rewrite` cannot block. A worktree that is not enabled records nothing and succeeds.
+
+**Usage:** `day intxt capture git-rewrite <KIND>`
+
+Example (what the hook runs):
+  day intxt capture git-rewrite amend
+
+###### **Arguments:**
+
+* `<KIND>` — What was rewritten, git's argument to the hook
+
+  Possible values: `amend`, `rebase`
+
+
+
+
+## `day intxt record`
+
+Record an agent session, or pause and resume recording
+
+**Usage:** `day intxt record <COMMAND>`
+
+###### **Subcommands:**
+
+* `acp` — Record an ACP agent session through a transparent stdio proxy
+* `pause` — Pause recording: every capture invocation and ACP proxy runs unrecorded
+* `resume` — Resume recording
+
+
+
+## `day intxt record acp`
+
+Record an ACP agent session through a transparent stdio proxy
+
+Launch this in place of the agent: it spawns the agent after `--`, forwards stdin and stdout byte for byte, and records what passes. The session is never affected by recording: a recording failure is one line on stderr and the session goes on unrecorded. Only worktrees enabled with `day intxt capture enable` are observed.
+
+**Usage:** `day intxt record acp [OPTIONS] <AGENT>...`
+
+Example:
+  day intxt record acp -- agy acp
+
+###### **Arguments:**
+
+* `<AGENT>` — The agent command and its arguments
+
+###### **Options:**
+
+* `--thinking` — Record `agent_thought_chunk`s as `agentThought` messages (off by default)
+
+
+
+## `day intxt record pause`
+
+Pause recording: every capture invocation and ACP proxy runs unrecorded
+
+**Usage:** `day intxt record pause`
+
+
+
+## `day intxt record resume`
+
+Resume recording
+
+**Usage:** `day intxt record resume`
 
 
 

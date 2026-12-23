@@ -753,7 +753,7 @@ async fn a_drawer_a_routine_creates_is_granted_to_the_cartridge() {
     let create = |node: &Node| {
         let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: actor.capability,
-            missing_authority: executor.missing_authority(),
+            missing_authority: Some(executor.missing_authority()),
         };
         let handles = executor.routine_capabilities()[SETUP].clone();
         let mut headers = http::HeaderMap::new();
@@ -1245,7 +1245,7 @@ mod grant_requests {
         ) -> (http::StatusCode, serde_json::Value) {
             let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
-                missing_authority: executor.missing_authority(),
+                missing_authority: Some(executor.missing_authority()),
             };
             let mut headers = http::HeaderMap::new();
             headers.insert(
@@ -1889,7 +1889,7 @@ mod grant_requests {
         ) -> Result<(), (http::StatusCode, serde_json::Value)> {
             let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
-                missing_authority: executor.missing_authority(),
+                missing_authority: Some(executor.missing_authority()),
             };
             let mut headers = http::HeaderMap::new();
             headers.insert(
@@ -2078,7 +2078,7 @@ mod grant_requests {
 
         let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: node.actor_at(&id(ALPHA)).await.capability,
-            missing_authority: executor.missing_authority(),
+            missing_authority: Some(executor.missing_authority()),
         };
         let (status, body) = big_nodule_exec::egress::authorize_net(
             Some(&caller),

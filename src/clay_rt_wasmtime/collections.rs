@@ -162,6 +162,7 @@ fn write_failure(failure: WriteFailure) -> registration_wit::MutationError {
         WriteFailure::KeyTooLarge => registration_wit::MutationError::KeyTooLarge,
         WriteFailure::ValueTooLarge => registration_wit::MutationError::ValueTooLarge,
         WriteFailure::RowLimit => registration_wit::MutationError::RowLimit,
+        WriteFailure::InvalidValue => registration_wit::MutationError::InvalidValue,
         WriteFailure::InvalidAttachment => registration_wit::MutationError::InvalidAttachment,
         WriteFailure::CapabilityLimit => registration_wit::MutationError::CapabilityLimit,
     }
@@ -322,6 +323,9 @@ fn value_from_wire(
 
 fn capability_error(failure: CapabilityFailure) -> cap_wit::CapabilityError {
     match failure {
+        CapabilityFailure::InvalidProps(reason) => {
+            cap_wit::CapabilityError::InvalidProps(reason.into())
+        }
         CapabilityFailure::ContractMismatch => cap_wit::CapabilityError::ContractMismatch,
         CapabilityFailure::Revoked => cap_wit::CapabilityError::Revoked,
         CapabilityFailure::LimitExceeded => cap_wit::CapabilityError::LimitExceeded,
@@ -363,8 +367,12 @@ impl cap_wit::Host for WasmStoreState {
     fn publish_presentation(
         &mut self,
         name: String,
+        props_schema: Option<String>,
     ) -> wasmtime::Result<Result<Resource<PublishedCapability>, cap_wit::CapabilityError>> {
-        match self.capabilities.publish_presentation(&name) {
+        match self
+            .capabilities
+            .publish_presentation(&name, props_schema.as_deref())
+        {
             Ok(lease) => Ok(Ok(self.table.push(lease)?)),
             Err(failure) => Ok(Err(capability_error(failure))),
         }
@@ -472,9 +480,17 @@ impl<T: 'static> cap_wit::HostCapabilityRefWithStore<T> for HasSelf<WasmStoreSta
     async fn redeem_presentation(
         accessor: &Accessor<T, Self>,
         reference: Resource<CapabilityRef>,
+        props: Option<cap_wit::PropInput>,
     ) -> wasmtime::Result<Result<Resource<PresentationComponent>, cap_wit::CapabilityError>> {
         let (reference, wake) = shared(accessor, &reference, CapabilityRef::share);
-        match awaited(wake, reference.redeem_presentation()).await {
+        let initial = match props
+            .map(|value| accessor.with(|mut access| access.get().prop_input(value)))
+            .transpose()
+        {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(capability_error(error))),
+        };
+        match awaited(wake, reference.redeem_presentation(initial)).await {
             Ok(component) => {
                 accessor.with(|mut access| Ok(Ok(access.get().table.push(component)?)))
             }
@@ -530,7 +546,64 @@ impl<T: 'static> cap_wit::HostPresentationComponentWithStore<T> for HasSelf<Wasm
     }
 }
 
+impl WasmStoreState {
+    fn prop_input(&self, value: cap_wit::PropInput) -> Result<CollectionValue, CapabilityFailure> {
+        if value.capabilities.len() > 16 {
+            return Err(CapabilityFailure::LimitExceeded);
+        }
+        let links = value
+            .capabilities
+            .iter()
+            .map(|handle| {
+                self.table
+                    .get(handle)
+                    .map_err(|_| CapabilityFailure::Revoked)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.capabilities.prop_input(value.body, &links)
+    }
+
+    pub(super) fn deliver_props(
+        &mut self,
+        snapshot: clay_surface::PropsSnapshot,
+    ) -> Result<cap_wit::EncodedValue, clay_surface::PresentationError> {
+        let value = snapshot.payload::<CollectionValue>();
+        let references = self
+            .capabilities
+            .mint_inputs(value)
+            .map_err(|_| clay_surface::PresentationError::InputUnavailable)?;
+        let mut capabilities = Vec::with_capacity(references.len());
+        for reference in references {
+            match self.table.push(reference) {
+                Ok(handle) => capabilities.push(handle),
+                Err(_) => {
+                    for handle in capabilities {
+                        self.table.delete(handle).expect("untransferred handle");
+                    }
+                    return Err(clay_surface::PresentationError::InputUnavailable);
+                }
+            }
+        }
+        Ok(cap_wit::EncodedValue {
+            body: value.body.clone(),
+            capabilities,
+        })
+    }
+}
+
 impl cap_wit::HostPresentationComponent for WasmStoreState {
+    fn set_props(
+        &mut self,
+        proxy: Resource<PresentationComponent>,
+        props: cap_wit::PropInput,
+    ) -> wasmtime::Result<Result<(), cap_wit::CapabilityError>> {
+        let component = self.table.get(&proxy)?;
+        Ok(self
+            .prop_input(props)
+            .and_then(|value| component.set_props(value))
+            .map_err(capability_error))
+    }
+
     fn component(
         &mut self,
         proxy: Resource<PresentationComponent>,

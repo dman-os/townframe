@@ -88,6 +88,17 @@ if (!serveOnly) {
       site.join(guest).toString(),
     );
   }
+  // The optional forge proof runs the production cartridge, even against the Playwright fixture.
+  if (Deno.env.get("BIG_NDK_TS_RUNTIME")) {
+    const forge = root.join("src/forges_nodule");
+    await $`node tools/build.ts`.cwd(forge);
+    for (const asset of ["forges_nodule.wasm", "forges.json"]) {
+      await Deno.copyFile(
+        forge.join("dist", asset).toString(),
+        site.join(asset).toString(),
+      );
+    }
+  }
   // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
   // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
   // module's `boot` and reports each step.
@@ -142,7 +153,13 @@ try {
   ]);
   const node = await boot(ephemeral, coreComponent, relayUrl);
   post({ step: ephemeral ? "the node booted (ephemeral)" : "the node booted" });
-  if (params.has("peer")) {
+  if (params.has("guest")) {
+    const { port, guestPort } = await next();
+    node.serve_port(port);
+    node.serve_guest_port(guestPort);
+    post({ step: "the node serves the operator and guest ports", ready: true });
+    await next();
+  } else if (params.has("peer")) {
     const { port } = await next();
     node.serve_port(port);
     post({ step: "the node serves the page's port", ready: true });
@@ -214,12 +231,13 @@ try {
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init, { open_page_client, page_scenario } from "./big_node_web.js";
+      import init, { forges_scenario, guest_port_scenario, open_page_client, page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
       const params = new URLSearchParams(location.search);
       const hasPort = params.has("port");
       const isPeer = params.has("peer");
+      const isGuest = params.has("guest");
       const netHost = ${JSON.stringify(netHost)};
       const netPort = ${tlsPort};
       const step = (text) => {
@@ -229,16 +247,21 @@ try {
       };
       const fail = (reason) => { status.textContent = "failed: " + reason; };
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
-      const channel = hasPort || isPeer ? new MessageChannel() : null;
-      const testGuestPromise = hasPort
-        ? fetch("./test_nodule_guest.wasm").then(async (response) => {
-            if (!response.ok) {
-              throw new Error("test_nodule_guest.wasm: " + response.status);
-            }
-            return new Uint8Array(await response.arrayBuffer());
-          })
-        : null;
-      if (channel) worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      const channel = hasPort || isPeer || isGuest ? new MessageChannel() : null;
+      const guestChannel = isGuest ? new MessageChannel() : null;
+      const asset = async (name) => {
+        const response = await fetch(name);
+        if (!response.ok) throw new Error(name + ": " + response.status);
+        return new Uint8Array(await response.arrayBuffer());
+      };
+      if (channel && guestChannel) {
+        worker.postMessage(
+          { port: channel.port2, guestPort: guestChannel.port2 },
+          [channel.port2, guestChannel.port2],
+        );
+      } else if (channel) {
+        worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      }
       let nextId = 1;
       const pending = new Map();
       const askWorker = (request) =>
@@ -263,7 +286,17 @@ try {
         }
         if (message.step) {
           step(message.step);
-          if (isPeer && message.ready) {
+          if (isGuest && message.ready) {
+            try {
+              await init();
+              window.lastGuestEgress = JSON.parse(
+                await guest_port_scenario(channel.port1, guestChannel.port1),
+              );
+              worker.postMessage({ stop: true });
+            } catch (error) {
+              fail(String(error?.message ?? error));
+            }
+          } else if (isPeer && message.ready) {
             try {
               await init();
               const client = open_page_client(channel.port1);
@@ -272,15 +305,20 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
-                issueInvite: (drawer) => client.issue_invite(JSON.stringify({
-                  drawer,
-                  grantRole: "memberEdit",
-                  notice: { tier: "titled", title: "Field Notes" },
-                  baseUrl: location.origin + location.pathname + location.search,
-                })),
-                openInvite: () => client.open_invite(location.hash),
-                submitBid: async (name) => {
-                  await client.submit_bid(location.hash, name);
+                issueInvite: async (drawer, title) =>
+                  JSON.parse(await client.issue_invite(JSON.stringify({
+                    drawer,
+                    grantRole: "memberEdit",
+                    notice: { tier: "titled", title },
+                    baseUrl: location.origin + location.pathname + location.search,
+                  }))),
+                openInvite: async (link = location.hash) => JSON.parse(await client.open_invite(link)),
+                submitInviteBid: async (link, displayName) =>
+                  JSON.parse(await client.submit_invite_bid(link, displayName)),
+                // Bids on the invite this page was opened with, then drops the transferable link
+                // from the address bar.
+                submitBid: async (displayName) => {
+                  await client.submit_invite_bid(location.hash, displayName);
                   history.replaceState(null, "", location.pathname + location.search);
                 },
                 listInvites: async (drawer) => JSON.parse(await client.list_invites(JSON.stringify(drawer))),
@@ -316,12 +354,19 @@ try {
             }
           } else if (hasPort && message.step === "the node serves the page's port") {
             try {
-              const [, testGuest] = await Promise.all([init(), testGuestPromise]);
-              for (
-                const text of JSON.parse(
+              if (params.has("forges") && params.has("ephemeral")) {
+                const [, wasm, recipe] = await Promise.all([
+                  init(), asset("./forges_nodule.wasm"), asset("./forges.json"),
+                ]);
+                window.forgeProof = JSON.parse(
+                  await forges_scenario(channel.port1, wasm, recipe, params.has("push")),
+                );
+              } else {
+                const [, testGuest] = await Promise.all([init(), asset("./test_nodule_guest.wasm")]);
+                for (const text of JSON.parse(
                   await page_scenario(channel.port1, testGuest, netHost, netPort),
-                )
-              ) step(text);
+                )) step(text);
+              }
               worker.postMessage({ stop: true });
             } catch (error) {
               fail(String(error?.message ?? error));

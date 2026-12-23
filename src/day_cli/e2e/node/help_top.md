@@ -13,6 +13,7 @@ Commands:
   drawers      The drawers this node holds a realm in [alias: drawer]
   invite       Issue, preview and manage drawer invites and bids
   grants       What cartridges may reach, and the requests they make for more [alias: grant]
+  intxt        Make intxts on this node and find them again
   dump         Raw debug view of what the node holds, as JSON
   exec         Execute an operation through the node's dispatch router and print the JSON answer [alias: x]
   completions  Generate shell completions

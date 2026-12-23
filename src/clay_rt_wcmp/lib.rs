@@ -23,17 +23,30 @@ use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::capabilities::PublishedCapability;
 use clay_guest_session::collections::CollectionLimits;
 use clay_guest_session::collections::CollectionSession;
+use clay_guest_session::egress::DISPATCH_AUTHORITY;
+use clay_guest_session::egress::DispatchEgress;
+use clay_guest_session::egress::EgressBody;
 use clay_guest_session::presentation::map_mutations;
 use clay_host::ComponentRef;
 use clay_host::Host;
 use clay_host::Instance;
 use clay_surface::AttributeValue;
+use clay_surface::ElementAction;
+use clay_surface::ElementCommand;
+use clay_surface::ElementRead;
 use clay_surface::Event;
 use clay_surface::EventResponse;
 use clay_surface::Mutation;
 use clay_surface::PresentationError;
+use clay_surface::ScrollAlign;
+use clay_surface::ScrollBehavior;
+use clay_surface::ScrollIntoView;
+use clay_surface::ScrollOffsets;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
+use http_body_util::BodyExt;
+use http_body_util::Full;
+use http_body_util::Limited;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -95,7 +108,7 @@ use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 pub use bindings::townframe::dayframe::presentation as wit_presentation;
 
-pub struct WcmpComponentRef(ComponentRef);
+pub struct WcmpComponentRef(clay_surface::MountTarget<ComponentRef>);
 
 pub use clay_guest_session::Placement as WcmpPlacement;
 pub use clay_guest_session::Surface as WcmpSurface;
@@ -106,12 +119,74 @@ pub struct WcmpStoreState {
     pub collections: CollectionSession,
     pub capabilities: clay_guest_session::capabilities::CapabilitySession,
     collection_limits: CollectionLimits,
-    collection_wake: Option<Arc<IncarnationWake>>,
+    /// The incarnation's wake, for host imports that suspend on something outside the store (a
+    /// collection read, an egress answer). The store polls them with a no-op waker, so each
+    /// drives its future through this (see [`IncarnationWake::drive`]). `None` only for a
+    /// detached state, which has no driver to wake.
+    wake: Option<Arc<IncarnationWake>>,
     /// Where this incarnation's call publications queue their requests (see [`GuestCall`]).
     calls: mpsc::UnboundedSender<GuestCall>,
     /// How many call handlers are in the store, including those whose caller gave up.
     calls_in_flight: InFlightCalls,
     pub presentation: clay_guest_session::PresentationHost,
+    http: wasi::http::HttpState,
+}
+
+/// Cap on an outgoing or incoming HTTP body buffered by [`wcmp_wasi::http`]: matches the 4 MiB
+/// message limit of `big_nodule_exec::egress::MAX_MESSAGE_OCTETS`.
+const MAX_HTTP_BODY_OCTETS: usize = 4 * 1024 * 1024;
+
+/// One incarnation's `wasi:http/client` policy (Clay on the node §3): only requests addressed
+/// to [`DISPATCH_AUTHORITY`] are admitted, any guest-supplied `authorization` header is
+/// stripped before [`DispatchEgress`] sees the request so the guest can never substitute a
+/// credential, and every other authority (or an incarnation given no egress) is refused as
+/// `Denied`.
+#[derive(Default)]
+struct GuestEgress {
+    egress: Option<Arc<dyn DispatchEgress>>,
+    /// The egress answers from outside the store (a node across a message port, a socket), and
+    /// the store polls the send with a no-op waker: without this the answer's wake reaches
+    /// nobody and the guest's request is never resumed.
+    wake: Option<Arc<IncarnationWake>>,
+}
+
+impl wasi::http::Egress for GuestEgress {
+    fn send(&self, request: http::Request<bytes::Bytes>) -> wasi::http::EgressFuture {
+        let admitted = request
+            .uri()
+            .authority()
+            .is_some_and(|authority| authority.as_str() == DISPATCH_AUTHORITY);
+        let Some(egress) = self.egress.as_ref().filter(|_| admitted).map(Arc::clone) else {
+            return Box::pin(async { Err(wasi::http::SendError::Denied) });
+        };
+        let (mut parts, body) = request.into_parts();
+        parts.headers.remove(http::header::AUTHORIZATION);
+        let body: EgressBody = Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let request = http::Request::from_parts(parts, body);
+        let wake = self.wake.clone();
+        Box::pin(async move {
+            let answered = async {
+                let (parts, body) = egress.send(request).await.into_parts();
+                let collected = Limited::new(body, MAX_HTTP_BODY_OCTETS)
+                    .collect()
+                    .await
+                    .map_err(|error| wasi::http::SendError::Internal(error.to_string()))?;
+                Ok(http::Response::from_parts(parts, collected.to_bytes()))
+            };
+            match wake {
+                Some(wake) => wake.drive(answered).await,
+                None => answered.await,
+            }
+        })
+    }
+}
+
+impl wasi::http::HasHttp for WcmpStoreState {
+    fn http(&mut self) -> &mut wasi::http::HttpState {
+        &mut self.http
+    }
 }
 
 #[cfg(feature = "test-utils")]
@@ -137,7 +212,7 @@ impl WcmpStoreState {
             .iter()
             .map(|&reference| {
                 self.table
-                    .push(WcmpComponentRef(reference))
+                    .push(WcmpComponentRef(reference.into()))
                     .expect("bounded component resource table")
             })
             .collect())
@@ -171,13 +246,25 @@ impl WcmpStoreState {
                 collections,
                 capabilities,
                 collection_limits,
-                collection_wake: None,
+                wake: None,
                 calls,
                 calls_in_flight: InFlightCalls::default(),
                 presentation: clay_guest_session::PresentationHost::new(host, instance),
+                http: wasi::http::HttpState::new(
+                    Box::new(GuestEgress::default()),
+                    MAX_HTTP_BODY_OCTETS,
+                ),
             },
             incoming,
         ))
+    }
+
+    pub(crate) fn set_egress(&mut self, egress: Option<Arc<dyn DispatchEgress>>) {
+        let wake = self.wake.clone();
+        self.http = wasi::http::HttpState::new(
+            Box::new(GuestEgress { egress, wake }),
+            MAX_HTTP_BODY_OCTETS,
+        );
     }
 }
 
@@ -198,15 +285,23 @@ impl WcmpStoreState {
 /// would sit unpolled until an unrelated wake: a collection feed's long poll expiring (30 s) is
 /// the only one a layout has.
 pub fn first_poll<F: Future>(call: F, waker: &Waker, export: impl std::fmt::Display) -> F::Output {
-    let entered = match std::pin::pin!(call).poll(&mut Context::from_waker(waker)) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!(
-            "guest export {export} suspended on its first poll; a synchronous export must \
-             decide before it returns"
-        ),
+    try_first_poll(call, waker).unwrap_or_else(|()| panic!("guest export {export} suspended on its first poll; a synchronous export must decide before it returns"))
+}
+
+fn try_first_poll<F: Future>(call: F, waker: &Waker) -> Result<F::Output, ()> {
+    let Poll::Ready(entered) = std::pin::pin!(call).poll(&mut Context::from_waker(waker)) else {
+        return Err(());
     };
     waker.wake_by_ref();
-    entered
+    Ok(entered)
+}
+
+#[test]
+fn view_props_engine_suspension_is_fallible() {
+    assert_eq!(
+        try_first_poll(std::future::pending::<()>(), Waker::noop()),
+        Err(())
+    );
 }
 
 struct IncarnationWake {
@@ -308,14 +403,53 @@ pub fn convert_mutation(
             },
         )),
         Wire::SetText(text) => Mutation::SetText(text),
+        Wire::SetStyleSheet(sheet) => Mutation::SetStyleSheet(sheet),
         Wire::AddEventListener(name) => Mutation::AddEventListener(name),
         Wire::RemoveEventListener(name) => Mutation::RemoveEventListener(name),
         Wire::Remove => Mutation::Remove,
     }
 }
 
+pub fn convert_element_command(command: wit_presentation::ElementCommand) -> ElementCommand {
+    use wit_presentation::ElementAction as Wire;
+    let behavior = |behavior| match behavior {
+        wit_presentation::ScrollBehavior::Instant => ScrollBehavior::Instant,
+        wit_presentation::ScrollBehavior::Smooth => ScrollBehavior::Smooth,
+    };
+    let align = |align| match align {
+        wit_presentation::ScrollAlign::Start => ScrollAlign::Start,
+        wit_presentation::ScrollAlign::Center => ScrollAlign::Center,
+        wit_presentation::ScrollAlign::End => ScrollAlign::End,
+        wit_presentation::ScrollAlign::Nearest => ScrollAlign::Nearest,
+    };
+    ElementCommand {
+        request: command.request,
+        action: match command.action {
+            Wire::Scroll(to) => ElementAction::Scroll(ScrollOffsets {
+                left: to.left,
+                top: to.top,
+                behavior: behavior(to.behavior),
+            }),
+            Wire::ScrollIntoView(view) => ElementAction::ScrollIntoView(ScrollIntoView {
+                behavior: behavior(view.behavior),
+                vertical: align(view.vertical),
+                horizontal: align(view.horizontal),
+            }),
+            Wire::SetFocus(focus) => ElementAction::SetFocus(focus),
+            Wire::Read(what) => ElementAction::Read(match what {
+                wit_presentation::ElementRead::ClientRect => ElementRead::ClientRect,
+                wit_presentation::ElementRead::ScrollOffset => ElementRead::ScrollOffset,
+                wit_presentation::ElementRead::ScrollSize => ElementRead::ScrollSize,
+            }),
+        },
+    }
+}
+
 fn convert_error(error: PresentationError) -> wit_presentation::PresentationError {
     match error {
+        PresentationError::InputUnavailable => {
+            wit_presentation::PresentationError::Unsupported(error.to_string())
+        }
         PresentationError::Revoked => wit_presentation::PresentationError::Revoked,
         PresentationError::Unsupported(message) => {
             wit_presentation::PresentationError::Unsupported(message)
@@ -369,11 +503,26 @@ impl wit_presentation::HostSurface for WcmpStoreState {
             return Ok(Err(convert_error(error)));
         }
         let converted = map_mutations(edits, |reference| {
-            self.table.get(&reference).map(|component| component.0)
+            self.table
+                .get(&reference)
+                .map(|component| component.0.clone())
         })?;
         Ok(self
             .presentation
             .apply(&surface, &converted)
+            .map_err(convert_error))
+    }
+
+    fn element_command(
+        &mut self,
+        surface: Resource<WcmpSurface>,
+        element: u32,
+        command: wit_presentation::ElementCommand,
+    ) -> wcmp::Result<Result<(), wit_presentation::PresentationError>> {
+        let surface = self.table.get(&surface)?;
+        Ok(self
+            .presentation
+            .element_command(surface, element, convert_element_command(command))
             .map_err(convert_error))
     }
 
@@ -423,7 +572,8 @@ impl WcmpPackage {
             |state| state,
         )
         .map_err(|error| error.to_string())?;
-        wasi::define(&mut linker, "dayframe").map_err(|error| error.to_string())?;
+        wasi::define(&mut linker, "claytxt").map_err(|error| error.to_string())?;
+        wasi::http::define(&mut linker, &component).map_err(|error| error.to_string())?;
         Ok(Self {
             engine,
             component,
@@ -567,7 +717,7 @@ impl WcmpRuntime {
         )?;
         let wake = Arc::new(IncarnationWake::new());
         let waker = Waker::from(Arc::clone(&wake));
-        state.collection_wake = Some(Arc::clone(&wake));
+        state.wake = Some(Arc::clone(&wake));
         let mut store = Store::new(&package.engine, state).map_err(|error| {
             ActivationError::Initialization(format!("creating Wcmp store: {error}"))
         })?;
@@ -708,22 +858,61 @@ impl WcmpRuntime {
     pub fn mount(
         &self,
         publication: &str,
-        writer: Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<SurfaceSession, PresentationError> {
-        let surface = self.mount_guest_surface(publication, &writer)?;
+        let surface = self.mount_guest_surface(publication, &writer, initial)?;
         let dispatch = self.clone();
         let dispatch_writer = Arc::clone(&writer);
         let unmount = self.clone();
+        let drop_writer = Arc::clone(&writer);
+        let updates = self.clone();
         Ok(SurfaceSession::with_drop(
             move |event: Event| dispatch.dispatch(surface, &dispatch_writer, event),
-            move || unmount.unmount(surface, &writer),
-        ))
+            move || unmount.unmount(surface, &drop_writer),
+        )
+        .with_props(move |snapshot| updates.update_props(surface, &writer, snapshot)))
+    }
+
+    fn update_props(
+        &self,
+        surface: u32,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        snapshot: clay_surface::PropsSnapshot,
+    ) -> Result<(), PresentationError> {
+        let mut guard = self.incarnation.borrow_mut();
+        if !writer.is_live() || self.host.check(&self.instance).is_err() {
+            return Err(PresentationError::Revoked);
+        }
+        let active = guard.as_mut().ok_or(PresentationError::Revoked)?;
+        let props = active.store.data_mut().deliver_props(snapshot)?;
+
+        let outcome = try_first_poll(
+            active
+                .client
+                .townframe_dayframe_presentation_events()
+                .call_update_props(&mut active.store, Resource::new_borrow(surface), props),
+            &active.waker,
+        );
+        let reason = match outcome {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(_))) => "guest refused validated inputs".to_owned(),
+            Ok(Err(trap)) => format!("guest trapped during update-props: {trap}"),
+            Err(_) => "guest suspended during update-props".to_owned(),
+        };
+        guard.take();
+        drop(guard);
+        writer.withdraw();
+        self.host.record_fault(&self.instance, reason);
+        self.host.close_instance(&self.instance).unwrap();
+        Err(PresentationError::Revoked)
     }
 
     fn mount_guest_surface(
         &self,
         publication: &str,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        initial: Option<clay_surface::PropsSnapshot>,
     ) -> Result<u32, PresentationError> {
         let mut guard = self.incarnation.borrow_mut();
         if self.host.check(&self.instance).is_err() {
@@ -741,8 +930,23 @@ impl WcmpRuntime {
                 Arc::clone(&self.revoked),
             ))
             .map_err(|_| PresentationError::Revoked)?;
+        let props = match initial
+            .map(|value| active.store.data_mut().deliver_props(value))
+            .transpose()
+        {
+            Ok(props) => props,
+            Err(error) => {
+                active
+                    .store
+                    .data_mut()
+                    .table
+                    .delete(placement)
+                    .expect("untransferred placement");
+                return Err(error);
+            }
+        };
         let placement_rep = placement.rep();
-        let mounted = first_poll(
+        let mounted = try_first_poll(
             active
                 .client
                 .townframe_dayframe_presentation_events()
@@ -750,10 +954,15 @@ impl WcmpRuntime {
                     &mut active.store,
                     publication,
                     Resource::new_borrow(placement_rep),
+                    props,
                 ),
             &active.waker,
-            format_args!("presentation.mount of {:?}", self.instance),
-        );
+        )
+        .unwrap_or_else(|()| {
+            Err(wcmp::Error::Internal {
+                message: "guest suspended during mount".into(),
+            })
+        });
         let placement = active
             .store
             .data_mut()
@@ -807,7 +1016,7 @@ impl WcmpRuntime {
     fn dispatch(
         &self,
         surface: u32,
-        writer: &Arc<dyn SurfaceSink<ComponentRef>>,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
         event: Event,
     ) -> EventResponse {
         let mut guard = self.incarnation.borrow_mut();
@@ -852,7 +1061,11 @@ impl WcmpRuntime {
         }
     }
 
-    fn unmount(&self, surface: u32, writer: &Arc<dyn SurfaceSink<ComponentRef>>) {
+    fn unmount(
+        &self,
+        surface: u32,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+    ) {
         let mut guard = self.incarnation.borrow_mut();
         let trapped = match guard.as_mut() {
             Some(active) if self.host.check(&self.instance).is_ok() => {
@@ -889,7 +1102,11 @@ impl WcmpRuntime {
         }
     }
 
-    fn trapped(&self, writer: &Arc<dyn SurfaceSink<ComponentRef>>, cause: String) {
+    fn trapped(
+        &self,
+        writer: &Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>>,
+        cause: String,
+    ) {
         writer.withdraw();
         self.host.record_fault(&self.instance, cause);
         self.host.close_instance(&self.instance).unwrap();
@@ -935,7 +1152,7 @@ pub mod test_utils {
     pub fn resolve_component(
         table: &wcmp::ResourceTable,
         reference: &wcmp::Resource<crate::WcmpComponentRef>,
-    ) -> wcmp::Result<clay_host::ComponentRef> {
-        Ok(table.get(reference)?.0)
+    ) -> wcmp::Result<clay_surface::MountTarget<clay_host::ComponentRef>> {
+        Ok(table.get(reference)?.0.clone())
     }
 }

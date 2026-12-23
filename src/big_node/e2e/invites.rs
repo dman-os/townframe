@@ -185,14 +185,35 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
     )
     .await;
 
-    // Bob's node verifies `invite_commitment`, binds `G''`, reads Alice's existing note, and
-    // publishes a new note that syncs back to Alice.
+    // Each invitee's node verifies `invite_commitment`, binds `G''` and reads Alice's existing
+    // note. An initial snapshot and new-document discovery can both work even when the route for
+    // subsequent writes to an already-held document has been lost, so edits are checked both ways.
+    for member in [1, 2] {
+        cluster
+            .until(async |cluster| cluster.follows(member, &drawer).await)
+            .await;
+        cluster
+            .note_is(member, &initial_note, "main", "welcome to the drawer")
+            .await;
+    }
     cluster
-        .until(async |cluster| cluster.follows(1, &drawer).await)
+        .update_note(0, &initial_note, "main", "v2 by alice")
         .await;
+    for member in [1, 2] {
+        cluster
+            .note_is(member, &initial_note, "main", "v2 by alice")
+            .await;
+    }
     cluster
-        .note_is(1, &initial_note, "main", "welcome to the drawer")
+        .update_note(1, &initial_note, "main", "v3 by bob")
         .await;
+    for reader in [0, 2] {
+        cluster
+            .note_is(reader, &initial_note, "main", "v3 by bob")
+            .await;
+    }
+
+    // Bob also publishes a new note that syncs back to Alice.
     let bobs_reply = cluster
         .create_note(1, &drawer, "hello from bob via invite")
         .await;
@@ -200,14 +221,61 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
         .note_is(0, &bobs_reply, "main", "hello from bob via invite")
         .await;
 
-    // Carol was admitted through her own bid as well, so she follows the drawer and reads the
-    // note Alice wrote before either invitee existed.
+    // Bob restarts without an operator reconnect: the invite's own contacts are what bring the
+    // session back, and a note Alice writes while he is gone reaches him.
+    cluster.stop(1).await;
+    let while_gone = cluster
+        .create_note(0, &drawer, "written while bob was gone")
+        .await;
+    cluster.restart(1).await;
     cluster
-        .until(async |cluster| cluster.follows(2, &drawer).await)
+        .note_is(1, &while_gone, "main", "written while bob was gone")
+        .await;
+    // Carol still has the latest version across Bob's restart.
+    cluster.note_is(2, &initial_note, "main", "v3 by bob").await;
+
+    // Alice revokes the membership her invite granted Bob: his node sees the drawer lapse.
+    cluster.revoke(0, &drawer, bob_bid.offered_group).await;
+    cluster
+        .until(async |cluster| cluster.lapsed(1, &drawer).await)
+        .await;
+    // A silent drawer is not evidence of revocation. Carol must still be able to read Alice's
+    // next edit while Bob is online with his lapsed copy.
+    cluster
+        .update_note(0, &initial_note, "main", "v4 after revocation")
         .await;
     cluster
-        .note_is(2, &initial_note, "main", "welcome to the drawer")
+        .note_is(2, &initial_note, "main", "v4 after revocation")
         .await;
+    if let Some(local_copy) = cluster.read_note(1, &initial_note).await {
+        assert_eq!(local_copy.text("main").as_deref(), Some("v3 by bob"));
+    }
+
+    // After he dismisses the drawer and restarts, neither it nor a later note reaches him.
+    cluster.dismiss(1, &drawer).await;
+    cluster.stop(1).await;
+    cluster.restart(1).await;
+    let after_revocation = cluster
+        .create_note(0, &drawer, "written after bob's standing went")
+        .await;
+    // Carol receiving the note is the evidence that Alice is distributing it.
+    cluster
+        .note_is(
+            2,
+            &after_revocation,
+            "main",
+            "written after bob's standing went",
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+    assert!(
+        !cluster.follows(1, &drawer).await,
+        "the dismissed drawer came back"
+    );
+    assert!(
+        cluster.read_note(1, &after_revocation).await.is_none(),
+        "a note written after revocation reached bob"
+    );
 
     cluster.stop_all().await;
 }
@@ -312,6 +380,16 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
     // Neither an editor nor a Relay administers the drawer's members, so neither may list,
     // issue or decide: each refusal is the standing, before any link or bid is looked at.
     for refused in [2, 3] {
+        // The refusal is judged from the drawer's descriptor, and only Bob's was waited for above:
+        // a node it has not reached yet answers that it does not know the drawer.
+        cluster
+            .until(async |cluster| {
+                !matches!(
+                    try_call!(cluster.node(refused), list_request(&drawer)),
+                    Err(ClientError::Method(DrawersError::UnknownDrawer(_)))
+                )
+            })
+            .await;
         let error = try_call!(cluster.node(refused), list_request(&drawer))
             .expect_err("a non-manager is refused");
         assert!(

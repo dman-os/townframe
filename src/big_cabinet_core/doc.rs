@@ -434,6 +434,11 @@ pub struct DocScope {
     pub write: BTreeMap<DocId, DatumKinds>,
     pub create: BTreeSet<String>,
     pub drawers: BTreeMap<DocId, DrawerReach>,
+    /// UNSTABLE: reach every current and future drawer at its actual standing, up to Admin, with
+    /// every datum kind. Drawer roots remain read-only. This is a capability wildcard, not a
+    /// standing grant; the document access policy remains the authority on each drawer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer_steward: bool,
 }
 
 impl DocScope {

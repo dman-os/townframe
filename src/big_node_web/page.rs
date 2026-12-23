@@ -14,11 +14,13 @@ use std::collections::BTreeSet;
 use big_blobs_core::BlobInfo;
 use big_blobs_core::BlobsProtocol;
 use big_blobs_core::BlobsScope;
+use big_blobs_core::ImportFile;
 use big_blobs_core::MintBlobsCapability;
 use big_blobs_core::PutBlob;
 use big_blobs_core::ReadBlob;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
+use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Nsid;
@@ -41,10 +43,16 @@ use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListInvites;
+use big_cabinet_core::drawer::service::ListMembers;
+use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::PrepareAdmission;
+use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::reference::Location;
 use big_cartridges_core::Cartridge;
@@ -77,6 +85,9 @@ use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::SetCartridgeGrant;
 use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_pin;
+use big_dispatch_core::DispatchProtocol;
+use big_dispatch_core::DispatchScope;
+use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::Readiness;
 use big_node_core::GetNodeInfo;
 use big_node_core::NodeInfo;
@@ -151,6 +162,7 @@ struct PortClients {
     docs: Client<DocsProtocol>,
     drawers: Client<DrawersProtocol>,
     blobs: Client<BlobsProtocol>,
+    dispatch: Client<DispatchProtocol>,
     cartridges: Client<CartridgesProtocol>,
     nodules: Client<NodulesProtocol>,
 }
@@ -164,13 +176,20 @@ impl PortClients {
             docs: Client::new(Transport::remote(transport.clone())),
             drawers: Client::new(Transport::remote(transport.clone())),
             blobs: Client::new(Transport::remote(transport.clone())),
+            dispatch: Client::new(Transport::remote(transport.clone())),
             cartridges: Client::new(Transport::remote(transport.clone())),
             nodules: Client::new(Transport::remote(transport.clone())),
             transport,
         }
     }
 
-    async fn call_procedure_json(&self, nsid: &str, input: Value) -> Result<Value, JsError> {
+    /// One procedure as the operator, returning its status and parsed JSON body even when the
+    /// operation answered an error envelope.
+    async fn procedure_response(
+        &self,
+        nsid: &str,
+        input: Value,
+    ) -> Result<(http::StatusCode, Value), JsError> {
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -195,14 +214,28 @@ impl PortClients {
         let XrpcBody::Json(body) = response.body else {
             return Err(failure(format!("{nsid} answered with a byte body")));
         };
-        if !response.status.is_success() {
-            return Err(failure(format!(
-                "{nsid} answered {}: {}",
-                response.status,
-                String::from_utf8_lossy(&body)
-            )));
+        let body = serde_json::from_slice(&body).map_err(failure)?;
+        Ok((response.status, body))
+    }
+
+    async fn call_procedure_json(&self, nsid: &str, input: Value) -> Result<Value, JsError> {
+        let (status, body) = self.procedure_response(nsid, input).await?;
+        if !status.is_success() {
+            return Err(failure(format!("{nsid} answered {status}: {body}")));
         }
-        serde_json::from_slice(&body).map_err(failure)
+        Ok(body)
+    }
+
+    async fn xrpc_status(&self, request: XrpcRequest) -> Result<Value, JsError> {
+        let response = self.transport.send(request).await.map_err(failure)?;
+        let XrpcBody::Json(body) = response.body else {
+            return Err(failure("status probe answered with a byte body"));
+        };
+        let body: Value = serde_json::from_slice(&body).map_err(failure)?;
+        Ok(json!({
+            "status": response.status.as_u16(),
+            "error": body.get("error").and_then(Value::as_str),
+        }))
     }
 
     async fn mint_doc(&self, scope: DocScope) -> Result<CapId, JsError> {
@@ -926,6 +959,124 @@ pub async fn page_scenario(
     Ok(serde_json::to_string(&steps).expect("strings serialize"))
 }
 
+/// The page acts as operator of an ephemeral node. Both the live and intercepted runs install
+/// the production service. Only the intercepted run asks for a second read after a simulated push.
+#[wasm_bindgen]
+pub async fn forges_scenario(
+    port: web_sys::MessagePort,
+    component: Vec<u8>,
+    recipe: Vec<u8>,
+    expect_push: bool,
+) -> Result<String, JsError> {
+    const LIST: &str = "org.example.forges.listPullRequests";
+    const GET: &str = "org.example.forges.getPullRequest";
+    let clients = PortClients::open(port);
+    let composition =
+        clay_node::RemoteComposition::open(clients.transport.clone(), clients.transport.clone());
+    let operator = composition.operator();
+    let result = async {
+        let id = operator
+            .install_service(&recipe, component)
+            .await
+            .map_err(|error| JsError::new(&format!("{error:#}")))?;
+        let net = NetTarget::new("api.github.com", Some(443)).map_err(failure)?;
+        let access = operator
+            .access()
+            .await
+            .map_err(|error| JsError::new(&format!("{error:#}")))?;
+        let service = access
+            .iter()
+            .find(|access| access.cartridge_id == id)
+            .ok_or_else(|| failure("the installed forge service is absent from node access"))?;
+        if !service.permbinds.contains_key("github") || !service.grants.is_empty() {
+            return Err(failure(format!(
+                "unexpected forge access before grant: {service:?}"
+            )));
+        }
+        let repo =
+            json!({"forge": "github", "instance": "github.com", "path": "dman-os/townframe"});
+        let list = json!({"repo": repo, "state": "open", "page": {"perPage": 1}});
+        let denied = async || {
+            // A refusal inside the JS method is its domain error, not an HTTP 403 from dispatch.
+            let (status, body) = clients.procedure_response(LIST, list.clone()).await?;
+            let refusal = &body["operationError"]["Context"]["MissingAuthority"];
+            if status != http::StatusCode::BAD_REQUEST
+                || body["error"] != "MissingAuthority"
+                || refusal["cartridge"] != json!(id)
+                || refusal["permbind"] != "github"
+            {
+                return Err(failure(format!(
+                    "expected network refusal, got {status}: {body}"
+                )));
+            }
+            Ok(())
+        };
+        let set_grant = async |value| {
+            operator
+                .call(SetCartridgeGrant {
+                    cartridge_id: id.clone(),
+                    grant: GrantKey::Net(net.clone()),
+                    value,
+                })
+                .await
+                .map_err(failure)
+        };
+        denied().await?;
+        set_grant(Some(GrantBody::present())).await?;
+        let page = clients.call_procedure_json(LIST, list.clone()).await?;
+        if !page["items"][0]["number"].is_u64() || page["items"][0]["state"] != "open" {
+            return Err(failure("expected an open pull request"));
+        }
+
+        let read = clients
+            .call_procedure_json(
+                GET,
+                json!({
+                    "repo": repo,
+                    "number": 563,
+                    "commits": {"perPage": 2},
+                    "files": {"perPage": 2},
+                }),
+            )
+            .await?;
+        let pull = &read["pullRequest"];
+        let head = &pull["head"]["sha"];
+        let moved = if expect_push {
+            let (status, body) = clients
+                .procedure_response(
+                    GET,
+                    json!({
+                        "repo": repo, "number": 563, "head": head,
+                    }),
+                )
+                .await?;
+            if status != http::StatusCode::BAD_REQUEST
+                || body["error"] != "Moved"
+                || body.get("files").is_some()
+                || body.get("commits").is_some()
+            {
+                return Err(failure(format!("expected Moved, got {status}: {body}")));
+            }
+            body["operationError"]["Moved"]["head"].clone()
+        } else {
+            Value::Null
+        };
+        set_grant(None).await?;
+        denied().await?;
+        let file = &read["files"]["items"][0];
+        Ok(json!({
+            "id": id, "number": pull["number"], "repo": pull["repo"]["id"],
+            "state": pull["state"], "base": pull["base"]["sha"], "head": head,
+            "commit": read["commits"]["items"][0]["sha"], "path": file["path"],
+            "patch": file["patch"], "moved": moved,
+        })
+        .to_string())
+    }
+    .await;
+    composition.stop().await;
+    result
+}
+
 /// Interactive XRPC client over a page `MessagePort`, used by multi-context browser specs to drive
 /// node info, shared drawers, realm admissions, and document sync through the same port protocol.
 #[wasm_bindgen]
@@ -934,6 +1085,91 @@ pub struct PageClient(PortClients);
 #[wasm_bindgen]
 pub fn open_page_client(port: web_sys::MessagePort) -> PageClient {
     PageClient(PortClients::open(port))
+}
+
+/// Opens the same typed page client over a guest port. Unlike the operator port, the serving edge
+/// admits no anonymous caller and stamps authorized calls remote.
+#[wasm_bindgen]
+pub fn open_guest_client(port: web_sys::MessagePort) -> PageClient {
+    open_page_client(port)
+}
+
+/// Exercises the guest edge through existing operations and returns only HTTP statuses and error
+/// names. The capabilities minted by the operator stay in this page scenario.
+#[wasm_bindgen]
+pub async fn guest_port_scenario(
+    operator_port: web_sys::MessagePort,
+    guest_port: web_sys::MessagePort,
+) -> Result<String, JsError> {
+    let operator = open_page_client(operator_port);
+    let guest = open_guest_client(guest_port);
+    let anonymous = guest
+        .0
+        .xrpc_status(
+            encode_request(
+                <GetNodeInfo as Method>::XRPC,
+                &RequestContext::root(),
+                &HttpMetadata::default(),
+                &GetNodeInfo {},
+            )
+            .map_err(failure)?,
+        )
+        .await?;
+    let blobs_capability = operator
+        .0
+        .blobs
+        .call(
+            RequestContext::root(),
+            MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .map_err(failure)?
+        .capability_id;
+    let dispatch_capability = operator
+        .0
+        .dispatch
+        .call(
+            RequestContext::root(),
+            MintDispatchCapability {
+                capability: None,
+                scope: DispatchScope {
+                    operations: BTreeSet::from([<ImportFile as Method>::XRPC.nsid.to_owned()]),
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .map_err(failure)?
+        .capability_id;
+    let authorized = guest
+        .0
+        .xrpc_status(
+            encode_request(
+                <ImportFile as Method>::XRPC,
+                &RequestContext::root(),
+                &Authorization::identity(dispatch_capability).metadata(),
+                &ImportFile {
+                    capability: blobs_capability,
+                },
+            )
+            .map_err(failure)?,
+        )
+        .await?;
+    Ok(json!({
+        "anonymous": anonymous,
+        "authorized": authorized,
+    })
+    .to_string())
 }
 
 #[wasm_bindgen]
@@ -961,53 +1197,60 @@ impl PageClient {
         serde_json::to_string(&reference).map_err(failure)
     }
 
-    // Exercise the actual drawer service over the page port. The page never
-    // receives a proxy proof or a manager's custody record to pass to a peer.
+    /// Issues an invite from an [`IssueInvite`] request, answering the issued references and link.
+    /// The drawer service runs over the page port, so the page never receives a proxy proof or a
+    /// manager's custody record to pass to a peer.
     pub async fn issue_invite(&self, request: &str) -> Result<String, JsError> {
-        let request: big_cabinet_core::drawer::service::IssueInvite =
-            serde_json::from_str(request).map_err(failure)?;
-        self.0
-            .drawers
-            .call(RequestContext::root(), request)
-            .await
-            .map_err(failure)?
-            .invite_url
-            .ok_or_else(|| JsError::new("missing invite base URL"))
-    }
-
-    pub async fn open_invite(&self, link: String) -> Result<Option<String>, JsError> {
-        let request = big_cabinet_core::drawer::service::OpenInvite {
-            capability: None,
-            invite_link: link,
-        };
-        Ok(self
+        let request: IssueInvite = serde_json::from_str(request).map_err(failure)?;
+        let issued = self
             .0
             .drawers
             .call(RequestContext::root(), request)
             .await
-            .map_err(failure)?
-            .invite
-            .notice
-            .title)
+            .map_err(failure)?;
+        serde_json::to_string(&issued).map_err(failure)
     }
 
-    pub async fn submit_bid(&self, link: String, name: String) -> Result<(), JsError> {
-        let request = big_cabinet_core::drawer::service::SubmitInviteBid {
-            capability: None,
-            invite_link: link,
-            display_name: Some(name),
-            identity: None,
-        };
-        self.0
+    pub async fn open_invite(&self, invite_link: String) -> Result<String, JsError> {
+        let opened = self
+            .0
             .drawers
-            .call(RequestContext::root(), request)
+            .call(
+                RequestContext::root(),
+                OpenInvite {
+                    capability: None,
+                    invite_link,
+                },
+            )
             .await
             .map_err(failure)?;
-        Ok(())
+        serde_json::to_string(&opened).map_err(failure)
+    }
+
+    pub async fn submit_invite_bid(
+        &self,
+        invite_link: String,
+        display_name: String,
+    ) -> Result<String, JsError> {
+        let submitted = self
+            .0
+            .drawers
+            .call(
+                RequestContext::root(),
+                SubmitInviteBid {
+                    capability: None,
+                    invite_link,
+                    display_name: Some(display_name),
+                    identity: None,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        serde_json::to_string(&submitted).map_err(failure)
     }
 
     pub async fn list_invites(&self, reference: &str) -> Result<String, JsError> {
-        let request = big_cabinet_core::drawer::service::ListInvites {
+        let request = ListInvites {
             capability: None,
             drawer: serde_json::from_str(reference).map_err(failure)?,
         };
@@ -1021,8 +1264,7 @@ impl PageClient {
     }
 
     pub async fn manage_invite(&self, request: &str) -> Result<(), JsError> {
-        let request: big_cabinet_core::drawer::service::ManageInvite =
-            serde_json::from_str(request).map_err(failure)?;
+        let request: ManageInvite = serde_json::from_str(request).map_err(failure)?;
         self.0
             .drawers
             .call(RequestContext::root(), request)
@@ -1031,7 +1273,7 @@ impl PageClient {
     }
 
     pub async fn list_members(&self, reference: &str) -> Result<String, JsError> {
-        let request = big_cabinet_core::drawer::service::ListMembers {
+        let request = ListMembers {
             capability: None,
             drawer: serde_json::from_str(reference).map_err(failure)?,
         };
@@ -1128,6 +1370,7 @@ impl PageClient {
                 MintHostCapability {
                     capability: None,
                     scope: HostScope {
+                        drawer_steward: false,
                         drawers: BTreeMap::from([(drawer.drawer, DrawerAccess::Admin)]),
                         create: false,
                     },

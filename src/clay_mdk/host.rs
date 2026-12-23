@@ -10,6 +10,7 @@ pub use crate::native::CollectionRegistry;
 pub use crate::native::DeclaredRows;
 pub use crate::native::DocumentService;
 pub use crate::native::Resources;
+pub use crate::native::ValueSchemas;
 pub use crate::native::declared_rows;
 pub use crate::native::factory;
 pub use crate::native::manifest_scope;
@@ -27,6 +28,10 @@ pub use crate::wcmp::WcmpPackage;
 #[cfg(feature = "wcmp")]
 pub use crate::wcmp::factory as wcmp_factory;
 pub use clay_collection::ReplicaId;
+pub use clay_dioxus::LightDomStylesheets;
+pub use clay_dioxus::MountTemplate;
+pub use clay_dioxus::UserStylesheet;
+pub use clay_dioxus::refuse_fetching_stylesheet;
 pub use clay_docs::FacetRoute;
 pub use clay_guest_session::capabilities::CapabilityPublication;
 pub use clay_guest_session::capabilities::PresentationComponent;

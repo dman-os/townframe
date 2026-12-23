@@ -50,7 +50,20 @@ impl std::str::FromStr for LinuxBackend {
 
 #[cfg(target_os = "linux")]
 impl LinuxBackend {
+    /// The backend's store, or the in-memory mock [`SecretStore::boot`] gives a test. The mock
+    /// stands in for Secret Service; systemd-creds is then unavailable, so a test can see that a
+    /// pin to it never falls back.
     fn connect(self) -> Res<Arc<keyring_core::CredentialStore>> {
+        if !SecretStore::MOCKED {
+            return self.connect_platform();
+        }
+        match self {
+            Self::SecretService => Ok(SecretStore::mock_store()),
+            Self::SystemdCreds => eyre::bail!("a test build keeps its secrets in memory"),
+        }
+    }
+
+    fn connect_platform(self) -> Res<Arc<keyring_core::CredentialStore>> {
         match self {
             Self::SecretService => Ok(zbus_secret_service_keyring_store::Store::new()?),
             Self::SystemdCreds => Ok(systemd_credentials::Store::new(
@@ -88,10 +101,22 @@ impl LinuxBackend {
 
     /// Open exactly this backend, even if a different backend is now preferred or available.
     pub async fn open(self) -> Res<SecretStore> {
-        let (_, store) =
-            tokio::task::spawn_blocking(move || Self::resolve(Some(self), Self::connect))
-                .await
-                .expect(ERROR_TOKIO)?;
+        self.open_with(Self::connect).await
+    }
+
+    /// Open exactly this backend of the platform even where [`Self::open`] would select the
+    /// in-memory mock (see [`SecretStore::boot_platform`]).
+    pub async fn open_platform(self) -> Res<SecretStore> {
+        self.open_with(Self::connect_platform).await
+    }
+
+    async fn open_with(
+        self,
+        connect: fn(Self) -> Res<Arc<keyring_core::CredentialStore>>,
+    ) -> Res<SecretStore> {
+        let (_, store) = tokio::task::spawn_blocking(move || Self::resolve(Some(self), connect))
+            .await
+            .expect(ERROR_TOKIO)?;
         Ok(SecretStore { store: Some(store) })
     }
 }
@@ -102,6 +127,18 @@ pub struct SecretStore {
 }
 
 impl SecretStore {
+    const MOCKED: bool = cfg!(test) || cfg!(feature = "test-support");
+
+    /// The one in-memory store every test in this process shares.
+    fn mock_store() -> Arc<keyring_core::CredentialStore> {
+        static TEST_STORE: std::sync::LazyLock<Arc<keyring_core::mock::Store>> =
+            std::sync::LazyLock::new(|| {
+                keyring_core::mock::Store::new().expect("the in-memory keyring opens")
+            });
+        tracing::warn!("using in-memory keyring store");
+        Arc::clone(&TEST_STORE) as _
+    }
+
     fn spawn_drop_thread<T: Send + 'static>(value: T) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || drop(value))
     }
@@ -141,27 +178,17 @@ impl SecretStore {
     }
 
     async fn resolve_store() -> Res<Arc<keyring_core::CredentialStore>> {
-        let store: Arc<keyring_core::CredentialStore> =
-            if cfg!(test) || cfg!(feature = "test-support") {
-                tracing::warn!("using in-memory keyring store");
-                static TEST_STORE: tokio::sync::OnceCell<Arc<keyring_core::mock::Store>> =
-                    tokio::sync::OnceCell::const_new();
-                Arc::clone(
-                    TEST_STORE
-                        .get_or_try_init(|| async { keyring_core::mock::Store::new() })
-                        .await?,
-                ) as _
-            } else {
-                Self::open_platform_store().await?
-            };
-
-        Ok(store)
+        if Self::MOCKED {
+            Ok(Self::mock_store())
+        } else {
+            Self::open_platform_store().await
+        }
     }
 
     #[cfg(target_os = "linux")]
     fn platform_store() -> Res<Arc<keyring_core::CredentialStore>> {
         // Generic callers only. Persistent nodes use LinuxBackend directly, never this fallback.
-        match LinuxBackend::resolve(None, LinuxBackend::connect) {
+        match LinuxBackend::resolve(None, LinuxBackend::connect_platform) {
             Ok((backend, store)) => {
                 tracing::info!(%backend, "using Linux keyring store");
                 Ok(store)

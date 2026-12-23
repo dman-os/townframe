@@ -45,6 +45,7 @@ impl presentation_events::Guest for Overbudget {
     fn mount(
         _publication: String,
         placement: &presentation::MountPoint,
+        _props: Option<clay_mdk::capability_bank::EncodedValue>,
     ) -> Result<presentation::Surface, presentation::PresentationError> {
         let surface = placement.open()?;
         let mut edits = WireMutations::default();
@@ -58,12 +59,21 @@ impl presentation_events::Guest for Overbudget {
         Ok(surface)
     }
 
+    fn update_props(
+        _surface: &presentation::Surface,
+        _props: clay_mdk::capability_bank::EncodedValue,
+    ) -> Result<(), presentation::PresentationError> {
+        Err(presentation::PresentationError::Unsupported(
+            "parameterless fixture".into(),
+        ))
+    }
+
     fn unmount(_surface: &presentation::Surface) {}
 
     fn dispatch(surface: &presentation::Surface, _event: Event) -> EventResponse {
         let mut edits = WireMutations::default();
-        // One past `SurfaceTree::MAX_BATCH_MUTATIONS` (4096), which a guest cannot name.
-        for _ in 0..4097 {
+        // One past `SurfaceTree::MAX_BATCH_MUTATIONS` (16 * 1024), which a guest cannot name.
+        for _ in 0..16 * 1024 + 1 {
             edits.pop();
         }
         match surface.apply(&edits.take()) {

@@ -13,6 +13,9 @@
 //! a supervisor driving native micros runs inside a `tokio::task::LocalSet`.
 
 mod declared;
+mod values;
+use clay_guest_session::values::ValueValidator;
+pub use values::ValueSchemas;
 
 pub use clay_docs::DocumentService;
 pub use clay_host::CollectionRegistry;
@@ -21,6 +24,7 @@ pub use declared::declared_rows;
 pub use declared::manifest_scope;
 pub use declared::runtime_scope;
 
+use clay_collection::CollectionId;
 use clay_collection::Nsid;
 use clay_collection::ReadError;
 use clay_collection::ReadLimits;
@@ -45,10 +49,9 @@ use crate::Error;
 use crate::context::Backend;
 use crate::context::RawHandler;
 use crate::context::Shared;
+use crate::manifest::Endpoint;
 use crate::manifest::FacetAccess;
 use crate::manifest::MicroManifest;
-use crate::manifest::PublicationDeclaration;
-use crate::manifest::PublicationKind;
 use crate::manifest::Request;
 use crate::rows::Feed;
 use crate::rows::Minter;
@@ -56,6 +59,7 @@ use crate::rows::Stored;
 use crate::rows::stored_page;
 use clay_guest_session::capabilities::CapabilityLimits;
 use clay_guest_session::capabilities::CapabilitySession;
+use clay_guest_session::capabilities::Contract;
 use clay_guest_session::capabilities::DeclaredPublication;
 use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::capabilities::PublishedCapability;
@@ -90,18 +94,28 @@ use tokio::task::JoinSet;
 /// renderer there is, and a guest's surface can only attach to a registry that owns surfaces.
 #[derive(Clone)]
 pub struct Resources {
+    pub inputs: Arc<clay_guest_session::capabilities::InputContracts>,
     pub components: NativeComponents,
     pub documents: DocumentService,
     pub collections: CollectionRegistry<BytesRegistrations>,
 }
 
 impl Resources {
-    pub fn new(
+    pub fn new<'a>(
         components: NativeComponents,
         documents: DocumentService,
         collections: CollectionRegistry<BytesRegistrations>,
+        validator: Arc<dyn ValueValidator>,
+        catalog: impl IntoIterator<Item = (clay_host::MicroId, &'a MicroManifest)>,
     ) -> Self {
         Self {
+            inputs: Arc::new(clay_guest_session::capabilities::InputContracts {
+                validator,
+                endpoints: catalog
+                    .into_iter()
+                    .map(|(micro, manifest)| (micro, declared_endpoints(manifest)))
+                    .collect(),
+            }),
             components,
             documents,
             collections,
@@ -112,18 +126,18 @@ impl Resources {
 /// One local collection binding resolved to a declared collection (ADR 031 §11).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundCollection {
-    /// The declared collection's id.
-    pub id: Nsid,
+    /// The declared collection instance's id.
+    pub id: CollectionId,
     /// Whether the micro may also register rows; a writable binding is always readable.
     pub write: bool,
 }
 
 impl BoundCollection {
-    pub fn read(id: Nsid) -> Self {
+    pub fn read(id: CollectionId) -> Self {
         Self { id, write: false }
     }
 
-    pub fn write(id: Nsid) -> Self {
+    pub fn write(id: CollectionId) -> Self {
         Self { id, write: true }
     }
 }
@@ -199,6 +213,7 @@ pub(crate) struct Activation {
     pub(crate) components: NativeComponents,
     /// Every collection request the manifest declares; one configuration left unbound is `None`.
     collections: BTreeMap<String, Option<CollectionSlot>>,
+    endpoints: BTreeMap<String, Endpoint>,
     declared: BTreeMap<String, DeclaredPublication>,
     pub(crate) capabilities: CapabilitySession,
     /// Staged by `activate`; `None` once admission took them, after which publishing is a
@@ -211,6 +226,10 @@ pub(crate) struct Activation {
     /// The call handlers running right now, which the engine-conformance run reads the way it
     /// reads a guest engine's count.
     calls: InFlightCalls,
+    dispatch: std::cell::OnceCell<(
+        mpsc::UnboundedSender<GuestCall>,
+        std::rc::Weak<crate::context::Handlers>,
+    )>,
 }
 
 impl Activation {
@@ -239,9 +258,9 @@ impl Activation {
     fn declared_call(&self, name: &str) -> Nsid {
         match self.declared.get(name) {
             Some(DeclaredPublication {
-                kind: clay_guest_session::capabilities::PublicationKind::Call,
-                contract,
-            }) => contract.clone(),
+                contract: Contract::Call(nsid),
+                ..
+            }) => nsid.clone(),
             _ => panic!("the manifest declares no call publication {name:?}"),
         }
     }
@@ -263,58 +282,98 @@ impl Activation {
     pub(crate) fn publish_component(
         &self,
         name: &str,
+        schema: Option<&str>,
         render: Rc<dyn Fn() -> Element>,
     ) -> Result<(), Error> {
-        let (component, view) = self.components.publish(&self.instance, move || render())?;
+        let parts = match self.endpoints.get(name) {
+            Some(Endpoint::View { parts, .. }) => parts.as_slice(),
+            // Staging below reports an undeclared or mismatched publication.
+            _ => &[],
+        };
+        let (component, view) =
+            self.components
+                .publish(&self.instance, name, parts, move || render())?;
         self.views.borrow_mut().push(view);
-        self.stage(self.capabilities.publish_component(name, component))
+        self.stage(self.capabilities.publish_component(
+            name,
+            component,
+            schema.map(clay_collection::LexRef::literal),
+        ))
     }
 
-    /// Stage the call publication `name`. The publication's target must be `Send + Sync` and the
-    /// handler is neither, so the target only queues the request; the loop below runs handlers
-    /// on the local executor, exactly as an engine's driver serves a guest's
-    /// `micro-lifecycle.call`.
-    pub(crate) fn publish_call(
-        this: &Rc<Self>,
-        name: &str,
-        handler: RawHandler,
-    ) -> Result<(), Error> {
-        let contract = this.declared_call(name);
-        let (queue, mut inbox) = mpsc::unbounded_channel::<GuestCall>();
-        let target = Arc::new(GuestCallTarget::new(name.to_owned(), queue));
-        let calls = this.calls.clone();
-        this.spawn(Box::pin(async move {
-            let mut running = JoinSet::new();
-            loop {
-                tokio::select! {
-                    call = inbox.recv() => {
-                        let Some(GuestCall { request, reply, .. }) = call else {
-                            return;
-                        };
-                        let handler = Rc::clone(&handler);
-                        // Counted from the moment it is queued, until the handler task ends
-                        // (or is dropped with the incarnation).
-                        let counted = calls.start();
-                        running.spawn_local(async move {
-                            let _counted = counted;
-                            let outcome = handler(request)
-                                .await
-                                .map_err(|error| CallError::Provider(error.to_string()));
-                            // A caller that stopped waiting dropped its receiver, which is how a
-                            // cancelled call is told apart from a served one: nothing to answer.
-                            reply.send(outcome).ok();
-                        });
-                    }
-                    Some(finished) = running.join_next(), if !running.is_empty() => {
-                        if let Err(error) = finished {
-                            // A panicked handler is a programming error, raised at the close.
-                            std::panic::resume_unwind(error.into_panic());
+    pub(crate) fn handlers(&self) -> Result<Rc<crate::context::Handlers>, Error> {
+        // One driver per incarnation. Only the driver holds the table strongly between
+        // calls, so cancelling it releases even handlers that capture their Context.
+        let (_, handlers) = self.dispatch.get_or_init(|| {
+            let (queue, mut inbox) = mpsc::unbounded_channel::<GuestCall>();
+            let handlers = Rc::new(crate::context::Handlers::default());
+            let weak = Rc::downgrade(&handlers);
+            let calls = self.calls.clone();
+            self.spawn(Box::pin(async move {
+                let mut running = JoinSet::new();
+                loop {
+                    tokio::select! {
+                        call = inbox.recv() => {
+                            let Some(GuestCall { publication, request, reply }) = call else {
+                                return;
+                            };
+                            let handlers = Rc::clone(&handlers);
+                            // Counted from the moment it is queued, until the handler task ends
+                            // (or is dropped with the incarnation).
+                            let counted = calls.start();
+                            running.spawn_local(async move {
+                                let _counted = counted;
+                                let Some(handler) = handlers.get(&publication) else {
+                                    // The guard was dropped before the first poll. Dropping the
+                                    // unanswered reply tells GuestCallTarget it was revoked.
+                                    return;
+                                };
+                                let outcome = handler(request)
+                                    .await
+                                    .map_err(|error| CallError::Provider(error.to_string()));
+                                // A caller that stopped waiting dropped its receiver, which is how a
+                                // cancelled call is told apart from a served one: nothing to answer.
+                                reply.send(outcome).ok();
+                            });
+                        }
+                        Some(finished) = running.join_next(), if !running.is_empty() => {
+                            if let Err(error) = finished {
+                                // A panicked handler is a programming error, raised at the close.
+                                std::panic::resume_unwind(error.into_panic());
+                            }
                         }
                     }
                 }
-            }
-        }));
-        this.stage(this.capabilities.publish_call(name, contract, target))
+            }));
+            (queue, weak)
+        });
+        handlers.upgrade().ok_or(Error::Revoked)
+    }
+
+    pub(crate) fn publish_action(
+        &self,
+        name: &str,
+        contract: Nsid,
+    ) -> Result<PublishedCapability, Error> {
+        let (queue, _) = self
+            .dispatch
+            .get()
+            .expect("dispatch initialized by handlers");
+        let target = Arc::new(GuestCallTarget::new(name.to_owned(), queue.clone()));
+        Ok(self.capabilities.publish_call(name, contract, target)?)
+    }
+
+    pub(crate) fn publish_call(
+        &self,
+        name: &str,
+        handler: RawHandler,
+    ) -> Result<Capability, Error> {
+        let handlers = self.handlers()?;
+        let lease = self.publish_action(name, self.declared_call(name))?;
+        let reference = Capability::in_process(lease.reference()?);
+        handlers.insert(name, handler);
+        self.stage(Ok(lease))?;
+        Ok(reference)
     }
 
     /// Run `future` as incarnation-owned local work: dropped when the instance closes, with a
@@ -382,11 +441,13 @@ impl<K: serde::de::DeserializeOwned, V: serde::de::DeserializeOwned> Collection<
         host: &Host,
         instance: &Instance,
         activator: Activator<CapabilityPublication>,
+        inputs: &Arc<clay_guest_session::capabilities::InputContracts>,
         collection: &BytesRegistrations,
     ) -> Result<(Self, impl Future<Output = ()> + 'static + use<K, V>), Error> {
         let capabilities =
             CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
         capabilities.attach_activator(activator);
+        capabilities.attach_inputs(Arc::clone(inputs));
         let sessions =
             CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default());
         let reader = sessions.grant(collection.projection())?;
@@ -418,6 +479,7 @@ pub(crate) struct Granted {
     /// The manifest's collection requests, which resolve a declared collection type to its
     /// binding.
     pub(crate) requests: Vec<Request>,
+    pub(crate) endpoints: BTreeMap<String, Endpoint>,
     pub(crate) declared: BTreeMap<String, DeclaredPublication>,
     /// Counts the incarnation's running call handlers; the supervisor's factory has no reader
     /// for it, the conformance run does.
@@ -442,6 +504,7 @@ impl Granted {
             requirements,
             collections,
             requests,
+            endpoints,
             declared,
             calls,
         } = self;
@@ -449,13 +512,18 @@ impl Granted {
             instance,
             components,
             collections,
+            endpoints,
             declared,
             capabilities,
             published: RefCell::new(Some(Vec::new())),
             tasks: Rc::default(),
             views: RefCell::default(),
+            dispatch: Default::default(),
             calls,
         });
+        // A view can bind its first action during a render outside the supervisor's
+        // LocalSet. Start the incarnation's one dispatch task here, on its owner executor.
+        activation.handlers().expect("new activation is live");
         let context = Context(Rc::new(Shared {
             configs,
             requirements,
@@ -514,7 +582,7 @@ pub fn factory<Fut: Future<Output = Result<(), Error>> + 'static>(
     bindings: CollectionBindings,
     activate: impl Fn(Context) -> Fut + 'static,
 ) -> Rc<dyn Factory<CapabilityPublication>> {
-    let declared = declared_publications(&manifest);
+    let declared = declared_endpoints(&manifest);
     Rc::new(NativeFactory {
         resources,
         micro: (&micro).into(),
@@ -583,8 +651,10 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             capabilities.attach_activator(activator);
             capabilities.attach_own(&micro, &declared);
+            capabilities.attach_inputs(Arc::clone(&resources.inputs));
             let sessions =
-                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default());
+                CollectionSession::new(host.clone(), instance.clone(), CollectionLimits::default())
+                    .with_validator(Arc::clone(&resources.inputs.validator));
             let configs = grant_configs(&resources.documents, &host, &instance, &manifest)?
                 .into_iter()
                 .map(|(binding, document)| (binding, Config::in_process(document)))
@@ -636,7 +706,8 @@ impl Factory<CapabilityPublication> for NativeFactory {
                 configs,
                 requirements,
                 collections,
-                requests: manifest.collection_requests.clone(),
+                requests: manifest.collection_requests,
+                endpoints: manifest.endpoints,
                 declared: declared.clone(),
                 calls: InFlightCalls::default(),
             }
@@ -695,19 +766,26 @@ pub(crate) fn grant_configs(
     Ok(configs)
 }
 
-/// The publications a manifest declares, in the session's terms. A kind this build does not
+/// The endpoints a manifest declares, in the session's terms. A member this build does not
 /// know is not declared here, so an incarnation that returns it fails admission.
-pub(crate) fn declared_publications(
+pub(crate) fn declared_endpoints(
     manifest: &MicroManifest,
 ) -> BTreeMap<String, DeclaredPublication> {
     manifest
-        .publications
+        .endpoints
         .iter()
-        .filter_map(|publication| {
-            let (kind, contract) = admitted_publication(publication)?;
+        .filter_map(|(name, endpoint)| {
+            let contract = admitted_endpoint(endpoint)?;
+            let props_schema = match endpoint {
+                Endpoint::View { props, .. } => props.clone(),
+                _ => None,
+            };
             Some((
-                publication.name.clone(),
-                DeclaredPublication { kind, contract },
+                name.clone(),
+                DeclaredPublication {
+                    contract,
+                    props_schema,
+                },
             ))
         })
         .collect()
@@ -732,24 +810,16 @@ mod conformance_tests;
 #[cfg(test)]
 mod tests;
 
-/// The kind and contract the capability bank admits `publication` under, or `None` for a kind
-/// this build does not serve. Every Presentation shares the one presentation-component
-/// contract, so a contract alone tells a redeemer which kind to expect. Expects a validated
-/// manifest, which gives every Call a contract.
-pub(crate) fn admitted_publication(
-    publication: &PublicationDeclaration,
-) -> Option<(clay_guest_session::capabilities::PublicationKind, Nsid)> {
-    use clay_guest_session::capabilities::PublicationKind as Kind;
-    match (&publication.kind, &publication.contract) {
-        (PublicationKind::Presentation, _) => Some((
-            Kind::Presentation,
-            clay_guest_session::capabilities::presentation_component(),
-        )),
-        (PublicationKind::Call, Some(contract)) => Some((Kind::Call, contract.clone())),
-        (PublicationKind::Call, None) => {
-            unreachable!("a validated manifest gives every call a contract")
-        }
-        (PublicationKind::Other(_), _) => None,
+/// The contract the capability bank admits `endpoint` under, or `None` for a member this build
+/// does not serve. Every view is a presentation, so its contract alone tells a redeemer which
+/// kind to expect. A method is a call under its NSID and a callback a call under the contract
+/// it implements.
+pub(crate) fn admitted_endpoint(endpoint: &Endpoint) -> Option<Contract> {
+    match endpoint {
+        Endpoint::View { .. } => Some(Contract::Presentation),
+        Endpoint::Method { nsid } => Some(Contract::Call(nsid.clone())),
+        Endpoint::Callback { implements } => Some(Contract::Call(implements.clone())),
+        Endpoint::Other(_) => None,
     }
 }
 
@@ -779,6 +849,7 @@ impl From<CapabilityFailure> for Error {
         match failure {
             CapabilityFailure::Revoked => Self::Revoked,
             CapabilityFailure::Unavailable => Self::Unavailable,
+            CapabilityFailure::InvalidProps(reason) => Self::InvalidProps(reason.into()),
             CapabilityFailure::ContractMismatch => Self::Denied,
             CapabilityFailure::LimitExceeded => Self::Limit,
         }
@@ -795,6 +866,7 @@ impl From<clay_guest_session::collections::WriteFailure> for Error {
             WriteFailure::KeyTooLarge | WriteFailure::ValueTooLarge => {
                 Self::Rejected("row exceeds the collection's size limits".into())
             }
+            WriteFailure::InvalidValue => Self::Rejected("row violates collection schema".into()),
             WriteFailure::InvalidAttachment => {
                 Self::Rejected("row names an attachment it does not carry".into())
             }

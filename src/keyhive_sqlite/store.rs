@@ -103,6 +103,21 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(registered)
     }
 
+    /// Forget `individual`'s registration row: the database no longer lists it as an individual
+    /// it holds secrets for, so [`registered_individuals`](Self::registered_individuals) and a
+    /// host loading them at open stop counting it. Its rows stay; this ends only the listing that
+    /// lets a hive act as it.
+    pub async fn forget_individual(db: &D, individual: IndividualId) -> Result<(), Error> {
+        let tx = db.begin_write().await?;
+        crate::sqlite::queries::individual_delete(
+            &tx,
+            Identifier::from(individual).to_bytes().to_vec(),
+        )
+        .await?;
+        D::commit(tx).await?;
+        Ok(())
+    }
+
     /// Whether `db` holds a CGKA operation of `doc`: it is a document whose group state this
     /// replica has begun to learn. A group, or a document this replica was only granted over, has
     /// none. A point read of `kh_doc_epoch` in a snapshot of its own.

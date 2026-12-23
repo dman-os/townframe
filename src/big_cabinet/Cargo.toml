@@ -69,6 +69,7 @@ n0-future.workspace = true
 [dev-dependencies]
 #
 # internal
+big_cabinet_core = { workspace = true, features = ["test-support"] }
 big_hive = { workspace = true, features = ["test-support"] }
 keyhive_sqlite.workspace = true
 service_client_native_rs = { workspace = true, features = ["xrpc"] }

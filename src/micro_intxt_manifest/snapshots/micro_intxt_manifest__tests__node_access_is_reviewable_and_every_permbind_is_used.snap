@@ -1,0 +1,18 @@
+---
+source: src/micro_intxt_manifest/lib.rs
+expression: "serde_json::json!({ \"permbinds\": access.permbinds, \"uses\": access.uses, })"
+---
+permbinds:
+  getPullRequest:
+    $type: org.example.daybook.cartridge.method
+    description: "Read one change's details, commits and files"
+    necessity: optional
+    nsid: org.example.forges.getPullRequest
+  listPullRequests:
+    $type: org.example.daybook.cartridge.method
+    description: List open changes from the forge
+    necessity: optional
+    nsid: org.example.forges.listPullRequests
+uses:
+  getPullRequest: {}
+  listPullRequests: {}

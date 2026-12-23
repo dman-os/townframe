@@ -23,7 +23,7 @@ async fn command(client: &NodeClient, args: &[&str]) -> Res<String> {
 async fn issue_lists_and_closes_by_id_without_printing_the_bearer() -> Res<()> {
     let (tmp, dir) = new_node().await;
     dir.update_settings(|settings| {
-        settings.peers = Some(crate::context::PeerSettings {
+        settings.peers = Some(day_node::PeerSettings {
             loopback_only: true,
             ..default()
         });

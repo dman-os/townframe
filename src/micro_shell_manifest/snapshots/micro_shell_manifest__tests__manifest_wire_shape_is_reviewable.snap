@@ -9,34 +9,38 @@ entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
   presentation: "townframe:dayframe/presentation-events@0.4.0"
   installer: ~
-publications:
-  - name: frame
-    kind: presentation
-    contract: ~
-  - name: home
-    kind: presentation
-    contract: ~
-  - name: nav-button
-    kind: presentation
-    contract: ~
-  - name: navigate
-    kind: call
-    contract: org.example.dayframe.shell.navigate
-  - name: back
-    kind: call
-    contract: org.example.dayframe.shell.back
-  - name: forward
-    kind: call
-    contract: org.example.dayframe.shell.forward
-  - name: open-sheet
-    kind: call
-    contract: org.example.dayframe.shell.openSheet
-  - name: close-sheet
-    kind: call
-    contract: org.example.dayframe.shell.closeSheet
-  - name: opened
-    kind: call
-    contract: org.example.dayframe.shell.opened
+endpoints:
+  back:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.back
+  close-sheet:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.closeSheet
+  forward:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.forward
+  frame:
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+  get-theme:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.getTheme
+  home:
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+  navigate:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.navigate
+  navigation-rack:
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+    implements: org.example.dayframe.shell.navigationRack
+  open-sheet:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.openSheet
+  opened:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.opened
+  set-theme:
+    $type: "org.example.clay.micro.manifestV2#methodEndpoint"
+    nsid: org.example.dayframe.shell.setTheme
 requires: []
 configuration_requests:
   - binding: shell
@@ -47,6 +51,55 @@ configuration_requests:
         write: true
         create: false
         delete: false
+  - binding: shell-theme
+    facets:
+      - tag: org.example.dayframe.shell.theme
+        key_id: main
+        read: true
+        write: true
+        create: false
+        delete: false
+schemas:
+  - id: org.example.dayframe.shell.panelKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.shell.panelKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.shell.panel
+    document:
+      defs:
+        main:
+          properties:
+            content:
+              type: unknown
+            details:
+              type: unknown
+            home:
+              type: boolean
+            sockets:
+              items:
+                enum:
+                  - sidebar
+                  - list
+                  - details
+                  - sheet
+                type: string
+              type: array
+            title:
+              type: string
+          required:
+            - title
+            - sockets
+            - content
+          type: object
+      id: org.example.dayframe.shell.panel
+      lexicon: 1
+    links:
+      /content: presentation
+      /details: presentation
 collection_contracts:
   - id: org.example.dayframe.shell.panels
     selector_schema: org.example.dayframe.shell.panelSelector
@@ -64,29 +117,31 @@ collection_requests:
     contract: org.example.dayframe.shell.panels
     access: write
   - binding: roots
-    contract: org.example.clay.shell.roots
+    contract: "org.example.clay.shell#roots"
     access: write
 contributions:
   - id: home-panel
     binding: home-panel
     key: dayframe.shell
-    payload:
+    value:
       content:
-        $attachment: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       home: true
       sockets:
         - list
       title: Home
-    attachments:
+    links:
       - index: 0
-        publication: home
+        endpoint: home
   - id: root
     binding: roots
     key: dayframe.shell
-    payload:
+    value:
       content:
-        $attachment: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       title: Shell
-    attachments:
+    links:
       - index: 0
-        publication: frame
+        endpoint: frame

@@ -50,7 +50,7 @@ impl Handler<PollDatums> for DocsService {
         // names nothing the caller could not have read. A scope of named documents anchors its polls
         // to them.
         if anchors.is_empty()
-            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty())
+            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty() && !scope.drawer_steward)
         {
             return Err(DocsError::Denied);
         }
@@ -116,7 +116,9 @@ impl DocsService {
         authority: &DomainAuthority<DocScope>,
     ) -> Vec<DocId> {
         let mut drawers = predicate_drawers(predicate);
-        if let DomainAuthority::Scoped(scope) = authority {
+        if let DomainAuthority::Scoped(scope) = authority
+            && !scope.drawer_steward
+        {
             drawers.retain(|drawer| scope.drawers.contains_key(drawer));
         }
         drawers
@@ -134,6 +136,7 @@ impl DocsService {
     ) -> Result<(), DocsError> {
         DocsError::ensure_doc_id(drawer_id)?;
         match authority {
+            DomainAuthority::Scoped(scope) if scope.drawer_steward => Ok(()),
             DomainAuthority::Scoped(scope) => scope
                 .drawers
                 .get(drawer_id)
