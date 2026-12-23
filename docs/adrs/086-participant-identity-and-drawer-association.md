@@ -1,8 +1,9 @@
 # ADR 086: Participant identity and drawer association
 
-**Status:** Accepted direction (operator review, 2026-12-22). The datum shapes in §5 are the agreed
-shapes; none is implemented except `profile`. §4 records the provisional placeholder that the
-2026-12-24 demonstration uses.
+**Status:** Accepted direction (operator review, 2026-12-22). The datum shapes in §5 are implemented, and
+the member list in §2 is written on every grant and removal and read by `listMembers`. Members' documents are
+still the provisional placeholder of §4; the independently rooted document of §1 is not built. An
+`identity` is shown as claimed: nothing checks its proof.
 
 **Builds on:** [ADR 035: references](035-references-and-urls.md),
 [ADR 066: open versus serve and identity above nodes](066-open-versus-serve-and-identity-above-nodes.md),
@@ -254,8 +255,7 @@ a shared drawer**, and do not record automatically that a drawer participant is 
   document. Until the placeholder is retired, drawer editors can alter a displayed name.
 - Former members' proxy keys and roles stay readable to members and relays. The proxy is unique to
   the drawer, so this reveals past membership here and nothing elsewhere.
-- Dmeta must be written with these datums. The invite code's `write_datum` writes none today, so the
-  moderation log has no author until that is fixed.
+- Dmeta must be written with these datums, or the moderation log has no author.
 - The target needs a founding-graph change (the member document and its manager grant), its
   rotation, and removal and replacement tests across independent hives. Drawers founded before it are
   not migrated.
