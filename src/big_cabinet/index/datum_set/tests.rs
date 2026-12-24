@@ -5,7 +5,6 @@ use crate::index::DatumRefStore;
 use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
-use big_cabinet_core::dpath::DpathClaim;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
@@ -955,15 +954,12 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
         .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
-    // The repo also always knows the core `BranchPath` and `DpathClaim` datums, whose `from` and
-    // `targets` positions declare references: they have no stored entries here, so they are
-    // trivially complete and seen too.
-    let mut expected = [
-        NOTE.to_owned(),
-        BranchPath::ID.to_owned(),
-        DpathClaim::ID.to_owned(),
-    ];
+    // The repo also always knows the core datums, several of which declare references (`BranchPath`
+    // among them): they have no stored entries here, so they are trivially complete and seen too.
+    let mut expected = ref_schemas().reference_tags();
     expected.sort();
+    assert!(expected.contains(&NOTE.to_owned()));
+    assert!(expected.contains(&BranchPath::ID.to_owned()));
     let mut seen = queries::ref_tags(&sql).await.unwrap();
     seen.sort();
     assert_eq!(seen, expected);
