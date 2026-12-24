@@ -126,24 +126,25 @@ The first reading of our own published session could not answer "what command wa
 
 ### Thursday demo material and rehearsal (2026-12-24, `integration/intxt-claytxt-thursday`)
 
-**Merge.** `98bdf2631` merges `origin/demo/claytxt-thursday` (`2ab7b5ce1`); `demo/intxt-pre-claytxt` keeps the tree from before it. Publication now founds the excerpt whole in one command-keyed call and shares it into the intxt, so its records name each other through `self` and not by the document's id.
+**Merges.** `98bdf2631` merges the first claytxt Thursday drawers; `669153378` merges `origin/demo/claytxt-thursday` at `5e47da557` (the botanical look, Cabinet, People as a drawer tab). `demo/intxt-pre-claytxt` keeps the tree from before the first merge. Publication founds the excerpt whole in one command-keyed call and shares it into the intxt, so its records name each other through `self`.
 
-**Material: Cap Retry-After waits at maxDelayMs.** A disposable two-file repository (`retry-after.mjs` and its test), recorded through `day intxt record acp -- agy acp` with `day intxt record intents >> AGENTS.md`. The request asks for a decision: honour or cap a `Retry-After` above `maxDelayMs`. One turn, eight tool calls, five intent lines. The agent added a test and saw it fail (`3600000 !== 30000`), changed the source, ran everything and committed both files (`94f0d0e`). Published by explicit `--turn`, `--input`, `--output` and `--diff`; the first look around the repository stays withheld and says so. A dump of the published drawer holds no private session or turn id, working directory, capture drawer id or absolute path. The material of 2026-12-23 was lost with its temporary node; this replaces it.
+**Material: Cap Retry-After waits at maxDelayMs.** A disposable two-file repository (`retry-after.mjs` and its test), recorded through `day intxt record acp -- agy acp` with `day intxt record intents >> AGENTS.md`. The request asks for a decision: honour or cap a `Retry-After` above `maxDelayMs`. One turn, ten tool calls, four intent lines. The agent added a test and saw it fail (`3600000 !== 30000`), changed the source, ran everything and committed both files (`13fe267`). Published by explicit `--turn`, `--input`, `--output` and `--diff` into drawer `zBoATEfdhvVSv15n1EFRrok1ZgccWxVZnJHyvVW3soV6P` (index `zGbMXgvuG6hcWxqzK21w6i5xJuQr37hqNYqA8bciqKKDi`); the inspection calls stay withheld and say so (13 withheld markers across the dump's withheld lists). A dump audit found no private session or turn id, working directory, capture drawer id or absolute path. The material of the earlier rehearsal was lost with its session's temporary directory; this replaces it.
 
-**Reader.** The panel opens on the shared intxts and mounts the forge browser only when **Pull requests** is pressed. Turns count from one with a time to the minute in UTC; the ordinary `end_turn` and the record's turn id are left to View source. Diffs follow the shell's colour scheme: their element asks for `light dark` on its host, which follows the operating system, so a light desktop drew white diffs in a dark shell.
+**Reader.** The panel opens on the shared intxts and mounts the forge browser only when **Pull requests** is pressed. The list says these are ordinary Cabinet documents in drawers shared with the reader, read on this device; an open intxt names its drawer, its sharing (read-only) and its record count. View source opens with the documents behind the page — each document with its datum keys — above the raw records as served. Turns count from one with a time to the minute in UTC. Diffs follow the shell's colour scheme.
 
-**Rehearsal.** The site built from this tree with its loopback relay, a native producer on that relay, headless Chromium with a new profile and a new invite. Both visits passed with no page error; step results are in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json), with screenshots beside it.
+**Rehearsal.** The site built from this tree with its loopback relay, a native producer on that relay, headless Chromium. A first visit (new profile, new invite) and a return visit both pass with no page error, including an offline refresh of the open intxt and a resize across the compact breakpoint (the reader reopened itself from its list); step results are in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json), with screenshots beside it.
 
-1. The invite leaves the address bar, the preview shows the title and summary, and nothing is sent before **Request to join**.
-2. The native operator admits the request, and the drawer arrives as **Can read** without a refresh.
-3. The reviewer enables Layout and Intxt, then grants Intxt its three reads and the one drawer. **Grant everything it declares** is not that: it adds the forge's reads and leaves the drawer out.
+1. The invite leaves the address bar (the `?enable=all` query survives), the preview shows the title and summary, and nothing is sent before **Request to join**.
+2. The native operator admits the request in seconds, and the drawer arrives as **Can read** without a refresh.
+3. The reviewer grants Intxt its three reads and the one drawer. **Grant everything it declares** is not that: it adds the forge's reads and leaves the drawer out.
 4. The intxt is listed and opens with no record missing. Both committed files lay out at 1280 and 420 px wide with no overlapping row and no sideways page scroll. View source holds 9 records and no absolute path.
-5. A reload, and a second visit in the same profile, reopen it with no new invite or grant.
+5. With the browser context offline, refreshing the open intxt still answers from this device's node. A reload, and a second visit in the same profile, reopen it with no new invite or grant.
 
 **Known rough edges.**
 
 - Node access lists drawers by id only, and a fresh node lists its own beside the joined one. The reviewer has to be told which to grant.
-- Crossing the shell's compact breakpoint (a resize, perhaps a phone's rotation) puts the reader back on its list. The cause is not confirmed; a remount of the panel is the likely one.
+- Crossing the shell's compact breakpoint (a resize, perhaps a phone's rotation) puts the reader back on its list; the rehearsal reopens it. The cause is not confirmed; a remount of the panel is the likely one.
+- At phone width the committed diff's long lines are clipped at the card edge. The exact patch is in View source, but the diff itself cannot be read there yet.
 - A site built without `BIG_NDK_TS_RUNTIME` ships no forge service, so **Pull requests** answers *Node unavailable*. The rehearsed site is such a build, and `src/daytxt_web/e2e/intxt.spec.ts` has passed there only up to that point.
 
 ### Why this changed — separate experiment, not a Thursday dependency

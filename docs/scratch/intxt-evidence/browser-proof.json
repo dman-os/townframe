@@ -1,7 +1,7 @@
 {
   "date": "2026-12-24",
-  "revision": "56c9b5a2f",
-  "note": "daytxt_web built from this tree and served on loopback with its own relay; the producer is a native `day` node on that relay; headless Chromium, a new profile and a new invite for the first visit, the same profile for the return.",
+  "revision": "e91239991 on integration/intxt-claytxt-thursday (merge 669153378 of origin/demo/claytxt-thursday 5e47da557)",
+  "note": "daytxt_web built from this tree and served on loopback with its own relay; producer is a native `day` node on that relay; headless Chromium. First visit: new profile, new invite with ?enable=all. Return visit: the earlier reh5 profile (joined and granted in its first visit) reopened. The offline step sets the browser context offline and refreshes the open intxt against this device's node.",
   "visits": [
     {
       "visit": "first",
@@ -11,36 +11,36 @@
         {
           "step": "open the invite",
           "status": "ok",
-          "ms": 27942
+          "ms": 4927
         },
         {
           "step": "the invite is gone from the URL",
           "status": "ok",
-          "ms": 1,
+          "ms": 0,
           "detail": {
             "path": "/",
-            "query": ""
+            "query": "?enable=all"
           }
         },
         {
           "step": "invitation preview",
           "status": "ok",
-          "ms": 1408
+          "ms": 1120
         },
         {
           "step": "send the request",
           "status": "ok",
-          "ms": 1425
+          "ms": 2686
         },
         {
           "step": "the owner admits the request",
           "status": "ok",
-          "ms": 3057
+          "ms": 5645
         },
         {
           "step": "the drawer arrives without a refresh",
           "status": "ok",
-          "ms": 2055,
+          "ms": 2322,
           "detail": {
             "standing": "Can read",
             "documents": 4
@@ -49,7 +49,7 @@
         {
           "step": "enable Layout and Intxt",
           "status": "ok",
-          "ms": 705,
+          "ms": 716,
           "detail": {
             "dayframe.layout": "turned on",
             "dayframe.intxt": "turned on"
@@ -58,7 +58,7 @@
         {
           "step": "grant Intxt its three reads and the drawer",
           "status": "ok",
-          "ms": 2014,
+          "ms": 3492,
           "detail": {
             "granted": [
               "List the intxt drawers shared with Intxt",
@@ -72,7 +72,7 @@
         {
           "step": "list of shared intxts",
           "status": "ok",
-          "ms": 2464,
+          "ms": 2523,
           "detail": {
             "intxts": 1,
             "refreshes": 0
@@ -81,23 +81,26 @@
         {
           "step": "open the intxt",
           "status": "ok",
-          "ms": 188,
+          "ms": 319,
           "detail": {
             "title": "Cap Retry-After waits at maxDelayMs"
           }
         },
         {
+          "step": "read it offline",
+          "status": "ok",
+          "ms": 340
+        },
+        {
           "step": "read it at 1280x800",
           "status": "ok",
-          "ms": 2621,
+          "ms": 2810,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 856,
+                "widthPx": 896,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -107,11 +110,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 856,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
@@ -127,15 +128,13 @@
         {
           "step": "read it at 420x860",
           "status": "ok",
-          "ms": 2685,
+          "ms": 3004,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 276,
+                "widthPx": 356,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -145,11 +144,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 276,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 356,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
@@ -165,24 +162,22 @@
         {
           "step": "view source",
           "status": "ok",
-          "ms": 1894,
+          "ms": 2058,
           "detail": {
             "records": 9,
-            "bytes": 43892
+            "bytes": 45037
           }
         },
         {
           "step": "reload and reopen",
           "status": "ok",
-          "ms": 10389,
+          "ms": 7771,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 856,
+                "widthPx": 896,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -192,11 +187,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 856,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
@@ -219,7 +212,7 @@
         {
           "step": "return visit",
           "status": "ok",
-          "ms": 12495,
+          "ms": 5687,
           "detail": {
             "held": 4
           }
@@ -227,32 +220,35 @@
         {
           "step": "list of shared intxts",
           "status": "ok",
-          "ms": 2797,
+          "ms": 2562,
           "detail": {
             "intxts": 1,
-            "refreshes": 0
+            "refreshes": 1
           }
         },
         {
           "step": "open the intxt",
           "status": "ok",
-          "ms": 518,
+          "ms": 367,
           "detail": {
             "title": "Cap Retry-After waits at maxDelayMs"
           }
         },
         {
+          "step": "read it offline",
+          "status": "ok",
+          "ms": 333
+        },
+        {
           "step": "read it at 1280x800",
           "status": "ok",
-          "ms": 2864,
+          "ms": 2860,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 856,
+                "widthPx": 896,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -262,11 +258,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 856,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
@@ -282,15 +276,13 @@
         {
           "step": "read it at 420x860",
           "status": "ok",
-          "ms": 3854,
+          "ms": 3007,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 276,
+                "widthPx": 356,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -300,11 +292,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 276,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 356,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
@@ -320,24 +310,22 @@
         {
           "step": "view source",
           "status": "ok",
-          "ms": 2205,
+          "ms": 2057,
           "detail": {
             "records": 9,
-            "bytes": 43892
+            "bytes": 45037
           }
         },
         {
           "step": "reload and reopen",
           "status": "ok",
-          "ms": 18396,
+          "ms": 6738,
           "detail": {
             "diffs": [
               {
                 "heightPx": 554,
-                "widthPx": 856,
+                "widthPx": 896,
                 "rows": 21,
-                "added": 3,
-                "removed": 3,
                 "rowHeightPx": [
                   20,
                   20
@@ -347,11 +335,9 @@
                 "spillPx": 0
               },
               {
-                "heightPx": 246,
-                "widthPx": 856,
-                "rows": 8,
-                "added": 5,
-                "removed": 0,
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
                 "rowHeightPx": [
                   20,
                   20
