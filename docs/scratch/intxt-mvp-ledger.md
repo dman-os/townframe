@@ -120,7 +120,7 @@ The first reading of our own published session could not answer "what command wa
 **Remaining gaps / cuts.**
 
 - **Guide (experimental): cut for Thursday (D113).** No guide renderer was built; the immutable patch renders in file order through the reader. Revisit only if the hunk-grouping experiment can show actual hunks from different files by purpose without blocking session review.
-- **Direct route to a specific turn:** not implemented. The micro guest has no page-URL routing today; the reviewer opens Sessions, selects the single published intxt, and sees its turn. A deep link to a particular turn/intxt remains open for the next slice.
+- **Direct route to a specific turn:** the direct route to an intxt root is now implemented through the generic shell document opener (below); a deep link to a particular turn within the intxt remains open for the next slice.
 - **Cold audience link: fixed by the claytxt merge (2026-12-24).** On 2026-12-23 a native issuer never listed a browser's bid. With `2ab7b5ce1` merged it does, and `day` admits the browser in about 3 s.
 - **Peer/withdrawal coverage:** this proves native producer → relay → fresh browser reader and scoped denial of private capture ids on one node pair; it does not prove withdrawal-after-share or historical-head retention.
 
@@ -146,6 +146,18 @@ The first reading of our own published session could not answer "what command wa
 - Crossing the shell's compact breakpoint (a resize, perhaps a phone's rotation) puts the reader back on its list; the rehearsal reopens it. The cause is not confirmed; a remount of the panel is the likely one.
 - At phone width the committed diff's long lines are clipped at the card edge. The exact patch is in View source, but the diff itself cannot be read there yet.
 - A site built without `BIG_NDK_TS_RUNTIME` ships no forge service, so **Pull requests** answers *Node unavailable*. The rehearsed site is such a build, and `src/daytxt_web/e2e/intxt.spec.ts` has passed there only up to that point.
+
+### Generic document opener and addressed intxt view (2026-12-24, `db7a50682`)
+
+**Operator direction.** Claytxt owns the final build; Intxt stays a guest like Themes. The main shell (`daytxt_core`, router, tools) contains no Intxt names, schemas or dependencies. For Thursday, skip host-brokered reads, chunked callbacks and permission delegation: the guest keeps its existing Node access grants and reads records through its own node calls, while the shell passes only document/datum coordinates.
+
+**Generic seam.** `micro_shell_manifest::documents` defines `Openers` (`Opener { title, view }`, keyed by datum tag), `OpenedDocument { document, datum }`, and the generic tool contract `org.example.dayframe.documents.open.v1` contributed by `dayframe.documents` (view `document`). The shell manifest declares the collection; the generic `dayframe.documents` micro contributes the **Document** panel, reads openers optionally, matches the address datum tag to an opener, shows **Open with {title}**, and mounts the provider's `PresentationSlot` inside the shell's `PanelPage`/`AppBar`. The addressed view therefore does not draw a second app bar.
+
+**Intxt side.** `micro_intxt_manifest` registers view `document`, contributes the opener keyed by `org.example.intxt`, and bumps its package to version 3; its document-input schema is `org.example.dayframe.intxt.documentInputs`. The reader opens directly from the passed coordinates (`ReaderState::opening(summary)`), loads title, description and records itself, and when addressed suppresses the drawer listing chrome while keeping its reader controls.
+
+**Fresh rehearsal.** [documents-opener-proof.json](intxt-evidence/documents-opener-proof.json) records the run and screenshots: `documents-opener.png`, `addressed-story.png`, `addressed-failure.png` and `addressed-phone.png`. Built from `db7a50682` and served through the arena preview proxy (`http://turn17-a--8ad3a67c.localhost:6767`) against the loopback relay, with a fresh disposable retry-after demo node and a fresh browser context. Invite preview/join/admission, grant all declared + drawer, direct intxt URL → **Open with Intxt** → addressed story all pass; assertions confirm title and failing output visible, one shell app-bar `Intxt` title, no listing chrome, reload/reopen and phone viewport; `errors: []`. The invite token is not committed.
+
+**Known rough edges for this path.** The Intxt package still needs `?enable=all`; **Grant everything it declares** still does not grant the demo drawer (the rehearsal grants that drawer by id); the direct route addresses an intxt root, not a specific turn; the rehearsal uses a loopback relay on one machine. The site build has no `BIG_NDK_TS_RUNTIME`, so **Pull requests** remains unavailable on this build.
 
 ### Why this changed — separate experiment, not a Thursday dependency
 
