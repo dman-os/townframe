@@ -397,6 +397,59 @@ async fn iroh_http1_client_disconnect_drops_entered_handler() {
     server_endpoint.close().await;
 }
 
+/// A peer that fills its connection with calls that never end keeps no other peer waiting.
+#[tokio::test]
+async fn iroh_http1_a_connection_full_of_held_calls_does_not_block_another() {
+    let server_endpoint = iroh_test_endpoint().await.expect("server endpoint");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let handler_started = Arc::clone(&started);
+    let mut router = XrpcRouter::new(1024);
+    router
+        .register(XrpcMethodHandler::typed(
+            PROCEDURE_OPERATION,
+            move |_context, _metadata, params: EchoParams| {
+                let handler_started = Arc::clone(&handler_started);
+                async move {
+                    if params.value == "held" {
+                        handler_started.notify_one();
+                        return std::future::pending::<Result<Output, XrpcHandlerError>>().await;
+                    }
+                    Ok(Output {
+                        value: params.value,
+                        request_id: RequestContext::root().request_id,
+                        authorization: None,
+                        idempotency_key: None,
+                    })
+                }
+            },
+        ))
+        .expect("procedure registration");
+    let server_router = ::iroh::protocol::Router::builder(server_endpoint.clone())
+        .accept(
+            IROH_XRPC_HTTP_ALPN,
+            iroh_protocol_handler(router.into_router(), 2, 1),
+        )
+        .spawn();
+    let client_endpoint = iroh_test_endpoint().await.expect("client endpoint");
+    let holder = iroh_client(&client_endpoint, &server_endpoint);
+    let held =
+        tokio::spawn(async move { holder.call(RequestContext::root(), procedure("held")).await });
+    started.notified().await;
+
+    // a client of its own is a connection of its own
+    let other = iroh_client(&client_endpoint, &server_endpoint);
+    let output = other
+        .call(RequestContext::root(), procedure("free"))
+        .await
+        .expect("the other connection has its own streams");
+    assert_eq!(output.value, "free");
+
+    held.abort();
+    server_router.shutdown().await.expect("router shutdown");
+    client_endpoint.close().await;
+    server_endpoint.close().await;
+}
+
 #[tokio::test]
 async fn iroh_http1_client_stream_cancel_drops_only_entered_handler() {
     let server_endpoint = iroh_test_endpoint().await.expect("server endpoint");

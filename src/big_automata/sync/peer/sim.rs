@@ -148,6 +148,7 @@ impl Shape {
                     live_limit: 1,
                     bulk_batch: 2,
                     bulk_linger: Duration::from_secs(1),
+                    regroup: Duration::from_millis(100),
                     min_backoff: Duration::from_secs(1),
                     max_backoff: Duration::from_secs(4),
                 },
@@ -296,8 +297,9 @@ impl Sim {
                 }
                 PeerCommand::Record { call, job } => self.local.issue_record(call, job),
                 PeerCommand::Fetch { call, job } => self.local.issue_fetch(call, job),
-                // only backend calls are cancelled while the machine lives; a disconnect
-                // is checked on its own
+                // a cancelled backend call reports itself cancelled; an abandoned round (lanes
+                // law 10) stays on the network, whose answer the machine must take for nobody's.
+                // A disconnect is checked on its own
                 PeerCommand::Cancel { call } => {
                     if let Some(flight) = self.local.calls.get_mut(&call) {
                         flight.cancel();

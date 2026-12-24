@@ -46,10 +46,15 @@ impl Store {
 
     /// Read at the actual document heads: the asynchronous datum-set projection can
     /// still be behind the previous writer, even after acquiring the writer permit.
-    async fn snapshot<R: Send + 'static>(
+    async fn snapshot<R: Default + Send + 'static>(
         &self,
         read: impl FnOnce(&Automerge, ObjId) -> Result<R, String> + Send + 'static,
     ) -> Result<R, Error> {
+        // Reads of an unconfigured node are empty, not a reason to mint private identities.
+        // The cache is cold after a restart, so check for the durable locator as well.
+        if !self.has_configuration().await? {
+            return Ok(R::default());
+        }
         let (doc, _) = self.private().await?;
         doc_ops::read_hydrated(self.drawers.hive(), doc, move |history| {
             let Some((automerge::Value::Object(ObjType::Map), datums)) =

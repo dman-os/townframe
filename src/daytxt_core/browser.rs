@@ -14,6 +14,7 @@
 
 mod document;
 mod feed;
+mod hosting;
 mod locations;
 mod micro;
 mod people;
@@ -30,6 +31,7 @@ mod tests;
 
 pub use feed::BoardRows;
 pub use feed::Coverage;
+pub use hosting::request_status;
 pub(crate) use locations::locations;
 pub use micro::BrowserHost;
 pub use micro::ID;

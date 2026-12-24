@@ -48,8 +48,12 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use big_automata_rpc_core::ObjKey;
+use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
@@ -329,6 +333,22 @@ impl<D: SqliteDb> DocDirectory<D> {
             .keys()
             .copied()
             .filter(|doc| !index.reserved.contains(doc))
+            .collect()
+    }
+
+    /// The registered documents `who` stands over, by any live route. A read of the certificates
+    /// that reach `who`, whatever the number of documents held.
+    pub(crate) async fn standing_of(
+        &self,
+        keyline: &SqliteKeyline<(), D>,
+        who: IndividualId,
+    ) -> Vec<DocId> {
+        Keyline::<Sendable>::positive_reach_of(keyline, who.into())
+            .await
+            .expect("the Keyline reads")
+            .value
+            .into_iter()
+            .filter_map(|subject| self.lookup(subject.into()))
             .collect()
     }
 

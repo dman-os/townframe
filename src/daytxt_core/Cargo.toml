@@ -10,6 +10,7 @@ path = "lib.rs"
 #
 # internal
 big_cabinet_core = { workspace = true }
+big_dispatch_core = { workspace = true }
 clay_cabinet = { workspace = true }
 clay_collection = { workspace = true }
 clay_node = { workspace = true }
@@ -30,6 +31,7 @@ service_core_rs = { workspace = true }
 #
 # misc
 futures = { workspace = true }
+jiff.workspace = true
 getrandom = { workspace = true }
 dioxus = { workspace = true }
 serde = { workspace = true }

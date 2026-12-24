@@ -15,6 +15,7 @@ mod usher;
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::NodeAddress;
 use document::Routes;
+use hosting::HOST_WAIT;
 use hosting::failed;
 use std::future::Future;
 use std::pin::Pin;
@@ -466,7 +467,7 @@ impl KeylineDrawers {
                     .map_err(InviteHostError::Failed)?;
             }
 
-            let invite = n0_future::time::timeout(Duration::from_secs(15), async {
+            let invite = n0_future::time::timeout(HOST_WAIT, async {
                 loop {
                     if let Some(Some(invite)) = read_hydrated(self.hive(), &v1.invite_doc, |doc| {
                         read_datum::<Invite>(doc, "main")

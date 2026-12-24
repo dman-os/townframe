@@ -62,8 +62,8 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007", default-features = false, features = ["std"] }
 
 # iroh over UDP and the blobs RPC are native; a browser reaches peers through relays only, with
 # rustls over `ring` (what `big_hive_web` and `big_blobs` select), and tokio's net feature, which iroh's

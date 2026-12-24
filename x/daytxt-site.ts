@@ -11,6 +11,7 @@
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
 //                    --out <site dir> [--cargo-lock <Cargo.lock>]
+//                    [--default-mother-ticket <public node ticket>]
 //                    [--service-manifest <recipe.json> --service-wasm <component.wasm>]
 //   daytxt-site.ts --shell-only --wasm <cargo daytxt_web.wasm> [--packages <dir>] --out <site dir>
 //
@@ -187,7 +188,11 @@ try {
     coreComponentPromise,
     relayUrlPromise,
   ]);
-  const node = await boot(ephemeral, coreComponent, relayUrl);
+  // The site selects a public host at build time. A link cannot redirect hosting.
+  const defaultMother = ${
+      JSON.stringify(arg("--default-mother-ticket", false))
+    };
+  const node = await boot(ephemeral, coreComponent, relayUrl, defaultMother);
   const { operatorPort, guestPort } = await next();
   node.serve_port(operatorPort);
   node.serve_guest_port(guestPort);

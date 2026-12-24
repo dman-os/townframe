@@ -16,6 +16,7 @@ pub big_node_core::fn schema_groups () -> Vec < (& 'static str , big_cabinet :: 
 pub big_node_core::peers::async fn endpoint_key (secrets : & secret_utils_rs :: SecretStore , node_id : & str) -> Res < [u8 ; 32] >
 pub big_node_core::peers::fn parse_relay_url (url : & str) -> Res < iroh :: RelayUrl >
 pub big_node_core::peers::fn parse_ticket (ticket : & str) -> Res < NodeTicket >
+pub const big_node_core::anchoring::ANSWER_WAIT: std :: time :: Duration
 pub const big_node_core::core_cartridge::VERSION: & str
 pub enum big_node_core::peers::DialTarget { # [doc = " The node identity individual named by a node ticket."] Node (NodeTicket), # [doc = " The individual named by `card` at `addr`, dialed as this node's individual `local`."] Individual { local : IndividualId , addr : iroh :: EndpointAddr , card : ContactCard , } }
 pub enum big_node_core::peers::Direction { Incoming, Outgoing }
@@ -31,9 +32,9 @@ pub impl big_node_core::CoreNode::async fn welcome_prepared_realm (& self , draw
 pub impl big_node_core::IdentityKeyring < '_ >::async fn load (& self , node_id : & str) -> Res < [u8 ; 32] >
 pub impl big_node_core::IdentityKeyring < '_ >::async fn store (& self , identity_seed : & [u8 ; 32]) -> Res < () >
 pub impl big_node_core::StopToken::async fn stop (mut self) -> Res < () >
-pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16]) -> Res < Outcome >
+pub impl big_node_core::anchoring::Peers::async fn anchor_complete (& self , to : NodeTicket , id : [u8 ; 16] , wait : std :: time :: Duration ,) -> Res < Outcome >
 pub impl big_node_core::anchoring::Peers::async fn anchor_request (& self , to : NodeTicket , request : RequestAnchoring ,) -> Result < Reservation , service_utils_rs :: ClientError < AnchoringError > >
-pub impl big_node_core::anchoring::Peers::async fn discover_hosted_devices (& self , to : & NodeTicket , local : keyhive_core :: principal :: individual :: id :: IndividualId ,) -> Res < Vec < keyhive_core :: contact_card :: ContactCard > >
+pub impl big_node_core::anchoring::Peers::async fn discover_hosted_devices (& self , to : & NodeTicket , local : keyhive_core :: principal :: individual :: id :: IndividualId , wait : std :: time :: Duration ,) -> Res < Vec < keyhive_core :: contact_card :: ContactCard > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn anchorship (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Option < Anchorship > >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn request_anchoring (& self , ticket : NodeTicket , request : RequestAnchoring ,) -> Res < () >
 pub impl big_node_core::anchoring::crate :: CoreNode::async fn wait_anchored (& self , host : [u8 ; 32] , id : [u8 ; 16]) -> Res < Anchorship >
@@ -60,23 +61,27 @@ pub struct big_node_core::CoreNode  { node_id: String, hive: Arc < big_cabinet :
 pub struct big_node_core::ExecutorDeps  { blobs: Arc < BlobService >, dispatch: service_client_core_rs :: transport :: Client < DispatchProtocol >, core_cartridge: CartridgeId, net_platform: big_nodule_exec :: egress :: NetPlatform }
 pub struct big_node_core::IdentityKeyring< 'a >  { 0: & 'a SecretStore }
 pub struct big_node_core::StopToken  {  }
+pub struct big_node_core::peers::DefaultMotherConfig  { ticket: NodeTicket, auto_anchor: bool, connect_on_boot: bool }
 pub struct big_node_core::peers::NodeTicket  { addr: iroh :: EndpointAddr, card: ContactCard }
 pub struct big_node_core::peers::Peers  {  }
-pub struct big_node_core::peers::PeersConfig  { accept_anchoring: bool, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < iroh :: RelayUrl >, dial: Vec < DialTarget >, initial_backoff: Duration, max_backoff: Duration }
+pub struct big_node_core::peers::PeersConfig  { accept_anchoring: bool, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < iroh :: RelayUrl >, default_mother: Option < DefaultMotherConfig >, dial: Vec < DialTarget >, initial_backoff: Duration, max_backoff: Duration }
 pub trait big_node_core::NodeComposition { fn net_platform (& self) -> big_nodule_exec :: egress :: NetPlatform; async fn boot_blobs (& mut self) -> Res < BlobsBackend >; async fn executor (& mut self , deps : ExecutorDeps) -> Res < HostedExecutor > }
 pub type big_node_core::HostedExecutor = (Arc < dyn NoduleExecutor > , service_utils_rs :: StopToken)
 pub type big_node_core::peers::LivePairs = HashMap < (Identifier , Identifier) , (Direction , big_hive :: Connection) >
-pub use big_node_core::info :: AnchorshipEntry
-pub use big_node_core::info :: Anchorships
-pub use big_node_core::info :: GET_ANCHORSHIP
-pub use big_node_core::info :: GET_NODE_INFO
-pub use big_node_core::info :: GetAnchorship
-pub use big_node_core::info :: GetAnchorshipOutput
-pub use big_node_core::info :: GetNodeInfo
-pub use big_node_core::info :: LIST_ANCHORSHIPS
-pub use big_node_core::info :: ListAnchorships
-pub use big_node_core::info :: NodeInfo
-pub use big_node_core::info :: NodeInfoError
-pub use big_node_core::info :: REQUEST_ANCHORING
-pub use big_node_core::info :: RealmInfo
-pub use big_node_core::info :: RequestAnchoringCall
+pub use big_node_core::big_dispatch_core :: node :: AnchorshipEntry
+pub use big_node_core::big_dispatch_core :: node :: Anchorships
+pub use big_node_core::big_dispatch_core :: node :: DefaultMotherInfo
+pub use big_node_core::big_dispatch_core :: node :: GET_ANCHORSHIP
+pub use big_node_core::big_dispatch_core :: node :: GET_NODE_INFO
+pub use big_node_core::big_dispatch_core :: node :: GetAnchorship
+pub use big_node_core::big_dispatch_core :: node :: GetAnchorshipOutput
+pub use big_node_core::big_dispatch_core :: node :: GetNodeInfo
+pub use big_node_core::big_dispatch_core :: node :: LIST_ANCHORSHIPS
+pub use big_node_core::big_dispatch_core :: node :: ListAnchorships
+pub use big_node_core::big_dispatch_core :: node :: NodeInfo
+pub use big_node_core::big_dispatch_core :: node :: NodeInfoError
+pub use big_node_core::big_dispatch_core :: node :: PeerConnectionInfo
+pub use big_node_core::big_dispatch_core :: node :: PeersInfo
+pub use big_node_core::big_dispatch_core :: node :: REQUEST_ANCHORING
+pub use big_node_core::big_dispatch_core :: node :: RealmInfo
+pub use big_node_core::big_dispatch_core :: node :: RequestAnchoringCall

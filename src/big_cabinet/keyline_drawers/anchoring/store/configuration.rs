@@ -75,18 +75,29 @@ impl Locator {
         })
     }
 
-    async fn load(drawers: &KeylineDrawers) -> Result<Self, Error> {
+    const SERVICE: &'static str = "big_cabinet.configuration";
+
+    async fn lookup(drawers: &KeylineDrawers) -> Result<Option<Self>, Error> {
         let realms = drawers.realms();
-        let service = "big_cabinet.configuration";
         let name = blake3::hash(realms.node.as_bytes()).to_hex();
-        if let Some(bytes) = realms
+        realms
             .secrets
-            .get_secret(service, &name)
+            .get_secret(Self::SERVICE, &name)
             .await
             .map_err(|err| Error::Identity(err.to_string()))?
-        {
-            return serde_json::from_slice(&bytes).map_err(|err| Error::Identity(err.to_string()));
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|err| Error::Identity(err.to_string()))
+            })
+            .transpose()
+    }
+
+    async fn load(drawers: &KeylineDrawers) -> Result<Self, Error> {
+        if let Some(locator) = Self::lookup(drawers).await? {
+            return Ok(locator);
         }
+        let realms = drawers.realms();
+        let service = Self::SERVICE;
+        let name = blake3::hash(realms.node.as_bytes()).to_hex();
         let locator = Self::found(drawers).await.map_err(Box::new)?;
         // No agreement can be written before the pin is durable. An interrupted
         // bootstrap may leave an empty drawer but never an orphaned commitment.
@@ -160,6 +171,11 @@ impl Locator {
 }
 
 impl Store {
+    pub(super) async fn has_configuration(&self) -> Result<bool, Error> {
+        Ok(self.drawers.anchoring_configuration.initialized()
+            || Locator::lookup(&self.drawers).await?.is_some())
+    }
+
     pub(super) async fn private(&self) -> Result<(&DocId, IndividualId), Error> {
         // The first observer may race a writer already holding the writer permit.
         // All handles share the node's independent once-cell for this founding.

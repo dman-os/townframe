@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { proveDelivery, withMother } from "./mother";
 import { watchFailures } from "./shell";
 
 // Invite links are transferable secrets. Do not retain action arguments or DOM snapshots.
@@ -131,7 +132,28 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
 }) => {
   test.setTimeout(360_000);
   if (!baseURL) throw new Error("playwright baseURL is required");
-  const ownerOrigin = new URL(baseURL).origin;
+  await share(browser, new URL(baseURL).origin);
+});
+
+// Run alone: this proof rebuilds the development site with the local mother's ticket.
+if (process.env.DAYTXT_TEST_MOTHER === "1") {
+  test("a mother delivers ciphertext after the owner closes", async ({
+    browser,
+  }) => {
+    test.setTimeout(20 * 60_000);
+    const address = process.env.DAYTXT_WEB_URL;
+    if (!address)
+      throw new Error("Set DAYTXT_WEB_URL to a free loopback origin");
+    const origin = new URL(address).origin;
+    await withMother(origin, (mother) => share(browser, origin, mother));
+  });
+}
+
+async function share(
+  browser: Browser,
+  ownerOrigin: string,
+  mother?: Parameters<typeof proveDelivery>[3],
+) {
   const fixture = (await (
     await fetch(`${ownerOrigin}/fixture.json`)
   ).json()) as {
@@ -144,7 +166,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
   }
 
   const peerServer = await ensureExtraOrigin(
-    process.env.DAYTXT_WEB_ORIGIN_2,
+    mother ? ownerOrigin : process.env.DAYTXT_WEB_ORIGIN_2,
     fixture.relay_url,
   );
 
@@ -215,7 +237,8 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     // the same on every device.
     const ownerFirstNoteLabel = (
       (await ownerNoteRows.first().getAttribute("aria-label")) ?? ""
-    ).match(/\S+ · \S+$/)![0];
+    ).match(/\S+ · \S+$/)?.[0];
+    if (!ownerFirstNoteLabel) throw new Error("Missing note ID and slot");
 
     const peopleTab = ownerPage.getByRole("tab", { name: /^People/ });
     await peopleTab.click();
@@ -224,6 +247,30 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
       timeout: 30_000,
     });
     await expect(people.getByText(/self-reported/i)).toHaveCount(0);
+    if (mother) {
+      const hosts = people.getByRole("region", { name: "Mother nodes" });
+      await expect(hosts).toContainText(
+        "Stores encrypted data · No read access",
+        { timeout: 90_000 },
+      );
+      await expect(
+        people.getByRole("region", { name: "Members" }),
+      ).not.toContainText("Mother node");
+      await hosts.getByRole("button").click();
+      await expect(people.getByText("Active", { exact: true })).toBeVisible({
+        timeout: 60_000,
+      });
+      await people.getByRole("button", { name: "Back to People" }).click();
+      await ownerPage.getByRole("button", { name: "Show context" }).click();
+      const details = ownerPage.getByRole("dialog", { name: "Context" });
+      await expect(details).toContainText("Active");
+      await expect(details).toContainText("Expires");
+      await expect(details).toContainText("16 MiB");
+      await expect(details).not.toContainText(
+        /endpoint|capability=|owner note/,
+      );
+      await ownerPage.goBack();
+    }
 
     await people
       .getByRole("button", { name: "Invite someone", exact: true })
@@ -325,6 +372,13 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     });
     await peerPage.goBack();
 
+    if (mother) {
+      await proveDelivery(ownerPage, peerPage, sharedDrawerName, mother);
+      expect(ownerFailures).toEqual([]);
+      expect(peerFailures).toEqual([]);
+      return;
+    }
+
     await peerPage
       .getByRole("button", { name: "New note", exact: true })
       .click();
@@ -386,4 +440,4 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await peerContext.close();
     await peerServer.close();
   }
-});
+}

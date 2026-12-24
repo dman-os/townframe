@@ -17,12 +17,13 @@ pub impl day_node::PeerSettings::fn add_bootstrap (& mut self , ticket : & str) 
 pub impl day_node::PeerSettings::fn add_relay (& mut self , url : & str) -> Res < bool >
 pub impl day_node::PeerSettings::fn peers_config (& self) -> Res < big_node_core :: peers :: PeersConfig >
 pub struct day_node::BlobSettings  { upload_hold_grace_secs: Option < u64 > }
+pub struct day_node::DefaultMotherSettings  { ticket: String, auto_anchor: bool, connect_on_boot: bool }
 pub struct day_node::DevSettings  { allow_slot_takeover: bool }
 pub struct day_node::HeldNode  { node: BigNode }
 pub struct day_node::ListenSettings  { tcp: Option < std :: net :: SocketAddr > }
 pub struct day_node::NetSettings  { allow_host_loopback: bool }
 pub struct day_node::NodeSettings  { peers: Option < PeerSettings >, relay: bool, dev: DevSettings, net: NetSettings, blobs: BlobSettings, listen: ListenSettings }
-pub struct day_node::PeerSettings  { bootstrap: Vec < String >, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < String >, accept_anchoring: bool }
+pub struct day_node::PeerSettings  { bootstrap: Vec < String >, loopback_only: bool, listen_port: Option < u16 >, relays: Vec < String >, accept_anchoring: bool, default_mother: Option < DefaultMotherSettings > }
 pub use day_node::holder :: Attached
 pub use day_node::holder :: Booted
 pub use day_node::holder :: CONNECT_DEADLINE

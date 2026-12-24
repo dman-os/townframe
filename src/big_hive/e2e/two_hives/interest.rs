@@ -471,6 +471,34 @@ async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document
     b.shutdown().await;
 }
 
+/// A grant over a document the hive neither holds nor asked for moves nothing the Hub follows:
+/// there is no document to report an epoch and no interest to serve. Whoever walks the
+/// certificate sequence is woken all the same. A node that hosts drawers learns that it may
+/// serve one from exactly such a grant, and slept on it until something unrelated woke it.
+#[tokio::test]
+async fn a_grant_over_an_unknown_document_wakes_the_readers_of_the_certificates() {
+    let (a, b) = (Site::open(&[3]).await, Site::open(&[4]).await);
+    super::link_undeclared(&a, 0, &b, 0).await;
+    let doc = a.create(0).await;
+    a.nodes[0]
+        .sync_keyhive_with_peer(b.id(0))
+        .await
+        .expect("a round before the grant, so the connection has nothing left to settle");
+    b.settled().await;
+
+    let mut moves = b.hive.moves();
+    moves.borrow_and_update();
+    a.grant(0, doc, b.id(0), Power::Relay).await;
+    while b.hive.agent_access_on(b.id(0), doc.into()).await.is_none() {
+        tokio::time::timeout(Duration::from_secs(30), moves.changed())
+            .await
+            .expect("the grant arrived and woke nobody")
+            .expect("the hive outlives its watchers");
+    }
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
 /// Taking interest in a document the hive already holds in its directory (after the grant and
 /// peer connection were already settled, so no new epoch move or connection setup fires) installs
 /// its object route at once, pulls subsequent remote edits with no declared part, and drops the

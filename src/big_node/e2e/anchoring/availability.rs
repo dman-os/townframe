@@ -6,6 +6,7 @@ use big_cabinet::hive::document_id;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::views::MemberLevel;
+use std::time::Duration;
 
 async fn introduce(cluster: &Cluster, req: &RequestAnchoring) -> Anchorship {
     let owner = &cluster.node(0).core;
@@ -106,7 +107,10 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
     let active = introduce(&cluster, &req).await;
     let ticket = cluster.node(2).core.peers.as_ref().unwrap().node_ticket();
     let peers = cluster.node(0).core.peers.as_ref().unwrap();
-    let accepted = peers.anchor_complete(ticket, req.request).await.unwrap();
+    let accepted = peers
+        .anchor_complete(ticket, req.request, Duration::ZERO)
+        .await
+        .unwrap();
     let Outcome::Active { service, .. } = &accepted else {
         panic!("expected an active agreement");
     };
@@ -303,7 +307,10 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
         terms,
         service: resumed,
         ..
-    } = peers.anchor_complete(ticket, req.request).await.unwrap()
+    } = peers
+        .anchor_complete(ticket, req.request, Duration::ZERO)
+        .await
+        .unwrap()
     else {
         panic!("expected the agreement to remain active after restart");
     };
@@ -342,7 +349,7 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
         .await
         .unwrap();
     let cards = peers
-        .discover_hosted_devices(&ticket, member)
+        .discover_hosted_devices(&ticket, member, Duration::ZERO)
         .await
         .unwrap();
     assert_eq!(cards.len(), 1, "two sponsors back just one device");
@@ -352,7 +359,7 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
     );
     assert!(
         peers
-            .discover_hosted_devices(&ticket, peers.node_ticket().card.id())
+            .discover_hosted_devices(&ticket, peers.node_ticket().card.id(), Duration::ZERO)
             .await
             .unwrap()
             .is_empty()
@@ -400,7 +407,7 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
     cluster.update_note(0, &note, "main", "still backed").await;
     placed(cluster.node(0), cluster.node(2), &note).await;
     let remaining = peers
-        .discover_hosted_devices(&ticket, member)
+        .discover_hosted_devices(&ticket, member, Duration::ZERO)
         .await
         .unwrap();
     assert_eq!(remaining.len(), 1);
@@ -410,7 +417,7 @@ async fn overlapping_sponsors_share_one_proxy_until_the_last_withdrawal() {
     // hasn't retired the cached reason yet.
     assert!(
         peers
-            .discover_hosted_devices(&ticket, member)
+            .discover_hosted_devices(&ticket, member, Duration::ZERO)
             .await
             .unwrap()
             .is_empty()
@@ -518,7 +525,10 @@ async fn over_quota_host_still_serves_held_history_to_an_authorized_reader() {
         .unwrap();
     assert_eq!(replay.offer.unwrap().proof, offer.proof);
     assert_eq!(
-        peers.anchor_complete(ticket, req.request).await.unwrap(),
+        peers
+            .anchor_complete(ticket, req.request, Duration::ZERO)
+            .await
+            .unwrap(),
         Outcome::Blocked
     );
     let proxy = Identifier::from_bytes(offer.group.0).unwrap();

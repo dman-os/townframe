@@ -114,6 +114,13 @@ fn PeopleOverview(
         _ => 0,
     };
 
+    let mothers: Vec<_> = members
+        .ready()
+        .into_iter()
+        .flat_map(|list| list.iter())
+        .filter(|entry| entry.standing == MemberStanding::Relay)
+        .cloned()
+        .collect();
     rsx! {
         if let Some(error) = &state.people.error {
             Alert { status: Status::Danger, title: "Couldn't update access", "{error}" }
@@ -166,7 +173,7 @@ fn PeopleOverview(
                 Load::Ready(list) => {
                     let mut active: Vec<MemberEntry> = list
                         .iter()
-                        .filter(|entry| entry.standing != MemberStanding::None)
+                        .filter(|entry| !matches!(entry.standing, MemberStanding::None | MemberStanding::Relay))
                         .cloned()
                         .collect();
                     active.sort_by_key(|entry| {
@@ -211,6 +218,16 @@ fn PeopleOverview(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        if !mothers.is_empty() {
+            section { "part": "people-section", "aria-label": "Mother nodes",
+                div { "part": "people-section-head", span { "Mother nodes" } }
+                div { "part": "people-list",
+                    for member in mothers {
+                        MemberRow { key: "{member.proxy}", browser: browser.clone(), member }
                     }
                 }
             }
@@ -332,7 +349,9 @@ fn MemberRow(browser: Browser, member: MemberEntry) -> Element {
             div { "part": "people-main",
                 span { "part": "people-name", "{name}" }
                 // Someone with no name goes by their key, which is all there is to say of them.
-                if secondary != name {
+                if member.standing == MemberStanding::Relay {
+                    span { "part": "drawers-detail", "Stores encrypted data · No read access" }
+                } else if secondary != name {
                     span { "part": "drawers-detail", "{secondary}" }
                 }
             }
@@ -761,6 +780,10 @@ fn MemberDetailView(
                                 dd { "{member.proxy}" }
                             }
                         }
+                        if standing == MemberStanding::Relay {
+                            p { "part": "drawers-detail", "Stores encrypted data · No read access" }
+                            {super::hosting::details(&browser, &state, &drawer, Some(proxy))}
+                        }
                         if removable {
                             div { "part": "drawers-actions",
                                 Button {
@@ -1059,13 +1082,19 @@ fn standing_rank(standing: MemberStanding) -> u8 {
     }
 }
 
+#[test]
+fn hosting_standing_is_not_a_transport_relay_or_an_agreement() {
+    assert_eq!(member_standing_label(MemberStanding::Relay), "Mother node");
+    assert_eq!(member_standing_label(MemberStanding::None), "Removed");
+}
+
 fn member_standing_label(standing: MemberStanding) -> &'static str {
     match standing {
         MemberStanding::Owner => "Owner",
         MemberStanding::MemberManager => "Manager",
         MemberStanding::Curator | MemberStanding::MemberEdit => "Can edit",
         MemberStanding::MemberRead => "Can read",
-        MemberStanding::Relay => "Relay",
+        MemberStanding::Relay => "Mother node",
         MemberStanding::None => "Removed",
     }
 }
@@ -1075,7 +1104,7 @@ fn grant_role_label(role: &InviteGrantRole) -> &'static str {
         Some(KnownInviteGrantRole::MemberRead) => "Can read",
         Some(KnownInviteGrantRole::MemberEdit | KnownInviteGrantRole::Curator) => "Can edit",
         Some(KnownInviteGrantRole::MemberManager) => "Manager",
-        Some(KnownInviteGrantRole::Relay) => "Relay",
+        Some(KnownInviteGrantRole::Relay) => "Mother node",
         None => "Member",
     }
 }

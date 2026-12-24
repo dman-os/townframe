@@ -222,7 +222,7 @@ async fn a_relay_mirrors_a_drawers_main_inventory_without_an_explicit_selection(
 
     let owner = cluster.node(alice);
     let info = put_bytes(owner, b"ciphertext bytes a relay is expected to mirror").await;
-    let doc = file_blob_doc(owner, &drawer, "relay-mirrored-blob", &info).await;
+    let doc = file_blob_doc(owner, drawer.id(), "relay-mirrored-blob", &info).await;
     cluster
         .until(async |cluster| ciphertext_of(cluster.node(alice), &doc).await.is_some())
         .await;

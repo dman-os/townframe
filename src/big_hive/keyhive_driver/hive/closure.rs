@@ -456,11 +456,10 @@ where
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     let by = Identifier::from(who);
-    let reach = hive
-        .routed_keyline
-        .positive_reach_of(by)
+    let reach = Keyline::<Sendable>::positive_reach_of(&hive.routed_keyline, by)
         .await
-        .map_err(fault)?;
+        .map_err(fault)?
+        .value;
     let mut looked = lookups(&events, by, reach);
     let (issuers, targets) = (&looked.issuers, &looked.revoked);
     let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
@@ -495,11 +494,10 @@ where
     }
     let mut members = BTreeSet::new();
     for group in looked.foreign {
-        let theirs = hive
-            .routed_keyline
-            .positive_reach_of(group)
+        let theirs = Keyline::<Sendable>::positive_reach_of(&hive.routed_keyline, group)
             .await
-            .map_err(fault)?;
+            .map_err(fault)?
+            .value;
         if !theirs.is_disjoint(&looked.reach) {
             members.insert(group);
         }

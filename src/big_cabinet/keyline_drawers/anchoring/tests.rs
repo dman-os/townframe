@@ -33,6 +33,17 @@ async fn open(node: &TestNode) -> Arc<KeylineDrawers> {
     )
 }
 
+#[tokio::test]
+async fn listing_agreements_does_not_found_the_private_drawer() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let store = Store::for_drawers(&drawers);
+    assert!(store.records().await.unwrap().is_empty());
+    assert!(drawers.anchoring_configuration.get().is_none());
+    drop((store, drawers));
+    node.hive.shutdown().await;
+}
+
 fn request(byte: u8) -> RequestAnchoring {
     let key = |seed| {
         ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -582,39 +593,79 @@ async fn strangers_can_reuse_an_id_but_not_anothers_binding_or_authority() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_handles_cannot_spend_the_last_global_bytes_twice() {
+    let policy = super::store::HostLimits {
+        max_term_ms: 30 * 86_400_000,
+        reservation_ms: 300_000,
+        max_reservations: 8,
+        requests_per_minute: 12,
+        per_agreement: Limits {
+            bytes: 4 * 1024 * 1024,
+            objects: 1000,
+            concurrent: 4,
+        },
+        total: Limits {
+            bytes: 16 * 1024 * 1024,
+            objects: 4000,
+            concurrent: 32,
+        },
+    };
     let node = test_hive::node(1).await;
     let drawers = open(&node).await;
     let a = Store::for_drawers(&drawers);
     let b = Store::for_drawers(&drawers);
     let mut hosting = super::Hosting::new(drawers);
     let mut req = request(1);
-    req.limits.bytes = 4 * 1024 * 1024;
+    req.limits.bytes = policy.per_agreement.bytes;
     for caller in 1..=3 {
-        let row = a.reserve([caller; 32], &req, 1).await.unwrap();
+        let row = a.reserve_with([caller; 32], &req, 1, policy).await.unwrap();
         let proxy = hosting.offer(&row, 2).await.unwrap().group;
         let bound = a.bind(&row, proxy, 2).await.unwrap();
         a.activate(&bound, || 3).await.unwrap();
     }
-    let (one, two) = tokio::join!(a.reserve([4; 32], &req, 10), b.reserve([5; 32], &req, 10));
+    let (one, two) = tokio::join!(
+        a.reserve_with([4; 32], &req, 10, policy),
+        b.reserve_with([5; 32], &req, 10, policy)
+    );
     let (winner, loser) = match (one, two) {
         (Ok(row), Err(Error::Capacity)) => (row, [5; 32]),
         (Err(Error::Capacity), Ok(row)) => (row, [4; 32]),
         other => panic!("expected a single reservation: {other:?}"),
     };
-    assert_eq!(b.reserve(winner.caller, &req, 11).await.unwrap(), winner);
+    assert_eq!(
+        b.reserve_with(winner.caller, &req, 11, policy)
+            .await
+            .unwrap(),
+        winner
+    );
     assert_eq!(a.live(12).await.unwrap().len(), 4);
     assert!(matches!(
-        a.reserve(loser, &req, 13).await,
+        a.reserve_with(loser, &req, 13, policy).await,
         Err(Error::Capacity)
     ));
     b.withdraw(&winner, 14).await.unwrap();
-    a.reserve(loser, &req, 15).await.unwrap();
+    a.reserve_with(loser, &req, 15, policy).await.unwrap();
     drop((hosting, a, b));
     node.hive.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() {
+    let policy = super::store::HostLimits {
+        max_term_ms: 30 * 86_400_000,
+        reservation_ms: 300_000,
+        max_reservations: 8,
+        requests_per_minute: 12,
+        per_agreement: Limits {
+            bytes: 4 * 1024 * 1024,
+            objects: 1000,
+            concurrent: 4,
+        },
+        total: Limits {
+            bytes: 16 * 1024 * 1024,
+            objects: 4000,
+            concurrent: 32,
+        },
+    };
     let node = test_hive::node(1).await;
     let store = Store::for_drawers(&open(&node).await);
     let mut req = request(1);
@@ -623,13 +674,13 @@ async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() 
         store.reserve([1; 32], &req, 1).await,
         Err(Error::Terms)
     ));
-    req.expires_at_ms = 31 * 86_400_000;
+    req.expires_at_ms = super::store::DEFAULT_LIMITS.max_term_ms + 2;
     assert!(matches!(
         store.reserve([1; 32], &req, 1).await,
         Err(Error::Terms)
     ));
     req = request(1);
-    req.limits.objects = 1001;
+    req.limits.objects = super::store::DEFAULT_LIMITS.per_agreement.objects + 1;
     assert!(matches!(
         store.reserve([1; 32], &req, 1).await,
         Err(Error::Terms)
@@ -637,27 +688,42 @@ async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() 
     let req = request(1);
     let mut rows = Vec::new();
     for caller in 1..=8 {
-        rows.push(store.reserve([caller; 32], &req, 1).await.unwrap());
+        rows.push(
+            store
+                .reserve_with([caller; 32], &req, 1, policy)
+                .await
+                .unwrap(),
+        );
     }
     assert!(matches!(
-        store.reserve([9; 32], &req, 2).await,
+        store.reserve_with([9; 32], &req, 2, policy).await,
         Err(Error::Capacity)
     ));
     for row in rows {
         store.withdraw(&row, 3).await.unwrap();
     }
     for caller in 9..=12 {
-        store.reserve([caller; 32], &req, 4).await.unwrap();
+        store
+            .reserve_with([caller; 32], &req, 4, policy)
+            .await
+            .unwrap();
     }
     assert!(matches!(
-        store.reserve([13; 32], &req, 5).await,
+        store.reserve_with([13; 32], &req, 5, policy).await,
         Err(Error::Capacity)
     ));
     assert_eq!(
-        store.reserve([12; 32], &req, 6).await.unwrap().phase,
+        store
+            .reserve_with([12; 32], &req, 6, policy)
+            .await
+            .unwrap()
+            .phase,
         Phase::Reserved
     );
-    store.reserve([13; 32], &req, 60_001).await.unwrap();
+    store
+        .reserve_with([13; 32], &req, 60_001, policy)
+        .await
+        .unwrap();
     drop(store);
     node.hive.shutdown().await;
 }

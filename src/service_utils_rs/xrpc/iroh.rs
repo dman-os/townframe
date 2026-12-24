@@ -12,7 +12,9 @@ pub struct IrohXrpcProtocolHandler {
     router: Router,
     connection_admission: Arc<Semaphore>,
     max_connections: usize,
-    stream_admission: Arc<Semaphore>,
+    /// Streams in flight on one connection. Never a count over all of them: a long poll holds
+    /// its stream for the whole hold, so a shared count lets the polls of a few peers, idle ones
+    /// included, keep every other peer's calls waiting.
     max_streams: usize,
     shutdown: watch::Sender<bool>,
     shutdown_state: watch::Receiver<bool>,
@@ -103,6 +105,7 @@ impl iroh::protocol::ProtocolHandler for IrohXrpcProtocolHandler {
                 ),
             }));
         let mut shutdown = self.shutdown_state.clone();
+        let stream_admission = Arc::new(Semaphore::new(self.max_streams));
         let mut streams = JoinSet::new();
         let mut first_error = None;
         'accept: loop {
@@ -127,7 +130,7 @@ impl iroh::protocol::ProtocolHandler for IrohXrpcProtocolHandler {
                             }
                             changed = shutdown.changed() => { if changed.is_err() || *shutdown.borrow() { streams.abort_all(); break 'accept; } }
                             closed = connection.closed() => { drop(closed); streams.abort_all(); break 'accept; }
-                            permit = self.stream_admission.acquire_arc() => break permit,
+                            permit = stream_admission.acquire_arc() => break permit,
                         }
                     };
                     let router = router.clone();
@@ -151,6 +154,9 @@ impl iroh::protocol::ProtocolHandler for IrohXrpcProtocolHandler {
     }
 }
 
+/// Serve `router` over iroh, at most `max_connections` connections at once, each with at most
+/// `max_streams` calls in flight. A connection over the first is refused; a call over the second
+/// waits for one before it on its connection to end.
 pub fn iroh_protocol_handler(
     router: Router,
     max_connections: usize,
@@ -166,7 +172,6 @@ pub fn iroh_protocol_handler(
         router,
         connection_admission: Arc::new(Semaphore::new(max_connections)),
         max_connections,
-        stream_admission: Arc::new(Semaphore::new(max_streams)),
         max_streams,
         shutdown,
         shutdown_state,
