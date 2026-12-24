@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-23
+Updated: 2026-12-24
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -391,18 +391,62 @@ All items below are recorded from direct code inspection so we do not lose track
 - **Naming:** ciphertext-hosting nodes are **mother nodes** (distinct from Iroh transport relays).
 - **Default Iroh transport relays (supersedes D53):** `src/big_node_core/peers.rs` now uses `iroh::RelayMode::Default` (built-in n0 relays: `use1-1`, `usw1-1`, `euc1-1`, `aps1-1.relay.n0.iroh.link.`, `iroh-1.5.0/src/defaults.rs`) whenever `!loopback_only && relays.is_empty()`. `loopback_only: true` keeps relays disabled for hermetic tests; non-empty `relays` overrides with `RelayMode::custom`. Browser (`wasm32`) nodes no longer require an explicit relay URL when attaching peers, and `relayed` is `!config.loopback_only`. (`big_node_web::boot`'s `relay_url: Option<String>` contract is unchanged so `None` still boots offline with no peers.)
 - **Offline-first mother discovery:** default mother node ticket should be bundled locally (not fetched over HTTP on startup) so both native and browser apps boot and work offline.
-- **Limit cleanup (`src/big_cabinet/keyline_drawers/anchoring/store.rs`, `src/big_node_core/anchoring.rs`):** `admit` is pure admission-time reservation accounting (no runtime disk/RAM enforcement). Kept structural guards (positive values `>= 1`, finite term cap, 5-min `reservation_ms` TTL for abandoned handshakes, bounded `DiscoverHostedDevices`), and raised the tiny demo constants to beta/stress-test defaults (`HostLimits::DEFAULT_LIMITS`: `max_term_ms = 365d`, `max_reservations = 256`, `requests_per_minute = 600`, `per_agreement = 256 MiB / 100k objs / 16 concurrent`, `total = 16 GiB / 10M objs / 1024 concurrent`, `MAX_HOSTED_DEVICES = 1024`). `store::reserve_with` keeps unit tests fast and exact without creating hundreds of SQLite drawers.
+- **Limit cleanup (`src/big_cabinet/keyline_drawers/anchoring/store.rs`, `src/big_node_core/anchoring.rs`):** `admit` is pure admission-time reservation accounting (no runtime disk/RAM enforcement). Kept structural guards (positive values `>= 1`, finite term cap, 5-min `reservation_ms` TTL for abandoned handshakes, bounded `DiscoverHostedDevices`), and raised the tiny demo constants to beta/stress-test defaults (`HostLimits::DEFAULT_LIMITS`: `max_term_ms = 365d`, `max_reservations = 256`, `requests_per_minute = 600`, `per_agreement = 256 MiB / 100k objs / 16 concurrent`, `total = 4 GiB / 10M objs / 1024 concurrent` — first landed as 16 GiB, lowered in #640 — `MAX_HOSTED_DEVICES = 1024`). `store::reserve_with` keeps unit tests fast and exact without creating hundreds of SQLite drawers.
 - **Live beta mother node (`dman-os@mothership-alpha`, 2026-12-23):**
   - `mothership` (`100.73.30.107`) is offline on Tailscale (last seen 26d ago); deployed on `mothership-alpha` (`100.88.156.6`, x86_64 NixOS, `Linger=yes`).
   - Built release `day` (`240M`) from `ec33798be` + the 5 local `src/` edits (default n0 relays + beta `DEFAULT_LIMITS`/`MAX_HOSTED_DEVICES`) in `~/build/worktrees/mother-beta` (`17m 23s`), installed to `~/mother-beta-bin/day`.
-  - Isolated node directory `~/mother-beta` (`node.json`: `acceptAnchoring: true`, `loopbackOnly: false`, `listenPort: 7421`, `bootstrap: []`, `relays` omitted → `iroh::RelayMode::Default`, `listen.tcp: "127.0.0.1:7420"`, `relay: false`, `credential_backend: "systemd-creds"`).
+  - Isolated node directory `~/mother-beta` (`node.json`: `acceptAnchoring: true`, `loopbackOnly: false`, `listenPort: 7421`, `bootstrap: []`, `relays: ["https://euc1-1.relay.n0.iroh.link."]` — pinned because n0's default list moved between `use1-1` and `euc1-1`, which would stale a bundled ticket — `listen.tcp: "127.0.0.1:7420"`, `relay: false`, `credential_backend: "systemd-creds"`).
   - Secrets stored encrypted via `systemd-creds --user` under `XDG_DATA_HOME=%h/mother-beta/secrets` (`~/mother-beta/secrets/secret_utils_rs/credentials`). Backup note: `systemd-creds --user` binds decryption to this host/user key, so keep an offline backup note/procedure for `~/mother-beta/secrets` if identity recovery is needed.
   - Managed by user systemd unit `~/.config/systemd/user/mother-beta.service` (enabled and active). Existing Nov 25 `intxt-relay.service` (`~/relay`, PID `1380446`, UDP `7411`, TCP `127.0.0.1:7410`) left untouched.
   - **Node ID:** `80e644c4aec10bcb2286a9565de3232dc0d32001211c95b1cd2a44fd36885eb6`
   - **Ports:** UDP `7421` (v4/v6), TCP `127.0.0.1:7420`
-  - **Verified n0 relay & restart persistence:** `peers.online == true` (home relay `https://use1-1.relay.n0.iroh.link./`, briefly selected `https://euc1-1.relay.n0.iroh.link./` on initial startup before switching to `use1-1`); `nodeId`, contact card, IP/port, and settled `use1-1` ticket matched byte-for-byte before and after `systemctl --user restart mother-beta.service`.
-  - **Settled ticket (`peers.address`):** `endpointaahdz7shuvse7ehjsoj6mjwb6h3wlupg6iq4ixyxy2nsgdhtwmq2mbiaenuhi5dqom5c6l3vonstcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqacrkaaap2oibaafcuaab7u4qcabrbtvcl7jzaeagiwe4a36ts~jnefaaea4zcmjlwbbpfsfbvjkzo6giznydjsaajbdsk3dtjkit6tncc6wyqhbacntoshouqgzlbdngpapeqqaic5i7uk5nmy74wgcjchx7qiiwlgpmo5u6qokn6zkpum2szfcgmrxluk4ihqogidamh6bmm2tbselh6bcibavv6r2jijsz3fay2wokok3gsdtkod33mrnnhh2jdcsfoao`
+  - **Verified n0 relay & restart persistence:** `peers.online == true` (pinned home relay `https://euc1-1.relay.n0.iroh.link./`); `nodeId`, contact card, IP/port, and settled `euc1-1` ticket matched byte-for-byte before and after `systemctl --user restart mother-beta.service`.
+  - **Settled ticket (`peers.address`):** `endpointaahdz7shuvse7ehjsoj6mjwb6h3wlupg6iq4ixyxy2nsgdhtwmq2mbiaenuhi5dqom5c6l3fovrtcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqacrkaaap2oibaafcuaab7u4qcabrbtvcl7jzaeagiwe4a36ts~jnefaaea4zcmjlwbbpfsfbvjkzo6giznydjsaajbdsk3dtjkit6tncc6wyqhbacntoshouqgzlbdngpapeqqaic5i7uk5nmy74wgcjchx7qiiwlgpmo5u6qokn6zkpum2szfcgmrxluk4ihqogidamh6bmm2tbselh6bcibavv6r2jijsz3fay2wokok3gsdtkod33mrnnhh2jdcsfoao`
   - Note: `day exec org.example.daybook.anchoring.discoverHostedDevices` returns 404 on the local XRPC router as expected because `accept_anchoring: true` mounts `AnchoringProtocol` on the peer-to-peer Iroh endpoint, not the local XRPC router.
+
+### What a mother node carries, and why setting up a drawer was slow (2026-12-24)
+
+Measured with `src/big_node/examples/mother_load.rs` (PR #640, `stack/node-214-mother-load`) on `mothership-alpha` (8-core x86_64, release build, loopback).
+
+**Single drawer (before vs. after #640):**
+
+| Step | Before | After |
+|---|---|---|
+| Anchor a new drawer | 5.0 s | 2.0 s |
+| Join by invite link | 42 s | 7.7 s (`issue 1.9 s`, `open 0.6 s`, `bid 0.9 s`, `bid arrives 2.5 s`, `admit 0.13 s`, `collect 1.6 s`) |
+| Device-to-device edit through mother | p50 ~110 ms | p50 107 ms / p95 113 ms (max 629 ms, 0/20 lost; local write p50 16 ms; mother 346 MB RSS, 15 MB disk) |
+
+**Fixes in #640:**
+
+1. **15 s blind hold on new routes (`src/big_automata/replay/lanes.rs`, law 10):** a held `Live` round only covers the routes it was issued for, so a joining route waited up to 15 s. The round is now abandoned after 100 ms, doubling per abandoned round up to the hold.
+2. **Anchoring `wait_ms` (`src/big_node_core/anchoring/runtime.rs`, `src/big_node_core/anchoring/requester.rs`):** `CompleteAnchoring` and `DiscoverHostedDevices` carry `wait_ms` and are answered by the reconciliation that settles the grants rather than polled on a doubling backoff. Older clients omit `wait_ms` and are answered immediately; updated clients against an old mother are refused (**update mother nodes first**).
+3. **Unknown-doc grant wake (`src/big_hive/facade/net.rs`):** ingested certificates over a document the hive neither held nor asked for now wake certificate readers instead of sleeping 1–2 s before the mother notices a new drawer.
+4. **Scoped key registration (`src/big_hive/facade/directory.rs`, `DocDirectory::standing_of`):** registering a new key only re-reads documents the key stands over instead of re-reading every document in the hive.
+5. **Unchanged `Standing` notices no longer wake watchers + `tell_node` (`src/big_automata/sessions/interest.rs`, `src/big_hive/hub/peers.rs`, `src/big_hive/hub/driver.rs`, `src/big_hive/facade/interest.rs`, `src/big_hive/facade/net.rs`):** `Interest::standing` and `Hub::standing` return whether eligibility changed, the Hub driver ignores no-op `Peering::Standing` notices so watchers of `moves()` are not woken on every hint, and interest lease acquisition notifies only that individual's node via `Slot::tell_node`.
+6. **Per-connection iroh XRPC stream semaphore (`src/service_utils_rs/xrpc/iroh.rs`, `src/big_hive_iroh/lib.rs`):** `IrohXrpcProtocolHandler` previously shared one 64-permit semaphore across all connections, so held replay long polls exhausted it globally at ~10 drawers. The semaphore is now per connection, and `big_hive_iroh` raised `MAX_RPC_CONNECTIONS = 2048` and `MAX_RPC_LONG_POLLS = 512`. Also raised `HOST_WAIT` to `60 s` for `open_invite` (`src/big_cabinet/keyline_drawers/invites.rs`) so opening an invite waits as long for its mother as issuing one.
+
+**Add-a-person scaling with existing notes (`mother_load`):**
+
+| Notes (`N`) | Write offline | Anchor | Push to mother | Join | Pull by other device | Edit latency (`p50 / p95 / max`) | Mother RSS / disk |
+|---|---|---|---|---|---|---|---|
+| 10 | 1.2 s | 4.2 s | 4.2 s | 16.7 s (`collect 2.5 s`) | 16.7 s | 116 / 146 / 830 ms | 362 MB / 15 MB |
+| 100 | 12.2 s | 9.1 s | 11.0 s | 28.3 s (`collect 12.9 s`) | 29.2 s | 174 / 203 / 1000 ms | 357 MB / 18 MB |
+| 300 | 75.3 s | 28.0 s | 45.9 s | 82.3 s (`collect 44.0 s`) | 102.0 s | 667 / 792 / 15000 ms | 382 MB / 43 MB |
+| 1000 | 578.9 s | 82.5 s | 163.1 s | 230.1 s (`collect 123.9 s`) | 318.2 s | 1000 / 1000 / 41000 ms | 446 MB / 150 MB |
+
+Creating 1,000 notes offline already took 579 s (1.7/s, growing super-linearly with document count), hitting the same roster/founding scaling cost tracked in `docs/scratch/big-hive-remaining-work.md` (C90, C98).
+
+**Fleet results:**
+
+- **Fleet 10 (8 joining at once, before wake-storm and stream-cap fixes):** setup 77.8 s (was 122.6 s / 152.5 s), edits p50 190 / p95 276 ms (9 edits/s, 0/528 lost), mother ~400 MB RSS (26 MB disk); restart down 3.4 s, 10/10 recovered (median 12.5 s, last 20.6 s), 0/339 lost (p50 284 / p95 822 ms).
+- **Fleet 50 (2 joining at once, with all 6 fixes):** all 50 drawers set up (1166.9 s total; median join: `issue 11.7 s`, `open 2.7 s`, `bid 2.2 s`, `bid arrives 12.1 s`, `admit 486.5 ms`, `collect 5.3 s`; mother 646 MB RSS, 65 MB disk) — the sharp ~10-drawer cliff is gone and join cost grows roughly linearly with drawer count — **but** 50 active drawers at once still saturates the mother (only 3 edits delivered in 60 s at p50 7 s, and 0/50 recovered after a 23.7 s restart within the wait; 2,189 s CPU, 721 MB RSS). **Honest comfortable limit today: ~10 active drawers concurrently.**
+
+**Architectural bottlenecks and open items (post-Thursday):**
+
+- **Serial hosted-realm loop (`src/big_node_core/anchoring/runtime/subscriptions.rs`):** one serial `select!` loop handles `reconcile`, `pins_changed`, and `select` across all hosted realms.
+- **Node-wide exclusive lock + early SQLite write transaction (`src/big_hive/keyhive_driver.rs`):** a single node-wide exclusive lock covers all sibling individuals, and locked ops (`AcquireLock` -> `Begin` -> `Run` -> `Commit`) open the SQLite write transaction *before* running `keyhive_core` crypto/reconcile/hydration (because `keyhive_core` writes certificates as a side effect via `SharedTx`), blocking every other writer and keyhive call on the node for the entire CPU duration (compounding C90/C98).
+- **Pre-existing test flake:** `long_test_stress_four_editors_converge` stalls ~40–60% of runs at branch base too (an editor writes just before learning of removal, and the key update cannot travel through the non-member topology).
+- **Limits & open edges:** total reservation cap is 4 GiB; quota isolation holds (an over-quota drawer capped at 32 objects wrote 200 and its peer received 26, while a neighbour moved only from p50 113 / p95 130 ms to 134 / 164 ms, 0/50 lost). Still open: silent `Capacity` retry when a host refuses on quota/capacity, and the 60 s `HOST_WAIT` ceiling under heavy load.
 
 ### Hosted invitations (2026-12-22, native)
 
