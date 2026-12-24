@@ -424,8 +424,12 @@ Measured with `src/big_node/examples/mother_load.rs` (PR #640, `stack/node-214-m
 4. **Scoped key registration (`src/big_hive/facade/directory.rs`, `DocDirectory::standing_of`):** registering a new key only re-reads documents the key stands over instead of re-reading every document in the hive.
 5. **Unchanged `Standing` notices no longer wake watchers + `tell_node` (`src/big_automata/sessions/interest.rs`, `src/big_hive/hub/peers.rs`, `src/big_hive/hub/driver.rs`, `src/big_hive/facade/interest.rs`, `src/big_hive/facade/net.rs`):** `Interest::standing` and `Hub::standing` return whether eligibility changed, the Hub driver ignores no-op `Peering::Standing` notices so watchers of `moves()` are not woken on every hint, and interest lease acquisition notifies only that individual's node via `Slot::tell_node`.
 6. **Per-connection iroh XRPC stream semaphore (`src/service_utils_rs/xrpc/iroh.rs`, `src/big_hive_iroh/lib.rs`):** `IrohXrpcProtocolHandler` previously shared one 64-permit semaphore across all connections, so held replay long polls exhausted it globally at ~10 drawers. The semaphore is now per connection, and `big_hive_iroh` raised `MAX_RPC_CONNECTIONS = 2048` and `MAX_RPC_LONG_POLLS = 512`. Also raised `HOST_WAIT` to `60 s` for `open_invite` (`src/big_cabinet/keyline_drawers/invites.rs`) so opening an invite waits as long for its mother as issuing one.
+7. **Affected-only keyhive reconciliation (`dman-os/keyhive` `townframe/reconcile-affected`, `7723ca3529`):** added `Keyline::positive_reach_of` (implemented in `keyline_memory` and `src/keyline_sqlite/store.rs`) and scoped `hydrate_affected`, `reconcile_locked`, and `content_watermark` in `keyhive_core` to `affected_subjects(subjects)` instead of scanning every known document in the hive on every grant, founding, or ingest.
+8. **Incremental sibling index & O(|affected|) locked-run bookkeeping (`src/big_hive/keyhive_driver.rs`, `hive.rs`, `hive/ops.rs`, `hive/sibling.rs`, `siblings.rs`):** `Siblings` now updates incrementally via `ReachUpdate::Delta` (`SqliteKeyline::positive_members_of`), `Names` is shared via `Arc<Names>` + `ops::RunNames` (no per-run full map clone), `set_content_heads` and `Inst::loaded` check only affected/touched/hydrated candidates, and `ops::moved_docs` inspects only `epochs_*`/`standing_*` keys.
 
 **Add-a-person scaling with existing notes (`mother_load`):**
+
+Before fixes #7–#8 (super-linear offline creation: 1.7 notes/s at 1,000 notes):
 
 | Notes (`N`) | Write offline | Anchor | Push to mother | Join | Pull by other device | Edit latency (`p50 / p95 / max`) | Mother RSS / disk |
 |---|---|---|---|---|---|---|---|
@@ -434,7 +438,14 @@ Measured with `src/big_node/examples/mother_load.rs` (PR #640, `stack/node-214-m
 | 300 | 75.3 s | 28.0 s | 45.9 s | 82.3 s (`collect 44.0 s`) | 102.0 s | 667 / 792 / 15000 ms | 382 MB / 43 MB |
 | 1000 | 578.9 s | 82.5 s | 163.1 s | 230.1 s (`collect 123.9 s`) | 318.2 s | 1000 / 1000 / 41000 ms | 446 MB / 150 MB |
 
-Creating 1,000 notes offline already took 579 s (1.7/s, growing super-linearly with document count), hitting the same roster/founding scaling cost tracked in `docs/scratch/big-hive-remaining-work.md` (C90, C98).
+After fixes #7–#8 (linear offline creation: ~14–16 notes/s across 100–1,000 notes; **8.1× faster** offline write at 1,000 notes, 25–33% faster anchor/push/join/pull):
+
+| Notes (`N`) | Write offline | Anchor | Push to mother | Join | Pull by other device | Edit latency (`p50 / p95 / max`) | Mother RSS / disk |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.88 s (11.4/s) | 2.3 s | 2.7 s | 9.1 s (`collect 2.4 s`) | 9.2 s | 120 / 164 / 771 ms (local p50 18 ms) | 396 MB / 16 MB |
+| 100 | 6.6 s (15.0/s) | 6.5 s | 9.4 s | 19.3 s (`collect 11.9 s`) | 20.9 s | 163 / 171 / 1000 ms (local p50 22 ms) | 410 MB / 18 MB |
+| 300 | 18.9 s (15.9/s) | 16.8 s | 31.7 s | 54.4 s (`collect 40.8 s`) | 60.2 s | 458 / 480 / 13000 ms (local p50 27 ms) | 397 MB / 73 MB |
+| 1000 | 71.7 s (13.9/s) | 55.6 s | 121.7 s | 162.1 s (`collect 115.0 s`) | 215.8 s | 1000 / 1000 / 35000 ms (local p50 42 ms) | 465 MB / 81 MB |
 
 **Fleet results:**
 
