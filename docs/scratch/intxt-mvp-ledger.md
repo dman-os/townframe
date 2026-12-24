@@ -19,6 +19,9 @@ The ledger records the acceptance test (above) and D112–D117, but not a separa
 4. The published records can be inspected directly (View source; gate 4).
 5. A reviewer needs no CLI, checkout, forge account or write permission; access is read-only and scoped (acceptance; D112).
 6. Claytxt's platform demonstration is separate (D112); intxt only has to arrive through it legibly.
+7. Thursday is a proof of the *idea* for a technical audience, not a technological proof of concept or a handoff of the CLI: one prepared intxt, opened from a shared link, browsed read-only (operator rough copy, pasted 2026-12-24). Forge interaction and cross-repo composition are explicitly not the point; the code can stay where it is.
+8. The deeper claim is malleability: intxt is an open, shared vocabulary over JSON records, and the shipped reader is only one projection of it. The intended beat is *same data, two views* — a rich view and a generic/source view of the same records, unchanged.
+9. Sync (peer-to-peer with encrypted relay backups) belongs to the claytxt/nodules demonstration; the intxt lane should not spend Thursday re-proving the platform. Git backed by drawers is a stated direction to mention, not something to demonstrate.
 
 Standing against those goals, from the 2026-12-24 rehearsal screenshots:
 
@@ -30,10 +33,15 @@ Standing against those goals, from the 2026-12-24 rehearsal screenshots:
 | 4. Inspect records | **Met** | View source shows the same 9 records; it is a raw JSON wall, acceptable after the story, not as the story. |
 | 5. No CLI/checkout/forge/write | **Met for sessions** | The rehearsed path works read-only; the dead **Pull requests** control (“Node unavailable” on this build) undermines the claim. |
 | 6. Arrive legibly through claytxt | **Partial** | Link → admission → grants works on one machine, but the reader opens inside Layout chrome, grants are identified by drawer id, and a resize returns it to the list. |
+| 7. Prepared showcase, read-only | **Met in substance** | One real prepared intxt opens from a link with no CLI, checkout or forge account; the Layout/panel chrome around it still reads as a product shell rather than a showcase. |
+| 8. Same data, two views | **Partial** | Rich reader and View source exist, but source is a JSON wall: it proves inspectability, not yet that another projection can be built over the same records. |
+| 9. Sync / Git-on-drawers | **Not an intxt-lane claim** | Local same-machine sync only is proved; encrypted relay backup on audience devices and Git-on-drawers remain claytxt/nodules or future work and should be mentioned only as such. |
 
 Phone diffs are the clearest failure under goal 1: at 420 px wide the changed lines are clipped at the card edge, so the actual committed change cannot be read on the device the long-term goal names (below). Desktop diffs are legible.
 
-**Highest-impact reader work, in order:** (a) make the opening screen the intxt's story — title, request, stated intents, decision, evidence, committed change — with routine tools collapsed to timeline rows and provenance metadata (session id, model, tokens, working directory) moved to details; drop the duplicate **All** tab in favour of one scroll with jump links; (b) make compact diffs readable (wrap or otherwise fit the changed line, with the exact patch still in View source); (c) state publication at the top (“published excerpt, N parts withheld, private capture not shared”); (d) remove dead ends from the demo path (forge control on builds without the service, drawer id as the only grant label). A purpose-grouped guide (D113) is distinctive but comes after the story is legible without it.
+**Highest-impact reader work, in order:** (a) make the opening screen the intxt's story — title, request, stated intents, decision, evidence, committed change — with routine tools collapsed to timeline rows and provenance metadata (session id, model, tokens, working directory) moved to details; drop the duplicate **All** tab in favour of one scroll with jump links; (b) make compact diffs readable (wrap or otherwise fit the changed line, with the exact patch still in View source); (c) state publication at the top (“published excerpt, N parts withheld, private capture not shared”); (d) remove dead ends from the demo path (forge control on builds without the service, drawer id as the only grant label); (e) make the second view a real projection, not only raw JSON — e.g. the same records as a timeline or generic record cards — so the malleability claim (goal 8) is shown, not asserted. A purpose-grouped guide (D113) is distinctive but comes after the story is legible without it.
+
+**Demo sequence:** hook on the familiar gap (a PR shows what changed, not why an agent changed it) → the prepared intxt itself → request → agent's stated intents and decision → evidence (failing test, edits, passing run, commit) → committed diff, with Git left where it is → selective publication (what was withheld, and that absence is labelled) → same records in a second view, then View source → one-sentence coda on sync/Git-on-drawers as claytxt/nodules territory and a stated direction. Forge browsing, cross-repo composition, grants plumbing and panel chrome stay out of the narrative.
 
 ### Decisions — operator, 2026-12-20
 
