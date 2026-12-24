@@ -389,7 +389,7 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
     /// now, in one snapshot: what was supplied into a role, and by whom. The reverse of
     /// [`delegations_about`](Self::delegations_about), one statement on the
     /// `(audience, subject)` index plus a liveness read per delegation. Unlike
-    /// [`positive_reach_of`](Self::positive_reach_of) it names only the delegations made to
+    /// [`Keyline::positive_reach_of`] it names only the delegations made to
     /// `audience` itself, not what it reaches through them.
     pub async fn delegations_into(&self, audience: Identifier) -> Result<Vec<Delegated>, Error> {
         let snapshot = self.snapshot().await?;
@@ -438,20 +438,18 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(by_target)
     }
 
-    /// Every subject `audience` has positive standing over, through any chain of delegations
-    /// (groups of groups included), without a revocation lowering it: the reverse of the
-    /// `members` question, from the reach index. It is a superset of whom `audience` can read
-    /// now, which is what a caller that asks "whose answers can this change move" needs.
-    pub async fn positive_reach_of(
+    /// Every principal with positive standing over `subject` (excluding `subject` itself), from
+    /// the reach index with revocations ignored: the reverse of [`Keyline::positive_reach_of`].
+    pub async fn positive_members_of(
         &self,
-        audience: Identifier,
+        subject: Identifier,
     ) -> Result<BTreeSet<Identifier>, Error> {
         let snapshot = self.snapshot().await?;
-        let found = queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
+        let found = queries::reach_members(&snapshot.tx, subject.to_bytes().to_vec()).await?;
         snapshot.finish().await?;
         Ok(found
             .iter()
-            .map(|subject| rows::identifier_from_sql(subject))
+            .map(|row| rows::identifier_from_sql(&row.n))
             .collect())
     }
 
@@ -709,6 +707,19 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
                 .map(rows::power_from_sql)
             };
             let version = snapshot.finish().await?;
+            Ok(Versioned { version, value })
+        })
+    }
+
+    fn positive_reach_of(&self, audience: Identifier) -> Query<'_, F, BTreeSet<Identifier>, Error> {
+        F::from_future(async move {
+            let snapshot = self.snapshot().await?;
+            let found = queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
+            let version = snapshot.finish().await?;
+            let value = found
+                .iter()
+                .map(|subject| rows::identifier_from_sql(subject))
+                .collect();
             Ok(Versioned { version, value })
         })
     }

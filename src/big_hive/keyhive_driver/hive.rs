@@ -6,7 +6,6 @@
 //! (`SQLITE_BUSY` that survived the busy timeout) panics where it is seen, because with one
 //! writer process it means a second writer exists.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -284,7 +283,12 @@ async fn membership_touched<D: SqliteDb>(
             _ => continue,
         };
         if let std::collections::btree_map::Entry::Vacant(slot) = touched.reach.entry(subject) {
-            slot.insert(keyline.positive_reach_of(subject).await.map_err(fault)?);
+            slot.insert(
+                Keyline::<Sendable>::positive_reach_of(keyline, subject)
+                    .await
+                    .map_err(fault)?
+                    .value,
+            );
         }
     }
     Ok(touched)
@@ -413,8 +417,9 @@ impl Attached {
         &mut self,
         hive: &Hive<D, S, R>,
         inst: &Inst<D, S, R>,
-        named: &BTreeMap<DocId, DocumentId>,
+        named: &ops::RunNames<'_>,
         reported: &mut Vec<Event<Ref>>,
+        hydrated: &mut BTreeSet<DocumentId>,
     ) -> Result<Vec<EventId>, Fail>
     where
         D: SqliteDb,
@@ -438,13 +443,14 @@ impl Attached {
         );
         for entry in std::mem::take(&mut self.unsealed) {
             let doc = entry.doc;
-            let keyhive_doc = *named
-                .get(&doc)
+            let keyhive_doc = named
+                .get(doc)
                 .expect("a plan's document is one the machines know");
             inst.keyhive
                 .hydrate(keyhive_doc)
                 .await
                 .map_err(hydrate_fault)?;
+            hydrated.insert(keyhive_doc);
             while let Some(event) = inst.capture.pop_earliest().await {
                 reported.push(event);
             }
@@ -712,7 +718,7 @@ pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::
 /// the commit lands. A founded group has no name to give, but its founder's standing is an access
 /// feed entry, so it joins `affected` too.
 fn name_founded(
-    named: &mut Cow<'_, BTreeMap<DocId, DocumentId>>,
+    named: &mut ops::RunNames<'_>,
     found_docs: &[DocId],
     founded: &[Founded],
     affected: &mut BTreeSet<DocumentId>,
@@ -724,7 +730,7 @@ fn name_founded(
         match *founded {
             Founded::Document { id, .. } => {
                 let doc = *names.next().expect("a founded document has its name");
-                named.to_mut().insert(doc, id);
+                named.insert(doc, id);
                 affected.insert(id);
                 naming.push((doc, id));
             }
@@ -739,10 +745,10 @@ fn name_founded(
 /// What a locked run is given ([`Hive::run`]): the op (or only a refill), every document the
 /// machines know, the transaction it writes into, and what the driver's sibling index holds. One
 /// value, so the loop's `Call` carries it boxed and stays small.
-pub(crate) struct RunInputs {
+pub(super) struct RunInputs {
     pub op: Option<LockedOp>,
     pub refill: bool,
-    pub named: BTreeMap<DocId, DocumentId>,
+    pub named: Arc<super::Names>,
     pub attached: Attached,
     pub index: sibling::Index,
 }
@@ -895,14 +901,30 @@ where
         Ok((prepared, events))
     }
 
-    /// Which of `named`'s documents this instance holds loaded.
-    async fn loaded(&self, named: &BTreeMap<DocId, DocumentId>) -> Vec<DocId> {
+    /// Which of `candidates` (plus `affected` and `touched`) this instance holds loaded, by their
+    /// machine names.
+    async fn loaded(
+        &self,
+        named: &ops::RunNames<'_>,
+        mut candidates: BTreeSet<DocumentId>,
+        affected: &BTreeSet<DocumentId>,
+        touched: &Touched,
+    ) -> Vec<DocId> {
+        candidates.extend(affected.iter().copied());
+        for (&subject, reached) in &touched.reach {
+            candidates.insert(DocumentId::from(subject));
+            candidates.extend(reached.iter().copied().map(DocumentId::from));
+        }
         let mut loaded = Vec::new();
-        for (doc, keyhive_doc) in named {
-            if self.keyhive.has_document(*keyhive_doc).await {
-                loaded.push(*doc);
+        for keyhive_doc in candidates {
+            let Some(doc) = named.doc_of(keyhive_doc) else {
+                continue;
+            };
+            if self.keyhive.has_document(keyhive_doc).await {
+                loaded.push(doc);
             }
         }
+        loaded.sort_unstable();
         loaded
     }
 }
@@ -1975,9 +1997,10 @@ where
     /// Run `op` (or only a refill) as `who`, and write what keyhive reports into the
     /// transaction. `named` is every document the machines know (what the run's epoch and reader
     /// bookkeeping is over, and what the report of loaded-ness is about).
-    pub(crate) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
+    pub(super) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
         let (op, refill, mut attached) = (inputs.op, inputs.refill, inputs.attached);
-        let (named, index) = (&inputs.named, &inputs.index);
+        let mut named = ops::RunNames::new(&inputs.named);
+        let index = &inputs.index;
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
@@ -2004,19 +2027,19 @@ where
         // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
         // follow content, so the heads each Document applied, which the executor records with
         // the write that applied them (or, for a hydration, the publication that first names
-        // them), are handed to it here, in the same run, for every document the hive names.
+        // them), are handed to it here, in the same run, for the affected named documents.
         if op.revokes() {
-            self.set_content_heads(&inst, named).await?;
+            self.set_content_heads(&inst, &named, &affected).await?;
         }
 
         let Applied {
             source,
             handed,
             handed_digests,
+            hydrated: mut run_hydrated,
             founded,
             groups,
         } = ops::apply(keyhive, op).await?;
-        let mut named = Cow::Borrowed(named);
         let naming = name_founded(&mut named, &found_docs, &founded, &mut affected);
         affected.extend(
             groups
@@ -2039,7 +2062,11 @@ where
             .encrypt_genesis(&inst, genesis, &found_docs, &founded, &mut reported)
             .await?;
         // A batch plan's documents are encrypted here too, after the batch (see `Attached::seal`).
-        genesis_events.extend(attached.seal(self, &inst, &named, &mut reported).await?);
+        genesis_events.extend(
+            attached
+                .seal(self, &inst, &named, &mut reported, &mut run_hydrated)
+                .await?,
+        );
         if refill {
             // The only way keyhive's refill fails is the acting individual's signer refusing to
             // sign the new prekey (`ActiveInst::expand_prekeys` generates the key locally and
@@ -2057,10 +2084,9 @@ where
         let standing_after = self
             .standing_after(version_before, &affected, &standing_before)
             .await?;
-        let reach = sibling::rebuilt(self, version_before, index).await?;
-        let hydrated = inst.loaded(&named).await;
-
         let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
+        let reach = sibling::rebuilt(self, version_before, index, &affected, &touched).await?;
+        let hydrated = inst.loaded(&named, run_hydrated, &affected, &touched).await;
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
@@ -2277,11 +2303,10 @@ where
         // Whoever a subject admits reads whatever the subject is a member of, so those are affected
         // too, and a document nobody named to the driver is as much one of them as a named one.
         for subject in &subjects {
-            let reached = self
-                .routed_keyline
-                .positive_reach_of(*subject)
+            let reached = Keyline::<Sendable>::positive_reach_of(&self.routed_keyline, *subject)
                 .await
-                .map_err(fault)?;
+                .map_err(fault)?
+                .value;
             affected.extend(reached.into_iter().map(DocumentId::from));
         }
         Ok(affected)
@@ -2380,9 +2405,13 @@ where
     async fn set_content_heads(
         &self,
         inst: &Inst<D, S, R>,
-        named: &BTreeMap<DocId, DocumentId>,
+        named: &ops::RunNames<'_>,
+        affected: &BTreeSet<DocumentId>,
     ) -> Result<(), Fail> {
-        let docs = named.values().copied();
+        let docs = affected
+            .iter()
+            .copied()
+            .filter(|doc| named.doc_of(*doc).is_some());
         // This runs inside the locked run, whose write transaction is open on the same single
         // connection a browser database has: a snapshot of its own would wait forever for the
         // writer the caller holds, so the read goes through the shared transaction (and is a

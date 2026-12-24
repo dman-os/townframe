@@ -48,9 +48,11 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use big_automata_rpc_core::ObjKey;
+use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
@@ -315,10 +317,10 @@ impl<D: SqliteDb> DocDirectory<D> {
         keyline: &SqliteKeyline<(), D>,
         who: IndividualId,
     ) -> Vec<DocId> {
-        keyline
-            .positive_reach_of(who.into())
+        Keyline::<Sendable>::positive_reach_of(keyline, who.into())
             .await
             .expect("the Keyline reads")
+            .value
             .into_iter()
             .filter_map(|subject| self.lookup(subject.into()))
             .collect()
