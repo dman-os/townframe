@@ -55,6 +55,19 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+/// Says on stderr what the test does next, and how long after its first phase. nextest shows a
+/// test's output only when it fails, which includes when it is killed for taking too long: the last
+/// line is then where it was, and the times before it tell a hang from a machine under load. A
+/// screen step has its own deadline, but the steps together can outlast nextest's limit without any
+/// of them being late.
+pub(super) fn phase(name: impl std::fmt::Display) {
+    thread_local! {
+        static START: std::time::Instant = std::time::Instant::now();
+    }
+    let elapsed = START.with(std::time::Instant::elapsed).as_secs_f64();
+    eprintln!("[{elapsed:7.3}s] {name}");
+}
+
 /// What the operator's port was asked, counted as the answers arrive.
 #[derive(Clone, Default)]
 pub(super) struct Traffic {
@@ -170,6 +183,7 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) async fn boot() -> Self {
+        phase("boot the node");
         let root = tempfile::tempdir().unwrap();
         let node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
             root: root.path().to_owned(),
@@ -199,7 +213,7 @@ impl Rig {
     }
 
     /// A session whose feeds run on the test's own runtime.
-    fn session(&self) -> Session {
+    pub(super) fn session(&self) -> Session {
         Session::new(
             self.operator.clone(),
             Arc::new(|task| {
@@ -322,6 +336,7 @@ impl Rig {
         set: impl IntoIterator<Item = (DatumKey, Value)>,
         remove: impl IntoIterator<Item = DatumKey>,
     ) {
+        phase(format_args!("write {doc}"));
         let capability = self
             .operator
             .call(MintDocCapability {
@@ -365,6 +380,7 @@ impl Rig {
 
     pub(super) async fn stop(self) {
         let Self { node, .. } = self;
+        phase("stop the node");
         node.stop().await.unwrap();
     }
 }
@@ -407,6 +423,7 @@ impl Fixture {
 }
 
 pub(super) async fn fixture(rig: &Rig) -> Fixture {
+    phase("make the fixture");
     let (a, b) = (rig.create_drawer().await, rig.create_drawer().await);
     let x = rig.put(&a, None).await;
     let y = rig.put(&a, None).await;

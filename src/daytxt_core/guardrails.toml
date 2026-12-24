@@ -24,6 +24,7 @@ allowed_dependencies = [
     "micro_settings_manifest",
     "micro_shell",
     "micro_shell_manifest",
+    "micro_theme_lab_manifest",
     "micro_toolbar",
     "micro_toolbar_manifest",
     "service_client_core_rs", # Tests only: the XRPC types a recording operator port is built from.

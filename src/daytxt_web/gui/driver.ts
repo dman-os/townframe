@@ -18,7 +18,8 @@ type Options = {
   base: string;
   browser: keyof typeof engines;
   action: "shot" | "inspect" | "run";
-  /// `home`, `settings`, `theme-lab`, or a raw `DAYTXT_SHELL_OPEN` spec (`settings,settings/counter`).
+  /// `home`, `settings`, `themes`, `theme-lab`, an address (`#/tool/...`), or a raw
+  /// `DAYTXT_SHELL_OPEN` spec (`settings,dayframe.cabinet`; a row inside a panel cannot be named here).
   route: string;
   out?: string;
   selector?: string;
@@ -29,11 +30,12 @@ type Options = {
   fullPage: boolean;
 };
 
-// Named routes are `DAYTXT_SHELL_OPEN` specs; the shell starts on the stack they describe.
+// Named routes are addresses or `DAYTXT_SHELL_OPEN` specs; the shell starts on what they describe.
 const routes: Record<string, string> = {
   home: "",
   settings: "settings",
-  "theme-lab": "dayframe.theme-lab",
+  themes: "#/tool/org.example.dayframe.themes.open.v1",
+  "theme-lab": "#/tool/org.example.dayframe.themelab.editor.v1",
 };
 
 // The properties `inspect` reports besides the contract attributes: what the styling contract's
@@ -63,8 +65,9 @@ function fail(message: string): never {
 function url(options: Options, route: string): string {
   const open = routes[route] ?? route;
   const query = new URLSearchParams({ enable: "all" });
-  if (open) query.set("open", open);
-  return `${options.base}/?${query}`;
+  const address = open.startsWith("#") ? open : "";
+  if (open && !address) query.set("open", open);
+  return `${options.base}/?${query}${address}`;
 }
 
 /// Waits for the shell's own signal (`data-daytxt-ready`, set once the runtime is built and the
@@ -102,11 +105,13 @@ async function applyTheme(page: Page, options: Options, css: string) {
   await settle(page);
   const field = page.locator("#theme-css");
   await field.fill(css);
-  const apply = page.getByRole("button", { name: "Apply theme" });
+  const apply = page.getByRole("button", {
+    name: "Apply this theme to the app",
+  });
   await apply.click();
   // The lab disables Apply once the draft equals the applied theme.
   await page
-    .locator("[aria-label='Apply theme'][disabled]")
+    .locator("[aria-label='Apply this theme to the app'][disabled]")
     .waitFor({ state: "attached", timeout: 30_000 });
 }
 

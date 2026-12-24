@@ -9,8 +9,8 @@
 //   deno run --allow-all x/daytxt-gui.ts inspect <selector> [--route <route>] [--theme <css>]
 //   deno run --allow-all x/daytxt-gui.ts run <script.ts> [--route <route>]
 //
-// `<route>` is `home`, `settings`, `theme-lab`, or a raw `DAYTXT_SHELL_OPEN` spec
-// (`settings,settings/counter`). Micros are admitted enabled (`?enable=all`, the web counterpart of
+// `<route>` is `home`, `settings`, `themes`, `theme-lab`, an address (`#/tool/...`), or a raw
+// `DAYTXT_SHELL_OPEN` spec (`settings,dayframe.cabinet`; a row inside a panel cannot be named here). Micros are admitted enabled (`?enable=all`, the web counterpart of
 // `DAYTXT_ENABLE_MICROS=all`), so nothing needs clicking. Every process this starts is stopped on
 // exit, on failure and on a signal.
 

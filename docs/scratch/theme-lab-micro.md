@@ -1,96 +1,97 @@
 # Theme lab micro
 
-Status: Slice 1 built (CSS text editor, preview, Apply, host-wide live application,
-interim storage). Slice 2 (Automerge Text datum in a theme cartridge's drawer) not started.
+Status: Built: the editor of one theme, mounted by Themes. Saved themes are Cabinet datums. The
+applied theme is still a configuration facet of the shell.
 Owner: claytxt lane
-Scope: the end user's theme editor as a micro of the daytxt app (`micro_theme_lab`), and the
-host seam it applies through.
-Updated: 2026-11-18
+Scope: the end user's theme editor as a micro of the daytxt app (`micro_theme_lab`), what it asks
+of the panel that mounts it, and how a theme reaches the app.
+Updated: 2026-12-24
 
-The theme lab used to be a demo inside `dayframe_showcase` (`ThemeRoot`, `ThemeMode`,
-`material-theme.json`): a page of specimens one reads, with a light/dark toggle. It becomes an
-end-user micro, like Telegram's theme editor, and the home for iterating on the design
-language. A theme is one stylesheet of CSS text, edited as text in a plain monospace
-`textarea` (no visual or custom editors), previewed on the micro's own surfaces, and applied
-to the whole app live, with no restart.
+The theme lab edits one theme: a name and one stylesheet, as text in a plain monospace
+`textarea`. It previews the draft on its own board of specimens (every foundation and kit component)
+and offers two separate acts, Save and Apply. It is also where the design language is worked on.
+
+## How it is reached
+
+The lab has no panel, so it is not listed on Home or in the sidebar. **Themes**, a trusted panel built
+into the shell (`src/daytxt_core/browser/themes/`), is the library: it lists the looks that come
+with the app and the themes in your drawers. It opens the lab on one of them, on a copy of an included
+look, or on a new theme.
+
+| Address | Opens |
+| --- | --- |
+| `#/tool/org.example.dayframe.themes.open.v1` | the library |
+| `#/tool/org.example.dayframe.themelab.editor.v1` | the lab on a new theme |
+| `#/datum/<reference>/via/<drawer>/<descriptor>` | the lab on a saved theme |
+
+All three open the Themes panel, which then mounts the lab. A micro cannot claim an address
+([ADR 092](../adrs/092-places-openings-and-shells.md) §5).
+
+## What it asks of its host
+
+The contract is `src/micro_theme_lab_manifest/lib.rs`.
+
+- It contributes one row to a collection it declares, `org.example.dayframe.themelab.editors`. The row
+  has a title and a link to its view, `editor`. A library reads the row without starting the lab;
+  mounting the view is what starts it. Themes uses the first row it finds.
+- The view takes `EditorInputs`: the theme's `title` and `css`, whether this theme is `writable`, and
+  `on_save`, a callback.
+- To save, the lab calls `on_save` with a `SaveRequest`: `title`, `css` and `copy`. `copy` makes a new
+  theme and leaves the opened one alone. Themes answers when the theme is stored, or with the reason
+  it is not. When `writable` is false the lab offers only "Save as new theme".
+- It requires three things of the shell: the navigation rack for its app bar, and the `get-theme` and
+  `set-theme` calls.
+
+So the lab never learns which drawer a theme is in and has no access to it. Themes does the saving,
+with its own access. If the lab is missing or turned off, or the theme is too long to hand over (64
+KiB), Themes still shows the text and can apply it.
 
 ## The layers
 
-A mount's cascade, lowest precedence first. The shell's own document (light DOM) follows the
-same order.
+A mount's cascade, lowest precedence first.
 
-1. **Baseline / kit.** Every stylesheet of the host document (Tailwind with the generated
-   token variables, the kit's utilities) is flattened by the Dioxus fork's interpreter into
-   one constructable sheet inside `@layer host` and adopted into every mount's shadow root
-   (`packages/interpreter/src/ts/core.ts`, `rebuildHost`; it watches `<head>`). The fork
-   declares `@layer host, user;` first, so the order of those two layers is fixed whatever
-   order their rules arrive in. Layered rules lose to every unlayered rule.
-2. **Micro.** The micro's own stylesheet, sanitized by `clay_surface` and set on the mount as
-   the `data-dioxus-shadow-sheet` attribute of the mount root (`clay_dioxus::MountedSurface`),
-   adopted after the kit. It is unlayered, so it outranks the kit.
-3. **End-user theme.** `@layer user { ... }`, appended to that same adopted sheet by
-   `MountedSurface` from the `clay_dioxus::UserStylesheet` context. It outranks the kit
-   (and so Tailwind, the tokens' utilities and any host-wide rule) and loses to a micro's own
-   unlayered rules.
+1. **App and kit.** The interpreter flattens the host document's stylesheets into one shared sheet in
+   `@layer host`, which every mount's shadow root adopts.
+2. **End-user theme.** `@layer user { ... }`, one shared sheet that every mount adopts too. It outranks
+   the kit and the app's own look, and loses to a micro's own rules.
+3. **Micro.** The micro's own stylesheet, sanitized by `clay_surface`. It has no layer, so its rules
+   beat both. The host puts it on the mount as `data-ct-sheet`.
 
-Decision to confirm (design question): the operator's wording was "a user sheet last". This
-build puts the theme *in a layer* above the kit rather than unlayered after the micro. The
-reason is the lab itself: the lab previews its draft as its own micro stylesheet, and with an
-unlayered user sheet last the already-applied theme would beat the draft in the lab's own
-mount, so editing a property the applied theme sets would show no change. The cost: a micro's
-own unlayered rules are not themeable. Micros are styled almost entirely by kit utilities
-(layer `kit`), so the theme reaches nearly everything; a micro that hard-codes its own
-colours in its own sheet keeps them. Switching to "theme beats micro" is one line in
-`MountedSurface` (drop the `@layer user` wrapper) plus an exemption so the lab's own mounts
-do not take the applied theme (the preview would otherwise lose to it).
+The operator's wording was "a user sheet last". The theme is instead *in a layer* above the kit, and
+not after the micro. The reason is the lab: it previews its draft as its own stylesheet, and an applied
+theme that came last would beat the draft in the lab's own mount. The cost is that a micro's own rules
+are not themeable. Most micros are styled by the kit, so the theme reaches nearly everything; a micro
+that hard-codes colours in its own sheet keeps them.
 
-## How a theme is applied host-wide
+## How a theme is applied
 
-The applied theme is stored in a configuration facet of the shell
-(`micro_shell_manifest::ShellTheme`, value `ThemeSheet { css }`, binding `shell-theme`), in
-the same durable document store as every other configuration (the `documents` subspace of the
-app's SQLite store), so it survives a restart. The shell `Frame` (`micro_shell/view.rs`,
-`use_theme`) observes the facet and, once per change:
+The applied theme is one configuration facet of the shell (`micro_shell_manifest::ShellTheme`, value
+`ThemeSheet { css }`, binding `shell-theme`), in the store of all other configuration, so it survives a
+restart. The shell observes it and, once per change:
 
-- checks the CSS against the fetch rule (below) again, since a facet is a synced document and
-  may have been written elsewhere; an unchecked sheet is not applied;
-- renders it into the host's own document as a `<style>` of `@layer user { ... }` at the top
-  of the frame (the shell and every native, light-DOM micro);
-- provides it, as the `clay_dioxus::UserStylesheet` context, to every mount below the frame.
-  `MountedSurface` reads that signal, so a change re-renders every live mount, which sets the
-  new sheet text as the mount's adopted sheet: shell and micros restyle together, live.
-  (Under Blitz, which has no shadow roots, the same composed text is the mount's light-DOM
-  `<style>`.)
+- checks the CSS against the fetch rule (below) again, since the facet may have been written elsewhere.
+  A sheet that fails is not applied;
+- renders it once as `clay_dioxus::UserStylesheet`. In a browser that is
+  `ct-style[data-ct-user-sheet]`, which the interpreter turns into the shared sheet. The shell is itself
+  a mount, so shell and micros change together. The document outside the mounts does not adopt it, so a
+  theme sets its tokens on `:host`, not `:root`. Under Blitz, which has no shadow roots, it is a `<style>`
+  in the document.
 
-## How a micro asks the host to apply one
+Two typed calls of the shell reach it, and a micro may require them: `get-theme` returns the
+`ThemeSheet` applied now, and `set-theme` checks one, writes it and returns once the write has settled,
+or is rejected with the reason. The lab's Apply uses them. Themes, being native, uses the same check
+through `Place::apply`. Neither stores a theme in Cabinet.
 
-Two typed calls published by the shell, which every package micro can already require (the
-catalog binds a package's requirements to the shell's publications by name,
-`InstalledMicro::satisfied_by`). They are part of the shell contract, so an alternative shell
-implements them:
+## How the draft is previewed
 
-- `get-theme`: `()` in, `ThemeSheet` out. The CSS applied now.
-- `set-theme`: `ThemeSheet` in, `()` out. Validates, writes the facet, and returns once the
-  write is settled. Rejected, with the reason, if the CSS could make the host fetch.
+The lab's stylesheet is, in order, `clay_dioxus_kit::unthemed_css()`, its own rules, and the draft. The
+first takes the applied theme off this mount: it rolls the theme's rules back and states every token's
+default again. So the lab shows the draft over the app's default look, not over the theme that is on. One
+thing still shows through: a token that the applied theme sets on a part instead of on `:host`.
 
-There is no generic "run a host action": the contract is exactly these two calls. The theme
-lab micro requires `nav-button` (its app bar), `get-theme` and `set-theme`, and contributes one
-shell list panel row ("Theme lab") that its manifest declares, so home lists it while it is
-stopped.
-
-## How the micro previews on its own surfaces
-
-The lab renders the draft CSS as its own stylesheet (`document::Style`, the guest's standard
-head component, which the guest runtime sends the host as the mount's `set-style-sheet`). That
-is the micro layer, above the applied theme, so the preview shows the draft and not the
-applied sheet, on the lab's own mount only: other micros and the shell are untouched until
-Apply. The preview region is the whole lab surface (editor included), which is faithful, since
-the draft applies to every element the same way Apply later will. The Preview checkbox turns
-the draft off for the lab's own surface (a draft that makes the editor unreadable can be
-switched off; Revert also restores the applied theme). Sample kit surfaces (app bar, text
-roles, primary/secondary/destructive buttons, list rows, a card) are below the editor, taken
-from the showcase's specimens. Apply sends the draft through `set-theme`; Revert returns the
-draft to what is applied.
+The draft styles the whole lab, editor included, and nothing outside it until Apply. "Preview the draft
+here" turns it off, for a draft that makes the editor unreadable. Revert returns to the saved theme. The
+board can be framed at several widths and in light or dark.
 
 ## The fetch rule
 
@@ -109,36 +110,28 @@ mistake worth showing:
   and any at-rule outside the kept set (`@import`, `@font-face`, `@namespace` and the rest).
   Custom properties are included (`var()` would carry a url into another property).
 - `set-theme` calls it before anything is stored; the error is the call's rejection and the lab
-  shows it under the textarea. The frame calls it again on what the facet holds.
+  shows it beside the text. The frame calls it again on what the facet holds.
 - A draft's preview is sanitized by the existing guest rule on its way to the mount, so a draft
   with a fetch path previews without it and Apply names the refusal.
 
 Tests: `clay_surface::stylesheet::tests::a_theme_with_any_fetch_path_is_refused_not_repaired`
 and `an_inert_theme_is_accepted_whole`.
 
-## Storage: one swappable place
+## Storage
 
-Storage is the `ShellTheme` facet and the two shell calls above, nothing else reads or writes
-it (the frame observes the facet; the calls are the only writer). Slice 2 replaces that facet
-with an Automerge Text datum in a theme cartridge's drawer (nodules' advice), which a
-collaborative editor can merge: replace the facet read in `Shell::theme` / `use_theme` and the
-write in `Shell::set_theme`. The `ThemeSheet` wire type, the two calls, the frame's apply path
-and the lab do not change. The facet is document-backed and so also syncs across the user's
-devices today.
+A saved theme is an `org.example.daytxt.theme` datum (`daytxt_views::Theme`) in a drawer of its own:
+a drawer is what is shared. A save over one is checked against the version that was read, so an edit made
+elsewhere in between is a conflict and not lost. The CSS is one string value, so two people's edits do
+not merge.
 
 ## Default enablement
 
-A discovered package is admitted disabled and stays so until a user enables it in Settings.
-The theme lab is in `dayframe_native::ENABLED_ON_ADMISSION`, so the first boot that finds it
-records it enabled. It is a stand-in until the general default-enable for installed micros
-lands; delete the list then.
+A discovered package is admitted disabled until a user enables it in Settings. The lab is the one
+exception: `daytxt_core::enabled_on_admission` names it, for both launchers. It is a stand-in until the
+general default for installed micros lands; delete it then.
 
 ## Not done / open
 
-- The web shell's CSP (`style-src-elem 'self'`) refuses inline `<style>`: the host document's
-  copy of the theme is an inline `<style>`, so on the web shell only the mounts (adopted
-  sheet) are themed, not the shell's own document. A constructable sheet adopted by the
-  document would fix it; the web shell is superseded, so left.
-- `@layer user` in the host document relies on the Tailwind sheet declaring its layers first.
-- The old showcase theme lab (`dayframe_showcase`) is unchanged; it keeps being the
-  specimen page and is to be retired when the micro covers its specimens.
+- An Automerge Text datum for the CSS, which a collaborative editor could merge.
+- A theme's `:host` rules under Blitz have not been tried. There is no shadow root there for them to match.
+- More than one installed editor: Themes takes the first row, with no choice offered.

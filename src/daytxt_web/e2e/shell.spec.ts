@@ -50,7 +50,7 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
       return row.matches(":focus");
     }),
   ).toBe(false);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.goBack();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
   expect(
@@ -100,7 +100,7 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
   await expect(sample).toBeVisible();
   // The open row is marked in the list.
   await expect(sample).toHaveAttribute("aria-current", "true");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.goBack();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
 
@@ -132,7 +132,7 @@ test("a panel that is unavailable still offers the way back or the sidebar", asy
   });
   await page.getByRole("button", { name: "Open Layout" }).click();
   await expect(unavailable).toContainText("Section unavailable");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.goBack();
   await expect(page.getByRole("region", { name: "Home" })).toBeVisible();
 
   // Wide with the sidebar hidden is the same dead end one step later.
@@ -155,7 +155,8 @@ test("a note is written in a drawer, kept, and read again beside the drawer's li
   const failures = watchFailures(page);
   const connected = page.locator("html[data-daytxt-node='connected']");
   const text = "# Written here\n\n<img src=x onerror=alert(1)>";
-  const source = page.getByText("# Written here");
+  // The live list also shows the first line, even when covered by details.
+  const source = page.locator('pre[data-kind="note"]');
 
   await page.setViewportSize({ width: 420, height: 800 });
   await page.goto("/");

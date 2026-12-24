@@ -691,7 +691,7 @@ async fn a_published_call_serves_typed_requests_and_reports_handler_rejections()
         assert_eq!(increment.call::<u32, u32>(&41).await, Ok(42));
         assert_eq!(
             increment.call::<u32, u32>(&0).await,
-            Err(Error::Rejected("rejected: zero".into()))
+            Err(Error::Rejected("zero".into()))
         );
         // A request the handler cannot decode is the provider's rejection, not a crash.
         assert!(matches!(

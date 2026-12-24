@@ -50,6 +50,17 @@
   gap: 0;
 }
 
+/* In a list too narrow for both, it goes on a line of its own under them. */
+.ct-drawers {
+  container-type: inline-size;
+}
+
+@container (max-width: 19.5rem) {
+  .ct-drawers [part~="drawers-layout"] {
+    position: static;
+  }
+}
+
 /* A row's highlight reaches out past its text by the row's own inline padding, so that the text
  * lines up with the text around the list. */
 .ct-drawers [part~="drawers-rows"] {

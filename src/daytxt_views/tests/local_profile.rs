@@ -1,4 +1,4 @@
-//! The one path this build runs: a drawer's listing, one note test, one note selection.
+//! A drawer's listing, one test and one selection, constrained to a single kind.
 
 use super::doc;
 use super::drawer;
@@ -121,6 +121,43 @@ fn the_shell_definitions_are_the_documented_values() {
             },
         })
     );
+}
+
+#[test]
+fn themes_round_trip_and_the_two_evaluators_cannot_query_each_others_kinds() {
+    super::codec_round_trip::<crate::Theme>(&json!({
+        "$type": "org.example.daytxt.theme", "version": 1,
+        "title": "Ink", "css": "body { color: #123; }", "future": {"palette": [1,2]}
+    }));
+    let bound = drawer(1);
+    let tag = DatumTag::new("org.example.daytxt.theme").unwrap();
+    let mut themes = notes();
+    themes["steps"][1]["test"]["tag"] = json!(tag);
+    themes["steps"][2]["tags"] = json!([tag]);
+    super::codec_round_trip::<Query>(&themes);
+    assert_eq!(serde_json::to_value(Query::themes()).unwrap(), themes);
+    assert_eq!(
+        Query::themes().lower_themes(&bound),
+        Ok(poll(
+            &bound,
+            Predicate::HasTag { tag: tag.clone() },
+            std::slice::from_ref(&tag),
+            &[]
+        ))
+    );
+    assert_eq!(Query::themes().lower(&bound), Err(QueryError::Kind(tag)));
+    assert_eq!(
+        Query::notes().lower_themes(&bound),
+        Err(QueryError::Kind(note()))
+    );
+    for (path, value) in [
+        ("/steps/1/test/tag", json!(Note::ID)),
+        ("/steps/2/tags", json!([crate::Theme::ID, Note::ID])),
+        ("/steps/2/keys", json!(["org.example.note/main"])),
+    ] {
+        let query: Query = serde_json::from_value(with(themes.clone(), path, value)).unwrap();
+        assert_eq!(query.lower_themes(&bound), Err(QueryError::Kind(note())));
+    }
 }
 
 #[test]

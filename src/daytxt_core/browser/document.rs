@@ -267,10 +267,10 @@ impl Session {
         Ok(receipt.doc_id)
     }
 
-    /// Writes `value` as the note `key` of `doc`, as long as the note is still at `base`: the
-    /// default version for one that does not exist yet. [`BrowseError::Conflict`] otherwise, with
+    /// Writes `value` as `key` of `doc`, as long as the datum is still at `base`: the default version
+    /// for one that does not exist yet. The handle it uses reaches that one kind of datum. [`BrowseError::Conflict`] otherwise, with
     /// nothing written.
-    pub async fn write_note(
+    pub async fn write_datum(
         &self,
         drawer: &DrawerRef,
         doc: &DocId,
@@ -278,14 +278,14 @@ impl Session {
         value: Value,
         base: DatumVersion,
     ) -> Result<(), BrowseError> {
-        let notes = DatumKinds::Only([note_kind()].into());
+        let kind = DatumKinds::Only([key.tag().clone()].into());
         let capability = self
             .docs_handle(
                 drawer,
                 DrawerReach {
                     access: DrawerAccess::Write,
-                    read: notes.clone(),
-                    write: notes,
+                    read: kind.clone(),
+                    write: kind,
                 },
             )
             .await?;
@@ -460,13 +460,13 @@ impl Session {
     }
 }
 
-fn fresh_command(prefix: &str) -> CommandId {
+pub(super) fn fresh_command(prefix: &str) -> CommandId {
     CommandId::try_from(format!("{prefix}-{}", Uuid7::new()))
         .expect("a uuid7 command id fits within 256 bytes")
 }
 
 /// The docs service's refusals that say something of their own to a reader.
-fn docs(error: ClientError<DocsError>) -> BrowseError {
+pub(super) fn docs(error: ClientError<DocsError>) -> BrowseError {
     match error {
         ClientError::Method(DocsError::Denied) => BrowseError::Denied,
         ClientError::Method(DocsError::DocNotFound { .. }) => BrowseError::NotHere,

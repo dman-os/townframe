@@ -689,7 +689,7 @@ fn catalog_micro(
     let sidecar = package.sidecar().clone();
     let bytes = package.bytes().to_vec();
     Ok(InstalledMicro {
-        enabled_on_admission: enable_all,
+        enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(package.id()),
         ..InstalledMicro::new(
             package.id().clone(),
             sidecar.clone(),
@@ -776,7 +776,14 @@ async fn node_catalog(
     browser_host.invite_base_url = invite_base_url();
     browser_host.initial_invite = INITIAL_INVITE.with_borrow_mut(Option::take);
     browser_host.copy_text = Some(Arc::new(copy_to_clipboard));
-    catalog.push(daytxt_core::browser::micro(operator.clone(), browser_host));
+    catalog.push(daytxt_core::browser::micro(
+        operator.clone(),
+        browser_host.clone(),
+    ));
+    catalog.push(daytxt_core::browser::themes_micro(
+        operator.clone(),
+        browser_host,
+    ));
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);
@@ -837,7 +844,7 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
         }
         let sidecar = entry.sidecar.clone();
         installed.push(InstalledMicro {
-            enabled_on_admission: enable_all,
+            enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(&id),
             ..InstalledMicro::new(id, sidecar.clone(), move |id, resources, bindings| {
                 clay_mdk::host::wcmp_factory(
                     resources,
@@ -982,63 +989,38 @@ fn inner_size() -> (f64, f64) {
     )
 }
 
-/// What the page tells the shell: its size (the shell never measures the DOM), and the
-/// browser's back button.
-///
-/// The browser has no event for "back was pressed" that can be cancelled, only `popstate` after
-/// the history already moved. So while the shell has somewhere to go back to, the page keeps one
-/// extra history entry in front of the user: back consumes it and the shell goes back instead of
-/// the page leaving, and the entry is pushed again while the shell can still go back. The push
-/// is decided from the shell's state as it was when the entry was consumed, so the last back to
-/// home leaves one spare entry, and the press after that is a no-op before the next leaves the
-/// page.
+mod history;
+
+/// Size and browser history are host capabilities, not DOM access from the micro.
 fn use_host_inputs() -> HostInputs {
+    let start = history::use_browser_history();
     let initial = inner_size();
     let mut width = use_signal(|| initial.0);
     let mut height = use_signal(|| initial.1);
-    let mut platform_back = use_signal(|| 0_u64);
+    let platform_back = use_signal(|| 0_u64);
     let can_back = use_signal(|| false);
-    let mut guarded = use_signal(|| false);
     // A browser viewport has no system chrome over it.
     let insets = use_signal(Insets::default);
-    let listeners = use_hook(|| {
+    let listener = use_hook(|| {
         let window = web_sys::window().expect("the shell runs in a window");
         let on_resize = Closure::<dyn FnMut()>::new(move || {
             let (w, h) = inner_size();
             width.set(w);
             height.set(h);
         });
-        let on_pop = Closure::<dyn FnMut()>::new(move || {
-            guarded.set(false);
-            platform_back += 1;
-        });
         window
             .add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref())
             .expect("a window takes listeners");
-        window
-            .add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref())
-            .expect("a window takes listeners");
-        Rc::new((on_resize, on_pop))
+        Rc::new(on_resize)
     });
     use_drop(move || {
         let window = web_sys::window().expect("the shell runs in a window");
         window
-            .remove_event_listener_with_callback("resize", listeners.0.as_ref().unchecked_ref())
+            .remove_event_listener_with_callback(
+                "resize",
+                listener.as_ref().as_ref().unchecked_ref(),
+            )
             .expect("a window takes listeners");
-        window
-            .remove_event_listener_with_callback("popstate", listeners.1.as_ref().unchecked_ref())
-            .expect("a window takes listeners");
-    });
-    use_effect(move || {
-        if can_back() && !guarded() {
-            web_sys::window()
-                .expect("the shell runs in a window")
-                .history()
-                .expect("a window has a history")
-                .push_state(&wasm_bindgen::JsValue::NULL, "")
-                .expect("the page may push its own history");
-            guarded.set(true);
-        }
     });
     HostInputs {
         width: width.into(),
@@ -1047,7 +1029,7 @@ fn use_host_inputs() -> HostInputs {
         platform_back,
         can_back,
         renderer: Renderer::Browser,
-        start: page_query().get("open").or_else(|| {
+        start: start.or_else(|| {
             OPENED_FROM_INVITE
                 .get()
                 .then(|| daytxt_core::browser::ID.to_owned())

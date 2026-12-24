@@ -11,6 +11,7 @@ use crate::browser::tests::Rig;
 use crate::browser::tests::fixture;
 use crate::browser::tests::note;
 use crate::browser::tests::note_key;
+use crate::browser::tests::phase;
 use crate::tests::call_publication;
 use crate::tests::served;
 use crate::tests::shell_micro;
@@ -91,6 +92,7 @@ struct Screen<'a> {
 impl Screen<'_> {
     /// Renders until `seen` holds of the text on screen.
     async fn until(&mut self, what: &str, seen: impl Fn(&str) -> bool) {
+        phase(format_args!("wait until it {what}"));
         let waited = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 self.dom.render_immediate(&mut self.tree);
@@ -120,6 +122,7 @@ impl Screen<'_> {
 
     /// The one control called `name`, once it is there.
     async fn control(&mut self, name: &str, event: &str) -> ElementId {
+        phase(format_args!("wait for {name:?} to take a {event}"));
         let found = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 self.dom.render_immediate(&mut self.tree);
@@ -201,6 +204,7 @@ impl Screen<'_> {
 
 /// Runs `scenario` in a window `width` wide whose shell has the browser of `rig`'s node.
 async fn on_screen(rig: &Rig, width: f64, scenario: impl AsyncFnOnce(&mut Screen<'_>)) {
+    phase("start the shell");
     dioxus_html::set_event_converter(Box::new(dioxus_html::SerializedHtmlEventConverter));
     let browser = crate::browser::micro(
         rig.operator.clone(),
@@ -249,6 +253,7 @@ async fn on_screen(rig: &Rig, width: f64, scenario: impl AsyncFnOnce(&mut Screen
         screen.dom.rebuild(&mut screen.tree);
         screen.navigate(None).await;
         scenario(&mut screen).await;
+        phase("shut the shell down");
     })
     .await;
 }

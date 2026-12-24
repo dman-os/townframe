@@ -96,6 +96,8 @@ TypeScript typecheck, then a [Rolldown](https://rolldown.rs) bundle, then compon
   import `@townframe/big_ndk_ts/wasi` before its libraries, so their module bodies see the globals.
 - `BIG_NDK_TS_RUNTIME=<runtime.wasm> node componentize.mjs <bundle.js> <out.wasm>` checks the
   runtime against its pinned SHA-256 and runs componentize-qjs 0.6.2 against `wit/`.
+  `deno run --allow-all x/big-ndk-ts-runtime.ts` builds that runtime once and prints its path
+  ([runtime/README.md](runtime/README.md#build)).
 
 ## Tests
 

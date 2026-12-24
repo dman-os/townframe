@@ -1,5 +1,10 @@
 # Daytxt rehearsal cut — 20 December 2026
 
+> **How to deploy the site now:** [`src/infra/daytxt_web/README.md`](../../src/infra/daytxt_web/README.md).
+> `x/daytxt-release.ts` builds and packs a release and `x/daytxt-deploy.ts` puts it on the cluster, with
+> the headers, the relay setting and the file checks below built in. What is still only here: this
+> cut's evidence, the checks to make by hand in a browser, and the state of the native relay node.
+
 Status: Rehearsal handoff; static `daytxt-web` is buildable and hostable, native `relay` is not yet ready for hosting.
 Owner: Claytxt lane (release build and handoff); Deployment agents own hosting, Nodules owns native relay admission.
 Updated: 2026-12-21

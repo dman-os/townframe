@@ -44,15 +44,15 @@ export const oneMainRegion = always(() => {
   );
 });
 
-// Why it must hold: the navigation rack is the only way to move between contexts and has no
-// bottom bar to fall back on (FDR 006, "Phone and desktop": back inside list-and-details, open
-// the sidebar otherwise). A wide window with the sidebar visible shows "Hide sidebar" in it; a
-// hidden sidebar must always leave the rack (an enabled "Open sidebar" and, with
-// somewhere to go, "Back") in the panel's app bar.
+// Wide and main panes must leave the sidebar reachable. A compact details pane
+// covers its list and offers only Back, supplied by browser chrome in a tab.
 export const navigationAlwaysReachable = always(() => {
   const current = frame.current;
   if (!current.booted) return true;
-  return current.navigation.some((button) => button.enabled);
+  return (
+    current.navigation.some((button) => button.enabled) ||
+    (!current.sideBySide && current.details.length === 1 && current.browserBack)
+  );
 });
 
 // Why it must hold: back unwinds the navigation stack one entry (ADR 032, "Stack semantics"),

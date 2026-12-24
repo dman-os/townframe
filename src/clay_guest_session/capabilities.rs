@@ -703,6 +703,15 @@ impl CapabilityRef {
         self.0.recipient.instance.scope_id().0
     }
 
+    /// Inspect a lazy link without activating its provider or cloning its stored attachment.
+    /// A bound publication has no durable endpoint identity.
+    pub fn lazy_endpoint(&self) -> Option<&PublicationEndpoint> {
+        match &self.0.target {
+            Target::Lazy(endpoint, _) => Some(endpoint),
+            Target::Bound(_) => None,
+        }
+    }
+
     /// What attaching this reference to a collection value stores: the live publication for a
     /// bound reference, the endpoint for a lazy one.
     pub fn attachment(&self) -> RowAttachment {

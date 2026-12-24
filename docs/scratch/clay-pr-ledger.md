@@ -4,7 +4,7 @@ Scope: The claytxt lane's stack, decisions and the request accounting.
 
 Status: living ledger of the claytxt lane (Clay, the kit, micros, daytxt apps, Pierre/CodeView, builds/mbx).
 Owner: Claude (claytxt manager); operator reviews and merges.
-Updated: 2026-12-22 (shell and local query cut approved; implementation day scoped, not delivered)
+Updated: 2026-12-24 (shell addresses and Themes built; the navigation profile withdrawn)
 
 Keep this head current. Update it in the same layer as the work it records. The dated sections below
 "History" are the original #79 design-settling ledger, kept for its decisions.
@@ -99,6 +99,10 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
   page and worker, Wasm MIME type and compression. At this cut only the static site is ready to
   host; the native Relay node's configuration, keyring, invitation admission and mirroring are
   still being completed with Nodules. Transport does not store the deck or grant membership.
+- **Hosting is written, not deployed (2026-12-24).** `x/daytxt-release.ts` and `x/daytxt-deploy.ts`
+  take a commit to `daytxt.fabricacorp.com` on `mothership-alpha`, following `www.operator.dog`; the
+  order, the risks and how to go back are in [the runbook](../../src/infra/daytxt_web/README.md).
+  Waiting on the operator: free disk on the host, the DNS record, which transport relay to name.
 - **Release gate.** Record the source SHA, artifact/image digests and previous good release.
   Open the bare link in a fresh phone browser without development flags. Reach Lab and Intxt,
   exercise separate caller/network consent and a forge read, then reopen after reload. Rehearse
@@ -239,15 +243,18 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
 
 **Layer 5 platform check (2026-12-13).** In Chromium 156, Firefox 157 and WebKit 27.2, nest `note` inside `frame` inside `workbench`, each with its own shadow root. The frame's stylesheet could always style `note::part(note-detail)` even though that token was never forwarded; the page could not style it through the workbench. Forwarding `tabs-tab:note-tab` then `note-tab:public-tab` enabled the page's `::part(public-tab)`. `::part(public-tab state-active)` matched only after forwarding `state-active` at **both** hops. Changing state removed just that match. Removing the first mapping removed the plain match too. These are computed-style observations on ordinary custom elements, not yet Clay forwarding. WebKit ran with Playwright's Linux media-library preflight disabled; no media APIs were exercised.
 
-**In a browser, the browser's own Back and Forward (operator, 2026-12-24).** Ledgered for this phase; not started. The web shell should have a real router, so that Back and Forward are the browser's and the app bar doesn't draw its own.
+**In a browser, the browser's own Back and Forward (operator, 2026-12-24).** Built. The web shell was to have a real router, so that Back and Forward are the browser's and the app bar doesn't draw its own.
 
-- *Today:* `use_host_inputs` in `src/daytxt_web/shell.rs` keeps one spare history entry in front of the user and turns `popstate` into a shell back. The URL never changes as you move, the browser's Forward does nothing, and a reload or a copied address opens `?open=` or Home, not where you were. The rack draws back and forward to make up for it.
+- *Before (gone):* `use_host_inputs` in `src/daytxt_web/shell.rs` kept one spare history entry in front of the user and turned `popstate` into a shell back. The URL never changed as you moved, the browser's Forward did nothing, and a reload or a copied address opened `?open=` or Home, not where you were. The rack drew back and forward to make up for it.
 - *Wanted:* every destination has a route and is one browser history entry. The shell's history follows the browser's instead of running beside it: a visit pushes, previewing another row replaces, and `popstate` in either direction takes the shell to the entry it names. Reload and a pasted address open the same destination.
 - *Rules already written:* [FDR 010](../fdrs/010-browsing-and-composing-in-daytxt.md) says what is a visit, that Back closes a temporary pane first and Forward doesn't bring it back, that resizing doesn't navigate, and that credentials, queries and invitation secrets stay out of routes and history. [ADR 035](../adrs/035-references-and-urls.md) keeps a document's portable reference distinct from this shell's web address for it.
 - *Needs a decision:* [ADR 058 §2.1](../adrs/058-the-navigation-rack.md#21-the-rack-replaces-the-button) puts back and forward in the rack on every wide host. Amend it so the rack leaves them out where the host has its own, as a capability the host reports and not a check for "web". Native keeps them, and so does an installed web app shown without browser controls. A phone's details page still needs its way back to the list.
-- *Settle with it:* micro ids become part of public addresses, so renaming one (Drawers became Cabinet, `dayframe.cabinet`, on 2026-12-24) breaks links unless routes have names of their own.
-- *Evidence:* a browser test that opens a drawer, a note and its details, goes back and forward through all of them with the browser's buttons, reloads in the middle and pastes the address into a second tab.
-- *Consolidated (2026-12-24):* [ADR 092 — places, openings and shells](../adrs/092-places-openings-and-shells.md) gathers FDR 006's semantic layer, ADR 032/058, FDR 010 and ADR 090/091 into one vocabulary (place / opening / table / shell), settles that places are programmed by datums from three sources (micro manifests materialising `shell.panels` rows, drawer documents holding Q/L/T, user pins in the shell configuration), and scopes Thursday to `Destination::View`, the route codec, pins and the seeded vary/save-copy/reopen proof. Proposed, not yet implemented.
+- *Address identity:* use Cabinet references and tool contracts, not micro IDs. Renaming Drawers to Cabinet (`dayframe.cabinet`) must not break content links.
+- *Evidence wanted:* a browser test that opens a drawer, a note and its details, goes back and forward through all of them with the browser's buttons, reloads in the middle and pastes the address into a second tab.
+- *Revised (2026-12-24):* [ADR 092 — address content and tools](../adrs/092-places-openings-and-shells.md) and [navigation slice](../superpowers/plans/2026-12-24-daytxt-navigation.md). Its first form had a Cabinet profile program the navigation; that part is withdrawn (below). Panels are still the guest grammar; tools start without subjects. The `big-node-web` lock rules out simultaneous same-origin tabs as a demonstration.
+- *Profile built, tried and removed (2026-12-24):* Home had a composer that kept a chosen arrangement of entries in Cabinet. The operator found it confusing, so the composer, the profile adapter and the saved Themes view are gone. `daytxt_views` keeps the address formats, which the shell uses, and the profile, table, navigation, entry and view records, which nothing reads now. Home and the sidebar list the installed panels.
+- *Integrated:* the [router](../../src/daytxt_core/browser/locations.rs) sends an address to a trusted panel: Settings, Themes, a new theme and Cabinet by tool contract, and a stored theme by its datum address. Themes is the library: it lists, applies, saves and opens themes. Theme Lab has no panel; Themes mounts it as the editor of one theme ([theme-lab-micro.md](theme-lab-micro.md)). Slides and Intxt publish to Layout, not to the shell, and no address is handed to a guest. In an ordinary browser tab the shell leaves out its own Back and Forward; the native app and an installed web app keep them.
+- *Evidence:* see the [handoff](intxt-shell-handoff.md#evidence). The browser test is [locations.spec.ts](../../src/daytxt_web/e2e/locations.spec.ts).
 
 ## Layer 5 — public styling on live Clay mounts
 

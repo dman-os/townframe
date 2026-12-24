@@ -30,12 +30,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The discovered packages the first boot that admits them records as enabled, so they run
-/// without a click in Settings: any other package stays disabled until a user enables it (see
-/// [`InstalledMicro::enabled_on_admission`]). The theme lab is the app's own editor for the
-/// theme, which a user must be able to reach to repair a theme that made the app unusable.
-const ENABLED_ON_ADMISSION: &[&str] = &[micro_theme_lab_manifest::ID];
-
 /// One package as the shell found it: the `<name>.manifest.json` sidecar text and the guest
 /// component bytes it describes.
 // STAND-IN until `big_plugs` delivers manifests.
@@ -271,10 +265,7 @@ fn package_micros(
         let egress = node_id.and_then(egresses);
         let engine = engine.clone();
         installed.push(InstalledMicro {
-            enabled_on_admission: enable_all
-                || ENABLED_ON_ADMISSION
-                    .iter()
-                    .any(|id| *package.id() == clay_mdk::MicroId::local(id)),
+            enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(package.id()),
             ..InstalledMicro::new(
                 package.id().clone(),
                 sidecar.clone(),
@@ -538,10 +529,11 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
     );
     browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
+    let themes = daytxt_core::browser::themes_micro(node.operator(), browser_host.clone());
     let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
     native_runtime(
         store,
-        vec![drawers],
+        vec![drawers, themes],
         packages,
         &hosted.cartridge_packages,
         package_errors,
@@ -882,7 +874,7 @@ mod tests {
         back.requested.notified().await;
     }
 
-    /// A package named in [`ENABLED_ON_ADMISSION`] is admitted enabled; any other discovered
+    /// A package named in [`daytxt_core::enabled_on_admission`] is admitted enabled; any other discovered
     /// package is admitted disabled.
     #[tokio::test]
     async fn the_theme_lab_is_admitted_enabled_and_other_packages_are_not() {

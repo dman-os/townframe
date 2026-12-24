@@ -1,4 +1,4 @@
-//! What the shell shows as stored data: which notes of a drawer to select ([`Query`]), and how to
+//! What the shell shows as stored data: which notes or themes to select ([`Query`]), and how to
 //! lay the selection out ([`Presentation`]). Each is a datum of its own, so either can be copied,
 //! varied and shared without the other (ADR 090, ADR 091).
 //!
@@ -19,13 +19,15 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::sync::LazyLock;
 
+pub mod location;
+pub mod navigation;
 pub mod presentation;
 pub mod query;
 
 pub use presentation::Presentation;
 pub use query::Query;
 
-/// The one kind of content the shell browses so far: a text, plain or HTML.
+/// A note's text, plain or HTML.
 #[macros::datum(authority = "org.example")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -35,11 +37,24 @@ pub struct Note {
     pub extra: Extra,
 }
 
+/// A named stylesheet is portable data, not permission to apply it.
+#[macros::datum(authority = "org.example.daytxt")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Theme {
+    pub version: u64,
+    pub title: String,
+    pub css: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// Every datum the shell itself stores, and the union members they are written with: a member
 /// is published as a Lexicon of its own, which admitting the record that holds it requires.
 pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
     Universe::collect([
         Declaration::of::<Note>().unwrap(),
+        Declaration::of::<Theme>().unwrap(),
         Declaration::of::<Query>().unwrap(),
         Declaration::of::<query::Here>().unwrap(),
         Declaration::of::<query::Drawers>().unwrap(),
@@ -51,6 +66,16 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<Presentation>().unwrap(),
         Declaration::of::<presentation::RowIdentity>().unwrap(),
         Declaration::of::<presentation::RowKey>().unwrap(),
+        Declaration::of::<location::DrawerLocation>().unwrap(),
+        Declaration::of::<location::DocumentLocation>().unwrap(),
+        Declaration::of::<location::DatumLocation>().unwrap(),
+        Declaration::of::<location::ViewLocation>().unwrap(),
+        Declaration::of::<location::ToolLocation>().unwrap(),
+        Declaration::of::<navigation::Profile>().unwrap(),
+        Declaration::of::<navigation::Table>().unwrap(),
+        Declaration::of::<navigation::Navigation>().unwrap(),
+        Declaration::of::<navigation::Entry>().unwrap(),
+        Declaration::of::<navigation::View>().unwrap(),
     ])
 });
 

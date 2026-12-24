@@ -110,8 +110,31 @@ Because every visual is a rule over this vocabulary, and a `user` layer rule bea
   .ct-tabs [part~="tabs-tab"][data-state="active"] { box-shadow: inset 0 -2px 0 var(--ct-color-primary); background: none; }
 
   /* A different success colour everywhere (alerts, chips, any later component). */
-  :root { --ct-color-success: oklch(0.62 0.17 150); }
+  :host { --ct-color-success: oklch(0.62 0.17 150); }
 }
+```
+
+The host adds the `@layer user` around a theme; an end user writes only the rules inside it.
+
+## Write a theme
+
+A theme is one stylesheet. Edit one in Themes, or start from "New theme".
+
+- **Set tokens on `:host`.** In a browser every part of the app, the shell too, is a mount with its own shadow root, and each adopts the theme. `:host` is that mount. `:root` is the page, which does not adopt the theme, so a `:root` rule in a theme matches nothing. Set the colour roles (`--ct-color-…`); the palette steps behind them are worked out before a theme arrives.
+- **Give both modes at once** with `light-dark()`: `--ct-color-canvas: light-dark(#fbf7ef, #1c1a17);`. Light and Dark is the reader's setting, not part of the theme.
+- **Restyle parts** by the names in this contract, such as `.ct-list-row` or `[part~="tabs-tab"]`.
+- **Refused, with the reason shown:** `url(` in any form, `src(`, `image(`, `image-set(`, `cross-fade(`, and every at-rule except `@media`, `@supports`, `@container`, `@layer` and `@keyframes`. So no `@import` and no `@font-face`: a theme cannot load anything. Draw with gradients, borders and shadows.
+- **Faces you can name:** "Goudy Bookletter 1911" (the app's own), "Routed Gothic", "Routed Gothic Wide" and "Libre Franklin" (weights 100 to 900). Fonts on the reader's device work too, with a fallback.
+- **Home gives you the day.** `[part~="home-page"]` carries `--home-day`, `--home-month`, `--home-year` and `--home-weekday` (Monday is 1) as plain numbers, for `calc()` or `counter()`.
+- **A micro's own stylesheet beats a theme,** because its rules have no layer. `!important` in a theme beats their ordinary rules. Use it for that and nothing else; against the kit you never need it.
+- **Previews show a sample.** A card in Themes draws a sidebar, a list with one current row, app bars, a card and two buttons. It does not draw Home, sheets, drawers, tabs or alerts. Theme Lab shows every kit component, but not Home or other micros. Apply the theme to see those.
+
+```css
+:host {
+  --ct-color-canvas: light-dark(#fbf7ef, #1c1a17);
+  --ct-color-primary: light-dark(#8a3b1f, #e0a183);
+}
+.ct-list-row { border-radius: 0; }
 ```
 
 ## Layers
@@ -140,9 +163,9 @@ How each reaches a mount ([ADR 059](../adrs/059-web-components.md), layer 3):
 
 The two names do not collide: the layer that holds all host sheets in a shadow root is `host`, so the contract's own layer reads `host.kit` there and `kit` in the host document. (It was once also called `kit`, which read `kit.kit`.) The identity sheet is bundle CSS like the kit, so it is `identity` in the document and `host.identity` in a mount, always between `host.kit` and the user's theme. A theme's `@layer user` rule beats a kit or identity rule in both places: in the document `user` is declared after `identity`; in a mount the theme is a top-level `user` layer after `host`.
 
-Where a theme sets tokens: custom properties inherit through shadow roots, so a token set on `:root` in the host document reaches every mount. That includes the colour roles: the foundation derives them from the palette on `:root` in the `tokens` layer (`palette.generated.css`, ADR 055), so a theme's `:root { --ct-color-primary: ... }` in the `user` layer replaces them, and a theme that sets the palette (`--ct-palette-<ramp>-<step>`) restyles every role derived from it. The palette values are `light-dark()`, which a custom property carries unresolved to the element that uses it, so the roles follow that element's `color-scheme`; the root takes its `color-scheme` from the mode class a descendant carries (the `.ct-theme.dark` element of `ThemeRoot`) through `:root:has(.dark)`, so an engine without `:has()` keeps only the light default there.
+Where tokens are set: custom properties inherit through shadow roots, so a token the app's own sheets set on `:root` in the host document reaches every mount. An applied theme is not a document sheet. Each mount adopts it, so it sets tokens on `:host` ([Write a theme](#write-a-theme)). That includes the colour roles: the foundation derives them from the palette on `:root` in the `tokens` layer (`palette.generated.css`, ADR 055), so a theme's `:host { --ct-color-primary: ... }` replaces them. A theme sets the roles, not the palette: a role's `var()` is already worked out on `:root` when it is inherited, so a `--ct-palette-<ramp>-<step>` set on `:host` changes only what names that step directly. (The app's own identity sheet sets the palette on `:root`, where every role does follow it.) The palette values are `light-dark()`, which a custom property carries unresolved to the element that uses it, so the roles follow that element's `color-scheme`; the root takes its `color-scheme` from the mode class a descendant carries (the `.ct-theme.dark` element of `ThemeRoot`) through `:root:has(.dark)`, so an engine without `:has()` keeps only the light default there.
 
-Component tokens and the identity sheet (ADR 057): a choice two reasonable themes would disagree on (a radius, a border, a shadow, a fill) is a per-component token, `--ct-<component>-radius|border|divider|shadow|fill`, that the skin reads and `styles/tokens.css` lists with its quiet default (no border, no shadow in the flow). The app's look is the `identity` layer, `styles/identity/daytxt.css`, which sets those tokens and restyles parts where a token is not enough; the kit stays structure, states and legibility. A theme that wants bordered cards writes `--ct-card-border: 1px solid var(--ct-color-border)` and nothing else. The tokens are custom properties, so they work set on `:root` or on any subtree and reach every shadow-root mount by inheritance; the identity rules themselves are bundle CSS, so in a mount they arrive as `host.identity`, after `host.kit` and before the user's theme, with the same ordering argument as the kit.
+Component tokens and the identity sheet (ADR 057): a choice two reasonable themes would disagree on (a radius, a border, a shadow, a fill) is a per-component token, `--ct-<component>-radius|border|divider|shadow|fill`, that the skin reads and `styles/tokens.css` lists with its quiet default (no border, no shadow in the flow). The app's look is the `identity` layer, `styles/identity/daytxt.css`, which sets those tokens and restyles parts where a token is not enough; the kit stays structure, states and legibility. A theme that wants bordered cards writes `--ct-card-border: 1px solid var(--ct-color-border)` and nothing else. The tokens are custom properties, so they work set on `:root` in the app's own sheets, on `:host` in a theme, or on any subtree, and reach every shadow-root mount by inheritance; the identity rules themselves are bundle CSS, so in a mount they arrive as `host.identity`, after `host.kit` and before the user's theme, with the same ordering argument as the kit.
 
 ## Other frameworks
 

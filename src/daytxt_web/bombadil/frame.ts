@@ -13,6 +13,8 @@ export type Frame = {
   lists: string[];
   /// Names of the outermost panel regions that are details ("<list> details").
   details: string[];
+  /// Browser chrome can take the compact detail pane back to its list.
+  browserBack: boolean;
   /// Bounds of every enabled on-screen button that reads "Back".
   backs: Rect[];
   /// On-screen buttons that move between positions: "Back", "Forward", "Open sidebar", "Hide sidebar" (a disabled one is listed as such).
@@ -120,6 +122,9 @@ export function readFrame(document: Document, window: Window): Frame {
     mains: all("main").length,
     lists: names.filter((name) => !name.endsWith(" details")),
     details: names.filter((name) => name.endsWith(" details")),
+    browserBack:
+      window.matchMedia("(display-mode: browser)").matches &&
+      window.history.length > 1,
     backs: buttonsNamed("Back")
       .filter((button) => !(button as HTMLButtonElement).disabled)
       .map((button) => {

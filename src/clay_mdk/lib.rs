@@ -593,6 +593,8 @@ pub use context::RefStatus;
 pub use context::RowLink;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::Stamp;
+#[cfg(any(feature = "in_process", feature = "guest"))]
+pub use context::WriterId;
 #[cfg(feature = "contract")]
 pub use link::LINK_TAG;
 #[cfg(feature = "contract")]

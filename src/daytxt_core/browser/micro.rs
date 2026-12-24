@@ -862,7 +862,7 @@ impl Browser {
         };
         self.0
             .session
-            .write_note(drawer, &doc, key, value, base)
+            .write_datum(drawer, &doc, key, value, base)
             .await
     }
 }

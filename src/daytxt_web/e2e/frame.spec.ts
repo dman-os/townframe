@@ -41,13 +41,9 @@ test("the frame reading finds the navigation rack inside the layout's shadow roo
     details: [],
   });
   // Layout was pushed from Micro lifecycle. Folding the wide sidebar changes the
-  // chrome, not history: Back returns to that section, and Forward has no entry yet.
-  expect(frame.navigation).toEqual([
-    { name: "Open sidebar", enabled: true },
-    { name: "Back", enabled: true },
-    { name: "Forward", enabled: false },
-  ]);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  // chrome, not history. Chromium supplies both traversal buttons.
+  expect(frame.navigation).toEqual([{ name: "Open sidebar", enabled: true }]);
+  await page.goBack();
   await expect(
     page.getByRole("region", { name: "Micro lifecycle", exact: true }),
   ).toBeVisible();

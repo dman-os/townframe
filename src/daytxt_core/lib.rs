@@ -21,6 +21,7 @@ mod bindings;
 pub mod browser;
 pub mod lifecycle;
 mod requirements;
+mod tools;
 
 use bindings::BindingsDatum;
 use bindings::DeclaredCollections;
@@ -331,6 +332,14 @@ async fn reconcile_installs(
     }
 }
 
+/// Whether the first boot that admits the discovered package `id` records it as enabled, so it runs
+/// without a click in Settings: any other package stays disabled until a user enables it (see
+/// [`InstalledMicro::enabled_on_admission`]). The theme lab is the app's own editor for the
+/// theme, which a user must be able to reach to repair a theme that made the app unusable.
+pub fn enabled_on_admission(id: &MicroId) -> bool {
+    *id == MicroId::local(micro_theme_lab_manifest::ID)
+}
+
 /// The branch of every configuration document.
 pub const CONFIG_BRANCH: &str = "main";
 
@@ -346,6 +355,7 @@ pub fn config_document(binding: &str) -> String {
 /// mirror of the declared `shell.roots` collection.
 #[derive(Clone)]
 pub struct CompositionRuntime {
+    tools: tools::Tools,
     host: Host,
     supervisor: Rc<Supervisor<CapabilityPublication>>,
     components: NativeComponents,
@@ -604,6 +614,7 @@ impl CompositionRuntime {
             .collect();
         // What each micro requires of the others resolves over the admitted catalog. A
         // requirement several micros serve is an installation error and left unsupplied.
+        let tools = tools::Tools::new(&installed);
         let (requirements, supply_errors) = requirements::resolve(&installed);
         errors.extend(supply_errors);
         let (declared_collections, roots_collection) = declare_catalog(
@@ -709,6 +720,7 @@ impl CompositionRuntime {
             lifecycle_failure.clone(),
         );
         Ok(Self {
+            tools,
             host,
             supervisor,
             components,
@@ -937,6 +949,7 @@ pub fn Application(runtime: Signal<CompositionRuntime>, host: HostInputs) -> Ele
     let shell = runtime.read().clone();
     use_context_provider(|| shell.components.clone());
     use_context_provider(|| shell.clone());
+    use_context_provider(|| browser::locations(shell.clone()));
     let insets = host.insets;
     let (window_width, window_height) = (host.width, host.height);
     let frame_width = use_memo(move || {

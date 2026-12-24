@@ -9,6 +9,13 @@ test("the shell projects its panes and keeps keyboard navigation live through th
   // First admission installs the bundled Lab before the shell becomes usable.
   test.setTimeout(180_000);
   const failures = watchFailures(page);
+  // Exercise the standalone rack: a normal browser tab supplies its own
+  // traversal buttons (covered by frame.spec.ts and shell.spec.ts).
+  await page.addInitScript(() => {
+    const media = window.matchMedia.bind(window);
+    window.matchMedia = (query) =>
+      media(query === "(display-mode: browser)" ? "not all" : query);
+  });
   await page.goto("/");
   await expect(page.locator('html[data-daytxt-node="connected"]')).toHaveCount(
     1,

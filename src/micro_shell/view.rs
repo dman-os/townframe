@@ -5,6 +5,8 @@ use crate::HostInputs;
 use crate::Opening;
 use crate::Shell;
 use crate::State;
+use crate::locations::Locations;
+use crate::locations::Place;
 use crate::navigation::Entry;
 use crate::navigation::Overlay;
 use crate::plates::Plate;
@@ -82,7 +84,7 @@ enum Placement {
 }
 
 /// Mounts a panel's presentation and provides its [`Placement`] to whatever the panel's tree
-/// puts the button in. It takes the reference, not children: a component that only forwards an
+/// puts the button in, and its [`Place`] to a trusted panel. It takes the reference, not children: a component that only forwards an
 /// `Element` prop does not re-render when the element inside it changes.
 ///
 /// The panel's own tree carries the navigation rack, so while the panel has no presentation
@@ -94,9 +96,14 @@ fn PlacedSlot(
     placement: Placement,
     reference: clay_mdk::Capability,
     title: String,
+    address: Option<Rc<str>>,
     shell: Shell,
 ) -> Element {
     use_context_provider(|| placement);
+    use_context_provider(|| Place {
+        address,
+        shell: shell.clone(),
+    });
     let placeholder_chrome = rsx! {
         PanelPage {
             rack: rsx! { Rack { shell } },
@@ -135,28 +142,28 @@ fn use_links_of(shell: &Shell, panel: String, failure: Signal<Option<String>>) {
 fn DetailsSlot(
     reference: clay_mdk::Capability,
     title: String,
+    address: Option<Rc<str>>,
     shell: Shell,
     panel: String,
     failure: Signal<Option<String>>,
 ) -> Element {
     use_links_of(&shell, panel, failure);
-    rsx! { PlacedSlot { placement: Placement::Details, reference, title, shell } }
+    rsx! { PlacedSlot { placement: Placement::Details, reference, title, address, shell } }
 }
 
-/// `row`'s `link` mounted in the main position, keyed by `key` (a different key is a fresh mount).
-fn main_slot(
-    shell: &Shell,
-    key: String,
-    row: &Row<String, Panel>,
-    link: clay_mdk::Link,
-) -> Element {
+/// `row`'s content in the main position: a fresh mount for each panel and each address it shows. The
+/// key is on a loop because Dioxus reuses a lone component in a fixed slot even if its key changes.
+fn main_slot(shell: &Shell, row: &Row<String, Panel>, address: Option<Rc<str>>) -> Element {
     rsx! {
-        PlacedSlot {
-            key: "{key}",
-            placement: Placement::Main,
-            reference: row.links[link.index()].clone(),
-            title: row.value.title.clone(),
-            shell: shell.clone(),
+        for key in [(&row.key, &address)] {
+            PlacedSlot {
+                key: "{key:?}",
+                placement: Placement::Main,
+                reference: row.links[row.value.content.index()].clone(),
+                title: row.value.title.clone(),
+                address: address.clone(),
+                shell: shell.clone(),
+            }
         }
     }
 }
@@ -175,7 +182,7 @@ pub(crate) fn navigation_rack(shell: Shell) -> Element {
 
 /// The shell's device-local state at this render; the calling component re-renders whenever it
 /// changes.
-fn use_state(shell: &Shell) -> State {
+pub(super) fn use_state(shell: &Shell) -> State {
     let mut tick = use_signal(|| 0_u64);
     let changes = use_hook(|| shell.state.subscribe());
     use_future(move || {
@@ -272,6 +279,60 @@ fn open_panel(
     });
 }
 
+/// The panel in the main position: the one `navigation`'s address resolves to, or the one it names.
+/// `None` is home; an address nothing here can show is the reason why.
+fn shown(
+    locations: Option<&Locations>,
+    frame: &crate::navigation::Frame<'_>,
+    panels: &[Row<String, Panel>],
+) -> Result<Option<String>, String> {
+    let Some(address) = frame.address else {
+        return Ok(frame.main.map(str::to_owned));
+    };
+    locations
+        .ok_or("Addresses are not available on this host.")?
+        .0
+        .resolve(address, panels)
+        .map(Some)
+}
+
+/// Every destination, in one order, on Home and in the sidebar alike. `current` is the panel on
+/// screen. A destination with an address goes there, so the URL says where the reader is.
+fn destination_buttons(
+    shell: &Shell,
+    locations: Option<&Locations>,
+    destinations: Vec<&Row<String, Panel>>,
+    current: Option<&str>,
+    (verb, variant): (&str, ButtonVariant),
+    failure: Signal<Option<String>>,
+) -> Element {
+    rsx! {
+        for row in destinations {
+            Button {
+                key: "{row.key}",
+                variant,
+                label: format!("{verb} {}", row.value.title),
+                current: current == Some(row.key.as_str()),
+                onclick: {
+                    let shell = shell.clone();
+                    let key = row.key.clone();
+                    let address = locations.and_then(|locations| locations.0.address(&row.key));
+                    move |()| match &address {
+                        Some(address) => {
+                            shell.edit(|state| {
+                                state.navigation.push(Entry::Address(address.clone()));
+                                true
+                            });
+                        }
+                        None => open_panel(&shell, key.clone(), None, Opening::Preview, failure),
+                    }
+                },
+                "{row.value.title}"
+            }
+        }
+    }
+}
+
 /// Wire the frame to the host (ADR 032 §3): the platform back gesture lands on the stack, and the
 /// host is told whether back has somewhere to go.
 fn use_host_wiring(shell: &Shell, host: &HostInputs, can_go_back: bool) {
@@ -360,6 +421,7 @@ fn sheet_element(
 fn details_pane(
     shell: &Shell,
     details: Option<(&Row<String, Panel>, Option<&str>, clay_mdk::Link)>,
+    address: Option<Rc<str>>,
     failure: Signal<Option<String>>,
 ) -> (Option<Element>, String) {
     let slot = details.map(|(row_panel, row, link)| {
@@ -368,6 +430,7 @@ fn details_pane(
                 key: "{row_panel.key}/{row:?}",
                 reference: row_panel.links[link.index()].clone(),
                 title: row_panel.value.title.clone(),
+                address,
                 shell: shell.clone(),
                 panel: row_panel.key.clone(),
                 failure,
@@ -481,13 +544,35 @@ fn PaneFrame(
     )
 }
 
+/// The page of an address nothing here can show. The frame draws it, so it has no presentation of its
+/// own to be mounted; the shell's own mount keeps its layout out of the frame's stylesheet.
+fn unavailable(shell: &Shell, renderer: Renderer, reason: &str) -> Element {
+    static PAGE: std::sync::LazyLock<MountTemplate> = std::sync::LazyLock::new(|| {
+        MountTemplate::new(micro_shell_manifest::ID, "unavailable", &[])
+    });
+    let page = rsx! {
+        PanelPage {
+            rack: rsx! { Rack { shell: shell.clone() } },
+            app_bar: rsx! { AppBar { title: "Unavailable" } },
+            p { role: "alert", "{reason}" }
+        }
+    };
+    if renderer == Renderer::Blitz {
+        page
+    } else {
+        PAGE.clone().render(None, page)
+    }
+}
+
 #[component]
 fn Frame(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
     let theme = use_theme(&shell);
     let width_px = *host.width.read();
     let width = WidthClass::from_px(width_px);
+    crate::history::use_history(&shell);
     let state = use_state(&shell);
+    let locations = try_consume_context::<Locations>();
     let panels = use_rows(&shell.panels);
     let config = arrangement(&use_facet(&shell.config));
     let failure = use_signal(|| None::<String>);
@@ -497,8 +582,10 @@ fn Frame(shell: Shell) -> Element {
 
     let frame = state.navigation.frame();
     let find = |key: &str| panels.iter().find(|row| row.key == key);
-    let Some(main) = frame
-        .main
+    let address = frame.address.map(Rc::<str>::from);
+    let shown = shown(locations.as_ref(), &frame, &panels);
+    let panel = shown.as_ref().map_or(frame.main, |key| key.as_deref());
+    let Some(main) = panel
         .and_then(find)
         .or_else(|| panels.iter().find(|row| row.value.home))
     else {
@@ -508,10 +595,13 @@ fn Frame(shell: Shell) -> Element {
             rsx! { p { role: "status", "Loading the shell…" } }
         };
     };
-    // A details entry whose panel is gone, or that no longer opens rows, shows nothing until
-    // the shell prunes it.
-    let details = frame.details.and_then(|(panel, row)| {
-        let row_panel = find(panel)?;
+    // A winner can change before pruning catches up. Never mount its details
+    // against a stale private row, or alongside a rejected tool.
+    let details = frame.details.and_then(|(panel, row, stamp)| {
+        if shown.is_err() {
+            return None;
+        }
+        let row_panel = find(panel).filter(|current| &current.stamp == stamp)?;
         let link = match row {
             Some(_) => row_panel.value.details?,
             None => row_panel.value.content,
@@ -535,8 +625,17 @@ fn Frame(shell: Shell) -> Element {
     let sidebar_visible = wide && !state.sidebar_hidden;
     let (outer, inner) = splits(&config, host.renderer, width_px, sidebar_visible);
 
-    let main_slot = main_slot(&shell, main.key.clone(), main, main.value.content);
-    let (details_slot, details_name) = details_pane(&shell, details, failure);
+    let (list_name, main_slot) = match shown {
+        Ok(_) => (
+            main.value.title.clone(),
+            main_slot(&shell, main, address.clone()),
+        ),
+        Err(reason) => (
+            "Unavailable".to_owned(),
+            unavailable(&shell, host.renderer, &reason),
+        ),
+    };
+    let (details_slot, details_name) = details_pane(&shell, details, address, failure);
     let on_resize_inner = {
         let shell = shell.clone();
         move |weights: Vec<f64>| shell.write_config(with_inner_weights(config, &weights))
@@ -557,11 +656,13 @@ fn Frame(shell: Shell) -> Element {
         move |()| shell.set_sidebar_hidden(false)
     };
 
-    let current = state.navigation.opened(&main.key).map(str::to_owned);
+    let current = details
+        .and_then(|(panel, row, _)| (panel.key == main.key).then_some(row).flatten())
+        .map(str::to_owned);
     let list_details = rsx! {
         PaneFrame {
             width,
-            list_name: main.value.title.clone(),
+            list_name,
             list: main_slot,
             details_name,
             details: details_slot,
@@ -646,7 +747,7 @@ fn SidebarHeader(
         header { "part": "shell-header",
             NavRack {
                 NavButton { kind: NavButtonKind::HideSidebar, mark: APP_MARK, onclick: on_hide }
-                if wide {
+                if wide && !crate::history::browser_controls() {
                     NavButton { kind: NavButtonKind::Back, disabled: !can_back, onclick: on_back }
                     NavButton { kind: NavButtonKind::Forward, disabled: !can_forward, onclick: on_forward }
                 }
@@ -655,8 +756,7 @@ fn SidebarHeader(
     }
 }
 
-/// The sidebar (FDR 006): navigation across micros. It offers every destination and mounts the
-/// panels that fill the sidebar socket.
+/// The sidebar (FDR 006): every place, always in the same order, with the one on screen marked.
 #[component]
 fn Sidebar(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
@@ -665,17 +765,15 @@ fn Sidebar(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
     let theme_mode = try_consume_context::<Signal<ThemeMode>>();
-    let current = state
-        .navigation
-        .frame()
-        .main
-        .map(str::to_owned)
-        .or_else(|| {
-            panels
-                .iter()
-                .find(|row| row.value.home)
-                .map(|row| row.key.clone())
-        });
+    let locations = try_consume_context::<Locations>();
+    let current = match shown(locations.as_ref(), &state.navigation.frame(), &panels) {
+        Ok(None) => panels
+            .iter()
+            .find(|row| row.value.home)
+            .map(|row| row.key.clone()),
+        Ok(key) => key,
+        Err(_) => None,
+    };
     rsx! {
         nav { "part": "shell-sidebar", "aria-label": "Sidebar",
             SidebarHeader {
@@ -707,20 +805,14 @@ fn Sidebar(shell: Shell) -> Element {
                     }
                 },
             }
-            for row in destinations(&panels) {
-                Button {
-                    key: "{row.key}",
-                    variant: ButtonVariant::Outline,
-                    label: format!("Show {}", row.value.title),
-                    current: current.as_deref() == Some(row.key.as_str()),
-                    onclick: {
-                        let shell = shell.clone();
-                        let key = row.key.clone();
-                        move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
-                    },
-                    "{row.value.title}"
-                }
-            }
+            {destination_buttons(
+                &shell,
+                locations.as_ref(),
+                destinations(&panels),
+                current.as_deref(),
+                ("Show", ButtonVariant::Outline),
+                failure,
+            )}
             if let Some(problem) = failure() {
                 p { "part": "shell-problem", role: "alert", "{problem}" }
             }
@@ -729,9 +821,9 @@ fn Sidebar(shell: Shell) -> Element {
             }
             // Forward is the drawer's footer on a compact host; docked, the header holds it.
             // The host's Light/Dark toggle shares the footer when a ThemeRoot provides one.
-            if !wide || theme_mode.is_some() {
+            if (!wide && !crate::history::browser_controls()) || theme_mode.is_some() {
                 footer { "part": "shell-footer",
-                    if !wide {
+                    if !wide && !crate::history::browser_controls() {
                         NavButton {
                             kind: NavButtonKind::Forward,
                             disabled: !state.navigation.can_forward(),
@@ -770,14 +862,13 @@ fn Sidebar(shell: Shell) -> Element {
     }
 }
 
-/// The home panel, laid out as a title page on one centred axis: the day's plate, the date, and the
-/// places to go, one under another (every destination other than this one, in the order the sidebar
-/// lists them).
+/// The home title page: the day's plate and date over every other place there is.
 #[component]
 fn Home(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
     use_pane_rack(rsx! { Rack { shell: shell.clone() } });
+    let locations = try_consume_context::<Locations>();
     let today = jiff::Zoned::now().date();
     rsx! {
         div { class: "ct-home",
@@ -785,26 +876,24 @@ fn Home(shell: Shell) -> Element {
             // The frame's region already carries the panel's title as its accessible name.
             PanelPage {
                 app_bar: rsx! { AppBar { title: "Home" } },
+                // The day as numbers, for a theme that draws it as something else than words: a dial
+                // turned to it, or `counter()` in the windows of a register.
                 div { "part": "home-page",
+                    style: "--home-day:{today.day()};--home-month:{today.month()};--home-year:{today.year()};--home-weekday:{today.weekday().to_monday_one_offset()};",
                     PlateFigure { plate: Plate::of_day(today.weekday()), captioned: false }
                     header { "part": "home-date",
                         p { "part": "home-weekday", {today.strftime("%A").to_string()} }
                         p { "part": "home-day", {today.strftime("%-d %B %Y").to_string()} }
                     }
                     nav { "part": "home-entries", "aria-label": "Entry points",
-                        for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
-                            Button {
-                                key: "{row.key}",
-                                variant: ButtonVariant::Ghost,
-                                label: format!("Open {}", row.value.title),
-                                onclick: {
-                                    let shell = shell.clone();
-                                    let key = row.key.clone();
-                                    move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
-                                },
-                                "{row.value.title}"
-                            }
-                        }
+                        {destination_buttons(
+                            &shell,
+                            locations.as_ref(),
+                            destinations(&panels).into_iter().filter(|row| !row.value.home).collect(),
+                            None,
+                            ("Open", ButtonVariant::Ghost),
+                            failure,
+                        )}
                         if let Some(problem) = failure() {
                             p { "part": "shell-problem", role: "alert", "{problem}" }
                         }
@@ -883,9 +972,16 @@ fn RackButtons(
     on_back: EventHandler<()>,
     on_forward: EventHandler<()>,
 ) -> Element {
-    let Some(buttons) = Buttons::of(situation) else {
+    let Some(mut buttons) = Buttons::of(situation) else {
         return rsx! {};
     };
+    if crate::history::browser_controls() {
+        if !buttons.toggle {
+            return rsx! {};
+        }
+        buttons.back = None;
+        buttons.forward = None;
+    }
     let controls = rsx! {
         if buttons.toggle {
             NavButton { kind: NavButtonKind::Sidebar, onclick: on_toggle }
