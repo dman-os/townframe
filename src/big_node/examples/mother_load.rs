@@ -593,7 +593,7 @@ impl Load {
             }
         );
         step("issue");
-        // The link is live once the mother holds the invite; opening it sooner fails after 15 s.
+        // The link is live once the mother holds the invite; opening it sooner waits, then fails.
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -863,6 +863,7 @@ impl Load {
                 let drawer = self.drawer(&pairs[n % pairs.len()]).await;
                 self.anchor(&drawer, limits).await;
                 let join = self.invite(&drawer).await;
+                println!("{:.0?} drawer {n}: {}", started.elapsed(), join.steps());
                 (drawer, join)
             })
             .buffer_unordered(at_once)
@@ -948,6 +949,14 @@ impl Load {
 struct Join(Vec<(&'static str, Duration)>);
 
 impl Join {
+    fn steps(&self) -> String {
+        let steps = self
+            .0
+            .iter()
+            .map(|(step, took)| format!("{step} {took:.1?}"));
+        steps.collect::<Vec<_>>().join(", ")
+    }
+
     /// The median of each step over several joins.
     fn report(joins: &[Self], label: &str) {
         let steps = joins[0].0.iter().enumerate().map(|(n, (step, _))| {
