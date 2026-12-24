@@ -16,11 +16,13 @@ use crate::client::NodeXrpc;
 use crate::interlude::*;
 use crate::out::out;
 
+use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::client::Index;
 use intxt_core::generic::Title;
 use intxt_nodule::Entry;
@@ -220,7 +222,13 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
                         result.revision.location()
                     )?,
                     Entry::Session(session) => {
-                        writeln!(out, "session {}  {reference}", session.session)?
+                        // The entry may name its session through `self`, which means nothing here.
+                        let entry = reference.document().resolve(&doc);
+                        let session = DatumReference::new(
+                            ReferenceDocId::Concrete(session.session.document().resolve(&entry)),
+                            session.session.key().clone(),
+                        );
+                        writeln!(out, "session {session}  {reference}")?
                     }
                     Entry::Unknown => {
                         writeln!(out, "entry  {}", serde_json::to_string(reference)?)?
