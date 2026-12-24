@@ -5,7 +5,8 @@
 //! ```text
 //! mother_load <mother> latency <edits>             one note edited over and over
 //! mother_load <mother> burst <drawers> <notes>     drawers of so many notes, pushed then pulled at once
-//! mother_load <mother> fleet <drawers> <seconds>   every drawer edited once a second, then a restart
+//! mother_load <mother> fleet <drawers> <at once> <seconds>
+//!                                                  set up some at once, all edited every second, then a restart
 //! mother_load <mother> quota                       one drawer over its limit beside a healthy one
 //! ```
 //!
@@ -847,7 +848,7 @@ impl Load {
         self.usage("after the pull");
     }
 
-    async fn fleet(&self, count: usize, seconds: u64) {
+    async fn fleet(&self, count: usize, at_once: usize, seconds: u64) {
         let pairs = self.pairs(PAIRS.min(count)).await;
         self.usage("before any drawer");
         let started = Instant::now();
@@ -864,7 +865,7 @@ impl Load {
                 let join = self.invite(&drawer).await;
                 (drawer, join)
             })
-            .buffer_unordered(8)
+            .buffer_unordered(at_once)
             .collect()
             .await;
         rate("OPEN shared drawers", count, started.elapsed());
@@ -1045,8 +1046,9 @@ async fn main() {
             match *scenario {
                 ["latency", edits] => load.latency(number(edits)).await,
                 ["burst", drawers, notes] => load.burst(number(drawers), number(notes)).await,
-                ["fleet", drawers, seconds] => {
-                    load.fleet(number(drawers), number(seconds) as u64).await;
+                ["fleet", drawers, at_once, seconds] => {
+                    load.fleet(number(drawers), number(at_once), number(seconds) as u64)
+                        .await;
                 }
                 ["quota"] => load.quota().await,
                 _ => panic!("unknown scenario {scenario:?}"),
