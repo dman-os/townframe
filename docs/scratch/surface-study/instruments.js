@@ -1,16 +1,18 @@
-// The app's screens as two machines of the 1950s: a Curta calculator (the "math grenade") and a
-// rangefinder camera. Nothing on them is only for show: the dials hold a date that can be turned,
+// The app's screens as two machines of the 1950s: a Curta calculator (the "math grenade"), and a
+// camera, either held so that it fills the window or standing on a pale bench. Nothing on them is only for show: the dials hold a date that can be turned,
 // every list is a scale with a mark at the open item, and a drawer's lens says who may do what.
 import { drawers } from "./content.js";
+import { cover, shine } from "./covering.js";
 
 const devices = {
-  calculator: ["calculator", "The Curta. Lists are slots with a knob at the open item, and you can drag the knob. On Home one turn of the crank is one day, backwards too, and the ring at the side clears it to today.", ["black", "grey"]],
-  camera: ["camera", "A rangefinder of 1954. The mark on each scale is at the open item, frame lines hold what you read, and a title comes into focus. On Home turn the milled dial to go to a day; the middle changes daylight for lamp light.", ["black paint", "chrome"]],
+  calculator: { label: "calculator", themes: ["black", "grey"], note: "The Curta. Lists are slots with a knob at the open item, and you can drag the knob. On Home one turn of the crank is one day, backwards too, and the ring at the side clears it to today." },
+  camera: { label: "camera, covered", themes: ["black paint", "chrome"], note: "You are holding the camera. The rough covering is only where there is nothing to read; words are on smooth panels let into it. Move the pointer over it: the light follows." },
+  bench: { label: "camera, on a pale bench", themes: ["evening", "daylight"], note: "The camera is on the table in front of you. The app is the plain table, and the one dark, rough thing on it is the day or the drawer." },
 };
 const places = ["cabinet", "layout", "settings", "theme lab"];
 const root = document.documentElement;
 const $ = (selector) => document.querySelector(selector);
-const state = { device: "calculator", theme: "dark", view: "home", drawer: 0, note: 0, tab: "notes", over: false };
+const state = { device: "bench", theme: "light", view: "home", drawer: 0, note: 0, tab: "notes", over: false };
 const DAY = 86_400_000;
 const today = new Date(new Date().setHours(12, 0, 0, 0));
 // Days from today that the dial or the crank has been turned to.
@@ -31,13 +33,16 @@ const polar = (r, angle) => {
 const arc = (r, from, to) => `M ${polar(r, from)} A ${r} ${r} 0 ${Math.abs(to - from) > 180 ? 1 : 0} ${to > from ? 1 : 0} ${polar(r, to)}`;
 const ticks = (count, from, to, cls = "") =>
   Array.from({ length: count }, (_, i) => `M ${polar(from, i * 360 / count)} L ${polar(to, i * 360 / count)}`).map((d) => `<path class="tick ${cls}" d="${d}"/>`).join("");
-// Milling: the lit and the shaded side of every tooth.
-const milled = (r, width, teeth) => {
+// Milling: the cut between two teeth, the lit edge beside it, and the cuts across them.
+const milled = (r, width, teeth, rows = 1) => {
   const pitch = 2 * Math.PI * r / teeth;
-  return `<circle class="mill-base" r="${r}" stroke-width="${width}"/>
-    <circle class="mill-lit" r="${r}" stroke-width="${width}" stroke-dasharray="${pitch * 0.3} ${pitch * 0.7}"/>
-    <circle class="mill-shade" r="${r}" stroke-width="${width}" stroke-dasharray="${pitch * 0.4} ${pitch * 0.6}" stroke-dashoffset="${-pitch * 0.45}"/>`;
+  return `<circle class="mill-lit" r="${r}" stroke-width="${width}" stroke-dasharray="${pitch * 0.14} ${pitch * 0.86}" stroke-dashoffset="${-pitch * 0.42}"/>
+    <circle class="mill-shade" r="${r}" stroke-width="${width}" stroke-dasharray="${pitch * 0.42} ${pitch * 0.58}"/>
+    ${Array.from({ length: rows - 1 }, (_, i) => r - width / 2 + (i + 1) * width / rows).map((at) => `<circle class="mill-ring" r="${at}"/>`).join("")}`;
 };
+// The turned metal under a drawing. It is not part of the drawing, because when a part turns the
+// light on it stays where it is.
+const turnedMetal = (kind, r) => `<i class="metal ${kind}" style="inset: ${(50 - r / 4.4).toFixed(2)}%"></i>`;
 const svg = (body, label = "") =>
   `<svg viewBox="-220 -220 440 440" ${label ? `role="group" aria-label="${label}"` : 'aria-hidden="true"'}>${body}</svg>`;
 
@@ -59,10 +64,10 @@ function calculatorTop() {
   const date = [-72, -54, -28, -10, 16, 34, 52, 70];
   const turns = [225, 207, 189, 171, 153, 135];
   const beads = [-41, 3];
-  return `<div class="dial calculator-top"><i class="metal rim"></i><i class="metal deck"></i><i class="metal hub"></i>${
+  return `<div class="dial calculator-top">${turnedMetal("grip", 217)}${turnedMetal("deck", 185)}${turnedMetal("hub", 116.5)}${
     svg(`
-    ${milled(196, 17, 150)}
-    <circle class="edge" r="186"/><circle class="edge dark" r="183"/>
+    ${milled(201, 31, 104, 3)}
+    <circle class="edge" r="185"/><circle class="edge dark" r="183"/>
     <path class="rail" d="${arc(172, -78, 76)}"/>
     ${beads.map((a) => `<circle class="bead" r="4.2" transform="rotate(${a}) translate(0 -172)"/>`).join("")}
     ${date.map((a) => digit(a, 144, false)).join("")}
@@ -71,27 +76,26 @@ function calculatorTop() {
     <circle class="edge" r="117"/><circle class="edge dark" r="114"/>
     ${ticks(36, 104, 110)}
     <g class="lever" role="button" tabindex="0" aria-label="Clear to today" data-clear>
-      <path class="lever-arm" d="M ${polar(178, -52)} L ${polar(196, -52)}"/>
-      <circle class="lever-ring" r="17" transform="rotate(-52) translate(0 -213)"/><circle class="lever-hit" r="26" transform="rotate(-52) translate(0 -208)"/>
+      <path class="lever-arm" d="M ${polar(178, -52)} L ${polar(210, -52)}"/>
+      <circle class="lever-ring" r="17" transform="rotate(-52) translate(0 -228)"/><circle class="lever-hit" r="26" transform="rotate(-52) translate(0 -224)"/>
     </g>
     <g class="crank" role="slider" tabindex="0" aria-label="Day" aria-valuemin="-3650" aria-valuemax="3650" data-crank>
       <path class="crank-arm" d="M -17 6 L -13 -84 A 13 13 0 0 1 13 -84 L 17 6 A 17 17 0 0 1 -17 6 Z"/>
       <circle class="crank-hub" r="24"/><circle class="screw" r="8"/><path class="slot" d="M -6 -4 L 6 4"/>
-      <g transform="translate(0 -84)">${milled(20, 5, 34)}<circle class="crank-knob" r="18"/><path class="crank-shine" d="${arc(12, -75, 5)}"/></g>
+      <g transform="translate(0 -84)"><circle class="mill-base" r="20" stroke-width="5"/>${milled(20, 5, 34)}<circle class="crank-knob" r="18"/><path class="crank-shine" d="${arc(12, -75, 5)}"/></g>
     </g>`, "Calendar")
   }</div>`;
 }
 
 const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 function cameraDial() {
-  return `<div class="dial camera-dial"><i class="metal rim"></i>${
+  return `<div class="dial camera-dial">${turnedMetal("seat", 232)}${turnedMetal("deck", 206)}${turnedMetal("grip", 138)}${
     svg(`
-    <circle class="edge" r="203"/>
+    <circle class="edge" r="205"/>
     ${Array.from({ length: 31 }, (_, i) => `<text class="figure" transform="rotate(${i * 360 / 31}) translate(0 -174)">${i + 1}</text>`).join("")}
     ${ticks(31, 151, 163)}
     <g class="days-knob" role="slider" tabindex="0" aria-label="Day" aria-valuemin="-3650" aria-valuemax="3650" data-dial>
-      <circle class="knob-shadow" r="138" cy="4"/>
-      ${milled(126, 22, 110)}
+      <circle class="mill-hit" r="126" stroke-width="26"/>${milled(126, 24, 84)}
       <path class="index" d="M -7 -136 L 0 -149 L 7 -136 Z"/>
     </g>
     <circle class="recess" r="114"/>
@@ -115,9 +119,9 @@ function plate(index) {
   const drawer = drawers[index];
   const kept = `${drawer.notes.length} ${drawer.notes.length === 1 ? "note" : "notes"}`;
   if (state.device === "calculator") {
-    return `<div class="dial base"><i class="metal rim"></i><i class="metal deck"></i>${
+    return `<div class="dial base">${turnedMetal("grip", 217)}${turnedMetal("deck", 185)}${
       svg(`
-      ${milled(196, 17, 150)}<circle class="edge" r="186"/><circle class="edge dark" r="180"/>
+      ${milled(201, 31, 104, 3)}<circle class="edge" r="185"/><circle class="edge dark" r="180"/>
       ${[-1, 1].map((side) => `<g transform="translate(0 ${side * 142}) rotate(${side * 34 + 60})"><circle class="screw" r="15"/><path class="slot" d="M -13 0 L 13 0"/></g>`).join("")}
       <defs><path id="base-a" d="${arc(330, -40, 40)}" transform="translate(0 272)"/><path id="base-b" d="${arc(330, 220, 140)}" transform="translate(0 -248)"/></defs>
       <text class="cut big"><textPath href="#base-a" startOffset="50%">${drawer.name}</textPath></text>
@@ -129,16 +133,16 @@ function plate(index) {
   }
   const open = { Owner: 74, "Can edit": 50, "Can read": 26 }[drawer.role];
   const blades = Array.from({ length: 10 }, (_, i) => polar(open, i * 36 + open)).join(" L ");
-  return `<div class="dial lens" style="--coat: var(--coat-${index})"><i class="metal rim"></i>${
+  return `<div class="dial lens" style="--coat: var(--coat-${index})">${turnedMetal("seat", 226)}${turnedMetal("grip", 200)}${
     svg(`
-    <circle class="lens-black" r="184"/>
-    ${milled(180, 13, 130)}
-    <circle class="edge" r="171"/>
+    ${milled(184, 13, 96)}
+    <circle class="step" r="192"/><circle class="step" r="176.5"/>
+    <circle class="lens-black" r="172"/><circle class="edge" r="171"/>
     <defs><path id="ring" d="M 0 139 A 139 139 0 1 1 0.01 139"/></defs>
     <text class="ring-text"><textPath href="#ring" startOffset="50%">${drawer.name}</textPath></text>
     <text class="ring-text"><textPath href="#ring" startOffset="21%">${kept}</textPath></text>
     <text class="ring-text"><textPath href="#ring" startOffset="79%">Nr ${id(index)}</textPath></text>
-    <circle class="edge dark" r="124"/>`)
+    ${[126, 120, 114].map((r) => `<circle class="barrel" r="${r}"/>`).join("")}`)
   }<div class="glass"><svg viewBox="-110 -110 220 220" aria-hidden="true"><path class="iris" fill-rule="evenodd" d="M -110 -110 H 110 V 110 H -110 Z M ${blades} Z"/>${
     Array.from({ length: 10 }, (_, i) => `<path class="blade" d="M ${polar(open, i * 36 + open)} L ${polar(118, i * 36 + open + 62)}"/>`).join("")
   }</svg><i class="coat"></i></div></div>`;
@@ -149,21 +153,23 @@ function draw() {
   const drawer = drawers[state.drawer];
   const note = drawer.notes[state.note] ?? drawer.notes[0];
   const home = view === "home";
-  Object.assign(root.dataset, { device, view, theme, over: state.over });
-  $(".side").innerHTML = `<b class="brand">daytxt</b>` + scale("side", [
+  Object.assign(root.dataset, { device, view, theme, over: state.over, body: device === "calculator" ? "calculator" : "camera" });
+  // What a dial is set in. On the bench that is the camera itself.
+  const machine = (dial) => `<div class="machine">${device === "bench" ? '<div class="hide"></div>' : ""}${dial}</div>`;
+  $(".side").innerHTML = `<b class="brand">daytxt</b><div class="panel">` + scale("side", [
     button("home", { view: "home" }, { cls: "row", current: home }),
     ...places.map((label) => button(label, label === "cabinet" ? { view: "cabinet" } : {}, { cls: "row", current: label === "cabinet" && !home })),
-  ]) + `<div class="foot">${
-    scale("theme", ["dark", "light"].map((each, i) => button(devices[device][2][i], { theme: each }, { cls: "row", current: theme === each })))
+  ]) + `</div><div class="panel foot">${
+    scale("theme", ["dark", "light"].map((each, i) => button(devices[device].themes[i], { theme: each }, { cls: "row", current: theme === each })))
   }</div>`;
-  $(".home").innerHTML = !home ? "" : `${device === "camera" ? cameraDial() : calculatorTop()}
-    <h1 class="weekday"></h1><p class="date"></p>
-    <nav class="places" aria-label="Entry points">${places.map((label) => button(label, label === "cabinet" ? { view: "cabinet" } : {}, { cls: "word" })).join("")}</nav>`;
+  $(".home").innerHTML = !home ? "" : `${machine(device === "calculator" ? calculatorTop() : cameraDial())}
+    <div class="panel nameplate"><h1 class="weekday"></h1><p class="date"></p>
+    <nav class="places" aria-label="Entry points">${places.map((label) => button(label, label === "cabinet" ? { view: "cabinet" } : {}, { cls: "word" })).join("")}</nav></div>`;
   $(".list").innerHTML = home ? "" : view === "note" ? `
     <header><h2>${drawer.name}</h2></header>
-    <nav aria-label="Notes">${scale(`notes-${state.drawer}`, drawer.notes.map(([title], i) => button(title, { note: i }, { cls: "row", current: i === state.note })))}</nav>` : `
+    <nav class="panel" aria-label="Notes">${scale(`notes-${state.drawer}`, drawer.notes.map(([title], i) => button(title, { note: i }, { cls: "row", current: i === state.note })))}</nav>` : `
     <header>${button("home", { view: "home" }, { cls: "word narrow" })}<h2>Cabinet</h2>${button("join", {}, { cls: "word" })}${button("new drawer", {}, { cls: "word" })}</header>
-    <nav aria-label="Drawers">${scale("drawers", drawers.map((each, i) =>
+    <nav class="panel" aria-label="Drawers">${scale("drawers", drawers.map((each, i) =>
       button(`${each.name}<small>${each.role}</small>`, { view: "drawer", drawer: i, note: 0, tab: "notes" }, { cls: "row", current: i === state.drawer })))}</nav>`;
   const tabs = {
     notes: () => `<div class="rows">${drawer.notes.map(([title], i) => button(title, { view: "note", note: i }, { cls: "row" })).join("")}</div>`,
@@ -173,22 +179,24 @@ function draw() {
   };
   $(".page").innerHTML = home ? "" : view !== "note" ? `
     <header>${button("back", { view: "cabinet" }, { cls: "word narrow" })}<h2>${drawer.name}</h2>${drawer.role === "Can read" ? "" : button("new note", {}, { cls: "word" })}${button("details", { over: true }, { cls: "word" })}</header>
-    <div class="tabs">${scale("tabs", [["notes", "notes"], ["documents", "all documents"], ["people", "people"]].map(([key, label]) => button(label, { tab: key }, { cls: "row", current: tab === key })), "across")}</div>
-    ${tabs[tab]()}
-    ${plate(state.drawer)}` : `
+    <div class="body"><div class="panel sheet"><div class="tabs">${scale("tabs", [["notes", "notes"], ["documents", "all documents"], ["people", "people"]].map(([key, label]) => button(label, { tab: key }, { cls: "row", current: tab === key })), "across")}</div>
+    ${tabs[tab]()}</div>
+    ${machine(plate(state.drawer))}</div>` : `
     <header>${button("back", { view: "drawer" }, { cls: "word" })}<span class="gap"></span>${button("edit", {}, { cls: "word" })}${button("details", { over: true }, { cls: "word" })}</header>
-    <article><h1 data-text="${note[0]}">${note[0]}</h1>${note[1].split("\n\n").map((text) => `<p>${text}</p>`).join("")}</article>`;
+    <article class="panel sheet"><h1 data-text="${note[0]}">${note[0]}</h1>${note[1].split("\n\n").map((text) => `<p>${text}</p>`).join("")}</article>`;
   $(".over").innerHTML = `
     <header><h2>Details</h2>${button("close", { over: false }, { cls: "word" })}</header>
     <dl><dt>Drawer</dt><dd>${drawer.name}</dd><dt>Your access</dt><dd>${drawer.role}</dd>
     <dt>Kept on</dt><dd>This device and the relay in the hall</dd><dt>Last changed</dt><dd>This morning, by you</dd></dl>
     <div>${button("open this exact version", {}, { cls: "word" })}</div>`;
   $(".over").inert = !state.over;
-  $(".note").textContent = devices[device][1];
-  $(".choices").innerHTML = Object.entries(devices).map(([key, [label]]) => button(label, { device: key, theme: key === "camera" ? "light" : "dark" }, { current: key === device })).join("") +
+  $(".note").textContent = devices[device].note;
+  $(".choices").innerHTML = Object.entries(devices).map(([key, { label }]) => button(label, { device: key, theme: key === "bench" ? "light" : "dark" }, { current: key === device })).join("") +
     `<a href="./">the paper surfaces</a>`;
   if (home) turn(turned, { still: true });
   document.querySelectorAll(".scale").forEach((each) => settle(each));
+  cover(device === "bench" ? $(".hide") : $(".desk"), { pebbled: device !== "calculator", colour: getComputedStyle(root).getPropertyValue("--body") });
+  shed();
 }
 
 // ---- Scales ----
@@ -257,7 +265,7 @@ function turn(days, { still = false, crank } = {}) {
   $(".date").innerHTML = `${date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}${ago ? `, ${ago} <button type="button" class="word" data-clear><span>today</span></button>` : ""}`;
   $("[role=slider]")?.setAttribute("aria-valuenow", turned);
   $("[role=slider]")?.setAttribute("aria-valuetext", date.toDateString());
-  if (state.device === "camera") {
+  if (state.device !== "calculator") {
     rotate(".days-knob", (date.getDate() - 1) * 360 / 31, still);
     rotate(".month-index", date.getMonth() * 30, still);
   } else {
@@ -347,7 +355,7 @@ function read() {
   for (const [key, value] of new URLSearchParams(location.hash.slice(1))) {
     if (key in state) state[key] = typeof state[key] === "number" ? Number(value) : typeof state[key] === "boolean" ? value === "true" : value;
   }
-  if (!(state.device in devices)) state.device = "calculator";
+  if (!(state.device in devices)) state.device = "bench";
   draw();
 }
 function go(change) {
@@ -359,17 +367,40 @@ function go(change) {
 }
 addEventListener("hashchange", read);
 
-// The light over the bench is where the pointer is: the sheen of turned metal and the reflections
-// in a lens answer to it.
+// ---- The light ----
+// One lamp for everything. It hangs at the upper left, or follows the pointer where there is one,
+// and it is a little late, as a lamp on an arm is.
+const lamp = { x: 0.36, y: 0.16 };
+const goal = { ...lamp };
+let swinging = 0;
+function shed() {
+  const x = lamp.x * innerWidth;
+  const y = lamp.y * innerHeight;
+  root.style.setProperty("--px", `${x.toFixed(1)}px`);
+  root.style.setProperty("--py", `${y.toFixed(1)}px`);
+  for (const dial of document.querySelectorAll(".dial")) {
+    const box = dial.getBoundingClientRect();
+    const [dx, dy] = [x - box.left - box.width / 2, y - box.top - box.height / 2];
+    dial.style.setProperty("--la", (Math.atan2(dx, -dy) * 180 / Math.PI).toFixed(1));
+    dial.style.setProperty("--lx", Math.max(-1, Math.min(1, 1.6 * dx / innerWidth)).toFixed(3));
+    dial.style.setProperty("--ly", Math.max(-1, Math.min(1, 1.6 * dy / innerHeight)).toFixed(3));
+  }
+  shine(x, y);
+}
+function swing() {
+  lamp.x += (goal.x - lamp.x) * 0.22;
+  lamp.y += (goal.y - lamp.y) * 0.22;
+  shed();
+  swinging = Math.hypot(goal.x - lamp.x, goal.y - lamp.y) > 0.0008 ? requestAnimationFrame(swing) : 0;
+}
 if (matchMedia("(pointer: fine)").matches && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-  addEventListener("pointermove", ({ clientX: x, clientY: y }) => {
-    for (const dial of document.querySelectorAll(".dial")) {
-      dial.style.setProperty("--lx", (2 * x / innerWidth - 1).toFixed(3));
-      dial.style.setProperty("--ly", (2 * y / innerHeight - 1).toFixed(3));
-    }
+  addEventListener("pointermove", ({ clientX, clientY }) => {
+    Object.assign(goal, { x: clientX / innerWidth, y: clientY / innerHeight });
+    swinging ||= requestAnimationFrame(swing);
   }, { passive: true });
 }
 addEventListener("resize", () => document.querySelectorAll(".scale").forEach((each) => { marks.clear(); settle(each); }));
+addEventListener("resize", shed);
 new ResizeObserver(([{ target }]) => root.style.setProperty("--dock", `${target.offsetHeight}px`)).observe($(".dock"));
 document.fonts.ready.then(() => { marks.clear(); draw(); });
 read();
